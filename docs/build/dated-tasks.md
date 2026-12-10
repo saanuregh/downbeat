@@ -26,9 +26,9 @@ fn summaries(pipeline: &mut Pipeline) {
     pipeline
         .task(summarise_day)
         .dates(trading_days)
-        .schedule(daily_at([time!("18:00")]))
+        .schedule(daily_at(time!("18:00")))
         .schedule(
-            daily_at([time!("07:30")]).named("summarise_day_next_morning").for_previous_date().unless_already_done(),
+            daily_at(time!("07:30")).named("summarise_day_next_morning").for_previous_date().unless_already_done(),
         );
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
 }
@@ -166,11 +166,11 @@ fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(sync_accounts)
         .dates(sessions_before_open)
-        .schedule(daily_at([time!("08:00")]));
+        .schedule(daily_at(time!("08:00")));
     pipeline
         .task(clear_intraday_quotes)
         .dates(trading_days)
-        .schedule(daily_at([time!("16:00")]));
+        .schedule(daily_at(time!("16:00")));
 }
 ```
 
@@ -196,7 +196,7 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 
 | The run | Its date |
 | --- | --- |
-| A scheduled run | Its occurrence's date, the one of the task's dates the schedule picks with [`.runs_for`](schedules.md#picking-the-runs-date), or the date the schedule's [rule](schedules.md#deciding-each-occurrence) gives with `.for_date`. |
+| A scheduled run | Its occurrence's date, or the one of the task's dates the schedule picks with [`.for_previous_date()` or `.for_latest_date()`](schedules.md#picking-the-runs-date). |
 | A linked child | Its chain's date, even through an undated task in between. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
 | Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A person's start before today's close is then for the last closed session. |

@@ -1,21 +1,20 @@
-//! Schedule rules (spec section 8, rules 2, 8 and 11): a rule's skip leaves no run and shows on the
-//! calendar; catching up passes over skips; only occurrences the rule would run are reported
-//! dropped; a delayed run waits, until a start that joins it ends the wait. Firing is driven one
+//! Schedule rules (spec section 8, rules 2 and 8): a date the `.on` rule is false for leaves no run
+//! and shows on the calendar; catching up passes over skips; only occurrences the rule would run are
+//! reported dropped. Firing is driven one
 //! engine step at a time with the `Firing` schedule group; the tests read stored facts, never the
 //! wall clock, since the midnights they fire may be any day's.
 
 use crate::support;
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
-use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::CalendarDay;
 use downbeat_e2e::ScheduleGroup;
-use downbeat_e2e::scheduling_tasks::{ALWAYS_SKIPS, STAGGER, STAGGER_EVERY, is_odd_day, on_the_clock};
+use downbeat_e2e::scheduling_tasks::is_odd_day;
 use sqlx::PgPool;
 use support::rpc::local_rpc_in;
 
-use super::firing::{ago, due_only, events, fire, firing, instant, registered};
+use super::firing::{ago, due_only, events, fire, instant, registered};
 
 /// The occurrences a schedule fired, oldest first: each created a run, or joined one with the same
 /// work (`odd_days` and `even_days` start the same task with the same input).
@@ -69,7 +68,7 @@ async fn the_calendar_shows_a_day_the_rule_skips_entirely_as_off_with_the_reason
     let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
 
     let off = calendar.days_off.iter().find(|off| off.schedule == "rule_always_skips").expect("the day is off");
-    assert_eq!(off.reason, format!("{ALWAYS_SKIPS} (the schedule's rule)"));
+    assert_eq!(off.reason, "2030-01-07 is not one of never_its_day");
     assert!(calendar.entries.iter().all(|entry| entry.schedule != "rule_always_skips"), "no occurrence is listed");
 }
 
@@ -122,74 +121,4 @@ async fn the_dropped_count_leaves_out_the_occurrences_the_rule_skips() {
         assert_eq!(instant(&dropped[0]["first"]), midnight(&would_run[0]), "{schedule}");
         assert_eq!(instant(&dropped[0]["last"]), midnight(would_run.last().unwrap()), "{schedule}");
     }
-}
-
-// Rule 11: a delayed `every` run expires one interval after its delayed start, not after its
-// occurrence, so a long stagger still leaves it a whole interval to be claimed.
-#[tokio::test]
-async fn a_delayed_every_run_expires_one_interval_after_its_delayed_start() {
-    let database = registered().await;
-    let pool = &database.pool;
-    due_only(pool, &["staggered_every"], ago(15)).await;
-    fire(pool).await;
-
-    let (due_at, run_at, expires_at): (DateTime<Utc>, DateTime<Utc>, Option<DateTime<Utc>>) =
-        sqlx::query_as("SELECT due_at, run_at, expires_at FROM downbeat.run WHERE schedule = 'staggered_every'")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        run_at,
-        due_at + TimeDelta::from_std(STAGGER_EVERY).unwrap(),
-        "it starts the delay after the occurrence"
-    );
-    assert_eq!(expires_at, Some(run_at + TimeDelta::minutes(10)), "an interval after its delayed start");
-}
-
-// Rule 11: a delayed run is created at its occurrence and waits; a start that joins it ends the
-// wait.
-#[tokio::test]
-async fn a_delayed_run_waits_as_scheduled_later_and_a_start_that_joins_it_takes_the_earlier_start() {
-    let database = registered().await;
-    let pool = &database.pool;
-    due_only(pool, &["staggered"], ago(25 * 60)).await;
-    fire(pool).await;
-
-    let (run_id, due_at, run_at, queued_because, expires): (
-        uuid::Uuid,
-        DateTime<Utc>,
-        DateTime<Utc>,
-        Option<String>,
-        bool,
-    ) = sqlx::query_as(
-        "SELECT run_id, due_at, run_at, queued_because, expires_at IS NULL
-               FROM downbeat.run WHERE schedule = 'staggered'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(due_at.time(), NaiveTime::MIN, "due at the occurrence");
-    assert_eq!(run_at, due_at + TimeDelta::from_std(STAGGER).unwrap(), "it starts the delay after the occurrence");
-    assert_eq!(queued_because.as_deref(), Some("scheduled_later"));
-    assert!(expires, "a daily occurrence never expires");
-
-    // The occurrence may be hours old, so its delay may be over; put its start an hour ahead, as a
-    // longer delay would.
-    sqlx::query("UPDATE downbeat.run SET run_at = now() + interval '1 hour' WHERE run_id = $1")
-        .bind(run_id)
-        .execute(pool)
-        .await
-        .unwrap();
-    let client = InAppClient::connect(firing, &database.url).await.unwrap();
-    let joined = client.start(on_the_clock, ()).await.unwrap();
-    assert_eq!(joined, downbeat::Started::Joined(run_id), "the same work joins the delayed run");
-
-    let (started_by_now, waits_for_nothing): (bool, bool) =
-        sqlx::query_as("SELECT run_at <= now(), queued_because IS NULL FROM downbeat.run WHERE run_id = $1")
-            .bind(run_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert!(started_by_now, "the join's earlier start ends the delay");
-    assert!(waits_for_nothing, "and with it the reason to wait");
 }

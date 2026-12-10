@@ -36,7 +36,7 @@ pub(crate) fn compile(
                 problems.add(
                     name,
                     "the longest interval is one day; for a weekly or monthly task use daily_at(…) with a rule, \
-                     .decide(…), that skips the other days",
+                     .on(…), that is false on the other days",
                 );
             }
             Times::Every { interval }
@@ -52,9 +52,8 @@ pub(crate) fn compile(
         times,
         zone,
         input,
-        rule: spec.rule,
+        on: spec.on,
         unless_already_done: spec.unless_already_done,
-        runs_for: spec.runs_for,
-        delay: spec.delay,
+        date_picker: spec.date_pickers.first().copied(),
     }
 }

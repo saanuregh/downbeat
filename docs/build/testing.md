@@ -128,14 +128,14 @@ instant:
 | --- | --- |
 | `Schedules::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. |
 | `.names()` | The definition's schedules, sorted. |
-| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `delay`, the schedule's `.delayed` (zero without one); `skipped`, the reason when the occurrence has no run (`None` when it runs); and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
+| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [`.on` rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. On a date the `.on` rule is false for, each of the day's times is listed with the rule's reason. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `skipped`, the reason when the occurrence has no run (`None` when it runs); and `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones. |
 | `.on(schedule, date)` | The occurrences on a local date that run. Dated overrides live in the database and are not applied. |
-| `.next_after(schedule, instant)` | The first of the schedule's times after an instant; its rule is not asked. |
-| `.next(schedule, after, n)` | The next `n` occurrences after an instant that run, each a `Firing` decided as `.day` decides it, with its `for_date` and `delay`. It looks as far ahead as the console's [next run](schedules.md#deciding-each-occurrence), so it returns fewer for a schedule that runs less often. |
+| `.next_after(schedule, instant)` | The first of the schedule's times after an instant, on a date its `.on` rule is true for and, for a schedule that picks no date, one of its task's dates. |
+| `.next(schedule, after, n)` | The next `n` occurrences after an instant that run, each a `Firing` decided as `.day` decides it, with its `for_date`. It looks as far ahead as the console's [next run](schedules.md#deciding-each-occurrence), so it returns fewer for a schedule that runs less often. |
 | `.of_task(task)` | The same questions about one task's schedules, named by the task itself: `.names()`, `.day(date)`, `.on(date)` (every one of its schedules' runs, by time) and `.next(after, n)` (the first `n` runs of any of them). Name a schedule only to ask about one of several. |
-| `.between(schedule, after, until)` | What a server that was down in between would find missed, before the rule decides each. |
+| `.between(schedule, after, until)` | What a server that was down in between would find missed, planned as `.next_after` plans, before each is decided. |
 | `.input_of(schedule)` | The input every run of the schedule receives, as JSON. |
-| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule's rule gives, or the occurrence's date. |
+| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule picks, or the occurrence's date. |
 
 `Schedules` reads no run history, so it lists every occurrence of an
 [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done) schedule as running. Test what the
@@ -186,21 +186,22 @@ the fix, on:
   input; a `one_at_a_time_per` field that is not one of the input's fields; a `dates` or `accepts` rule
   written as a closure, a function pointer, a reference or a box;
 - an interval under one second or over one day, a second schedule with no name, `daily_at` with no
-  times, an input that cannot be written as JSON (a time that does not exist fails to compile with
-  `time!`, and `.for_date` on an undated task's schedule does not compile);
+  times, an input that cannot be written as JSON, an `.on` rule written as a closure, a function
+  pointer, a reference or a box, a [date picker](schedules.md#picking-the-runs-date) on a task with
+  no `dates` rule, and two pickers on one schedule (a time that does not exist fails to compile
+  with `time!`, and a picker on an undated task's schedule does not compile);
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 
 Once the definition builds, `check` runs its year-ahead pass. From today in the definition's zone,
-it decides every occurrence of each schedule as firing would, calling the schedule's rule and its
-task's `dates` rule: 366 days of a `daily_at` schedule, and 7 days of an `every` schedule, at most
+it decides every occurrence of each schedule as firing would, calling the schedule's `.on` rule
+and its task's `dates` rule: 366 days of a `daily_at` schedule, and 7 days of an `every` schedule, at most
 100,000 occurrences. It also calls the `dates` rule of each task no schedule starts for each of
 the 366 days, because a link, a person or a program can start it for any date; a rule that reads
 the task's input is left out, because no input is known yet. It fails, naming the schedule or that
 task, on:
 
-- a rule or `dates` rule that panics, with the date;
-- a `.delayed` at or past the gap to the schedule's next occurrence;
+- an `.on` rule or `dates` rule that panics, with the date;
 - a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
   skipped;
 - a `dates` rule that gives a run's date an `until` before its `from`, or a `finish_by` that leaves
@@ -216,13 +217,10 @@ It warns, without failing, about:
   `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
   program, so it can only look at a program task that takes no input and is not
   [off](schedules.md#different-deployments);
-- each schedule whose runs are for a date (from its rule's `.for_date` or its `.runs_for`) that its
-  task's `dates` rule turns off on every occurrence of the year-ahead pass, so it never runs. It is not a problem, because a task whose
-  dates begin later is right to have no run yet;
-- each schedule whose rule gives a dated task with no `dates` rule a date other than the
-  occurrence's: the calendar is then only in that schedule, so a start by hand or a backfill runs
-  on any date. Give the task a `dates` rule and pick the date with
-  [`.runs_for`](schedules.md#picking-the-runs-date).
+- each schedule whose runs are for a date (from its `.for_previous_date()` or its
+  `.for_latest_date()`) that its task's `dates` rule turns off on every occurrence of the
+  year-ahead pass, so it never runs. It is not a problem, because a task whose dates begin later is
+  right to have no run yet.
 
 ### In a test
 

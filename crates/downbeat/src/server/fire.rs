@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::rpc::types::StartedBy;
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::events::Event;
@@ -106,8 +106,8 @@ async fn fire(
             |occurrence| plan::expires_at(schedule, occurrence.at),
             |occurrence| plan::decide(registry, schedule, occurrence),
         )?;
-        if let Some((occurrence, for_date, delay)) = &caught_up.runs {
-            create_run(connection, registry, schedule, occurrence, *for_date, *delay).await?;
+        if let Some((occurrence, for_date)) = &caught_up.runs {
+            create_run(connection, registry, schedule, occurrence, *for_date).await?;
         }
         // Newest first, so the first dropped is the last in the list.
         if let (Some(first), Some(last)) = (caught_up.dropped.last(), caught_up.dropped.first()) {
@@ -127,17 +127,15 @@ async fn fire(
     schedules::fired(connection, &schedule.name, now, next).await.map_err(|error| error.to_string())
 }
 
-/// Creates the run for an occurrence, for `for_date`, to start `delay` after the occurrence,
-/// applying rule 1: a request for work already queued joins it. A delayed run waits as scheduled
-/// for later; its due time stays the occurrence's, and its expiry counts from its delayed start. For a `.unless_already_done()` schedule, work that has
-/// already succeeded for the date makes no run.
+/// Creates the run for an occurrence, for `for_date`, applying rule 1: a request for work already
+/// queued joins it. For a `.unless_already_done()` schedule, work that has already succeeded for
+/// the date makes no run.
 async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
     for_date: Option<NaiveDate>,
-    delay: Duration,
 ) -> Result<(), String> {
     let task = registry.task_of(schedule)?;
     let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
@@ -151,10 +149,7 @@ async fn create_run(
         }
     }
     let limits = &task.spec.limits;
-    let not_before = if delay.is_zero() { None } else { Some(delayed(occurrence.at, delay)?) };
-    // A delayed run's expiry counts from when it may start, so a long stagger still leaves it a
-    // whole interval; the next occurrence joins it while it waits, so nothing piles up.
-    let expires_at = plan::expires_at(schedule, not_before.unwrap_or(occurrence.at));
+    let expires_at = plan::expires_at(schedule, occurrence.at);
     let run = NewRun {
         turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
@@ -163,7 +158,6 @@ async fn create_run(
         joins_queued_work: true,
         due_at: Some(occurrence.at),
         expires_at,
-        not_before,
         schedule: Some(schedule.name.clone()),
         ..NewRun::new(
             schedule.task,
@@ -179,11 +173,4 @@ async fn create_run(
             .map_err(|error| error.to_string())?;
     }
     Ok(())
-}
-
-/// `delay` after `at`, the start of a delayed run.
-fn delayed(at: DateTime<Utc>, delay: Duration) -> Result<DateTime<Utc>, String> {
-    let too_long = || format!("its delay of {delay:?} is too long");
-    let delay = TimeDelta::from_std(delay).map_err(|error| format!("{}: {error}", too_long()))?;
-    at.checked_add_signed(delay).ok_or_else(too_long)
 }

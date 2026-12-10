@@ -340,20 +340,17 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         .task(expected_but_never_fires)
         .dates(never_a_date)
         .expect_success_every(2.seconds())
-        .schedule(daily_at([time!("03:00")]));
+        .schedule(daily_at(time!("03:00")));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.
-    pipeline.task(takes_lopsided).schedule(
-        schedules.when_in(
-            RULES,
-            daily_at([time!("03:00")])
-                .with_input(Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
-        ),
-    );
+    pipeline.task(takes_lopsided).schedule(schedules.when_in(
+        RULES,
+        daily_at(time!("03:00")).with_input(Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
+    ));
     // Fires at 03:00 only, which no test waits for; its input shows in the console's start form.
     pipeline.task(reads_a_market).schedule(schedules.when_in(
         RULES,
-        daily_at([time!("03:00")]).named("reads_bse").with_input(MarketDay {
+        daily_at(time!("03:00")).named("reads_bse").with_input(MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],
@@ -405,7 +402,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline
         .task(ticks_unless_unchanged)
         .if_changed()
-        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).with_input(Text { text: "same".into() })));
+        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).with_input(Text { text: "same".into() })));
     pipeline
         .task(naps_on_the_quick_queue)
         .queue(crate::QUICK)

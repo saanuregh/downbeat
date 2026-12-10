@@ -4,6 +4,7 @@
 use crate::support;
 
 use downbeat_e2e::ScheduleGroup;
+use downbeat_e2e::scheduling_tasks::is_odd_day;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
@@ -129,19 +130,19 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
     assert_eq!(task.next_occurrence, Some(expected), "the soonest of the task's schedules");
 }
 
-/// The first 09:30 UTC on a 31st after `after`.
-fn next_half_past_nine_on_the_31st(after: DateTime<Utc>) -> DateTime<Utc> {
+/// The first 09:30 UTC on a 31st whose day number is odd after `after`.
+fn next_half_past_nine_on_an_odd_31st(after: DateTime<Utc>) -> DateTime<Utc> {
     after
         .date_naive()
         .iter_days()
-        .filter(|day| day.day() == 31)
+        .filter(|day| day.day() == 31 && is_odd_day(*day))
         .map(|day| day.and_hms_opt(9, 30, 0).unwrap().and_utc())
         .find(|time| *time > after)
         .unwrap()
 }
 
-/// The next occurrence walks forward through the schedule's rule: `skips_nine_on_the_31st` fires
-/// at 09:00 and 09:30 on each 31st, and its rule skips the 09:00, so the next run is a 09:30.
+/// The next occurrence walks forward through the schedule's rule: `odd_31sts` fires at 09:30 on
+/// each 31st, and its rule skips the 31sts whose day number is even.
 #[tokio::test]
 async fn the_next_occurrence_passes_over_what_the_schedule_s_rule_skips() {
     let database = Database::fresh().await;
@@ -150,8 +151,8 @@ async fn the_next_occurrence_passes_over_what_the_schedule_s_rule_skips() {
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: Some("on_the_31st".into()) }).await;
 
-    let next = schedules.iter().find(|schedule| schedule.name == "skips_nine_on_the_31st").unwrap().next_occurrence;
-    assert_eq!(next, Some(next_half_past_nine_on_the_31st(before)));
+    let next = schedules.iter().find(|schedule| schedule.name == "odd_31sts").unwrap().next_occurrence;
+    assert_eq!(next, Some(next_half_past_nine_on_an_odd_31st(before)));
     let rule_always_skips = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let skipped = rule_always_skips.iter().find(|schedule| schedule.name == "rule_always_skips").unwrap();
     assert_eq!(skipped.next_occurrence, None, "a rule that skips every occurrence has no next run");

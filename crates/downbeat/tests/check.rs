@@ -43,7 +43,7 @@ fn open_days(_date: NaiveDate) -> DateIs {
 }
 
 fn broken(pipeline: &mut Pipeline) {
-    pipeline.task(first).if_changed().schedule(daily_at([time!("07:00")]));
+    pipeline.task(first).if_changed().schedule(daily_at(time!("07:00")));
     pipeline.task(second).schedule(every(1.hours()));
     pipeline.task(needs_both).after((first, second));
     pipeline.task(loop_a).after(loop_b);
@@ -96,7 +96,7 @@ async fn undated(_run: Run) -> TaskResult<()> {
 }
 
 fn undated_with_dates(pipeline: &mut Pipeline) {
-    pipeline.task(undated).dates(open_days).schedule(daily_at([time!("07:00")]));
+    pipeline.task(undated).dates(open_days).schedule(daily_at(time!("07:00")));
 }
 
 #[test]

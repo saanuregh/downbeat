@@ -1,9 +1,9 @@
 //! The test kit's preview of a schedule's next fires: `next` walks forward through the schedule's
-//! rule, passing over its skips and the task's off dates, keeps the rule's date and delay, and stops
-//! after 1,000 occurrences or 400 days. `of_task` narrows the schedules to one task's.
+//! `.on` rule, passing over its dates and the task's off dates, keeps the picked date, and stops
+//! after 1,000 decided occurrences or 400 days. A date the `.on` rule is false for is passed over
+//! whole, so its occurrences are not counted. `of_task` narrows the schedules to one task's.
 
 use chrono::{DateTime, Datelike as _, TimeZone, Utc};
-use downbeat::dates::latest_open_before;
 use downbeat::prelude::*;
 use downbeat::testing::{Firing, Schedules};
 
@@ -22,47 +22,57 @@ async fn ping(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-const STAGGER: std::time::Duration = std::time::Duration::from_mins(15);
+/// Dated, for a market that opens on Sunday 2026-11-29.
+#[task]
+async fn opening(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
 
-/// For the day before; Mondays are skipped. The day before a Sunday or a Monday
-/// is a weekend date, which the task does not have.
-fn the_day_before(o: &Occurrence) -> Fire<Dated> {
-    if o.weekday() == Weekday::Mon {
-        return Fire::skip("Monday is quiet");
-    }
-    Fire::run().for_date(o.date().pred_opt().unwrap())
+fn open_from_2026_11_29(date: NaiveDate) -> DateIs {
+    DateIs::open_if(date >= downbeat::date!("2026-11-29"), "not open yet")
+}
+
+/// The mornings after a session: Tuesday to Saturday.
+fn tuesday_to_saturday(date: NaiveDate) -> bool {
+    !matches!(date.weekday(), Weekday::Sun | Weekday::Mon)
+}
+
+fn never(_date: NaiveDate) -> bool {
+    false
+}
+
+fn from_2027_12_01(date: NaiveDate) -> bool {
+    date >= downbeat::date!("2027-12-01")
+}
+
+fn from_2028_04_10(date: NaiveDate) -> bool {
+    date >= downbeat::date!("2028-04-10")
+}
+
+fn from_2026_11_29(date: NaiveDate) -> bool {
+    date >= downbeat::date!("2026-11-29")
 }
 
 fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(summary)
         .dates(weekdays_only)
-        .schedule(daily_at([time!("07:30")]).named("morning").decide(the_day_before).delayed(STAGGER))
-        .schedule(daily_at([time!("18:00")]).named("evening"))
-        .schedule(
-            daily_at([time!("06:00")])
-                .named("latest_session")
-                .decide(|o| Fire::run().for_date(latest_open_before(weekdays_only, o.date()).unwrap())),
-        );
+        .schedule(daily_at(time!("07:30")).named("morning").on(tuesday_to_saturday).for_previous_date())
+        .schedule(daily_at(time!("18:00")).named("evening"))
+        .schedule(daily_at(time!("06:00")).named("latest_session").for_previous_date());
     pipeline
         .task(ping)
         .schedule(every(1.hours()).named("hourly"))
-        .schedule(daily_at([time!("12:00")]).named("never_runs").decide(|_| Fire::skip("never")))
-        .schedule(
-            daily_at([time!("12:00")])
-                .named("in_369_days")
-                .decide(|o| Fire::run_if(o.date() >= downbeat::date!("2027-12-01"), "not yet")),
-        )
-        .schedule(
-            daily_at([time!("12:00")])
-                .named("in_500_days")
-                .decide(|o| Fire::run_if(o.date() >= downbeat::date!("2028-04-10"), "not yet")),
-        )
-        .schedule(
-            every(1.minutes())
-                .named("in_two_days_by_the_minute")
-                .decide(|o| Fire::run_if(o.date() >= downbeat::date!("2026-11-29"), "not yet")),
-        );
+        .schedule(daily_at(time!("12:00")).named("never_runs").on(never))
+        .schedule(daily_at(time!("12:00")).named("in_369_days").on(from_2027_12_01))
+        .schedule(daily_at(time!("12:00")).named("in_500_days").on(from_2028_04_10))
+        .schedule(every(1.minutes()).named("on_from_sunday_by_the_minute").on(from_2026_11_29));
+    // Each occurrence before Sunday is decided, and is for a date the task does not have yet.
+    pipeline
+        .task(opening)
+        .dates(open_from_2026_11_29)
+        .schedule(every(1.minutes()).named("in_two_days_by_the_minute").for_latest_date());
 }
 
 fn definition() -> Definition {
@@ -81,12 +91,12 @@ fn dates(firings: &[Firing]) -> Vec<(NaiveDate, Option<NaiveDate>)> {
 }
 
 #[test]
-fn next_passes_over_the_rule_s_skips_and_off_dates_and_keeps_its_date_and_delay() {
+fn next_passes_over_the_rule_s_dates_and_off_dates_and_keeps_the_picked_date() {
     let schedules = Schedules::of(definition()).unwrap();
 
     let next = schedules.next("morning", friday_noon(), 3).unwrap();
 
-    // Saturday is for Friday; Sunday is for Saturday, an off date; Monday is skipped.
+    // Saturday is for Friday; Sunday and Monday are not one of the rule's dates.
     assert_eq!(
         dates(&next),
         [
@@ -96,13 +106,11 @@ fn next_passes_over_the_rule_s_skips_and_off_dates_and_keeps_its_date_and_delay(
         ]
     );
     for firing in &next {
-        assert_eq!(firing.delay, STAGGER);
         assert_eq!(firing.skipped, None);
         assert_eq!((firing.schedule.as_str(), firing.task.as_str()), ("morning", "summary"));
     }
-    let undelayed = schedules.next("evening", friday_noon(), 2).unwrap();
-    assert_eq!(dates(&undelayed)[1].0, downbeat::date!("2026-11-30"), "a schedule with no rule skips the weekend");
-    assert_eq!(undelayed[0].delay, std::time::Duration::ZERO);
+    let evening = schedules.next("evening", friday_noon(), 2).unwrap();
+    assert_eq!(dates(&evening)[1].0, downbeat::date!("2026-11-30"), "a schedule that picks no date skips the weekend");
 }
 
 #[test]
@@ -114,8 +122,10 @@ fn next_stops_after_four_hundred_days_or_a_thousand_occurrences() {
     assert!(schedules.next("in_500_days", friday_noon(), 1).unwrap().is_empty(), "past 400 days");
     assert!(
         schedules.next("in_two_days_by_the_minute", friday_noon(), 1).unwrap().is_empty(),
-        "Sunday is more than 1,000 minutes away"
+        "Sunday is more than 1,000 decided minutes away"
     );
+    let sunday = schedules.next("on_from_sunday_by_the_minute", friday_noon(), 1).unwrap();
+    assert_eq!(dates(&sunday)[0].0, downbeat::date!("2026-11-29"), "the days the rule is false for are not counted");
     assert_eq!(schedules.next("hourly", friday_noon(), 5).unwrap().len(), 5);
     assert!(schedules.next("hourly", friday_noon(), 0).unwrap().is_empty());
     assert!(schedules.next("no_such_schedule", friday_noon(), 1).is_err());

@@ -100,6 +100,11 @@ async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// Invoices go out on the 1st and the 15th.
+fn invoice_days(date: NaiveDate) -> bool {
+    matches!(date.day(), 1 | 15)
+}
+
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     pipeline.task(day_report).dates(sessions_after_close).after((fetch_prices, build_candles));
     pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
@@ -107,26 +112,23 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     pipeline
         .task(summarise_day)
         .dates(trading_days)
-        .schedule(daily_at([time!("18:00")]))
-        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").for_previous_date());
+        .schedule(daily_at(time!("18:00")))
+        .schedule(daily_at(time!("07:30")).named("summarise_day_next_morning").for_previous_date());
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
-    pipeline.task(close_ledger).schedule(daily_at([time!("23:30")]));
+    pipeline.task(close_ledger).schedule(daily_at(time!("23:30")));
     pipeline.task(export_ledger).after(close_ledger);
-    pipeline.task(monthly_invoices).schedule(
-        daily_at([time!("06:00")])
-            .decide(|o| Fire::run_if(matches!(o.date().day(), 1 | 15), "invoices go out on the 1st and the 15th")),
-    );
+    pipeline.task(monthly_invoices).schedule(daily_at(time!("06:00")).on(invoice_days));
     // In dev, the database is not backed up, and the feed is polled once per quarter hour when it
     // publishes, so the demo's console is not flooded with skips.
     let backups =
         pipeline.task(backup_database).off_if(deployment == Deployment::Dev, "only production's database is backed up");
     if deployment == Deployment::Production {
-        backups.schedule(daily_at([time!("03:00")]));
+        backups.schedule(daily_at(time!("03:00")));
     }
     let polls = pipeline.task(poll_feed).keep_runs_for(2.days());
     match deployment {
         Deployment::Production => polls.schedule(every(1.minutes())),
         Deployment::Dev => polls.schedule(every(15.minutes()).named("poll_feed_dev")),
     };
-    pipeline.task(clear_intraday_quotes).dates(trading_days).schedule(daily_at([time!("16:00")]));
+    pipeline.task(clear_intraday_quotes).dates(trading_days).schedule(daily_at(time!("16:00")));
 }

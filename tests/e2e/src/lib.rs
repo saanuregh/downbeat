@@ -260,6 +260,11 @@ pub async fn files_dated(_run: Run, day: NaiveDate) -> TaskResult<NaiveDate> {
 }
 
 /// Weekdays are the dates `dated` has.
+/// Monday to Friday, as a schedule's `.on` rule.
+fn monday_to_friday(date: NaiveDate) -> bool {
+    !matches!(chrono::Datelike::weekday(&date), Weekday::Sat | Weekday::Sun)
+}
+
 fn weekdays(date: NaiveDate) -> DateIs {
     use chrono::Datelike as _;
     if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { DateIs::off("the weekend") } else { DateIs::open() }
@@ -589,8 +594,5 @@ fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     pipeline.task(files_dated).after(dated);
     pipeline.task(notes_dated).after(dated);
     pipeline.task(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
-    pipeline.task(dated).dates(weekdays).schedule(
-        daily_at([time!("06:00")])
-            .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")),
-    );
+    pipeline.task(dated).dates(weekdays).schedule(daily_at(time!("06:00")).on(monday_to_friday));
 }

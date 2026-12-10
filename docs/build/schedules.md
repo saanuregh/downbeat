@@ -20,7 +20,7 @@ pipeline
     .task(fetch_prices)
     .dates(trading_days)
     .schedule(daily_at([time!("09:15"), time!("09:45"), time!("10:15")]));
-pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]));
+pipeline.task(housekeeping).schedule(daily_at(time!("02:00")));
 ```
 
 `fetch_prices` is a [dated task](dated-tasks.md) with `.dates(trading_days)`, a rule that knows
@@ -29,14 +29,15 @@ fire only on its dates, and a run started any other way for a date that does not
 
 | Start with | Fires |
 | --- | --- |
-| `daily_at([time!("07:33"), time!("16:00")])` | Every day at those wall-clock times. `time!("HH:MM")` or `time!("HH:MM:SS")` is a `downbeat::chrono::NaiveTime` checked when the code is built, so `time!("25:00")` does not compile. Any list of `NaiveTime` works, such as one the product computes. |
-| `every(30.minutes())` | Every interval, all day, counted from local midnight. From one second to one day. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back: write a daily task with `daily_at`, and a weekly or monthly one with `daily_at` and a rule that skips the other days. |
+| `daily_at(time!("07:33"))` or `daily_at([time!("07:33"), time!("16:00")])` | Every day at that wall-clock time, or at each of those. `time!("HH:MM")` or `time!("HH:MM:SS")` is a `downbeat::chrono::NaiveTime` checked when the code is built, so `time!("25:00")` does not compile. A list may be an array, a `Vec` or a slice of `NaiveTime`, such as one the product computes. |
+| `every(30.minutes())` | Every interval, all day, counted from local midnight. From one second to one day. Intervals are real time, so `every(1.days())` fires twice on a day the clocks go back: write a daily task with `daily_at`, and a weekly or monthly one with `daily_at` and an [`.on` rule](#deciding-each-occurrence) for its days. |
 
 | Then, optionally | Meaning | Default |
 | --- | --- | --- |
 | `.with_input(value)` | The input of every run the schedule creates. Required when the task takes an input: without it, the code does not compile. | None |
 | `.named("morning")` | The schedule's name. A task's second schedule needs one. | The task's name |
-| `.decide(rule)` | The schedule's rule: called for each occurrence, it says whether to run it, for which date, and how much later; see [deciding each occurrence](#deciding-each-occurrence). | Every occurrence runs, for its own date, at once |
+| `.on(rule)` | Fire only on the local dates a named function, `fn(NaiveDate) -> bool`, is true for; see [deciding each occurrence](#deciding-each-occurrence). | Every date |
+| `.for_previous_date()` or `.for_latest_date()` | Make each run for one of the task's own dates, picked from its dates rule; see [picking the run's date](#picking-the-runs-date). | The occurrence's date |
 | `.unless_already_done()` | The schedule's times within a date are tries at one piece of work: once it has succeeded for the date, the later times make no run; see [trying until the work is done](#trying-until-the-work-is-done). | Every occurrence runs |
 
 ### Several schedules for one task
@@ -47,7 +48,7 @@ Each schedule has its own name, so it can be paused, overridden or run now on it
 pipeline
     .task(fetch_prices)
     .schedule(every(30.minutes()))
-    .schedule(daily_at([time!("18:00")]).named("evening_check"));
+    .schedule(daily_at(time!("18:00")).named("evening_check"));
 ```
 
 `.schedule(…)` takes one schedule, or a list, an array or an `Option` of them, and adds each. For
@@ -56,7 +57,7 @@ each after its input:
 
 ```rust
 pipeline.task(sync_account).schedule(
-    [1, 2, 3].map(|id| daily_at([time!("08:00")]).with_input(Account { id }).named(format!("sync_account_{id}"))),
+    [1, 2, 3].map(|id| daily_at(time!("08:00")).with_input(Account { id }).named(format!("sync_account_{id}"))),
 );
 ```
 
@@ -69,7 +70,7 @@ fixed at its first use, so using it on a task of the other kind does not compile
 ```rust
 /// At the market's close, for a task of either kind.
 fn at_close<D: downbeat::DateKind>() -> Schedule<(), D> {
-    daily_at([time!("16:00")])
+    daily_at(time!("16:00"))
 }
 
 fn closing(pipeline: &mut Pipeline) {
@@ -84,12 +85,12 @@ A list of clock times often stands in for something else. Say what you mean:
 
 | What is meant | Write |
 | --- | --- |
-| "Run once; if it fails, try again" | `daily_at([time!("07:33")])`, and `.retries(2)` on the task |
-| "It may not be ready yet; wait for it" | `daily_at([time!("17:15")])`, and the task returns `not_ready("…")` until it is |
+| "Run once; if it fails, try again" | `daily_at(time!("07:33"))`, and `.retries(2)` on the task |
+| "It may not be ready yet; wait for it" | `daily_at(time!("17:15"))`, and the task returns `not_ready("…")` until it is |
 | "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
 | "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).unless_already_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
-| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at([time!("17:15")])`, and `.retries(1).retry_after(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
+| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at(time!("17:15"))`, and `.retries(1).retry_after(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
 
 ## Trying until the work is done
 
@@ -130,51 +131,43 @@ pipeline
 
 ## Deciding each occurrence
 
-`.decide(rule)` gives a schedule a rule: a function of the `&Occurrence` that returns `Fire`. It
-may be a closure or a named function.
-
-| `Fire` | Meaning |
-| --- | --- |
-| `Fire::run()` | Run the occurrence, for its own date, at its time. |
-| `Fire::skip(reason)` | No run. The calendar shows the reason on a day the rule skips entirely. |
-| `Fire::run_if(condition, reason)` | `run()` when the condition holds, otherwise `skip(reason)`. |
-| `.for_date(date)` | The run is for this date instead of the occurrence's. Only on a [dated task](dated-tasks.md)'s schedule: on an undated task's schedule it does not compile. To pick one of the task's own dates, such as the previous session, use [`.runs_for`](#picking-the-runs-date) instead. |
-
-`Occurrence` gives `date()` (the local date), `weekday()`, `local()` (the local date and time) and
-`at()` (the instant in UTC).
+`.on(rule)` fires a schedule only on the local dates `rule` is true for. The rule is a named
+function of the occurrence's local date, `fn(NaiveDate) -> bool`. `check` refuses a closure,
+because the reason an occurrence with no run shows is built from the function's name, such as
+"2026-11-28 is not one of weekdays".
 
 ```rust
-/// Weekdays only.
-fn on_weekdays(o: &Occurrence) -> Fire<Undated> {
-    Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
+/// Monday to Friday.
+fn weekdays(date: NaiveDate) -> bool {
+    use downbeat::chrono::Datelike as _;
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
+/// The 1st and the 15th of each month.
+fn twice_a_month(date: NaiveDate) -> bool {
+    use downbeat::chrono::Datelike as _;
+    matches!(date.day(), 1 | 15)
 }
 
 fn reports(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]).decide(on_weekdays));
-    // Monthly: on the 1st and the 15th.
-    pipeline.task(refresh_cache).schedule(daily_at([time!("06:00")]).decide(|o| {
-        use downbeat::chrono::Datelike as _;
-        Fire::run_if(matches!(o.date().day(), 1 | 15), "only the 1st and the 15th")
-    }));
+    pipeline.task(housekeeping).schedule(daily_at(time!("02:00")).on(weekdays));
+    pipeline.task(refresh_cache).schedule(daily_at(time!("06:00")).on(twice_a_month));
 }
 ```
-
-A rule's `Fire` takes the task's date kind, `Fire<Dated>` or `Fire<Undated>`; a closure's is
-inferred. A rule for tasks of both kinds is generic: `fn rule<D: DateKind>(o: &Occurrence) -> Fire<D>`.
 
 How an occurrence is decided, in order:
 
 1. a [dated override](#a-dated-override-at-runtime) turns its date off;
-2. the schedule's rule: a skip means no run;
-3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the rule's
-   `.for_date`, the date `.runs_for` picks, or the occurrence's date): a date it turns off has no
-   run;
+2. the schedule's `.on` rule is false for its date: no run;
+3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the date
+   [`.for_previous_date()` or `.for_latest_date()`](#picking-the-runs-date) picks, or the
+   occurrence's date): a date it turns off has no run;
 4. with [`.unless_already_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
    date: no run.
 
-- The rule runs when the occurrence fires, on the server, inside the transaction that fires the
-  schedule. It must be quick and must not block. It is not called to plan: the next time the
-  server looks at a schedule is the next of its times.
+- The rule runs on the server, sometimes inside the transaction that fires the schedule. It must be
+  quick and must not block. Because it reads only the date, the server plans with it: the next
+  time it looks at a schedule is the schedule's next time on a date the rule is true for.
 - A rule that panics fails the schedule's firing, as `ScheduleFailed`, and it is tried again a
   minute later. [`check`](testing.md#check) calls the rule ahead of time and fails on one that
   panics.
@@ -183,8 +176,7 @@ How an occurrence is decided, in order:
 - Its answers show in the console and the API: the next run walks forward through the rule and the
   task's dates rule, after dated overrides, at most 1,000 occurrences or 400 days ahead, and shows
   "None soon" when none runs in that. The calendar shows a day whose every occurrence has no run as
-  off, with the first reason; on a day some run, it lists only those, at the occurrences' times,
-  whatever their delay.
+  off, with the first reason; on a day some run, it lists only those.
 - The rule is also called by [Run now](../operate/actions.md#run-now), by
   [`check`](testing.md#check), by [`<binary> schedules`](../reference/cli.md#schedules) and by the
   test kit's [`Schedules`](testing.md#testing-schedules).
@@ -199,28 +191,40 @@ where every start obeys it:
 | --- | --- |
 | `.for_previous_date()` | the latest of the task's dates before the occurrence's date: Friday's session on a Monday morning |
 | `.for_latest_date()` | the latest of the task's dates on or before the occurrence's date: on a day off, the last session |
-| `.runs_for(RunDate::DayBeforeIfOpen)` | the day before, so each of the task's dates runs once, the morning after; when the day before is not one of them, no run |
 
 ```rust
 pipeline
     .task(daily_report)
     .dates(trading_days)
-    .schedule(daily_at([time!("07:30")]).for_previous_date().unless_already_done());
+    .schedule(daily_at(time!("07:30")).for_previous_date().unless_already_done());
 ```
 
 - `.for_previous_date()` and `.for_latest_date()` pick the same date on each day off: Saturday, Sunday and Monday
   mornings all pick Friday. Add [`.unless_already_done()`](#trying-until-the-work-is-done) so the date runs
-  once, or use `RunDate::DayBeforeIfOpen`, which makes no run after a day off.
+  once, or an `.on` rule that is true only on the mornings after one of the task's dates, as
+  below.
 - A date counts when the dates rule does not turn it off, whatever its `from` and `until`. The
   rule is asked with the schedule's input. The search looks back at most 31 days; when none is
   found, the nearest candidate is asked, and the rule turns it off with its own reason.
-- The task must have a dates rule, and a schedule rule beside `.runs_for` must not also call
-  `.for_date`; `check` refuses either.
+- The task must have a dates rule, and a schedule picks its runs' date once; `check` refuses a
+  picker without a dates rule, and two pickers on one schedule.
 - `check`, `schedules` and the console show it after the schedule's times, as in `for the task's
   latest date before that day`.
-- `check` warns about a dated task with no dates rule whose schedule's rule picks another date with
-  `.for_date`: the calendar is then only in that schedule, so a start by hand or a backfill runs on
-  any date.
+
+```rust
+/// The day before was a trading day.
+fn after_a_trading_day(date: NaiveDate) -> bool {
+    date.pred_opt().is_some_and(|day_before| downbeat::dates::is_open(trading_days, day_before))
+}
+
+fn mornings(pipeline: &mut Pipeline) {
+    // Each trading day runs once, the morning after; Sunday and Monday mornings make no run.
+    pipeline
+        .task(daily_report)
+        .dates(trading_days)
+        .schedule(daily_at(time!("07:30")).on(after_a_trading_day).for_previous_date());
+}
+```
 
 ### Deployment facts and occurrence facts
 
@@ -230,42 +234,13 @@ Two ways can keep a schedule from running somewhere; use each for its own kind o
   definition is built: add the schedule only there, with an `if` ([different
   deployments](#different-deployments)). The schedule then does not exist elsewhere, so it is not
   listed, paused or overdue there.
-- **A fact about one occurrence**, such as its weekday, is the schedule's rule. Which of the task's
-  dates a run is for is [`.runs_for`](#picking-the-runs-date), and a stagger is
-  [`.delayed`](#staggering-with-delayed); both belong to the schedule.
-
-### Staggering with `.delayed`
-
-`.delayed(duration)` on a schedule spreads the runs of schedules that share a time, such as one per
-account, or gives a deployment its own offset:
-
-```rust
-pipeline.task(sync_account).schedule([1, 2, 3].map(|id| {
-    let offset = std::time::Duration::from_secs(60 * id);
-    daily_at([time!("08:00")])
-        .with_input(Account { id })
-        .named(format!("sync_account_{id}"))
-        .delayed(offset)
-}));
-```
-
-- The run is created at the occurrence and waits, shown as scheduled for later, until the
-  occurrence's time plus the delay.
-- Its due time and its date stay the occurrence's.
-- `check`, `schedules` and the console show it after the schedule's times, as `starts 1m later`.
-- A start of the same work that [joins](pipelines.md#the-same-work-is-done-once) the waiting run ends the wait: the run starts
-  at the earlier of the two.
-- Keep a delay shorter than the gap to the schedule's next occurrence; `check` fails on one that is
-  not.
-- A delayed `every` run expires one interval after its delayed start, not after its occurrence, so
-  a long stagger still leaves it a whole interval to be claimed. The next occurrence joins it while
-  it waits, so runs never pile up.
+- **A fact about one date**, such as its weekday, is the schedule's [`.on` rule](#deciding-each-occurrence).
+  Which of the task's dates a run is for is [picked](#picking-the-runs-date) on the schedule too.
 
 ### Helpers
 
-A rule reads its occurrence through the `Occurrence` methods above. For a rule that asks a task's
-`dates` rule about a date (`is_open`, `latest_open_before`), and for `date!` and `time::at`, see
-[helpers for dates](dated-tasks.md#helpers-for-dates).
+For an `.on` rule that asks a task's `dates` rule about a date (`is_open`, `latest_open_before`),
+and for `date!` and `time::at`, see [helpers for dates](dated-tasks.md#helpers-for-dates).
 
 ## Zones and clock changes
 
@@ -304,9 +279,10 @@ and programs through the API; see [Actions](../operate/actions.md).
 For a given schedule and date, the first of these that applies wins:
 
 1. a dated override;
-2. for a schedule with no rule, the task's dates rule turning the date off;
-3. the normal times, each occurrence then [decided](#deciding-each-occurrence) by the schedule's
-   rule and the task's dates rule.
+2. the schedule's `.on` rule being false for the date;
+3. for a schedule that picks no date, the task's dates rule turning the date off;
+4. the normal times, each occurrence then [decided](#deciding-each-occurrence) by the task's dates
+   rule on the date its run is for.
 
 - An override only turns a date off. To run a task at another time, start it with `wait_until`.
 - It never fires the past. An occurrence that already fired is not undone, and removing an
@@ -326,12 +302,12 @@ How long an occurrence stays worth running is built in:
 
 | Schedule | Expires | Because |
 | --- | --- | --- |
-| `every(…)` | One interval after its time, or after its delayed start with `.delayed` | A check a whole interval late is pointless; the next one is already due. |
+| `every(…)` | One interval after its time | A check a whole interval late is pointless; the next one is already due. |
 | `daily_at(…)` | Never | Late is better than never. |
 
 - When a schedule has missed several occurrences, only **one** runs. Firing walks them from the
-  newest back, passes over each that has no run (a dated override, a skip by the rule, a date the
-  task's dates rule turns off), and stops at the first that runs, which runs, or at the first that
+  newest back, passes over each that has no run (a dated override, a date the `.on` rule is false
+  for, a date the task's dates rule turns off), and stops at the first that runs, which runs, or at the first that
   has expired, which does not.
 - The others the rule would have run are dropped. Those more than ten seconds late, and an expired
   one where the walk stopped, are reported to `on_event` as `OccurrencesDropped`, with the count.
@@ -396,8 +372,8 @@ fn upkeep(pipeline: &mut Pipeline, env: AppEnv) {
     // Shared API keys: staging calls a minute after production.
     let refresh = pipeline.task(refresh_token);
     match env {
-        AppEnv::Production => refresh.schedule(daily_at([time!("07:33")])),
-        AppEnv::Staging => refresh.schedule(daily_at([time!("07:34")]).named("refresh_token_staging")),
+        AppEnv::Production => refresh.schedule(daily_at(time!("07:33"))),
+        AppEnv::Staging => refresh.schedule(daily_at(time!("07:34")).named("refresh_token_staging")),
     };
     // Every five minutes in production; staging has no schedule for it.
     let cache = pipeline.task(refresh_cache);

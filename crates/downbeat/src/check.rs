@@ -51,7 +51,7 @@ pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::
     Ok(warnings(registry).into_iter().chain(found.warnings).collect())
 }
 
-/// `schedules --next n`: each schedule's next `n` runs after now, through its rule and its task's
+/// `schedules --next n`: each schedule's next `n` runs after now, through its `.on` rule and its task's
 /// dates rule, from the definition alone. Dated overrides and pauses are in the database, so they
 /// are not applied. Fails when a rule fails.
 pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCode, ProcessError> {
@@ -73,15 +73,12 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
                 plan::MOST_DAYS_AHEAD
             ),
             Ok(runs) => {
-                for (occurrence, for_date, delay) in runs {
+                for (occurrence, for_date) in runs {
                     let local = occurrence.local();
                     let time = if local.format("%S").to_string() == "00" { "%H:%M" } else { "%H:%M:%S" };
                     let mut line = format!("  {} {}", local.format("%a %Y-%m-%d"), local.format(time));
                     if let Some(date) = for_date {
                         let _ = write!(line, " for {date}");
-                    }
-                    if !delay.is_zero() {
-                        let _ = write!(line, ", starts {} later", crate::units::format_duration(delay));
                     }
                     println!("{line}");
                 }

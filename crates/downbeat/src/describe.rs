@@ -5,11 +5,11 @@ use std::fmt::Write as _;
 
 use crate::pipeline::NeedTest;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, RunDate, Times};
+use crate::schedule::{CompiledSchedule, DatePicker, Times};
 use crate::units::format_duration;
 
-/// A schedule in words: `Asia/Kolkata daily at 17:00, decided by a rule, unless already done`, then which
-/// date its runs are for and their delay when it sets them.
+/// A schedule in words: `Asia/Kolkata daily at 17:00, on weekdays, unless already done`, then which
+/// date its runs are for when it picks it.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => {
@@ -18,19 +18,14 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         }
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
     };
-    let rule = if schedule.rule.is_some() { ", decided by a rule" } else { "" };
+    let on = schedule.on.as_ref().map_or_default(|rule| format!(", on {}", rule.name));
     let unless_already_done = if schedule.unless_already_done { ", unless already done" } else { "" };
-    let runs_for = match schedule.runs_for {
+    let date_picker = match schedule.date_picker {
         None => "",
-        Some(RunDate::LatestBefore) => ", for the task's latest date before that day",
-        Some(RunDate::LatestUpTo) => ", for the task's latest date up to that day",
-        Some(RunDate::DayBeforeIfOpen) => ", for the day before when it is one of the task's dates",
+        Some(DatePicker::PreviousDate) => ", for the task's latest date before that day",
+        Some(DatePicker::LatestDate) => ", for the task's latest date up to that day",
     };
-    let mut text = format!("{} {times}{rule}{unless_already_done}{runs_for}", schedule.zone);
-    if !schedule.delay.is_zero() {
-        write!(text, ", starts {} later", format_duration(schedule.delay)).ok();
-    }
-    text
+    format!("{} {times}{on}{unless_already_done}{date_picker}", schedule.zone)
 }
 
 /// What starts a task and on what conditions, one phrase each.
@@ -105,7 +100,6 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::Verdict;
 
     fn at_seven() -> CompiledSchedule {
         CompiledSchedule {
@@ -114,46 +108,37 @@ mod tests {
             times: Times::DailyAt(vec![crate::time!("07:00"), crate::time!("17:30")]),
             zone: chrono_tz::Asia::Kolkata,
             input: serde_json::Value::Null,
-            rule: None,
+            on: None,
             unless_already_done: false,
-            runs_for: None,
-            delay: std::time::Duration::ZERO,
+            date_picker: None,
         }
     }
 
     #[test]
-    fn a_schedule_writes_its_zone_and_times_whether_a_rule_decides_and_unless_already_done() {
+    fn a_schedule_writes_its_zone_and_times_its_on_rule_and_unless_already_done() {
         use crate::units::DurationExt;
+        fn weekdays(date: chrono::NaiveDate) -> bool {
+            use chrono::Datelike as _;
+            date.weekday().number_from_monday() <= 5
+        }
         assert_eq!(schedule(&at_seven()), "Asia/Kolkata daily at 07:00, 17:30");
         let mut every = at_seven();
         every.times = Times::Every { interval: 5.minutes() };
-        every.rule = Some(std::sync::Arc::new(|_: &crate::schedule::Occurrence| Verdict::RUN));
-        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule");
+        every.on = Some(crate::schedule::OnRule::new(weekdays));
+        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, on weekdays");
         every.unless_already_done = true;
-        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule, unless already done");
+        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, on weekdays, unless already done");
     }
 
     #[test]
-    fn a_schedule_writes_which_date_its_runs_are_for_and_its_delay() {
-        use crate::schedule::RunDate;
-        use crate::units::DurationExt;
+    fn a_schedule_writes_which_date_its_runs_are_for() {
         let mut evening = at_seven();
-        evening.runs_for = Some(RunDate::LatestBefore);
+        evening.date_picker = Some(DatePicker::PreviousDate);
         assert_eq!(
             schedule(&evening),
             "Asia/Kolkata daily at 07:00, 17:30, for the task's latest date before that day"
         );
-        evening.runs_for = Some(RunDate::LatestUpTo);
-        evening.delay = 15.minutes();
-        assert_eq!(
-            schedule(&evening),
-            "Asia/Kolkata daily at 07:00, 17:30, for the task's latest date up to that day, starts 15m later"
-        );
-        evening.runs_for = Some(RunDate::DayBeforeIfOpen);
-        evening.delay = std::time::Duration::ZERO;
-        assert_eq!(
-            schedule(&evening),
-            "Asia/Kolkata daily at 07:00, 17:30, for the day before when it is one of the task's dates"
-        );
+        evening.date_picker = Some(DatePicker::LatestDate);
+        assert_eq!(schedule(&evening), "Asia/Kolkata daily at 07:00, 17:30, for the task's latest date up to that day");
     }
 }

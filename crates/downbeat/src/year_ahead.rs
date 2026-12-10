@@ -1,12 +1,9 @@
-//! `check`'s year-ahead pass: every schedule's rule and its task's `dates` rule, called for each
-//! occurrence from today, and the `dates` rule of each task no schedule starts, called for each day
-//! of the year, so a rule that panics on some date, a delay that reaches the next occurrence, a
-//! schedule input its task rejects, or a date that closes before it opens shows before a deploy
-//! rather than at fire time.
+//! `check`'s year-ahead pass: every schedule's `.on` rule and its task's `dates` rule, called for
+//! each occurrence from today, and the `dates` rule of each task no schedule starts, called for each
+//! day of the year, so a rule that panics on some date, a schedule input its task rejects, or a date
+//! that closes before it opens shows before a deploy rather than at fire time.
 //! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
 //! child builds the definition and must start quickly.
-
-use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
 
@@ -142,11 +139,6 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
     let mut calls = 0;
     let mut runs = false;
     let mut off_on_chosen_date = None;
-    let task = registry.task(schedule.task);
-    // A dated task whose dates only the schedule's rule knows: other starts run on any date.
-    let without_dates = task.is_some_and(|task| task.spec.dated && task.spec.dates.is_none());
-    let mut picks_a_date = None;
-    let mut delayed: Option<(crate::schedule::Occurrence, Duration)> = None;
     let mut window_checked = None;
     for date in today.iter_days().take_while(|date| *date <= last) {
         let plan = match plan::plan_for(registry, schedule, &[], date) {
@@ -154,41 +146,19 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
             Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
         };
         for occurrence in schedule.occurrences_on(date, &plan) {
-            if let Some((earlier, delay)) = delayed.take() {
-                let gap = (occurrence.at - earlier.at).to_std().unwrap_or_default();
-                if delay >= gap {
-                    return problem(
-                        found,
-                        schedule,
-                        format!(
-                            "on {}, its .delayed starts the run of {} {} late, which is at or past its next occurrence {} later; a delay must be shorter than the gap to the next occurrence",
-                            earlier.date,
-                            earlier.local.time(),
-                            format_duration(delay),
-                            format_duration(gap)
-                        ),
-                    );
-                }
-            }
             if calls == MOST_CALLS {
                 return;
             }
             calls += 1;
             match plan::decide(registry, schedule, &occurrence) {
-                Ok(Decision::Run { for_date, delay }) => {
+                Ok(Decision::Run { for_date }) => {
                     runs = true;
                     let chosen = for_date.unwrap_or(occurrence.date);
-                    if without_dates && chosen != occurrence.date {
-                        picks_a_date.get_or_insert((chosen, occurrence.date));
-                    }
                     if window_checked != Some(chosen) {
                         window_checked = Some(chosen);
                         if let Some(message) = closes_before_it_opens(registry, schedule, chosen) {
                             return problem(found, schedule, message);
                         }
-                    }
-                    if !delay.is_zero() {
-                        delayed = Some((occurrence, delay));
                     }
                 }
                 Ok(Decision::DateOff { date: chosen, rule, .. }) if chosen != occurrence.date => {
@@ -199,18 +169,11 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
             }
         }
     }
-    if let Some((chosen, date)) = picks_a_date {
-        let (name, task) = (&schedule.name, schedule.task);
-        found.warnings.push(format!(
-            "{name}: its rule picks its runs' date ({chosen} for the occurrence on {date}), but {task} has no dates rule, \
-             so a start by hand or a backfill runs on any date; give {task} a dates rule and pick the date with .for_previous_date or .for_latest_date"
-        ));
-    }
     // Only a warning: a task whose dates have not begun yet, such as a market that opens next
     // year, is right to have no run in the window.
     if !runs && let Some(rule) = off_on_chosen_date {
         found.warnings.push(format!(
-            "{}: the date its runs are for (from its rule's .for_date, its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
+            "{}: the date its runs are for (from its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
             schedule.name, schedule.task
         ));
     }

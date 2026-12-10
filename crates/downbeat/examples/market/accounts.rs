@@ -137,15 +137,20 @@ fn every_refresh_succeeded(report: &RefreshReport) -> bool {
     report.failed == 0
 }
 
+/// Monday to Friday, when accounts are synced.
+fn weekdays(date: NaiveDate) -> bool {
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
 pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     // The brokers share API keys between deployments, so dev refreshes a minute after production.
     let refreshes = pipeline.task(refresh_token);
     match deployment {
         Deployment::Production => {
-            refreshes.schedule(daily_at([time!("07:33")]));
+            refreshes.schedule(daily_at(time!("07:33")));
         }
         Deployment::Dev => {
-            refreshes.schedule(daily_at([time!("07:34")]).named("refresh_token_dev"));
+            refreshes.schedule(daily_at(time!("07:34")).named("refresh_token_dev"));
         }
     }
     // An if and an else: each link is taken only when its rule holds for the refresh's report. A
@@ -156,10 +161,10 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
         .task(sync_account)
         .one_at_a_time_per("broker")
         .schedule(ACCOUNT_IDS.map(|id| {
-            daily_at([time!("08:00")])
+            daily_at(time!("08:00"))
                 .with_input(Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
                 .named(format!("sync_account_{id}"))
-                .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend"))
+                .on(weekdays)
         }))
         .needs(refresh_token.done_within(18.hours()));
     pipeline.task(send_statement);
@@ -169,10 +174,8 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     pipeline.task(settle_trades).dates(settlement_days).schedule(brokers.map(|(broker, name)| {
         daily_at([time!("17:00"), time!("20:00")]).with_input(broker).named(format!("settle_trades_{name}"))
     }));
-    pipeline
-        .task(expire_tokens)
-        .dates(trading_days)
-        .schedule(brokers.map(|(broker, name)| {
-            daily_at([time!("15:45")]).with_input(broker).named(format!("expire_tokens_{name}"))
-        }));
+    pipeline.task(expire_tokens).dates(trading_days).schedule(
+        brokers
+            .map(|(broker, name)| daily_at(time!("15:45")).with_input(broker).named(format!("expire_tokens_{name}"))),
+    );
 }

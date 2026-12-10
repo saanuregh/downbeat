@@ -7,7 +7,7 @@ use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDel
 use chrono_tz::Tz;
 use serde_json::Value;
 
-use super::{Occurrence, Rule, Verdict};
+use super::{DatePicker, Occurrence, OnRule};
 
 /// A schedule's times, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,18 +25,17 @@ pub(crate) struct CompiledSchedule {
     pub(crate) zone: Tz,
     /// The input of every run it creates; null without one.
     pub(crate) input: Value,
-    /// Its rule, `.decide(…)`; without one, every occurrence runs.
-    pub(crate) rule: Option<Rule>,
+    /// Its `.on(…)` rule; without one, it runs on every date.
+    pub(crate) on: Option<OnRule>,
     /// `.unless_already_done()`: an occurrence whose work already succeeded for its date makes no run.
     pub(crate) unless_already_done: bool,
-    /// `.runs_for(…)`: the run's date comes from the task's `dates` rule.
-    pub(crate) runs_for: Option<super::RunDate>,
-    /// `.delayed(…)`: how long after its occurrence each run starts.
-    pub(crate) delay: Duration,
+    /// `.for_previous_date()` or `.for_latest_date()`: the run's date comes from the task's `dates`
+    /// rule.
+    pub(crate) date_picker: Option<DatePicker>,
 }
 
-/// What happens on one date, after dated overrides, and for a schedule with no rule its task's
-/// dates rule.
+/// What happens on one date, after dated overrides, the schedule's `.on` rule, and for a schedule
+/// that picks no date its task's dates rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DayPlan {
     Normal,
@@ -44,15 +43,6 @@ pub(crate) enum DayPlan {
 }
 
 impl CompiledSchedule {
-    /// What the schedule's rule says about this occurrence: a run for its own date, without a
-    /// rule. A rule that panics is an error that names the schedule.
-    pub(crate) fn decide(&self, occurrence: &Occurrence) -> Result<Verdict, String> {
-        match &self.rule {
-            Some(rule) => crate::guard::caught(&format!("the rule of schedule {}", self.name), || rule(occurrence)),
-            None => Ok(Verdict::RUN),
-        }
-    }
-
     /// How long an occurrence stays worth running: one interval for `every`, for ever for `daily_at`.
     pub(crate) fn expiry(&self) -> Option<Duration> {
         match self.times {
@@ -172,10 +162,9 @@ mod tests {
             times,
             zone,
             input: Value::Null,
-            rule: None,
+            on: None,
             unless_already_done: false,
-            runs_for: None,
-            delay: Duration::ZERO,
+            date_picker: None,
         }
     }
 
@@ -365,6 +354,9 @@ mod tests {
     #[test]
     fn the_times_hash_changes_with_the_times_and_the_zone_and_not_with_a_rule() {
         use crate::schedule::plan::times_hash;
+        fn never(_date: NaiveDate) -> bool {
+            false
+        }
         let base = schedule(Times::DailyAt(vec![crate::time!("09:00")]), chrono_tz::UTC);
         let mut zone = base.clone();
         zone.zone = chrono_tz::Asia::Kolkata;
@@ -372,7 +364,7 @@ mod tests {
         assert_ne!(times_hash(&base), times_hash(&zone));
         assert_ne!(times_hash(&base), times_hash(&other_time));
         let mut with_a_rule = base.clone();
-        with_a_rule.rule = Some(std::sync::Arc::new(|_: &Occurrence| Verdict::Skip("never".into())));
+        with_a_rule.on = Some(OnRule::new(never));
         assert_eq!(times_hash(&base), times_hash(&with_a_rule));
     }
 

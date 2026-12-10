@@ -81,26 +81,30 @@ enum Deployment {
     Dev,
 }
 
+fn weekdays(date: NaiveDate) -> bool {
+    use chrono::Datelike as _;
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
 fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
-    pipeline.task(statement).schedule(daily_at([time!("07:00")]).named("statement_morning").with_input(7));
+    pipeline.task(statement).schedule(daily_at(time!("07:00")).named("statement_morning").with_input(7));
     let production = deployment == Deployment::Production;
     let fetches = pipeline.task(fetch);
     if production {
-        fetches.schedule(daily_at([time!("07:00")]).named("fetch_morning").with_input(3));
+        fetches.schedule(daily_at(time!("07:00")).named("fetch_morning").with_input(3));
     }
     let back_ups = pipeline.task(back_up);
     if production {
-        back_ups.schedule(daily_at([time!("23:00")]).named("nightly_backup"));
+        back_ups.schedule(daily_at(time!("23:00")).named("nightly_backup"));
     }
     let seeds = pipeline.task(seed);
     if !production {
-        seeds.schedule(daily_at([time!("06:00")]).named("seed_dev"));
+        seeds.schedule(daily_at(time!("06:00")).named("seed_dev"));
     }
-    pipeline.task(ping).schedule(every(1.hours()).named("hourly_ping")).schedule(
-        daily_at([time!("12:00")])
-            .named("weekday_ping")
-            .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")),
-    );
+    pipeline
+        .task(ping)
+        .schedule(every(1.hours()).named("hourly_ping"))
+        .schedule(daily_at(time!("12:00")).named("weekday_ping").on(weekdays));
     pipeline.task(read_clock);
     pipeline.task(read_dates);
     pipeline.task(count_up);
@@ -176,7 +180,7 @@ fn a_day_says_why_a_rule_skips_an_occurrence_and_on_lists_only_those_that_run() 
         .filter(|firing| firing.schedule == "weekday_ping")
         .map(|firing| firing.skipped)
         .collect();
-    assert_eq!(skipped, [Some("the weekend (the schedule's rule)".to_owned())]);
+    assert_eq!(skipped, [Some("2026-11-28 is not one of weekdays".to_owned())]);
     assert!(schedules.on("weekday_ping", saturday).unwrap().is_empty());
 
     let monday_ping = schedules.day(monday()).unwrap().into_iter().find(|firing| firing.schedule == "weekday_ping");

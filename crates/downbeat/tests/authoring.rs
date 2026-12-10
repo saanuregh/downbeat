@@ -106,8 +106,8 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
         .retries(2)
         .retry_after(30.seconds()..=10.minutes())
         .schedule(every(30.minutes()))
-        .schedule(daily_at([time!("07:30")]).named("morning"))
-        .schedule(daily_at([time!("19:00")]).named("evening").decide(always));
+        .schedule(daily_at(time!("07:30")).named("morning"))
+        .schedule(daily_at(time!("19:00")).named("evening").on(every_day));
     pipeline.task(bhav_candles).accepts(has_files).if_changed().queue(HEAVY).timeout(3.hours()).after(bhav_archive);
     pipeline.task(snapshot_candles);
     pipeline
@@ -136,32 +136,25 @@ fn export_statement(date: ForDate, broker_id: u32) -> Program {
     Program::new("/bin/export").arg(broker_id).arg(date)
 }
 
-/// For the latest NSE date before the occurrence's.
-fn the_nse_date_before(o: &Occurrence) -> Fire<Dated> {
-    match downbeat::dates::latest_open_before(nse_dates, o.date()) {
-        Some(date) => Fire::run().for_date(date),
-        None => Fire::skip("no NSE date in the month before"),
-    }
-}
-
-/// Runs every occurrence, for a task of either date kind.
-fn always<D: downbeat::DateKind>(_occurrence: &Occurrence) -> Fire<D> {
-    Fire::run()
+/// True on every date, for a schedule of a task of either date kind.
+fn every_day(_date: NaiveDate) -> bool {
+    true
 }
 
 fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: chrono::NaiveTime) {
-    // A rule's date kind is inferred from the task: a closure, a named fn or a generic fn.
     pipeline
         .task(token_refresh)
         .queue(HEAVY)
         .keep_chains_at_most(20)
-        .schedule(daily_at([refresh_at]))
-        .schedule(daily_at([time!("12:00")]).named("token_refresh_noon").decide(|_| Fire::run()))
-        .schedule(every(6.hours()).named("token_refresh_often").decide(always));
+        .schedule(daily_at(refresh_at))
+        .schedule(daily_at(time!("12:00")).named("token_refresh_noon").on(every_day))
+        .schedule(every(6.hours()).named("token_refresh_often").on(every_day))
+        .schedule(daily_at(time!("17:00")).named("token_refresh_at_close"))
+        .schedule(daily_at([time!("17:05"), time!("18:05")]).named("token_refresh_after_close"));
     pipeline
         .task(broker_statement)
         .dates(nse_dates)
-        .schedule(daily_at([time!("07:00")]).with_input(7).decide(the_nse_date_before))
+        .schedule(daily_at(time!("07:00")).with_input(7).for_previous_date())
         .needs(broker_dates.done_on_same_date());
     pipeline.task(export_statement).latest_date_only().after(broker_statement.map(|_: String| 7));
     pipeline.task(broker_dates);
@@ -506,4 +499,16 @@ fn the_schedule_test_kit_says_which_date_a_run_is_for() {
     );
     let refresh = schedules.on("token_refresh", monday).unwrap();
     assert_eq!(schedules.date_for("token_refresh", &refresh[0]).unwrap(), None, "an undated task's run has none");
+}
+
+#[test]
+fn daily_at_takes_one_time_or_a_list() {
+    let schedules = downbeat::testing::Schedules::of(definition()).unwrap();
+    let monday = downbeat::date!("2026-11-23");
+    let local_times = |schedule: &str| -> Vec<String> {
+        schedules.on(schedule, monday).unwrap().iter().map(|o| o.local().format("%H:%M").to_string()).collect()
+    };
+
+    assert_eq!(local_times("token_refresh_at_close"), ["17:00"]);
+    assert_eq!(local_times("token_refresh_after_close"), ["17:05", "18:05"]);
 }

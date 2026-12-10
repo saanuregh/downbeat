@@ -1,6 +1,5 @@
-//! `check`'s year-ahead pass calls every schedule's rule and every `dates` rule over the year from
-//! today, and reports a rule that panics, a delay that reaches the next occurrence, a schedule
-//! input its task does not accept, a date whose `from` is after its `until`, and a date whose
+//! `check`'s year-ahead pass calls every schedule's `.on` rule and every `dates` rule over the year
+//! from today, and reports a rule that panics, a schedule input its task does not accept, a date whose `from` is after its `until`, and a date whose
 //! `finish_by` leaves less than one call of the task after its `from`. A task no schedule
 //! starts has its `dates` rule called for each day of the year too, unless the rule reads the
 //! input, which only a schedule knows. Building a definition, as every role does, never runs the
@@ -13,6 +12,12 @@ use downbeat::testing::Schedules;
 fn panics_on_sundays(date: NaiveDate) -> DateIs {
     assert!(chrono::Datelike::weekday(&date) != Weekday::Sun, "no dates rule on Sundays");
     DateIs::open()
+}
+
+/// Panics on Saturdays, which the year pass reaches within a week.
+fn panics_on_saturdays(date: NaiveDate) -> bool {
+    assert!(chrono::Datelike::weekday(&date) != Weekday::Sat, "no rule on Saturdays");
+    true
 }
 
 /// Every date opens at 18:00 and closes at 17:00, before it opens.
@@ -39,11 +44,6 @@ async fn rule_panics(_run: Run) -> TaskResult<()> {
 
 #[task]
 async fn dates_panic(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-async fn delayed_too_long(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
@@ -88,22 +88,15 @@ async fn takes_an_amount(_run: Run, amount: i32) -> TaskResult<()> {
 }
 
 fn troubles(pipeline: &mut Pipeline) {
-    pipeline.task(rule_panics).schedule(daily_at([time!("09:00")]).decide(|o| {
-        assert!(o.weekday() != Weekday::Sat, "no rule on Saturdays");
-        Fire::run()
-    }));
-    pipeline.task(dates_panic).dates(panics_on_sundays).schedule(daily_at([time!("09:00")]));
-    pipeline
-        .task(delayed_too_long)
-        .schedule(daily_at([time!("09:00"), time!("10:00")]).delayed(1.hours()))
-        .schedule(every(30.minutes()).named("every_delayed_ok").delayed(29.minutes()));
-    pipeline.task(window_backwards).dates(closes_before_it_opens).schedule(daily_at([time!("09:00")]));
-    pipeline.task(window_forwards).dates(office_hours).schedule(daily_at([time!("09:00")]));
+    pipeline.task(rule_panics).schedule(daily_at(time!("09:00")).on(panics_on_saturdays));
+    pipeline.task(dates_panic).dates(panics_on_sundays).schedule(daily_at(time!("09:00")));
+    pipeline.task(window_backwards).dates(closes_before_it_opens).schedule(daily_at(time!("09:00")));
+    pipeline.task(window_forwards).dates(office_hours).schedule(daily_at(time!("09:00")));
     pipeline
         .task(takes_an_amount)
         .accepts(positive)
-        .schedule(daily_at([time!("09:00")]).with_input(-5))
-        .schedule(daily_at([time!("09:00")]).with_input(5).named("a_good_amount"));
+        .schedule(daily_at(time!("09:00")).with_input(-5))
+        .schedule(daily_at(time!("09:00")).with_input(5).named("a_good_amount"));
     pipeline.task(follower_dates_panic).dates(panics_on_sundays).after(window_forwards);
     pipeline.task(by_hand_backwards).dates(closes_before_it_opens);
     pipeline.task(by_hand_with_input).dates(panics_on_its_input);
@@ -133,13 +126,6 @@ fn the_year_pass_reports_a_rule_that_panics_with_the_date() {
     let date = line.split_whitespace().find_map(|word| word.trim_matches(',').parse::<NaiveDate>().ok()).unwrap();
     assert_eq!(chrono::Datelike::weekday(&date), Weekday::Sat, "{line}");
     assert!(has(&problems, "dates_panic: ", "no dates rule on Sundays"), "{problems:#?}");
-}
-
-#[test]
-fn the_year_pass_reports_a_delay_that_reaches_the_next_occurrence() {
-    let problems = problems();
-    assert!(has(&problems, "delayed_too_long: ", "delay"), "{problems:#?}");
-    assert!(!problems.iter().any(|problem| problem.starts_with("every_delayed_ok")), "{problems:#?}");
 }
 
 #[test]

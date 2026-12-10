@@ -143,9 +143,9 @@ fn schedules_three_ways(pipeline: &mut Pipeline) {
     let brokers = ["north", "south"];
     pipeline
         .task(plain)
-        .schedule(daily_at([time!("01:00")]))
-        .schedule(brokers.map(|broker| daily_at([time!("02:00")]).named(format!("plain_{broker}"))))
-        .schedule(Some(daily_at([time!("03:00")]).named("plain_late")))
+        .schedule(daily_at(time!("01:00")))
+        .schedule(brokers.map(|broker| daily_at(time!("02:00")).named(format!("plain_{broker}"))))
+        .schedule(Some(daily_at(time!("03:00")).named("plain_late")))
         .schedule(None);
     pipeline.task(place_order);
 }

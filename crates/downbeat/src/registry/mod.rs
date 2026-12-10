@@ -293,13 +293,21 @@ fn register(
         if index > 0 && schedule.name.is_none() {
             problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
         }
-        if schedule.runs_for.is_some() && entry.task.dates.is_none() {
+        if !schedule.date_pickers.is_empty() && entry.task.dates.is_none() {
             problems.add(
                 &name,
                 format!(
-                    "runs_for needs a dates rule on {task_name}, which it picks each run's date from; add .dates(…)"
+                    "{} needs a dates rule on {task_name}, which it picks each run's date from; add .dates(…)",
+                    schedule.date_pickers[0].method()
                 ),
             );
+        }
+        if schedule.date_pickers.len() > 1 {
+            let pickers: Vec<&str> = schedule.date_pickers.iter().map(|picker| picker.method()).collect();
+            problems.add(&name, format!("it picks its runs' date twice, with {}; keep one", pickers.join(" and ")));
+        }
+        if let Some(is) = schedule.on.as_ref().and_then(|rule| unnamed(rule.name)) {
+            problems.add(&name, format!("its .on rule is {is}; write it as a named function"));
         }
         let compiled = compile::compile(&name, task_name, schedule, zone, problems);
         if schedules.insert(name.clone(), compiled).is_some() {

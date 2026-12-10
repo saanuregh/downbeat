@@ -6,8 +6,7 @@ async fn undated_target(_run: Run) -> TaskResult<()> {
 }
 
 fn pipeline(pipeline: &mut Pipeline) {
-    let day = downbeat::date!("2030-01-04");
-    pipeline.task(undated_target).schedule(daily_at([time!("07:00")]).decide(move |_| Fire::run().for_date(day)));
+    pipeline.task(undated_target).schedule(daily_at(time!("07:00")).for_previous_date());
 }
 
 fn main() {

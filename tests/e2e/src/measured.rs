@@ -13,8 +13,9 @@ use crate::{AppState, Number, ScheduleGroup};
 pub static MEASURED_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 
 /// How many schedules `on_slow_schedules` gets, each every second, in the `Measured` schedule group
-/// only, each taking 30 ms to decide each occurrence in its rule, so firing them all takes over a second. It is 0
-/// except in the test that a firing pass ends.
+/// only. Firing one calls its `.on` rule, [`slowly_every_day`], for each date it plans and each
+/// occurrence it decides, so firing them all takes over a second. It is 0 except in the test that a
+/// firing pass ends.
 pub static SLOW_SCHEDULES: AtomicUsize = AtomicUsize::new(0);
 
 /// A distinct `n` makes each run its own work, so none waits for another's turn.
@@ -43,6 +44,12 @@ pub async fn on_slow_schedules(_run: Run, input: Number) -> TaskResult<()> {
     Ok(())
 }
 
+/// True on every date, 5 ms later.
+fn slowly_every_day(_date: NaiveDate) -> bool {
+    std::thread::sleep(Duration::from_millis(5));
+    true
+}
+
 pub fn measured_tasks(pipeline: &mut Pipeline<AppState>, group: ScheduleGroup) {
     const MEASURED: &[ScheduleGroup] = &[ScheduleGroup::Measured];
     pipeline.task(holds);
@@ -57,12 +64,14 @@ pub fn measured_tasks(pipeline: &mut Pipeline<AppState>, group: ScheduleGroup) {
     let mut slow = pipeline.task(on_slow_schedules);
     for index in 0..SLOW_SCHEDULES.load(Ordering::Relaxed) {
         let n = i64::try_from(index).unwrap_or(i64::MAX);
-        slow = slow.schedule(group.when_in(
-            MEASURED,
-            every(1.seconds()).named(format!("slow_every_second_{index}")).with_input(Number { n }).decide(|_| {
-                std::thread::sleep(Duration::from_millis(30));
-                Fire::run()
-            }),
-        ));
+        slow = slow.schedule(
+            group.when_in(
+                MEASURED,
+                every(1.seconds())
+                    .named(format!("slow_every_second_{index}"))
+                    .with_input(Number { n })
+                    .on(slowly_every_day),
+            ),
+        );
     }
 }

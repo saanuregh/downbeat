@@ -1,15 +1,13 @@
 //! [`Schedules`]: a definition's schedules, asked about any date or instant with no database.
 
-use std::time::Duration;
-
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::Problems;
 use crate::definition::Definition;
 use crate::registry::Registry;
-use crate::schedule::plan::{self, Decision};
-use crate::schedule::{CompiledSchedule, Occurrence, Times};
+use crate::schedule::plan::{self, Decision, PlanSource};
+use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, Times};
 use crate::task::Task;
 
 /// A definition's schedules, ready to be asked about any date or instant.
@@ -38,9 +36,9 @@ impl Schedules {
 
     /// Every occurrence of every schedule on a local date, sorted by time and then by schedule
     /// name, each with the input and date a run created for it would receive, or why it would have
-    /// none: each schedule's rule is called, and its task's dates rule asked about the run's date.
-    /// A schedule with no rule has no occurrences on a date its task's dates rule turns off, and
-    /// dated overrides live in the database and are not applied.
+    /// none: each schedule's `.on` rule is called, and its task's dates rule asked about the run's
+    /// date. A schedule that picks no date has no occurrences on a date its task's dates rule turns
+    /// off, and dated overrides live in the database and are not applied.
     pub fn day(&self, date: NaiveDate) -> Result<Vec<Firing>, ScheduleLookup> {
         self.day_of(self.registry.schedules.values(), date)
     }
@@ -55,11 +53,11 @@ impl Schedules {
         for compiled in schedules {
             for occurrence in self.planned(compiled, date)? {
                 let decision = plan::decide(&self.registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?;
-                let (for_date, delay, skipped) = match decision {
-                    Decision::Run { for_date, delay } => (for_date, delay, None),
-                    no_run => (None, Duration::ZERO, no_run.no_run_reason()),
+                let (for_date, skipped) = match decision {
+                    Decision::Run { for_date } => (for_date, None),
+                    no_run => (None, no_run.no_run_reason()),
                 };
-                firings.push(Firing::of(compiled, occurrence, for_date, delay, skipped));
+                firings.push(Firing::of(compiled, occurrence, for_date, skipped));
             }
         }
         sort(&mut firings);
@@ -83,8 +81,8 @@ impl Schedules {
     }
 
     /// The schedule's next `n` occurrences after `after` that would run, walking forward through
-    /// its rule and its task's dates rule as [`Schedules::day`] decides each one, with the date
-    /// each run is for and its delay. The walk stops after 1,000 occurrences or 400 days, as the
+    /// its `.on` rule and its task's dates rule as [`Schedules::day`] decides each one, with the
+    /// date each run is for. The walk stops after 1,000 occurrences or 400 days, as the
     /// console's next run does, so it returns fewer when the schedule runs less often than that.
     /// Dated overrides live in the database and are not applied.
     pub fn next(&self, schedule: &str, after: DateTime<Utc>, n: usize) -> Result<Vec<Firing>, ScheduleLookup> {
@@ -98,10 +96,7 @@ impl Schedules {
         n: usize,
     ) -> Result<Vec<Firing>, ScheduleLookup> {
         let runs = plan::next_runs(&self.registry, compiled, &[], after, n).map_err(ScheduleLookup::Failed)?;
-        Ok(runs
-            .into_iter()
-            .map(|(occurrence, for_date, delay)| Firing::of(compiled, occurrence, for_date, delay, None))
-            .collect())
+        Ok(runs.into_iter().map(|(occurrence, for_date)| Firing::of(compiled, occurrence, for_date, None)).collect())
     }
 
     /// The same questions, about `task`'s schedules only. A schedule is still asked about by name
@@ -111,10 +106,12 @@ impl Schedules {
         TaskSchedules { schedules: self, task: J::NAME }
     }
 
-    /// The schedule's occurrences on a date before any rule is called: none on a date its task's
-    /// dates rule turns off, for a schedule with no rule.
+    /// The schedule's occurrences on a date, planned as the engine plans them, except that a date
+    /// its `.on` rule is false for keeps them, so [`Schedules::day`] shows why each has no run.
+    /// None on a date its task's dates rule turns off, for a schedule that picks no date.
     fn planned(&self, compiled: &CompiledSchedule, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
-        let (day, _) = plan::plan_for(&self.registry, compiled, &[], date).map_err(ScheduleLookup::Failed)?;
+        let (day, source) = plan::plan_for(&self.registry, compiled, &[], date).map_err(ScheduleLookup::Failed)?;
+        let day = if source == PlanSource::ScheduleRule { DayPlan::Normal } else { day };
         Ok(compiled.occurrences_on(date, &day))
     }
 
@@ -141,8 +138,8 @@ impl Schedules {
     }
 
     /// The date a run created for this occurrence would be for: `None` for an undated task, and
-    /// for an occurrence with no run; for a dated one the date the schedule's rule gives, or the
-    /// occurrence's own.
+    /// for an occurrence with no run; for a dated one the date the schedule picks with
+    /// `.for_previous_date()` or `.for_latest_date()`, or the occurrence's own.
     pub fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<NaiveDate>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
         match plan::decide(&self.registry, compiled, occurrence).map_err(ScheduleLookup::Failed)? {
@@ -216,15 +213,12 @@ pub struct Firing {
     pub occurrence: Occurrence,
     /// As [`Schedules::input_of`] gives it.
     pub input: Value,
-    /// The date its run is for, as [`Schedules::date_for`] gives it: the rule's `.for_date`, or
-    /// the occurrence's own date; `None` for an undated task, and when there is no run.
+    /// The date its run is for, as [`Schedules::date_for`] gives it: the date the schedule picks,
+    /// or the occurrence's own date; `None` for an undated task, and when there is no run.
     pub for_date: Option<NaiveDate>,
-    /// Why the occurrence has no run: the schedule's rule skipped it, or the run's date is not one
-    /// of the task's dates. `None` when it runs.
+    /// Why the occurrence has no run: the schedule's `.on` rule is false for its date, the run's
+    /// date is not one of the task's dates, or the task is off. `None` when it runs.
     pub skipped: Option<String>,
-    /// How long after the occurrence its run starts: the schedule's `.delayed`, zero without one and
-    /// when there is no run.
-    pub delay: Duration,
     /// True for an `every(…)` schedule, so a test can summarise frequent ones.
     pub repeats: bool,
 }
@@ -234,7 +228,6 @@ impl Firing {
         compiled: &CompiledSchedule,
         occurrence: Occurrence,
         for_date: Option<NaiveDate>,
-        delay: Duration,
         skipped: Option<String>,
     ) -> Firing {
         Firing {
@@ -243,7 +236,6 @@ impl Firing {
             input: compiled.input.clone(),
             for_date,
             skipped,
-            delay,
             repeats: matches!(compiled.times, Times::Every { .. }),
             occurrence,
         }

@@ -16,7 +16,7 @@ async fn local_window(_run: Run) -> TaskResult<()> {
 fn definition() -> Definition {
     let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("local", |pipeline| {
-        pipeline.task(local_window).dates(closes_before_it_opens).schedule(daily_at([time!("09:00")]));
+        pipeline.task(local_window).dates(closes_before_it_opens).schedule(daily_at(time!("09:00")));
     });
     definition
 }

@@ -131,12 +131,12 @@ fn after_close(pipeline: &mut Pipeline<Market>) {
         .task(daily_report)
         .dates(trading_days)
         .expect_success_every(26.hours())
-        .schedule(daily_at([time!("16:00")]))
+        .schedule(daily_at(time!("16:00")))
         .needs(fetch_prices.done_on_same_date());
 }
 
 fn upkeep(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(housekeeping).schedule(daily_at([time!("02:00")]));
+    pipeline.task(housekeeping).schedule(daily_at(time!("02:00")));
 }
 
 /// Where the product runs. Each deployment's definition has its own schedules.

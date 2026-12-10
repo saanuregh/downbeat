@@ -277,7 +277,7 @@ async fn count_orders(state: &AppState) -> TaskResult<i64> {
 }
 
 fn orders(pipeline: &mut Pipeline<AppState>) {
-    pipeline.task(count_orders).schedule(daily_at([time!("06:00")]));
+    pipeline.task(count_orders).schedule(daily_at(time!("06:00")));
 }
 
 fn app_definition() -> Definition<AppState> {

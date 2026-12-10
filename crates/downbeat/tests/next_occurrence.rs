@@ -57,7 +57,7 @@ fn all(pipeline: &mut Pipeline) {
         .dates(session_dates)
         .schedule(every(10.minutes()).named("every_ten_minutes_on_sessions"))
         .schedule(daily_at([time!("18:00"), time!("23:30")]).named("evening_on_sessions"))
-        .schedule(daily_at([time!("18:00")]).named("summary_evening"));
+        .schedule(daily_at(time!("18:00")).named("summary_evening"));
 }
 
 fn schedules() -> Schedules {

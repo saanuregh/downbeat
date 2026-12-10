@@ -79,15 +79,15 @@ history and audit; see [`<binary> start`](../reference/cli.md#start).
 **Run now…** beside a schedule on the Task screen starts the schedule's task with the schedule's
 input, as an occurrence now would, such as one broker's read for today.
 
-- The schedule's [rule](../build/schedules.md#deciding-each-occurrence) is asked about an
-  occurrence now. When it skips, Run now and its preview are refused with the rule's reason
-  (`conflict`); to run the task anyway, use **Start** on the task. When it runs, the run is for the
-  date it gives, and starts at once, whatever the schedule's `.delayed`.
+- The schedule's [`.on` rule](../build/schedules.md#deciding-each-occurrence) is asked about
+  today's date. When it is false, Run now and its preview are refused with the rule's reason
+  (`conflict`); to run the task anyway, use **Start** on the task. Otherwise the run is for the
+  date the schedule picks, or today's, and starts at once.
 - The preview shows the input.
 - Today being off for the schedule by a dated override does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
 - The task's own checks of its dates and its input (its `dates` and `accepts` rules) apply, as for
-  any start. When the date the schedule's rule gives, or today, is not one of a dated task's dates,
+  any start. When the date the schedule picks, or today, is not one of a dated task's dates,
   the run is for its latest date, and the preview says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.

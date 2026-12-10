@@ -105,8 +105,13 @@ fn never_asked_for_dates(_date: chrono::NaiveDate) -> DateIs {
 }
 
 /// `switched_off_daily`'s rule, never asked because the task is off.
-fn never_asked_to_fire(_occurrence: &Occurrence) -> Fire<Dated> {
+fn never_asked_to_fire(_date: chrono::NaiveDate) -> bool {
     panic!("the rule of a schedule whose task is off is not called")
+}
+
+/// The first three days of a month.
+fn early_days(date: chrono::NaiveDate) -> bool {
+    chrono::Datelike::day(&date) <= 3
 }
 
 /// Whether a writer wrote rows: not when its text starts with `empty`.
@@ -168,23 +173,19 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .after(before_switched_off)
         .dates(never_asked_for_dates)
         .expect_success_every(1.days())
-        .schedule(daily_at([time!("00:00")]).named("switched_off_daily").decide(never_asked_to_fire))
+        .schedule(daily_at(time!("00:00")).named("switched_off_daily").on(never_asked_to_fire))
         .off_if(true, SWITCHED_OFF);
     pipeline.task(needs_switched_off).needs(switched_off.done_on_same_date());
     pipeline
         .task(backfilled_day)
         .dates(only_the_31st)
-        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).named("backfilled_on_the_31st")));
+        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).named("backfilled_on_the_31st")));
     pipeline
         .task(every_hour_all_day)
         .schedule(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
     pipeline.task(keeps_three).keep_chains_at_most(3);
-    pipeline.task(backfilled_early_day).dates(the_first_and_the_third).schedule(
-        schedules.when_in(
-            RULES,
-            daily_at([time!("00:00")]).named("early_days_but_the_second").decide(|o| {
-                Fire::run_if(chrono::Datelike::day(&o.date()) <= 3, "only the first three days of a month")
-            }),
-        ),
-    );
+    pipeline
+        .task(backfilled_early_day)
+        .dates(the_first_and_the_third)
+        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).named("early_days_but_the_second").on(early_days)));
 }

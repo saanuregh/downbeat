@@ -11,12 +11,11 @@ use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::plan::{PlanSource, ScheduleOverride};
-use crate::schedule::{DayPlan, Occurrence, Verdict, plan};
+use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart};
 use crate::store::{history, overrides, pauses, runs};
 use crate::task::KeyedInput;
-use crate::units::format_duration;
 
 /// An idempotency key and the scope it is unique in. A start with the key of an earlier one in the
 /// same scope answers that start's run.
@@ -62,10 +61,9 @@ pub(crate) async fn start(
 }
 
 /// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
-/// rule is asked, and a skip is refused with the rule's reason, since the person can start the task
-/// itself instead. A run is for the date the rule gives, or the occurrence's own, and starts at
-/// once, whatever delay the schedule has. Dated overrides do not hold it back; the preview says when
-/// today is off.
+/// `.on` rule is asked, and a date it is false for is refused with the rule's reason, since the
+/// person can start the task itself instead. A run is for the date the schedule picks, or the
+/// occurrence's own. Dated overrides do not hold it back; the preview says when today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
     actor: &Actor,
@@ -84,8 +82,11 @@ pub(crate) async fn start_schedule(
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
     let chosen = match plan::ask(&ops.registry, schedule, found, &occurrence).map_err(Error::RuleFailed)? {
-        Verdict::Skip(reason) => return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name))),
-        Verdict::Run { for_date } => for_date,
+        plan::Decision::Run { for_date } => for_date,
+        no_run => {
+            let reason = no_run.no_run_reason().unwrap_or_default();
+            return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name)));
+        }
     };
     let input = schedule.input.clone();
     // Run now is for the date the schedule would give an occurrence now, unless the request names
@@ -107,12 +108,6 @@ pub(crate) async fn start_schedule(
         }
     };
     if mode == Mode::Preview {
-        if !schedule.delay.is_zero() {
-            effects.push(format!(
-                "The schedule would start an occurrence's run {} late; running it now starts it at once.",
-                format_duration(schedule.delay)
-            ));
-        }
         if pauses::schedule_paused(&ops.pool, name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }

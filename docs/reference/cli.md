@@ -57,8 +57,8 @@ error and do not fail it. It needs no database. What it reports is in [Testing](
 
 Prints each schedule's next runs, walking forward through its
 [rule](../build/schedules.md#deciding-each-occurrence) and its task's `dates` rule from now. Each
-line is a run's local time in the definition's zone, the date the run is for (for a dated task),
-and its delay when the schedule has one. It needs no database, so dated overrides and pauses are not
+line is a run's local time in the definition's zone and the date the run is for (for a dated
+task). It needs no database, so dated overrides and pauses are not
 applied; a note on standard error says so. A schedule with no run within 1,000 occurrences or 400
 days prints `none soon`, and one whose task is
 [off](../build/schedules.md#different-deployments) prints `never:` with the reason. It fails when
@@ -70,9 +70,9 @@ a rule panics.
 
 ```text
 $ my-product schedules --next 2
-summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, decided by a rule, starts 15m later
-  Mon 2026-12-07 18:00 for 2026-12-07, starts 15m later
-  Tue 2026-12-08 18:00 for 2026-12-08, starts 15m later
+summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, on weekdays
+  Mon 2026-12-07 18:00 for 2026-12-07
+  Tue 2026-12-08 18:00 for 2026-12-08
 ```
 
 ## `tasks`

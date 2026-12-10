@@ -66,6 +66,11 @@ pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
     format!("Skipped: only the latest date runs; {date} is older than {newer}, which has run.")
 }
 
+/// An occurrence on `date`, a date its schedule's `.on` rule, `rule`, is false for.
+pub(crate) fn not_on(date: NaiveDate, rule: &str) -> String {
+    format!("{date} is not one of {rule}")
+}
+
 pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
     format!("Skipped: {date} is not one of this task's dates ({reason}).")
 }

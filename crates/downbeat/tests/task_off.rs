@@ -25,12 +25,12 @@ fn syncs_fixtures() -> Program {
     Program::new("/bin/sync-fixtures")
 }
 
-fn never_asked(_: &Occurrence) -> Fire<Undated> {
+fn never_asked(_: NaiveDate) -> bool {
     panic!("the rule of an off task's schedule is not called")
 }
 
 fn backups(pipeline: &mut Pipeline) {
-    pipeline.task(backs_up).schedule(daily_at([time!("02:00")]).decide(never_asked)).off_if(true, PRODUCTION_ONLY);
+    pipeline.task(backs_up).schedule(daily_at(time!("02:00")).on(never_asked)).off_if(true, PRODUCTION_ONLY);
     pipeline.task(checks_backup).needs(backs_up.done_within(1.days())).off_if(true, PRODUCTION_ONLY);
     pipeline.task(syncs_fixtures).off_if(true, "production has no fixtures");
 }
@@ -57,7 +57,7 @@ fn check_shows_an_off_task_and_skips_its_schedules_year_ahead() {
     let checked = check(staging()).unwrap();
     assert!(
         checked.pipelines.contains(
-            "  backs_up\n    off in this deployment: backed up in production only\n    schedule: UTC daily at 02:00, decided by a rule\n"
+            "  backs_up\n    off in this deployment: backed up in production only\n    schedule: UTC daily at 02:00, on never_asked\n"
         ),
         "{}",
         checked.pipelines

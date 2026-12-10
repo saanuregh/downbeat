@@ -39,17 +39,13 @@ async fn close_note(_run: Run, date: ForDate) -> TaskResult<()> {
 
 fn closes(pipeline: &mut Pipeline) {
     pipeline.task(session_close).dates(weekdays_only);
-    pipeline.task(close_publish).after(session_close).schedule(daily_at([time!("19:00")]).named("publish_evening"));
-    pipeline.task(close_archive).after(close_publish).schedule(
-        daily_at([time!("07:30")])
-            .named("archive_next_morning")
-            .decide(|o| Fire::run().for_date(o.date().pred_opt().unwrap())),
-    );
+    pipeline.task(close_publish).after(session_close).schedule(daily_at(time!("19:00")).named("publish_evening"));
+    pipeline.task(close_archive).after(close_publish).schedule(daily_at(time!("07:30")).named("archive_morning"));
     pipeline
         .task(close_note)
         .dates(weekdays_only)
         .after(session_close)
-        .schedule(daily_at([time!("20:00")]).named("note_evening"));
+        .schedule(daily_at(time!("20:00")).named("note_evening"));
 }
 
 #[test]
@@ -60,16 +56,15 @@ fn a_follower_without_dates_runs_on_a_date_its_parent_s_rule_turns_off() {
     let friday = downbeat::date!("2026-11-27");
     let saturday = friday.succ_opt().unwrap();
     let sunday = saturday.succ_opt().unwrap();
-    let monday = sunday.succ_opt().unwrap();
 
     assert_eq!(
         schedules.on("publish_evening", saturday).unwrap().len(),
         1,
         "the parent's rule turns Saturday off, but the follower has every date"
     );
-    let morning = schedules.on("archive_next_morning", monday).unwrap();
+    let morning = schedules.on("archive_morning", sunday).unwrap();
     assert_eq!(
-        schedules.date_for("archive_next_morning", &morning[0]).unwrap(),
+        schedules.date_for("archive_morning", &morning[0]).unwrap(),
         Some(sunday),
         "a follower of a follower has every date too"
     );

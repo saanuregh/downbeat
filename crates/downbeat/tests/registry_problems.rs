@@ -230,7 +230,7 @@ fn an_interval_over_one_day_is_reported() {
 }
 
 fn second_schedule_unnamed(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at([time!("07:00")])).schedule(daily_at([time!("19:00")]));
+    pipeline.task(plain).schedule(daily_at(time!("07:00"))).schedule(daily_at(time!("19:00")));
 }
 
 #[test]
@@ -247,6 +247,63 @@ fn empty_daily_at(pipeline: &mut Pipeline) {
 fn an_empty_daily_at_is_reported() {
     let problems = problems_of(&[("p", empty_daily_at)]);
     assert_reported(&problems, "plain: daily_at needs at least one time");
+}
+
+#[task]
+async fn dated_report(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+fn weekdays(date: NaiveDate) -> DateIs {
+    use chrono::Datelike as _;
+    DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
+}
+
+fn two_date_pickers(pipeline: &mut Pipeline) {
+    pipeline
+        .task(dated_report)
+        .dates(weekdays)
+        .schedule(daily_at(time!("07:00")).for_previous_date().for_latest_date());
+}
+
+fn one_date_picker_twice(pipeline: &mut Pipeline) {
+    pipeline.task(dated_report).dates(weekdays).schedule(daily_at(time!("07:00")).for_latest_date().for_latest_date());
+}
+
+fn one_date_picker(pipeline: &mut Pipeline) {
+    pipeline.task(dated_report).dates(weekdays).schedule(daily_at(time!("07:00")).for_latest_date());
+}
+
+#[test]
+fn a_schedule_with_two_date_pickers_is_reported() {
+    let problems = problems_of(&[("p", two_date_pickers)]);
+    assert_reported(&problems, "dated_report: it picks its runs' date twice");
+    let problems = problems_of(&[("p", one_date_picker_twice)]);
+    assert_reported(&problems, "dated_report: it picks its runs' date twice");
+    let problems = problems_of(&[("p", one_date_picker)]);
+    assert!(!problems.iter().any(|problem| problem.starts_with("dated_report")), "one picker is fine: {problems:#?}");
+}
+
+fn first_of_the_month(date: NaiveDate) -> bool {
+    use chrono::Datelike as _;
+    date.day() == 1
+}
+
+fn on_by_closure(pipeline: &mut Pipeline) {
+    pipeline.task(plain).schedule(daily_at(time!("07:00")).on(|date: NaiveDate| first_of_the_month(date)));
+}
+
+fn on_by_function(pipeline: &mut Pipeline) {
+    pipeline.task(plain).schedule(daily_at(time!("07:00")).on(first_of_the_month));
+}
+
+#[test]
+fn a_schedule_s_on_rule_written_as_a_closure_is_reported() {
+    let problems = problems_of(&[("p", on_by_closure)]);
+    assert_reported(&problems, "plain: its .on rule is a closure; write it as a named function");
+    let problems = problems_of(&[("p", on_by_function)]);
+    assert!(!problems.iter().any(|problem| problem.starts_with("plain")), "a named rule is fine: {problems:#?}");
 }
 
 #[task]

@@ -17,8 +17,8 @@ fn clock(pipeline: &mut Pipeline) {
         .task(tick)
         .schedule(every(1.hours()).named("hourly"))
         .schedule(every(90.minutes()).named("every_ninety_minutes"))
-        .schedule(daily_at([time!("01:30")]).named("half_past_one"))
-        .schedule(daily_at([time!("02:30")]).named("half_past_two"));
+        .schedule(daily_at(time!("01:30")).named("half_past_one"))
+        .schedule(daily_at(time!("02:30")).named("half_past_two"));
 }
 
 fn schedules() -> Schedules {

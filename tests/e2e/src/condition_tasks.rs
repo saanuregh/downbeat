@@ -187,15 +187,15 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
     // Daily at midnight, so they fire only when a test moves their state back.
     pipeline.task(tries_unless_already_done).schedule(
         schedules
-            .when_in(RULES, daily_at([time!("00:00")]).with_input(Text { text: "same".into() }).unless_already_done()),
+            .when_in(RULES, daily_at(time!("00:00")).with_input(Text { text: "same".into() }).unless_already_done()),
     );
     pipeline
         .task(dated_tries_unless_already_done)
-        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).unless_already_done()));
+        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).unless_already_done()));
     pipeline.task(after_tries_unless_already_done).after(tries_unless_already_done);
     pipeline.task(hands_over_same);
     pipeline.task(linked_unless_already_done).after(hands_over_same).schedule(
         schedules
-            .when_in(RULES, daily_at([time!("00:00")]).with_input(Text { text: "same".into() }).unless_already_done()),
+            .when_in(RULES, daily_at(time!("00:00")).with_input(Text { text: "same".into() }).unless_already_done()),
     );
 }

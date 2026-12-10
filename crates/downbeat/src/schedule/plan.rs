@@ -1,17 +1,16 @@
-//! What a schedule does on a date, and with each occurrence. Planning a date looks only at dated
-//! overrides and, for a schedule with no rule, the task's dates rule; it never calls a schedule's
-//! rule, so the engine's next due time is the next of its times. The lists and the previews walk
-//! forward through the rule instead ([`next_runs`]). Each occurrence is then decided when it
-//! fires ([`decide`]): an override first (in planning), then the schedule's rule, then the task's
-//! dates rule on the date the run would be for.
+//! What a schedule does on a date, and with each occurrence. Planning a date looks at dated
+//! overrides, then the schedule's `.on` rule, then, for a schedule that picks no date, the task's
+//! dates rule, so the engine's next due time skips dates none of them runs on. Each occurrence is
+//! then decided when it fires ([`decide`]): the `.on` rule again, the date its run is for, then the
+//! task's dates rule on that date. The lists and the previews walk forward through both
+//! ([`next_runs`]).
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::{dates_covering, day_before};
-use super::{CompiledSchedule, DayPlan, Occurrence, Times, Verdict};
+use super::{CompiledSchedule, DayPlan, Occurrence, Times};
 use crate::registry::{RegisteredTask, Registry};
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -26,15 +25,18 @@ pub(crate) struct ScheduleOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlanSource {
     Normal,
+    /// The schedule's `.on` rule, whose reason names it.
+    ScheduleRule,
     /// The task's `dates` rule, which every start obeys.
     TaskDates(String),
     Override,
 }
 
-/// The plan for one date: off by a dated override; for a schedule with no rule and no
-/// `.runs_for`, off on a date its task's dates rule turns off, since that is the date its runs
-/// would be for. Any other schedule may give its runs another date, so its task's dates are asked
-/// about when each occurrence is decided.
+/// The plan for one date: off by a dated override; off on a date the schedule's `.on` rule is
+/// false for; for a schedule that picks no date, off on a date its task's dates rule turns off,
+/// since that is the date its runs would be for. A schedule that picks its runs' date has its
+/// task's dates asked about when each occurrence is decided. A task that is off is planned as
+/// normal and none of its rules is called: each occurrence is then decided as off.
 pub(crate) fn plan_for(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -44,10 +46,15 @@ pub(crate) fn plan_for(
     if let Some(row) = overrides.iter().find(|row| row.date == date && row.schedule == schedule.name) {
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
     }
-    if schedule.rule.is_none()
-        && schedule.runs_for.is_none()
-        && let Some(task) = registry.task(schedule.task)
-        && task.off().is_none()
+    let Some(task) = registry.task(schedule.task).filter(|task| task.off().is_none()) else {
+        return Ok((DayPlan::Normal, PlanSource::Normal));
+    };
+    if let Some(on) = &schedule.on
+        && let Some(reason) = on.off_reason(&schedule.name, date)?
+    {
+        return Ok((DayPlan::Off(reason), PlanSource::ScheduleRule));
+    }
+    if schedule.date_picker.is_none()
         && let Some(rule) = &task.spec.dates
         && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
     {
@@ -59,9 +66,9 @@ pub(crate) fn plan_for(
 /// What one planned occurrence comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Decision {
-    /// A run, for this date (`None` for an undated task), starting `delay` after the occurrence.
-    Run { for_date: Option<NaiveDate>, delay: Duration },
-    /// No run: the schedule's rule skipped it, for this reason.
+    /// A run, for this date (`None` for an undated task).
+    Run { for_date: Option<NaiveDate> },
+    /// No run: the schedule's `.on` rule is false for the occurrence's date; why, in words.
     Skipped(String),
     /// No run: the task's dates rule, named `rule`, turns `date`, the date the run would be for,
     /// off for `reason`.
@@ -80,50 +87,42 @@ impl Decision {
     pub(crate) fn no_run_reason(&self) -> Option<String> {
         match self {
             Decision::Run { .. } => None,
-            Decision::Skipped(reason) => Some(format!("{reason} (the schedule's rule)")),
+            Decision::Skipped(reason) | Decision::TaskOff(reason) => Some(reason.clone()),
             Decision::DateOff { date, rule, reason } => Some(format!("{date} is off: {reason} (rule {rule})")),
-            Decision::TaskOff(reason) => Some(reason.clone()),
         }
     }
 }
 
-/// The schedule's rule asked about an occurrence, with a run's date settled: for a dated task the
-/// rule's `.for_date`, else the date `.runs_for` picks from the task's dates rule, else the
-/// occurrence's own date; `None` for an undated task. Firing and Run now both ask this way; each
-/// then decides what a date its task does not have means. An error is a rule that failed or
-/// panicked, or a rule that gives a date on a schedule that picks it with `.runs_for`.
+/// The schedule asked about an occurrence, before its task's dates: [`Decision::Skipped`] on a
+/// date its `.on` rule is false for, else a run for the date its picker gives from the task's
+/// dates rule, or the occurrence's own date; `None` for an undated task. Firing and Run now both
+/// ask this way; each then decides what a date its task does not have means. An error is a rule
+/// that failed or panicked.
 pub(crate) fn ask(
     registry: &Registry,
     schedule: &CompiledSchedule,
     task: &RegisteredTask,
     occurrence: &Occurrence,
-) -> Result<Verdict, String> {
-    let for_date = match schedule.decide(occurrence)? {
-        Verdict::Run { for_date } => for_date,
-        skip @ Verdict::Skip(_) => return Ok(skip),
-    };
-    if !task.spec.dated {
-        return Ok(Verdict::Run { for_date: None });
+) -> Result<Decision, String> {
+    if let Some(on) = &schedule.on
+        && let Some(reason) = on.off_reason(&schedule.name, occurrence.date)?
+    {
+        return Ok(Decision::Skipped(reason));
     }
-    let date = match (for_date, schedule.runs_for) {
-        (Some(_), Some(_)) => {
-            return Err(format!(
-                "the rule of schedule {} gives a date with .for_date, but the schedule picks its runs' date with \
-                 .runs_for; use one of them",
-                schedule.name
-            ));
+    if !task.spec.dated {
+        return Ok(Decision::Run { for_date: None });
+    }
+    let date = match schedule.date_picker {
+        Some(picker) => {
+            picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input), registry.zone))?
         }
-        (Some(date), None) => date,
-        (None, Some(runs_for)) => {
-            runs_for.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input), registry.zone))?
-        }
-        (None, None) => occurrence.date,
+        None => occurrence.date,
     };
-    Ok(Verdict::Run { for_date: Some(date) })
+    Ok(Decision::Run { for_date: Some(date) })
 }
 
-/// Decides one occurrence, after its overrides: the schedule's rule ([`ask`]), then the task's
-/// dates rule on the date the run would be for. An error is a rule that failed or panicked.
+/// Decides one occurrence, after its overrides: the schedule ([`ask`]), then the task's dates rule
+/// on the date the run would be for. An error is a rule that failed or panicked.
 pub(crate) fn decide(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -134,8 +133,8 @@ pub(crate) fn decide(
         return Ok(Decision::TaskOff(crate::reasons::off(task.spec.name, reason)));
     }
     let for_date = match ask(registry, schedule, task, occurrence)? {
-        Verdict::Skip(reason) => return Ok(Decision::Skipped(reason)),
-        Verdict::Run { for_date } => for_date,
+        Decision::Run { for_date } => for_date,
+        no_run => return Ok(no_run),
     };
     // An undated run's dates rule looks at the date it is due, the occurrence's.
     let date = for_date.unwrap_or(occurrence.date);
@@ -144,7 +143,7 @@ pub(crate) fn decide(
     {
         return Ok(Decision::DateOff { date, rule: rule.name, reason: reason.to_owned() });
     }
-    Ok(Decision::Run { for_date, delay: schedule.delay })
+    Ok(Decision::Run { for_date })
 }
 
 /// Missed occurrences younger than this are not reported dropped: they were only a tick apart.
@@ -156,7 +155,7 @@ pub(crate) const MOST_CALLS_PER_FIRING: usize = 1000;
 /// What catching up on a schedule's missed occurrences comes to.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaughtUp {
-    /// The occurrence that runs, with its date and delay; at most one.
+    /// The occurrence that runs, with its date; at most one.
     pub(crate) runs: Option<NextRun>,
     /// The occurrences the rule would have run that do not, newest first.
     pub(crate) dropped: Vec<Occurrence>,
@@ -187,8 +186,8 @@ pub(crate) fn catch_up(
             stopped_at_expired = Some(occurrence);
             break;
         }
-        if let Decision::Run { for_date, delay } = decide(occurrence)? {
-            caught_up.runs = Some((occurrence.clone(), for_date, delay));
+        if let Decision::Run { for_date } = decide(occurrence)? {
+            caught_up.runs = Some((occurrence.clone(), for_date));
             break;
         }
     }
@@ -255,9 +254,9 @@ pub(crate) const MOST_OCCURRENCES_AHEAD: usize = 1000;
 /// How far ahead a walk for a schedule's next runs looks.
 pub(crate) const MOST_DAYS_AHEAD: i64 = 400;
 
-/// One occurrence that runs: the occurrence, the date its run is for (`None` for an undated task)
-/// and how long after it the run starts.
-pub(crate) type NextRun = (Occurrence, Option<NaiveDate>, Duration);
+/// One occurrence that runs: the occurrence and the date its run is for (`None` for an undated
+/// task).
+pub(crate) type NextRun = (Occurrence, Option<NaiveDate>);
 
 /// The first `n` occurrences after `after` that run, walking forward through the schedule's rule
 /// and its task's dates rule, after these overrides. The walk stops after
@@ -286,8 +285,8 @@ pub(crate) fn next_runs(
                 return Ok(runs);
             }
             decided += 1;
-            if let Decision::Run { for_date, delay } = decide(registry, schedule, &occurrence)? {
-                runs.push((occurrence, for_date, delay));
+            if let Decision::Run { for_date } = decide(registry, schedule, &occurrence)? {
+                runs.push((occurrence, for_date));
                 if runs.len() == n {
                     return Ok(runs);
                 }
@@ -363,7 +362,7 @@ mod tests {
     }
 
     fn run() -> Decision {
-        Decision::Run { for_date: None, delay: Duration::ZERO }
+        Decision::Run { for_date: None }
     }
 
     /// Catches up at minute `now` on `missed`, with no expiry, by `rule` of the minute.

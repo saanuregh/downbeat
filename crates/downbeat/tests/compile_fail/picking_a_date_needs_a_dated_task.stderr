@@ -1,0 +1,22 @@
+error[E0277]: this schedule's task is not dated, so the schedule cannot pick its runs' date
+ --> tests/compile_fail/picking_a_date_needs_a_dated_task.rs:9:69
+  |
+9 |     pipeline.task(undated_target).schedule(daily_at(time!("07:00")).for_previous_date());
+  |                                                                     ^^^^^^^^^^^^^^^^^ only a dated task's schedule has `.for_previous_date()` and `.for_latest_date()`
+  |
+  = help: the trait `ChoosesDate` is not implemented for `Undated`
+  = note: a dated task's function takes `date: ForDate` first, or right after `run: Run`; an undated task's runs have no date
+help: the trait `ChoosesDate` is implemented for `Dated`
+ --> src/schedule/mod.rs
+  |
+  | impl ChoosesDate for Dated {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `downbeat::Schedule::<I, D>::for_previous_date`
+ --> src/schedule/mod.rs
+  |
+  | impl<I, D: DateKind> Schedule<I, D> {
+...
+  |     pub fn for_previous_date(mut self) -> Self
+  |     where
+  |         D: ChoosesDate,
+  |            ^^^^^^^^^^^ required by this bound in `Schedule::<I, D>::for_previous_date`

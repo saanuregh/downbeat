@@ -17,7 +17,7 @@ use std::fmt;
 /// }
 ///
 /// fn nightly(pipeline: &mut Pipeline) {
-///     pipeline.task(build_candles).queue(HEAVY).schedule(daily_at([time!("02:00")]));
+///     pipeline.task(build_candles).queue(HEAVY).schedule(daily_at(time!("02:00")));
 /// }
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

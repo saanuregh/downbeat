@@ -17,9 +17,8 @@ use crate::views;
 
 /// Every occurrence of every schedule on a date, in time order, after overrides, the schedules'
 /// rules, the tasks' dates rules and pauses; past occurrences show their run, or why there was
-/// none. An occurrence the schedule's rule skips, or whose run's date is off, is left out, and a
-/// schedule with none left that day shows as off, with the first one's reason. Times are the
-/// occurrences' own, whatever the schedule's delay. Four statements whatever the number of
+/// none. An occurrence on a date the schedule's `.on` rule is false for, or whose run's date is off, is left out, and a
+/// schedule with none left that day shows as off, with the first one's reason. Four statements whatever the number of
 /// schedules: overrides, pauses, finished runs and requests that made no run. `date` is today in the
 /// product's zone when not given.
 pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Result<CalendarDay, Error> {
@@ -85,7 +84,8 @@ fn day_of(
         let by = match &source {
             PlanSource::TaskDates(rule) => format!(" (rule {rule})"),
             PlanSource::Override => " (dated override)".to_owned(),
-            PlanSource::Normal => String::new(),
+            // The `.on` rule's reason names the rule.
+            PlanSource::ScheduleRule | PlanSource::Normal => String::new(),
         };
         return Ok(Day::Off(format!("{reason}{by}")));
     }

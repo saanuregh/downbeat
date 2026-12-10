@@ -32,7 +32,7 @@ definition.pipeline("market_hours", market_hours);
 
 | What starts the task, or holds it back | Written as |
 | --- | --- |
-| A schedule | `.schedule(…)` with one schedule, such as `daily_at([…])` or `every(…)`, or a list of them; see [Schedules](schedules.md) |
+| A schedule | `.schedule(…)` with one schedule, such as `daily_at(…)` or `every(…)`, or a list of them; see [Schedules](schedules.md) |
 | Another task succeeding | `.after(parent)`, and `.or_after(other)` for each other link |
 | A test of what one link's parents handed over | `.after(parent.when(rule))`, a named `fn(&Output) -> bool` |
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
@@ -106,8 +106,8 @@ async fn roll_up_candles(candles: Candles) -> TaskResult<()> {
     Ok(())
 }
 
-pipeline.task(nse_candles).schedule(daily_at([time!("17:00")]));
-pipeline.task(bse_candles).schedule(daily_at([time!("17:15")]));
+pipeline.task(nse_candles).schedule(daily_at(time!("17:00")));
+pipeline.task(bse_candles).schedule(daily_at(time!("17:15")));
 pipeline.task(roll_up_candles).after(nse_candles).or_after(bse_candles);
 ```
 
@@ -236,7 +236,7 @@ nothing. A run whose need is not met ends as `skipped` (`need_not_met`), with a 
 the needed task.
 
 ```rust
-pipeline.task(daily_report).schedule(daily_at([time!("16:00")])).needs(fetch_prices.done_on_same_date());
+pipeline.task(daily_report).schedule(daily_at(time!("16:00"))).needs(fetch_prices.done_on_same_date());
 
 pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 ```

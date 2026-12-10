@@ -77,7 +77,7 @@ fn reports(pipeline: &mut Pipeline) {
     pipeline
         .task(nightly_report)
         .retries(2)
-        .schedule(daily_at([time!("23:30")]));
+        .schedule(daily_at(time!("23:30")));
 }
 
 fn definition() -> Definition {
@@ -95,7 +95,8 @@ fn main() -> std::process::ExitCode {
   retries after a failed try, every day at 23:30 London time, each run for that day. See
   [task settings](limits.md). `time!("23:30")` is checked when the code is built. See
   [Pipelines](pipelines.md) and [Schedules](schedules.md).
-- A schedule's rule, `.decide(…)`, can make a run for another date, such as the day before; see
+- A schedule can fire only on some dates, with `.on(rule)`, and make each run for another of the
+  task's dates, such as the previous session; see
   [deciding each occurrence](schedules.md#deciding-each-occurrence).
 - `Definition::without_state` takes the zone schedules are written in, a `downbeat::chrono_tz::Tz`, with no
   implicit UTC; see [zones](schedules.md#zones-and-clock-changes). A definition whose tasks share

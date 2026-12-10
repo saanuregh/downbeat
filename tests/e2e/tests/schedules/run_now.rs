@@ -202,7 +202,7 @@ async fn a_rule_that_skips_refuses_run_now_and_its_preview_with_the_reason() {
     for refused in [refused, previewed] {
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
         let message = refusal_message(&refused);
-        assert!(message.contains(downbeat_e2e::scheduling_tasks::ALWAYS_SKIPS), "{refused}");
+        assert!(message.contains("is not one of never_its_day"), "{refused}");
         assert!(message.contains("start the task itself"), "{refused}");
     }
     let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("never_on_the_clock"))).await;
