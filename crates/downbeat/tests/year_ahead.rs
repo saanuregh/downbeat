@@ -102,8 +102,8 @@ fn troubles(pipeline: &mut Pipeline) {
     pipeline
         .task(takes_an_amount)
         .accepts(positive)
-        .schedule(daily_at([time!("09:00")]).input(-5))
-        .schedule(daily_at([time!("09:00")]).input(5).named("a_good_amount"));
+        .schedule(daily_at([time!("09:00")]).with_input(-5))
+        .schedule(daily_at([time!("09:00")]).with_input(5).named("a_good_amount"));
     pipeline.task(follower_dates_panic).dates(panics_on_sundays).after(window_forwards);
     pipeline.task(by_hand_backwards).dates(closes_before_it_opens);
     pipeline.task(by_hand_with_input).dates(panics_on_its_input);

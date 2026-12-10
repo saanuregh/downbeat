@@ -15,7 +15,7 @@ use crate::registry::WorkDay;
 
 /// The task's latest real success, not a dry run, for this date (none for an undated task): its
 /// input hash and when it finished. With a turn key, only runs that held that turn count (for
-/// `one_per`, "the same value").
+/// `one_at_a_time_per`, "the same value").
 pub(crate) async fn last_success(
     pool: &PgPool,
     task: &str,
@@ -72,7 +72,7 @@ pub(crate) async fn newest_success_after(
 }
 
 /// The latest run that did this work, not as a dry run, on that day: the same task and input,
-/// succeeded, for the same date, or due that day for an undated task. For `.until_done()`.
+/// succeeded, for the same date, or due that day for an undated task. For `.unless_already_done()`.
 pub(crate) async fn done_for(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,

@@ -1,4 +1,4 @@
-//! How a task function ends: `Ok(output)`, `skip(…)`, `not_ready(…)`, `fail(…)` or an error.
+//! How a task function ends: `Ok(output)`, `skip(…)`, `not_ready(…)`, `fail_without_retry(…)` or an error.
 
 /// The result a task function returns. `?` works on any standard error, an `anyhow::Error`, a
 /// `String` and a `&str`.
@@ -7,7 +7,7 @@ pub type TaskResult<T> = std::result::Result<T, TaskError>;
 /// Why a task function did not return an output.
 ///
 /// Built by `?` from any error that converts into `Box<dyn Error + Send + Sync>`, or by [`skip`],
-/// [`not_ready`] and [`fail`]. Its text is [`TaskError::message`]: for an error from `?`, the error
+/// [`not_ready`] and [`fail_without_retry`]. Its text is [`TaskError::message`]: for an error from `?`, the error
 /// and each of its `source()` causes, joined with `: `. It does not implement `Display` or `Error`
 /// itself: then it would be one of the errors `?` converts, and that conversion would clash with
 /// the standard library's `From<T> for T` (`anyhow::Error` makes the same trade-off).
@@ -32,7 +32,7 @@ impl TaskError {
 pub(crate) enum TaskEnding {
     Skip(String),
     NotReady(String),
-    /// `fail(…)`: a failure that is never tried again.
+    /// `fail_without_retry(…)`: a failure that is never tried again.
     Fail(String),
     Error(String),
     /// The input did not decode into the task's type.
@@ -81,7 +81,7 @@ impl TaskError {
     }
 
     /// Whether a run asked to stop reads this as the stop's doing: an error, or a program step's
-    /// failure. `fail(…)` is the function's own decision.
+    /// failure. `fail_without_retry(…)` is the function's own decision.
     pub(crate) fn may_be_the_stop(&self) -> bool {
         match self.0 {
             TaskEnding::Error(_) | TaskEnding::ProgramFailed { .. } => true,
@@ -101,14 +101,14 @@ pub fn skip<T>(reason: impl Into<String>) -> TaskResult<T> {
 }
 
 /// Send the run back to the queue: what it needs is not there yet. It is called again after the
-/// task's `recheck_every`, without spending an attempt.
+/// task's `if_not_ready_wait`, without spending an attempt.
 pub fn not_ready<T>(reason: impl Into<String>) -> TaskResult<T> {
     Err(TaskError(TaskEnding::NotReady(reason.into())))
 }
 
 /// End the run as failed, without another attempt, whatever the task's `attempts` and `retry_on`
 /// say: retrying cannot help. Children linked with `.after` do not start.
-pub fn fail<T>(reason: impl Into<String>) -> TaskResult<T> {
+pub fn fail_without_retry<T>(reason: impl Into<String>) -> TaskResult<T> {
     Err(TaskError(TaskEnding::Fail(reason.into())))
 }
 
@@ -209,8 +209,8 @@ mod tests {
 
     #[test]
     fn fail_carries_its_reason_and_an_error_tells_its_outcome() {
-        assert_eq!(Outcome::from(fail::<()>("closed")), Outcome::Failed("closed".into()));
-        assert_eq!(fail::<()>("closed").unwrap_err().outcome(), Outcome::Failed("closed".into()));
+        assert_eq!(Outcome::from(fail_without_retry::<()>("closed")), Outcome::Failed("closed".into()));
+        assert_eq!(fail_without_retry::<()>("closed").unwrap_err().outcome(), Outcome::Failed("closed".into()));
         assert_eq!(not_ready::<()>("later").unwrap_err().outcome(), Outcome::NotReady("later".into()));
         assert_eq!(skip::<()>("nothing").unwrap_err().outcome(), Outcome::Skipped("nothing".into()));
         assert_eq!(TaskError::msg("broke").outcome(), Outcome::Failed("broke".into()));

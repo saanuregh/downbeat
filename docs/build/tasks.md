@@ -90,14 +90,14 @@ receive it, and a child's `if_changed` compares it.
 | --- | --- | --- |
 | Returns `Ok(output)` | `succeeded` | Children linked with `.after` or `.or_after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`task_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
-| Returns `not_ready("reason")` | Back to the queue | Called again after the task's `recheck_every`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
-| Returns `fail("reason")` | `failed` (`task_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. |
-| Returns an error (`?` on an error) | Another attempt after the backoff, while attempts remain; then `failed` (`error`) | |
+| Returns `not_ready("reason")` | Back to the queue | Called again after the task's `if_not_ready_wait`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
+| Returns `fail_without_retry("reason")` | `failed` (`task_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. |
+| Returns an error (`?` on an error) | Another attempt after the `retry_after` wait, while attempts remain; then `failed` (`error`) | |
 | Returns an error after its run was asked to stop | As the stop decides: back to the queue at a shutdown (interrupted, no attempt spent, continuing from its last checkpoint, if it stored one), `timeout` at a timeout, `cancelled` at a cancel | Use it to stop early with the work half done. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | `failed` (`crash`, `timeout`), or another attempt if `retry_on` lists that kind | |
 
-- `skip`, `not_ready` and `fail` return `TaskResult`, so they sit beside `?`.
+- `skip`, `not_ready` and `fail_without_retry` return `TaskResult`, so they sit beside `?`.
 - `?` takes any standard error, an `anyhow::Error`, a `String` or a `&str`. The stored message is
   the error and each of its causes (`source()`), joined with `: `. A cause the message already ends
   with, as thiserror's `"…: {0}"` with `#[from]` writes, is not repeated.
@@ -131,7 +131,7 @@ A failure that another attempt cannot fix, and an error with its cause:
 async fn post_statement(input: Statement) -> TaskResult<()> {
     use anyhow::Context;
     if input.account.id == 0 {
-        return fail("account 0 is closed");
+        return fail_without_retry("account 0 is closed");
     }
     // Stored as "the statement could not be read: …", with the file error's own text.
     let text = std::fs::read_to_string(format!("/data/{}-{}.txt", input.account.id, input.month))
@@ -140,8 +140,8 @@ async fn post_statement(input: Statement) -> TaskResult<()> {
     Ok(())
 }
 
-pipeline.task(load_settlement).recheck_every(5.minutes());
-pipeline.task(post_statement).attempts(3).backoff(1.minutes());
+pipeline.task(load_settlement).if_not_ready_wait(5.minutes());
+pipeline.task(post_statement).attempts(3).retry_after(1.minutes());
 ```
 
 ### The contract every task accepts
@@ -207,7 +207,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 
 | Member | Purpose |
 | --- | --- |
-| `run.asked_to_stop()`, `run.stop_requested().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel or a shutdown. |
+| `run.asked_to_stop()`, `run.until_asked_to_stop().await` | True, or complete, once this run has been asked to stop: a timeout, a cancel or a shutdown. |
 | `run.progress("41 of 200")` | A line for people, shown with the run. Each call replaces the last. Cut at 64 KiB. Saved with the next heartbeat, so a line reported just before the call ends may not be saved. |
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
 | `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |

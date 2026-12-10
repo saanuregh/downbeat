@@ -116,7 +116,7 @@ same 1,500,000 runs of 213 tasks, as a person in `DOWNBEAT_LOCAL` mode loads it,
   and of tasks the worker does not serve ahead of it, because the claim index holds the task, so the
   claim passes over them inside the index.
 - **Runs waiting for a turn are read one by one**, about 0.7 µs each: 10,000 of them ahead add
-  about 7 ms to every claim of their queue. A `one_per` task that can build a
+  about 7 ms to every claim of their queue. A `one_at_a_time_per` task that can build a
   large backlog belongs in a queue of its own.
 - **Durable commits set the cost of every write.** A claim or a heartbeat is about 1 ms here, with
   each commit flushed to disk. An hour-long run's 240 heartbeats cost about a quarter of a second

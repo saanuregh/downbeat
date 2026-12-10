@@ -204,15 +204,15 @@ impl Registry {
         })
     }
 
-    /// How long a task's call has to stop once asked: its own `kill_grace`, or the definition's.
-    pub(crate) fn kill_grace(&self, task: &RegisteredTask) -> std::time::Duration {
-        task.spec.limits.kill_grace.unwrap_or(self.settings.kill_grace)
+    /// How long a task's call has to stop once asked: its own `time_to_stop`, or the definition's.
+    pub(crate) fn time_to_stop(&self, task: &RegisteredTask) -> std::time::Duration {
+        task.spec.limits.time_to_stop.unwrap_or(self.settings.time_to_stop)
     }
 
     /// The longest one call of a run can last: its timeout, as [`RegisteredTask::timeout`] says,
-    /// and the task's kill grace; `None` for a call with no timeout.
+    /// and the task's time to stop; `None` for a call with no timeout.
     pub(crate) fn longest_call(&self, task: &RegisteredTask, timeout: Option<Timeout>) -> Option<std::time::Duration> {
-        task.timeout(timeout).map(|timeout| timeout.saturating_add(self.kill_grace(task)))
+        task.timeout(timeout).map(|timeout| timeout.saturating_add(self.time_to_stop(task)))
     }
 
     /// Shutdown keeps this long to release runs back to the queue.
@@ -275,7 +275,7 @@ fn register(
             "accepts needs a task that takes an input; it tests the input, and with none there is nothing to test",
         );
     }
-    if let Some(problem) = one_per_problem(&entry.task) {
+    if let Some(problem) = one_at_a_time_per_problem(&entry.task) {
         problems.add(task_name, problem);
     }
     let rules = [
@@ -329,19 +329,22 @@ fn register(
     }
 }
 
-/// Why a task's `one_per` field cannot be read from its input: a name its input does not have.
-fn one_per_problem(task: &crate::task::TaskSpec) -> Option<String> {
-    let crate::task::Turn::OnePer(field) = task.limits.turn else { return None };
+/// Why a task's `one_at_a_time_per` field cannot be read from its input: a name its input does not have.
+fn one_at_a_time_per_problem(task: &crate::task::TaskSpec) -> Option<String> {
+    let crate::task::Turn::OneAtATimePer(field) = task.limits.turn else { return None };
     let fields: Vec<&str> = task.input.fields.iter().map(|shape| shape.name.as_str()).collect();
     if fields.contains(&field.0) {
         return None;
     }
     let input = &task.input.type_name;
     Some(if fields.is_empty() {
-        format!("one_per names \"{}\", which is not a field of its input ({input}), which lists no fields", field.0)
+        format!(
+            "one_at_a_time_per names \"{}\", which is not a field of its input ({input}), which lists no fields",
+            field.0
+        )
     } else {
         format!(
-            "one_per names \"{}\", which is not a field of its input ({input}); its fields are {}",
+            "one_at_a_time_per names \"{}\", which is not a field of its input ({input}); its fields are {}",
             field.0,
             fields.join(", ")
         )

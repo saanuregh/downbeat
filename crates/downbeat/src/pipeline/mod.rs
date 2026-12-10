@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::schedule::{DateRule, Schedule, ScheduleSpec};
 use crate::state::LazyState;
-use crate::task::{Backoff, DatedTask, OnePerField, Queue, RetryOn, RetryOnSet, RunsWith, Task, TaskSpec, Turn};
+use crate::task::{Backoff, DatedTask, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
 
 pub use link::{LinkSpec, one_parent, one_parent_ignored};
 pub use link::{MapExt, Mapped, Parents, When, WhenExt};
@@ -163,8 +163,8 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     }
 
     /// How long a call has to stop once asked, before it is killed. Default: the definition's.
-    pub fn kill_grace(self, kill_grace: Duration) -> Self {
-        self.entry.task.limits.kill_grace = Some(kill_grace);
+    pub fn time_to_stop(self, time_to_stop: Duration) -> Self {
+        self.entry.task.limits.time_to_stop = Some(time_to_stop);
         self
     }
 
@@ -176,34 +176,34 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
 
     /// The delay before another attempt: one duration for a constant delay, or `first..=max`
     /// doubling up to `max`. Default: 30 seconds doubling up to 10 minutes.
-    pub fn backoff(self, backoff: impl Into<Backoff>) -> Self {
-        self.entry.task.limits.backoff = backoff.into();
+    pub fn retry_after(self, retry_after: impl Into<Backoff>) -> Self {
+        self.entry.task.limits.retry_after = retry_after.into();
         self
     }
 
-    /// Which failures deserve another attempt. Default: `[RetryOn::Error]`.
-    pub fn retry_on(self, kinds: impl IntoIterator<Item = RetryOn>) -> Self {
-        let kinds: Vec<RetryOn> = kinds.into_iter().collect();
-        self.entry.task.limits.retry_on = RetryOnSet::of(&kinds);
+    /// Which failures deserve another attempt. Default: `[Failure::Error]`.
+    pub fn retry_on(self, kinds: impl IntoIterator<Item = Failure>) -> Self {
+        let kinds: Vec<Failure> = kinds.into_iter().collect();
+        self.entry.task.limits.retry_on = FailureSet::of(&kinds);
         self
     }
 
     /// How often a waiting run is looked at again. Default: 1 minute.
-    pub fn recheck_every(self, every: Duration) -> Self {
-        self.entry.task.limits.recheck_every = every;
+    pub fn if_not_ready_wait(self, every: Duration) -> Self {
+        self.entry.task.limits.if_not_ready_wait = every;
         self
     }
 
     /// A run still waiting this long after it was created fails. Default: 24 hours.
-    pub fn give_up_after(self, after: Duration) -> Self {
-        self.entry.task.limits.give_up_after = after;
+    pub fn start_within(self, after: Duration) -> Self {
+        self.entry.task.limits.start_within = after;
         self
     }
 
     /// No two runs with the same value of this input field execute at once: the field as the
     /// input's JSON spells it. Default: runs for the same work take turns.
-    pub fn one_per(self, field: &'static str) -> Self {
-        self.entry.task.limits.turn = Turn::OnePer(OnePerField(field));
+    pub fn one_at_a_time_per(self, field: &'static str) -> Self {
+        self.entry.task.limits.turn = Turn::OneAtATimePer(OneAtATimePerField(field));
         self
     }
 
@@ -215,8 +215,8 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
 
     /// Also keep only the newest this many chains it started whose first run did not fail. Default:
     /// no count.
-    pub fn keep_runs_at_most(self, count: u32) -> Self {
-        self.entry.task.limits.keep_runs_at_most = Some(count);
+    pub fn keep_chains_at_most(self, count: u32) -> Self {
+        self.entry.task.limits.keep_chains_at_most = Some(count);
         self
     }
 

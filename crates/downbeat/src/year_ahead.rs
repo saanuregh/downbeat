@@ -58,7 +58,7 @@ fn closes_before_it_opens(registry: &Registry, schedule: &CompiledSchedule, date
 
 /// The problem with `is`, what `task`'s `dates` rule said about `date`, when its latest start is
 /// before its `from`: its `until`, or its `finish_by` less a call of the task's own timeout and
-/// kill grace.
+/// time to stop.
 fn backwards(
     registry: &Registry,
     task: &RegisteredTask,
@@ -203,14 +203,14 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
         let (name, task) = (&schedule.name, schedule.task);
         found.warnings.push(format!(
             "{name}: its rule picks its runs' date ({chosen} for the occurrence on {date}), but {task} has no dates rule, \
-             so a start by hand or a backfill runs on any date; give {task} a dates rule and pick the date with .runs_for"
+             so a start by hand or a backfill runs on any date; give {task} a dates rule and pick the date with .for_previous_date or .for_latest_date"
         ));
     }
     // Only a warning: a task whose dates have not begun yet, such as a market that opens next
     // year, is right to have no run in the window.
     if !runs && let Some(rule) = off_on_chosen_date {
         found.warnings.push(format!(
-            "{}: the date its runs are for (from its rule's .for_date or its .runs_for) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
+            "{}: the date its runs are for (from its rule's .for_date, its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
             schedule.name, schedule.task
         ));
     }

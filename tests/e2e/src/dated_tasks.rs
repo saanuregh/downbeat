@@ -293,7 +293,7 @@ fn finish_by_the_input(_date: NaiveDate, finish: &FinishBy) -> DateIs {
     }
 }
 
-/// Undated; a call lasts at most 6s (a 5s timeout and 1s of kill grace). With `first_call_ms`,
+/// Undated; a call lasts at most 6s (a 5s timeout and 1s of time to stop). With `first_call_ms`,
 /// its first call fails after that long.
 #[task]
 pub async fn finishes_by_input(run: Run, finish: FinishBy) -> TaskResult<()> {
@@ -321,15 +321,15 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .schedule(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
     pipeline.task(follows_by_midnight).dates(by_its_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).dates(by_its_own_midnight).after(starts_by_midnight);
-    pipeline.task(deadline_in_input).dates(by_the_input).attempts(2).backoff(1.seconds());
+    pipeline.task(deadline_in_input).dates(by_the_input).attempts(2).retry_after(1.seconds());
     pipeline.task(waits_then_expires).dates(in_the_window);
     pipeline
         .task(finishes_by_input)
         .dates(finish_by_the_input)
         .timeout(5.seconds())
-        .kill_grace(1.seconds())
+        .time_to_stop(1.seconds())
         .attempts(2)
-        .backoff(1.seconds());
+        .retry_after(1.seconds());
     pipeline.task(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline
         .task(dated_clock)

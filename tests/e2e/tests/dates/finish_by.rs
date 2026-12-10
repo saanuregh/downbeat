@@ -1,5 +1,5 @@
 //! A date's `finish_by`: each call of a run for the date must be able to end by it, so its latest
-//! start is the deadline less the call's timeout and kill grace, checked before every call.
+//! start is the deadline less the call's timeout and time to stop, checked before every call.
 
 use crate::support;
 
@@ -110,7 +110,7 @@ async fn a_start_preview_says_a_run_that_could_not_finish_in_time_would_expire()
         preview.effects
     );
 
-    // A one-second timeout and the second of kill grace fit before the deadline.
+    // A one-second timeout and the second of time to stop fit before the deadline.
     let shorter =
         rpc.start("finishes_by_input", &finish).timeout(std::time::Duration::from_secs(1)).preview().await.unwrap();
     assert!(!shorter.effects.iter().any(|effect| effect.contains("expired")), "{:?}", shorter.effects);

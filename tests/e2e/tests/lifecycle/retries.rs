@@ -1,4 +1,4 @@
-//! Which failures get another attempt, the backoff between them, and "check now" on a run that is
+//! Which failures get another attempt, the `retry_after` wait between them, and "check now" on a run that is
 //! backing off.
 
 use crate::support;
@@ -74,7 +74,7 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
     assert_eq!(done.calls, 2);
 }
 
-// 4.2: `fail` ends the run as `task_failed` on its first call, whatever `attempts` and `retry_on` say.
+// 4.2: `fail_without_retry` ends the run as `task_failed` on its first call, whatever `attempts` and `retry_on` say.
 #[tokio::test]
 async fn fail_ends_the_run_at_once_though_attempts_remain() {
     let database = Database::fresh().await;
@@ -108,7 +108,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     )
     .await;
 
-    // Its backoff is a minute, so only "check now" calls it again this soon.
+    // Its `retry_after` is a minute, so only "check now" calls it again this soon.
     rpc.client.call_as::<Done>(Request::RunsCheckNow { id: run }).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
@@ -145,7 +145,7 @@ async fn a_program_that_cannot_start_is_an_error_and_is_tried_again() {
 }
 
 #[tokio::test]
-async fn the_backoff_the_worker_applies_doubles_from_one_attempt_to_the_next() {
+async fn the_retry_after_wait_the_worker_applies_doubles_from_one_attempt_to_the_next() {
     let database = Database::fresh().await;
     for statement in [
         "CREATE TABLE public.backoffs (failures int2, delay float8)",

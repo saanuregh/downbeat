@@ -154,10 +154,10 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     pipeline.task(confirm_refreshed).after(refresh_token.when(every_refresh_succeeded));
     pipeline
         .task(sync_account)
-        .one_per("broker")
+        .one_at_a_time_per("broker")
         .schedule(ACCOUNT_IDS.map(|id| {
             daily_at([time!("08:00")])
-                .input(Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
+                .with_input(Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
                 .named(format!("sync_account_{id}"))
                 .decide(|o| Fire::run_if(!matches!(o.weekday(), Weekday::Sat | Weekday::Sun), "the weekend"))
         }))
@@ -167,9 +167,12 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     // 17:00 South's books are not closed yet: that run waits until 17:30.
     let brokers = [(Broker::North, "north"), (Broker::South, "south")];
     pipeline.task(settle_trades).dates(settlement_days).schedule(brokers.map(|(broker, name)| {
-        daily_at([time!("17:00"), time!("20:00")]).input(broker).named(format!("settle_trades_{name}"))
+        daily_at([time!("17:00"), time!("20:00")]).with_input(broker).named(format!("settle_trades_{name}"))
     }));
-    pipeline.task(expire_tokens).dates(trading_days).schedule(
-        brokers.map(|(broker, name)| daily_at([time!("15:45")]).input(broker).named(format!("expire_tokens_{name}"))),
-    );
+    pipeline
+        .task(expire_tokens)
+        .dates(trading_days)
+        .schedule(brokers.map(|(broker, name)| {
+            daily_at([time!("15:45")]).with_input(broker).named(format!("expire_tokens_{name}"))
+        }));
 }

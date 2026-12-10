@@ -27,7 +27,7 @@ async fn skips_when_nothing_is_published() {
 ```
 
 `.test(&run, input)` returns `Outcome::Succeeded(output)`, `Skipped(reason)`,
-`NotReady(reason)`, `Failed(error)` or `Stopped(error)`; `fail(reason)` is `Failed(reason)`.
+`NotReady(reason)`, `Failed(error)` or `Stopped(error)`; `fail_without_retry(reason)` is `Failed(reason)`.
 `Stopped` is an error returned once the run was asked to stop (`.already_asked_to_stop()`, or a step
 given `Outcome::Stopped`), which a worker leaves to the stop to decide.
 
@@ -138,7 +138,7 @@ instant:
 | `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule's rule gives, or the occurrence's date. |
 
 `Schedules` reads no run history, so it lists every occurrence of an
-[`.until_done()`](schedules.md#trying-until-the-work-is-done) schedule as running. Test what the
+[`.unless_already_done()`](schedules.md#trying-until-the-work-is-done) schedule as running. Test what the
 option skips against a real database, with the product running.
 
 In a test:
@@ -180,11 +180,11 @@ the fix, on:
   to the parents of both, and a link's `.when` rule written as a closure, a function pointer, a
   reference or a box (see [several links](pipelines.md#several-links-or_after));
 - a task that needs itself;
-- [settings that cannot work](limits.md#what-check-refuses): `retry_on` or `backoff` on a task
-  with one attempt, where they do nothing; `.attempts(0)`; a backoff whose first delay is above
-  its maximum; a zero `timeout`, `kill_grace`, `recheck_every`, `give_up_after`, `keep_runs_for`
-  or `expect_success_every`; `.keep_runs_at_most(0)`; `if_changed` or `accepts` on a task with no
-  input; a `one_per` field that is not one of the input's fields; a `dates` or `accepts` rule
+- [settings that cannot work](limits.md#what-check-refuses): `retry_on` or `retry_after` on a task
+  with one attempt, where they do nothing; `.attempts(0)`; a `retry_after` whose first delay is above
+  its maximum; a zero `timeout`, `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for`
+  or `expect_success_every`; `.keep_chains_at_most(0)`; `if_changed` or `accepts` on a task with no
+  input; a `one_at_a_time_per` field that is not one of the input's fields; a `dates` or `accepts` rule
   written as a closure, a function pointer, a reference or a box;
 - an interval under one second or over one day, a second schedule with no name, `daily_at` with no
   times, an input that cannot be written as JSON (a time that does not exist fails to compile with
@@ -205,14 +205,14 @@ task, on:
 - a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
   skipped;
 - a `dates` rule that gives a run's date an `until` before its `from`, or a `finish_by` that leaves
-  less than one call of the task (its timeout and kill grace) after its `from`, so every run for
+  less than one call of the task (its timeout and time to stop) after its `from`, so every run for
   the date would wait and then expire.
 
 Only `check` runs the pass: a role builds the definition without it.
 
 It warns, without failing, about:
 
-- each task whose own `kill_grace` is longer than `stop_within`, which a deploy cannot give it;
+- each task whose own `time_to_stop` is longer than `stop_within`, which a deploy cannot give it;
 - each program task whose program gets no passed variable (its own or the definition's) and no
   `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
   program, so it can only look at a program task that takes no input and is not

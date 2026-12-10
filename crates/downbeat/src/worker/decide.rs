@@ -17,7 +17,7 @@ use crate::store::audit;
 use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
-use crate::task::RetryOn;
+use crate::task::Failure;
 
 /// Turns how a call ended, and what it warned about, into what to record. The warnings are kept
 /// only when the call ends the run: a call that is tried again starts without them.
@@ -64,9 +64,9 @@ fn decide_call(
                 .with_call(Some(facts.call(CallEnded::Skipped))),
         ),
         CallEnding::Ended(ChildEnding::NotReady(reason)) => {
-            let next = Utc::now() + chrono::TimeDelta::from_std(limits.recheck_every).unwrap_or_default();
+            let next = Utc::now() + chrono::TimeDelta::from_std(limits.if_not_ready_wait).unwrap_or_default();
             Decision::Requeue(Requeue {
-                delay: limits.recheck_every,
+                delay: limits.if_not_ready_wait,
                 because: QueuedBecause::NotReady,
                 reason: reasons::not_ready(&reason, next, context.registry.zone),
                 counts: Counts::Neither,
@@ -77,7 +77,7 @@ fn decide_call(
         // 11.2), so this is an error the function returned on its own.
         CallEnding::Ended(ChildEnding::Error(error)) => {
             let reason = reasons::failed(&error, facts.attempt, limits.attempts);
-            facts.fail_or_retry(RetryOn::Error, CallFailure::Error, reason, error)
+            facts.fail_or_retry(Failure::Error, CallFailure::Error, reason, error)
         }
         CallEnding::Ended(ChildEnding::Fail(reason)) => {
             facts.fail(CallFailure::TaskFailed, reasons::task_failed(&reason), Some(reason))
@@ -96,7 +96,7 @@ fn decide_call(
         }
         CallEnding::Crashed { code, signal } => {
             let reason = reasons::crashed(code, signal, facts.ran_for());
-            facts.fail_or_retry(RetryOn::Crash, CallFailure::Crash, reason.clone(), reason)
+            facts.fail_or_retry(Failure::Crash, CallFailure::Crash, reason.clone(), reason)
         }
         CallEnding::TimedOut => {
             let timeout = match run.timeout_override() {
@@ -105,7 +105,7 @@ fn decide_call(
             };
             let reason = reasons::timed_out(timeout, facts.attempt, limits.attempts);
             facts.fail_or_retry(
-                RetryOn::Timeout,
+                Failure::Timeout,
                 CallFailure::Timeout,
                 reason,
                 format!("timed out after {}", crate::units::format_duration(timeout)),
@@ -116,7 +116,7 @@ fn decide_call(
         }
         CallEnding::ProgramNotStarted(error) => {
             let reason = reasons::program_not_started(&error);
-            facts.fail_or_retry(RetryOn::Error, CallFailure::Error, reason, error)
+            facts.fail_or_retry(Failure::Error, CallFailure::Error, reason, error)
         }
         CallEnding::ProgramFailed { code, signal, stderr_tail } => facts.program_failed(code, signal, &stderr_tail),
         CallEnding::Stopped(StopReason::CancelRequested(by)) => Decision::End(
@@ -226,13 +226,13 @@ impl<'a> CallFacts<'a> {
     /// A failed call: another attempt if the task's limits allows one, otherwise the end.
     pub(super) fn fail_or_retry(
         &self,
-        kind: RetryOn,
+        kind: Failure,
         failure: CallFailure,
         final_reason: String,
         detail: String,
     ) -> Decision {
         let limits = &self.task.spec.limits;
-        let Some(delay) = limits.retry_after(kind, self.attempt) else {
+        let Some(delay) = limits.wait_before_retry(kind, self.attempt) else {
             return self.fail(failure, final_reason, Some(detail));
         };
         let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
@@ -249,7 +249,7 @@ impl<'a> CallFacts<'a> {
     /// tried again as an error is, since failing the run outright would end it for a passing fault.
     pub(super) fn date_rule_failed(&self, error: &str) -> Decision {
         self.fail_or_retry(
-            RetryOn::Error,
+            Failure::Error,
             CallFailure::Error,
             reasons::date_rule_failed(error),
             reasons::date_rule_failed_detail(error),
@@ -260,7 +260,7 @@ impl<'a> CallFacts<'a> {
     fn program_failed(&self, code: Option<i32>, signal: Option<i32>, stderr_tail: &str) -> Decision {
         let failure = if signal.is_some() { CallFailure::Signal } else { CallFailure::ExitCode };
         let reason = reasons::command_failed(code, signal);
-        match self.fail_or_retry(RetryOn::Error, failure, reason.clone(), reason) {
+        match self.fail_or_retry(Failure::Error, failure, reason.clone(), reason) {
             Decision::End(mut ending) => {
                 ending.stderr_tail = Some(stderr_tail.to_owned());
                 Decision::End(ending)

@@ -144,12 +144,12 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     // their inputs differ, so neither joins the other's run.
     pipeline
         .task(takes_a_day)
-        .schedule(schedules.when_in(RULES, at_three().input(downbeat::date!("2030-01-07")).named("on_a_date")))
+        .schedule(schedules.when_in(RULES, at_three().with_input(downbeat::date!("2030-01-07")).named("on_a_date")))
         .schedule(
             schedules.when_in(
                 FIRING,
                 midnight()
-                    .input(downbeat::date!("2030-01-01"))
+                    .with_input(downbeat::date!("2030-01-01"))
                     .named("odd_days")
                     .decide(|o| Fire::run_if(is_odd_day(o.date()), NOT_ITS_DAY)),
             ),
@@ -158,7 +158,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
             schedules.when_in(
                 FIRING,
                 midnight()
-                    .input(downbeat::date!("2030-01-02"))
+                    .with_input(downbeat::date!("2030-01-02"))
                     .named("even_days")
                     .decide(|o| Fire::run_if(!is_odd_day(o.date()), NOT_ITS_DAY)),
             ),

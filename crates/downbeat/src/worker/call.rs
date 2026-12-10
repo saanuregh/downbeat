@@ -152,22 +152,22 @@ impl CallEnding {
 /// What may stop a call, and when.
 pub(crate) struct Limits {
     pub(crate) deadline: Option<Instant>,
-    kill_grace: Duration,
+    time_to_stop: Duration,
 }
 
 impl Limits {
     pub(crate) fn of(run: &RunRow, task: &RegisteredTask, registry: &Registry) -> Limits {
         let timeout = task.timeout(run.timeout_override());
-        Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), kill_grace: registry.kill_grace(task) }
+        Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), time_to_stop: registry.time_to_stop(task) }
     }
 
     /// The grace a stopped call gets: the task's, but at a shutdown no longer than the
     /// definition's, which has to fit inside `stop_within`.
     fn grace(&self, stop: &CallEnding, registry: &Registry) -> Duration {
         if matches!(stop, CallEnding::Interrupted { .. }) {
-            self.kill_grace.min(registry.settings.kill_grace)
+            self.time_to_stop.min(registry.settings.time_to_stop)
         } else {
-            self.kill_grace
+            self.time_to_stop
         }
     }
 }

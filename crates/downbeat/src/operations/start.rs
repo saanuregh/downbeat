@@ -278,7 +278,7 @@ async fn false_conditions(
 /// What the task's `dates` rule would do to a run for `date` prepared at `at`, as preparing it
 /// would decide: skip a date it turns off, wait for a date whose `from` has not come, and expire a
 /// run whose latest start (its `until`, or its `finish_by` less a call of the run's `timeout` and
-/// the kill grace) has passed by the time it may start. `date` is the date the rule looks at, from
+/// the time to stop) has passed by the time it may start. `date` is the date the rule looks at, from
 /// `Registry::date_of_run`; an `input` of `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,

@@ -94,7 +94,7 @@ impl Run {
     }
 
     /// Completes when this run is asked to stop, for use in `tokio::select!`.
-    pub async fn stop_requested(&self) {
+    pub async fn until_asked_to_stop(&self) {
         self.cancelled.cancelled().await;
     }
 
@@ -245,7 +245,7 @@ impl RunLink for RunOnceLink {
             program,
             &self.program_env,
             String::new(),
-            crate::Settings::DEFAULT.kill_grace,
+            crate::Settings::DEFAULT.time_to_stop,
         ))
     }
 }

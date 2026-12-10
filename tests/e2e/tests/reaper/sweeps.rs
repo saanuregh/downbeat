@@ -1,4 +1,4 @@
-//! The reaper ends what nothing else will: runs past their expiry or `give_up_after` (the default
+//! The reaper ends what nothing else will: runs past their expiry or `start_within` (the default
 //! one for a task this build does not have), and runs whose worker was lost with no attempt left; a
 //! run it cannot end holds up no other.
 
@@ -43,7 +43,7 @@ async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
 }
 
 #[tokio::test]
-async fn a_run_queued_past_give_up_after_fails_with_its_last_reason() {
+async fn a_run_queued_past_start_within_fails_with_its_last_reason() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -70,7 +70,7 @@ async fn a_run_queued_past_give_up_after_fails_with_its_last_reason() {
 }
 
 #[tokio::test]
-async fn a_start_due_later_than_give_up_after_waits_until_due() {
+async fn a_start_due_later_than_start_within_waits_until_due() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let later = chrono::Utc::now() + chrono::TimeDelta::hours(25);
@@ -93,7 +93,7 @@ async fn a_start_due_later_than_give_up_after_waits_until_due() {
 }
 
 // 9.6: a queued run of a task this build does not have is given up once it has waited the default
-// `give_up_after` past its due time, not before.
+// `start_within` past its due time, not before.
 #[tokio::test]
 async fn a_run_of_a_task_this_build_does_not_have_is_given_up_after_the_default_wait() {
     let database = Database::fresh().await;
@@ -126,7 +126,7 @@ async fn a_run_of_a_task_this_build_does_not_have_is_given_up_after_the_default_
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert!(waiting, "a run of an unknown task waits the default give_up_after");
+    assert!(waiting, "a run of an unknown task waits the default start_within");
 }
 
 /// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
@@ -324,7 +324,7 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
         .execute(pool)
         .await
         .unwrap();
-    // Past the default `give_up_after` of a day: the step after expiry ends it.
+    // Past the default `start_within` of a day: the step after expiry ends it.
     sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 days', due_at = now() - interval '2 days' WHERE run_id = $1")
         .bind(gave_up)
         .execute(pool)

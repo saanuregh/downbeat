@@ -34,7 +34,7 @@ pub fn every<D: DateKind>(interval: Duration) -> Schedule<(), D> {
 }
 
 /// A schedule whose runs take an input of type `I`, for a task of date kind `D`. `I` is `()` until
-/// `.input(…)` is given.
+/// `.with_input(…)` is given.
 pub struct Schedule<I, D> {
     pub(crate) spec: ScheduleSpec,
     marker: PhantomData<fn() -> (I, D)>,
@@ -98,24 +98,25 @@ pub(crate) struct ScheduleSpec {
     pub(crate) input: Result<Value, String>,
     /// From `.decide(…)`; without one, every occurrence runs.
     pub(crate) rule: Option<Rule>,
-    /// From `.until_done()`.
-    pub(crate) until_done: bool,
-    /// From `.runs_for(…)`.
+    /// From `.unless_already_done()`.
+    pub(crate) unless_already_done: bool,
+    /// From `.for_previous_date()`, `.for_latest_date()` or `.runs_for(…)`.
     pub(crate) runs_for: Option<RunDate>,
     /// From `.delayed(…)`; zero without one.
     pub(crate) delay: Duration,
 }
 
-/// Which of its task's dates a schedule's run is for, picked by [`Schedule::runs_for`] from the
-/// task's own `dates` rule, asked with the schedule's input. A date counts when the rule does not
-/// turn it off, whatever its `from` and `until`; the search looks back at most 31 days.
+/// Which of its task's dates a schedule's run is for, picked by [`Schedule::runs_for`],
+/// [`Schedule::for_previous_date`] or [`Schedule::for_latest_date`] from the task's own `dates`
+/// rule, asked with the schedule's input. A date counts when the rule does not turn it off,
+/// whatever its `from` and `until`; the search looks back at most 31 days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunDate {
     /// The latest of the task's dates before the occurrence's date: a morning run for the
-    /// previous session.
+    /// previous session. Write [`Schedule::for_previous_date`].
     LatestBefore,
     /// The latest of the task's dates on or before the occurrence's date: an evening run that, on
-    /// a day off, is for the last session.
+    /// a day off, is for the last session. Write [`Schedule::for_latest_date`].
     LatestUpTo,
     /// The day before the occurrence's date, so each of the task's dates runs once, the morning
     /// after; when the day before is not one of them, the occurrence makes no run.
@@ -159,7 +160,7 @@ impl<D: DateKind> Schedule<(), D> {
                 form,
                 input: Ok(Value::Null),
                 rule: None,
-                until_done: false,
+                unless_already_done: false,
                 runs_for: None,
                 delay: Duration::ZERO,
             },
@@ -170,7 +171,7 @@ impl<D: DateKind> Schedule<(), D> {
     /// The input of every run the schedule creates. Required when the task takes an input. For one
     /// schedule per input, add one per value in a loop, each `.named(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as a task's input is given everywhere.
-    pub fn input<T: TaskData + Clone>(self, value: T) -> Schedule<T, D> {
+    pub fn with_input<T: TaskData + Clone>(self, value: T) -> Schedule<T, D> {
         let mut spec = self.spec;
         spec.input = serde_json::to_value(&value).map_err(|error| error.to_string());
         Schedule { spec, marker: PhantomData }
@@ -194,6 +195,29 @@ impl<I, D: DateKind> Schedule<I, D> {
     pub fn decide(mut self, rule: impl Fn(&Occurrence) -> Fire<D> + Send + Sync + 'static) -> Self {
         self.spec.rule = Some(decide::erase(rule));
         self
+    }
+
+    /// Make each run for the latest of the task's dates before the occurrence's date, picked from
+    /// the task's own `dates` rule: a morning run for the previous session. The task must have a
+    /// `dates` rule, and the schedule's rule, if any, must not also give a date with `.for_date`.
+    #[must_use]
+    pub fn for_previous_date(self) -> Self
+    where
+        D: ChoosesDate,
+    {
+        self.runs_for(RunDate::LatestBefore)
+    }
+
+    /// Make each run for the latest of the task's dates on or before the occurrence's date, picked
+    /// from the task's own `dates` rule: an evening run that, on a day off, is for the last
+    /// session. The task must have a `dates` rule, and the schedule's rule, if any, must not also
+    /// give a date with `.for_date`.
+    #[must_use]
+    pub fn for_latest_date(self) -> Self
+    where
+        D: ChoosesDate,
+    {
+        self.runs_for(RunDate::LatestUpTo)
     }
 
     /// Pick each run's date from the task's own `dates` rule, as [`RunDate`] says, instead of the
@@ -225,8 +249,8 @@ impl<I, D: DateKind> Schedule<I, D> {
     /// is joined, as any request for queued work is, so if it fails this occurrence does not try
     /// again.
     #[must_use]
-    pub fn until_done(mut self) -> Self {
-        self.spec.until_done = true;
+    pub fn unless_already_done(mut self) -> Self {
+        self.spec.unless_already_done = true;
         self
     }
 }

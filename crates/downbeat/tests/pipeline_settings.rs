@@ -3,7 +3,7 @@
 //! tasks, because `check` refuses a task no pipeline names.
 
 use downbeat::prelude::*;
-use downbeat::{Queue, RetryOn};
+use downbeat::{Failure, Queue};
 use serde::{Deserialize, Serialize};
 
 const REPORTS: Queue = Queue::named("reports");
@@ -41,15 +41,15 @@ fn every_setting(pipeline: &mut Pipeline) {
         .queue(REPORTS)
         .priority(3)
         .timeout(2.hours())
-        .kill_grace(30.seconds())
+        .time_to_stop(30.seconds())
         .attempts(3)
-        .backoff(1.minutes()..=20.minutes())
-        .retry_on([RetryOn::Error, RetryOn::Timeout])
-        .recheck_every(5.minutes())
-        .give_up_after(12.hours())
-        .one_per("account")
+        .retry_after(1.minutes()..=20.minutes())
+        .retry_on([Failure::Error, Failure::Timeout])
+        .if_not_ready_wait(5.minutes())
+        .start_within(12.hours())
+        .one_at_a_time_per("account")
         .keep_runs_for(7.days())
-        .keep_runs_at_most(50)
+        .keep_chains_at_most(50)
         .expect_success_every(26.hours())
         .dates(weekdays)
         .accepts(is_large)
@@ -78,14 +78,14 @@ fn each_setter_reaches_check_output() {
         "queue reports",
         "priority 3",
         "timeout 2h",
-        "kill grace 30s",
-        "attempts 3, backoff 1m..=20m",
+        "time to stop 30s",
+        "attempts 3, retry after 1m..=20m",
         "retry on error, timeout",
-        "recheck every 5m",
-        "give up after 12h",
-        "one per account",
+        "if not ready wait 5m",
+        "start within 12h",
+        "one at a time per account",
         "keep runs for 7d",
-        "keep at most 50 runs",
+        "keep at most 50 chains",
         "expect success every 1d2h",
     ] {
         assert!(printed.contains(line), "missing {line:?} in\n{printed}");
@@ -103,14 +103,14 @@ fn a_second_call_replaces_the_first() {
     assert!(printed.contains("timeout 2h") && !printed.contains("timeout 1h"), "{printed}");
 }
 
-fn one_per_typo(pipeline: &mut Pipeline) {
-    pipeline.task(place_order).one_per("acount");
+fn one_at_a_time_per_typo(pipeline: &mut Pipeline) {
+    pipeline.task(place_order).one_at_a_time_per("acount");
 }
 
 #[test]
-fn one_per_names_a_field_of_the_input() {
-    let problems = problems_of(one_per_typo);
-    let expected = "place_order: one_per names \"acount\", which is not a field of its input (Order); its fields are account, amount";
+fn one_at_a_time_per_names_a_field_of_the_input() {
+    let problems = problems_of(one_at_a_time_per_typo);
+    let expected = "place_order: one_at_a_time_per names \"acount\", which is not a field of its input (Order); its fields are account, amount";
     assert!(problems.iter().any(|problem| problem == expected), "{problems:#?}");
 }
 

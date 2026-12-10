@@ -144,7 +144,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
     without waiting;
   - then the [`accepts` rule](../build/tasks.md) about the input: a rejected input prints `Skipped`.
 - A rule that panics prints `Failed`. The rules that read the run history do not apply, because
-  there is no database: needs, `if_changed`, `latest_date_only` and `.until_done()`.
+  there is no database: needs, `if_changed`, `latest_date_only` and `.unless_already_done()`.
 - A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
   process. `check`, `start`, `health` and the server never build it.
 - A program task's program starts as a worker would start it, with its input on standard input,

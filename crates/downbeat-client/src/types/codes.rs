@@ -197,13 +197,13 @@ words! {
     QueuedBecause {
         /// Due, and waiting for a free slot on its queue.
         NoFreeWorker => "no_free_worker",
-        /// Another run holds its turn: the same work or `one_per`.
+        /// Another run holds its turn: the same work or `one_at_a_time_per`.
         WaitingTurn => "waiting_turn",
         /// Its task or queue is paused, or everything is.
         Paused => "paused",
         /// The function returned `not_ready`, or the program exited with status 75.
         NotReady => "not_ready",
-        /// A call failed, and the next attempt waits for its backoff.
+        /// A call failed, and the next attempt waits for its `retry_after`.
         BackingOff => "backing_off",
         /// Its `wait_until` time, or its date's `from` by its `dates` rule, has not come yet.
         ScheduledLater => "scheduled_later",
@@ -238,7 +238,7 @@ words! {
         DateOff => "date_off",
         /// A linked run whose link's `.when` rule was false for what its parents handed over.
         LinkNotTaken => "link_not_taken",
-        /// A run of a schedule with `.until_done()` whose work had already succeeded for its date.
+        /// A run of a schedule with `.unless_already_done()` whose work had already succeeded for its date.
         AlreadyDone => "already_done",
     }
 }
@@ -262,11 +262,11 @@ words! {
         BadInput => "bad_input",
         /// A task function's output was over 64 KiB.
         OutputTooLarge => "output_too_large",
-        /// The function returned `fail(…)`: never tried again.
+        /// The function returned `fail_without_retry(…)`: never tried again.
         TaskFailed => "task_failed",
-        /// Still queued `give_up_after` after it was created and due.
+        /// Still queued `start_within` after it was created and due.
         GaveUp => "gave_up",
-        /// The task is not in the build, and the run waited the default `give_up_after`.
+        /// The task is not in the build, and the run waited the default `start_within`.
         TaskNotRegistered => "task_not_registered",
     }
 }

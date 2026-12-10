@@ -112,8 +112,8 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         .task(fetch_prices)
         .dates(trading_days)
         .attempts(3)
-        .backoff(10.seconds()..=2.minutes())
-        .keep_runs_at_most(50);
+        .retry_after(10.seconds()..=2.minutes())
+        .keep_chains_at_most(50);
     match deployment {
         Deployment::Production => {
             fetches.schedule(daily_at(half_hours_of_the_session()));

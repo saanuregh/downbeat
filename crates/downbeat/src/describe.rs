@@ -8,7 +8,7 @@ use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, RunDate, Times};
 use crate::units::format_duration;
 
-/// A schedule in words: `Asia/Kolkata daily at 17:00, decided by a rule, until done`, then which
+/// A schedule in words: `Asia/Kolkata daily at 17:00, decided by a rule, unless already done`, then which
 /// date its runs are for and their delay when it sets them.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
@@ -19,14 +19,14 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
     };
     let rule = if schedule.rule.is_some() { ", decided by a rule" } else { "" };
-    let until_done = if schedule.until_done { ", until done" } else { "" };
+    let unless_already_done = if schedule.unless_already_done { ", unless already done" } else { "" };
     let runs_for = match schedule.runs_for {
         None => "",
         Some(RunDate::LatestBefore) => ", for the task's latest date before that day",
         Some(RunDate::LatestUpTo) => ", for the task's latest date up to that day",
         Some(RunDate::DayBeforeIfOpen) => ", for the day before when it is one of the task's dates",
     };
-    let mut text = format!("{} {times}{rule}{until_done}{runs_for}", schedule.zone);
+    let mut text = format!("{} {times}{rule}{unless_already_done}{runs_for}", schedule.zone);
     if !schedule.delay.is_zero() {
         write!(text, ", starts {} later", format_duration(schedule.delay)).ok();
     }
@@ -115,22 +115,22 @@ mod tests {
             zone: chrono_tz::Asia::Kolkata,
             input: serde_json::Value::Null,
             rule: None,
-            until_done: false,
+            unless_already_done: false,
             runs_for: None,
             delay: std::time::Duration::ZERO,
         }
     }
 
     #[test]
-    fn a_schedule_writes_its_zone_and_times_whether_a_rule_decides_and_until_done() {
+    fn a_schedule_writes_its_zone_and_times_whether_a_rule_decides_and_unless_already_done() {
         use crate::units::DurationExt;
         assert_eq!(schedule(&at_seven()), "Asia/Kolkata daily at 07:00, 17:30");
         let mut every = at_seven();
         every.times = Times::Every { interval: 5.minutes() };
         every.rule = Some(std::sync::Arc::new(|_: &crate::schedule::Occurrence| Verdict::RUN));
         assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule");
-        every.until_done = true;
-        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule, until done");
+        every.unless_already_done = true;
+        assert_eq!(schedule(&every), "Asia/Kolkata every 5m, decided by a rule, unless already done");
     }
 
     #[test]

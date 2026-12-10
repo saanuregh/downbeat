@@ -196,7 +196,7 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
         Settings {
             heartbeat: Duration::from_secs(1),
             lease: Duration::from_secs(3),
-            kill_grace: Duration::from_secs(1),
+            time_to_stop: Duration::from_secs(1),
             // Leaves one second to drain, after the grace and five seconds to release runs.
             stop_within: Duration::from_secs(7),
             poll: Duration::from_millis(200),

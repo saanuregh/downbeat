@@ -1,6 +1,6 @@
 //! Preparing a run, before its function is first called: for a linked run, test its link's `.when`
 //! rule; build its input and test it with the task's `accepts` rule in the worker, store the
-//! input, check the task's `dates` rule about the run's date, and check `.until_done()`, needs and
+//! input, check the task's `dates` rule about the run's date, and check `.unless_already_done()`, needs and
 //! `if_changed` against history. A run that has begun its work is never prepared again; only its
 //! latest start is checked again before each later call.
 
@@ -22,7 +22,7 @@ use crate::store::claim::{self, Counts, Held, Requeue};
 use crate::store::ending::Ending;
 use crate::store::history;
 use crate::store::runs::RunRow;
-use crate::task::RetryOn;
+use crate::task::Failure;
 use chrono::NaiveDate;
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
@@ -101,7 +101,7 @@ fn cut_short(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>
             facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
         }
         Unfinished::TimedOut => facts.fail_or_retry(
-            RetryOn::Timeout,
+            Failure::Timeout,
             CallFailure::Timeout,
             reasons::preparing_timed_out(),
             reasons::preparing_timed_out_detail(),
@@ -188,7 +188,7 @@ fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTas
 }
 
 /// A run whose date's latest start (its `dates` rule's `until`, or its `finish_by` less the call's
-/// timeout and kill grace) has passed expires before its call starts. Checked before every call,
+/// timeout and time to stop) has passed expires before its call starts. Checked before every call,
 /// retries of a run that has begun included, because no call of a run for a date may start after
 /// that time.
 #[allow(clippy::result_large_err)]
@@ -268,7 +268,7 @@ async fn check_conditions(
         )));
     }
     let pool = &context.pool;
-    if run.started_by == StartedBy::Schedule && until_done(context, run) {
+    if run.started_by == StartedBy::Schedule && unless_already_done(context, run) {
         let day = context.registry.work_day(run.for_date, run.due_at);
         if let Some(by) =
             history::done_for(pool, &run.task_name, &prepared.input_hash, day).await.map_err(Decision::database)?
@@ -304,7 +304,7 @@ async fn check_conditions(
     }
     let compared = matches!(run.started_by, StartedBy::Schedule | StartedBy::Link);
     if task.spec.if_changed && compared {
-        let per_value = matches!(task.spec.limits.turn, crate::task::Turn::OnePer(_)).then_some(turn);
+        let per_value = matches!(task.spec.limits.turn, crate::task::Turn::OneAtATimePer(_)).then_some(turn);
         if let Some((Some(last_hash), at)) =
             history::last_success(pool, &run.task_name, run.for_date, per_value).await.map_err(Decision::database)?
             && last_hash == prepared.input_hash
@@ -318,10 +318,10 @@ async fn check_conditions(
     Ok(())
 }
 
-/// Whether the run's schedule, in this build, has `.until_done()`. A schedule a deploy removed has
+/// Whether the run's schedule, in this build, has `.unless_already_done()`. A schedule a deploy removed has
 /// not: its run goes ahead.
-fn until_done(context: &WorkerContext, run: &RunRow) -> bool {
-    run.schedule.as_deref().and_then(|name| context.registry.schedules.get(name)).is_some_and(|s| s.until_done)
+fn unless_already_done(context: &WorkerContext, run: &RunRow) -> bool {
+    run.schedule.as_deref().and_then(|name| context.registry.schedules.get(name)).is_some_and(|s| s.unless_already_done)
 }
 
 /// A `done_on_same_date` need is met by the needed task's success for the date, or when the date

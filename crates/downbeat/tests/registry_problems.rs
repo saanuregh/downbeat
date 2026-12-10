@@ -265,23 +265,23 @@ async fn retries_with_attempts(_run: Run) -> TaskResult<()> {
 }
 
 fn retry_limits(pipeline: &mut Pipeline) {
-    pipeline.task(retries_without_attempts).attempts(1).retry_on([RetryOn::Error, RetryOn::Timeout]);
-    pipeline.task(backs_off_without_attempts).attempts(1).backoff(Duration::from_mins(1));
+    pipeline.task(retries_without_attempts).attempts(1).retry_on([Failure::Error, Failure::Timeout]);
+    pipeline.task(backs_off_without_attempts).attempts(1).retry_after(Duration::from_mins(1));
     pipeline
         .task(retries_with_attempts)
         .attempts(2)
-        .retry_on([RetryOn::Error, RetryOn::Timeout])
-        .backoff(Duration::from_mins(1));
+        .retry_on([Failure::Error, Failure::Timeout])
+        .retry_after(Duration::from_mins(1));
 }
 
 #[test]
 fn a_retry_limit_with_one_attempt_is_reported() {
     let problems = problems_of(&[("p", retry_limits)]);
     assert_reported(&problems, "retries_without_attempts: retry_on has no effect with one attempt; set attempts");
-    assert_reported(&problems, "backs_off_without_attempts: backoff has no effect with one attempt; set attempts");
+    assert_reported(&problems, "backs_off_without_attempts: retry_after has no effect with one attempt; set attempts");
     assert!(
         !problems.iter().any(|problem| problem.starts_with("retries_with_attempts")),
-        "with attempts, retry_on and backoff are fine: {problems:#?}"
+        "with attempts, retry_on and retry_after are fine: {problems:#?}"
     );
 }
 
@@ -296,12 +296,12 @@ async fn zero_timeout(_run: Run) -> TaskResult<()> {
 }
 
 #[task]
-async fn zero_recheck(_run: Run) -> TaskResult<()> {
+async fn zero_if_not_ready_wait(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 #[task]
-async fn zero_give_up(_run: Run) -> TaskResult<()> {
+async fn zero_start_within(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
@@ -311,7 +311,7 @@ async fn keeps_no_runs(_run: Run) -> TaskResult<()> {
 }
 
 #[task]
-async fn zero_kill_grace(_run: Run) -> TaskResult<()> {
+async fn zero_time_to_stop(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
@@ -326,18 +326,18 @@ async fn expects_success_at_once(_run: Run) -> TaskResult<()> {
 }
 
 #[task]
-async fn backoff_above_its_max(_run: Run) -> TaskResult<()> {
+async fn retry_after_above_its_max(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn zero_limits(pipeline: &mut Pipeline) {
     pipeline.task(no_attempts).attempts(0);
     pipeline.task(zero_timeout).timeout(Duration::ZERO);
-    pipeline.task(zero_recheck).recheck_every(Duration::ZERO);
-    pipeline.task(zero_give_up).give_up_after(Duration::ZERO);
-    pipeline.task(keeps_no_runs).keep_runs_at_most(0);
-    pipeline.task(backoff_above_its_max).attempts(2).backoff(Duration::from_mins(10)..=Duration::from_mins(1));
-    pipeline.task(zero_kill_grace).kill_grace(Duration::ZERO);
+    pipeline.task(zero_if_not_ready_wait).if_not_ready_wait(Duration::ZERO);
+    pipeline.task(zero_start_within).start_within(Duration::ZERO);
+    pipeline.task(keeps_no_runs).keep_chains_at_most(0);
+    pipeline.task(retry_after_above_its_max).attempts(2).retry_after(Duration::from_mins(10)..=Duration::from_mins(1));
+    pipeline.task(zero_time_to_stop).time_to_stop(Duration::ZERO);
     pipeline.task(keeps_runs_for_no_time).keep_runs_for(Duration::ZERO);
     pipeline.task(expects_success_at_once).expect_success_every(Duration::ZERO);
 }
@@ -347,11 +347,11 @@ fn a_limit_that_cannot_work_is_reported() {
     let problems = problems_of(&[("p", zero_limits)]);
     assert_reported(&problems, "no_attempts: attempts must be 1 or more");
     assert_reported(&problems, "zero_timeout: timeout must be more than zero");
-    assert_reported(&problems, "zero_recheck: recheck_every must be more than zero");
-    assert_reported(&problems, "zero_give_up: give_up_after must be more than zero");
-    assert_reported(&problems, "keeps_no_runs: keep_runs_at_most must be 1 or more");
-    assert_reported(&problems, "backoff_above_its_max: backoff starts at 10m, above its maximum of 1m");
-    assert_reported(&problems, "zero_kill_grace: kill_grace must be more than zero");
+    assert_reported(&problems, "zero_if_not_ready_wait: if_not_ready_wait must be more than zero");
+    assert_reported(&problems, "zero_start_within: start_within must be more than zero");
+    assert_reported(&problems, "keeps_no_runs: keep_chains_at_most must be 1 or more");
+    assert_reported(&problems, "retry_after_above_its_max: retry_after starts at 10m, above its maximum of 1m");
+    assert_reported(&problems, "zero_time_to_stop: time_to_stop must be more than zero");
     assert_reported(&problems, "keeps_runs_for_no_time: keep_runs_for must be more than zero");
     assert_reported(&problems, "expects_success_at_once: expect_success_every must be more than zero");
 }

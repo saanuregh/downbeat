@@ -1,4 +1,4 @@
-//! Pruning: old chains, the chains `keep_runs_at_most` counts, and chains whose lock is held.
+//! Pruning: old chains, the chains `keep_chains_at_most` counts, and chains whose lock is held.
 
 mod kept_chains;
 mod locked_chains;

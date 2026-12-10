@@ -35,7 +35,7 @@ pub(crate) struct CheckedStart {
 }
 
 /// The key a run takes turns on (rule 2), given its task's limits. Only the same work is per date:
-/// `one_per` takes turns across a dated task's dates. An undated task's same-work
+/// `one_at_a_time_per` takes turns across a dated task's dates. An undated task's same-work
 /// key has no date, so its format is the one it always had.
 pub(crate) fn turn_key(
     task: &str,
@@ -49,7 +49,7 @@ pub(crate) fn turn_key(
             Some(date) => format!("{task}@{date}:{input_hash}"),
             None => format!("{task}:{input_hash}"),
         },
-        Turn::OnePer(field) => format!("{task}:{}={}", field.0, turn_value.unwrap_or("")),
+        Turn::OneAtATimePer(field) => format!("{task}:{}={}", field.0, turn_value.unwrap_or("")),
     }
 }
 
@@ -151,7 +151,7 @@ async fn create_started(
 #[cfg(test)]
 mod tests {
     use super::turn_key;
-    use crate::task::{Limits, OnePerField, Turn};
+    use crate::task::{Limits, OneAtATimePerField, Turn};
     use chrono::NaiveDate;
 
     #[test]
@@ -164,10 +164,10 @@ mod tests {
             turn_key("task", &limits(Turn::SameWork), None, "", None),
             turn_key("task", &limits(Turn::SameWork), day, hash, None),
             turn_key("task", &limits(Turn::SameWork), day, "", None),
-            turn_key("task", &limits(Turn::OnePer(OnePerField("account"))), None, hash, Some("*")),
-            turn_key("task", &limits(Turn::OnePer(OnePerField("account"))), None, hash, Some(hash)),
-            turn_key("task", &limits(Turn::OnePer(OnePerField("account"))), None, hash, Some("")),
-            turn_key("task", &limits(Turn::OnePer(OnePerField("other"))), None, hash, Some(hash)),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), None, hash, Some("*")),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), None, hash, Some(hash)),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), None, hash, Some("")),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("other"))), None, hash, Some(hash)),
         ];
         let distinct: std::collections::BTreeSet<_> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:#?}");
@@ -184,8 +184,10 @@ mod tests {
         assert_eq!(same_work(monday), "task@2030-01-07:abc");
         assert_ne!(same_work(monday), same_work(tuesday));
         assert_ne!(same_work(monday), same_work(None));
-        let across = |date| turn_key("task", &limits(Turn::OnePer(OnePerField("account"))), date, "abc", Some("7"));
-        assert_eq!(across(monday), across(tuesday), "one_per takes turns across dates");
-        assert_eq!(across(monday), across(None), "one_per has no date in its key");
+        let across = |date| {
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), date, "abc", Some("7"))
+        };
+        assert_eq!(across(monday), across(tuesday), "one_at_a_time_per takes turns across dates");
+        assert_eq!(across(monday), across(None), "one_at_a_time_per has no date in its key");
     }
 }

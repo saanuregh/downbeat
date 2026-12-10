@@ -27,7 +27,7 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         registry.tasks.iter().map(|(name, task)| (*name, task.spec.limits.keep_runs_for)).collect();
     while prune_older_than(pool, &retention).await? == BATCH && started.elapsed() < PASS_BUDGET {}
     for (name, task) in &registry.tasks {
-        if let Some(count) = task.spec.limits.keep_runs_at_most {
+        if let Some(count) = task.spec.limits.keep_chains_at_most {
             while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
         }
     }

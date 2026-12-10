@@ -104,7 +104,7 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(bhav_archive)
         .attempts(3)
-        .backoff(30.seconds()..=10.minutes())
+        .retry_after(30.seconds()..=10.minutes())
         .schedule(every(30.minutes()))
         .schedule(daily_at([time!("07:30")]).named("morning"))
         .schedule(daily_at([time!("19:00")]).named("evening").decide(always));
@@ -117,9 +117,9 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
         .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
     pipeline
         .task(eod_report)
-        .one_per("broker_id")
+        .one_at_a_time_per("broker_id")
         .attempts(3)
-        .retry_on([RetryOn::Error, RetryOn::Timeout])
+        .retry_on([Failure::Error, Failure::Timeout])
         .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.task(day_report).after((bhav_archive, bhav_candles));
 }
@@ -154,14 +154,14 @@ fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: chrono::NaiveTime) {
     pipeline
         .task(token_refresh)
         .queue(HEAVY)
-        .keep_runs_at_most(20)
+        .keep_chains_at_most(20)
         .schedule(daily_at([refresh_at]))
         .schedule(daily_at([time!("12:00")]).named("token_refresh_noon").decide(|_| Fire::run()))
         .schedule(every(6.hours()).named("token_refresh_often").decide(always));
     pipeline
         .task(broker_statement)
         .dates(nse_dates)
-        .schedule(daily_at([time!("07:00")]).input(7).decide(the_nse_date_before))
+        .schedule(daily_at([time!("07:00")]).with_input(7).decide(the_nse_date_before))
         .needs(broker_dates.done_on_same_date());
     pipeline.task(export_statement).latest_date_only().after(broker_statement.map(|_: String| 7));
     pipeline.task(broker_dates);
@@ -253,7 +253,7 @@ fn limits_come_from_the_pipeline_entry() {
     // The pipeline entry's setters write the task's limits, which check prints under the task.
     let printed = downbeat::testing::check(definition()).unwrap().pipelines;
     assert!(printed.contains("    queue heavy\n    timeout 3h\n  day_report\n"), "{printed}");
-    assert!(printed.contains("    queue heavy\n    keep at most 20 runs\n"), "{printed}");
+    assert!(printed.contains("    queue heavy\n    keep at most 20 chains\n"), "{printed}");
 }
 
 #[test]

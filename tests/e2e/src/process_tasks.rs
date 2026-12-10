@@ -116,7 +116,7 @@ pub fn prints_secrets() -> Program {
 /// own grace of three seconds lets it finish, where the definition's one second would not.
 #[task]
 pub async fn cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
-    run.stop_requested().await;
+    run.until_asked_to_stop().await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::msg(error.to_string()))?;
     Ok(())
@@ -135,7 +135,7 @@ pub fn program_cleans_up_slowly(input: Text) -> Program {
 /// grace can cut the cleanup short.
 #[task]
 pub async fn cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
-    run.stop_requested().await;
+    run.until_asked_to_stop().await;
     tokio::time::sleep(Duration::from_secs(8)).await;
     std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::msg(error.to_string()))?;
     Ok(())
@@ -201,7 +201,7 @@ pub fn sleeps_a_minute() -> Program {
 
 /// An input that panics at one stage of being started, by its `stage`: `decode` when it is
 /// decoded, `identity` when it is hashed. Any other stage is harmless. Its `TaskData` is written by
-/// hand, so it lists its fields itself, as `one_per` needs.
+/// hand, so it lists its fields itself, as `one_at_a_time_per` needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fragile {
     #[serde(deserialize_with = "fragile_stage")]
@@ -232,7 +232,7 @@ impl TaskData for Fragile {
     }
 }
 
-/// One per account, so starting it reads its input's `one_per` field from the stored input.
+/// One at a time per account, so starting it reads its input's `one_at_a_time_per` field from the stored input.
 #[task]
 pub async fn takes_fragile(_run: Run, input: Fragile) -> TaskResult<()> {
     let _ = input;
@@ -288,10 +288,10 @@ pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_secrets);
     pipeline.task(prints_secrets);
     pipeline.task(tells_shared);
-    pipeline.task(cleans_up_slowly).timeout(1.seconds()).kill_grace(3.seconds());
-    pipeline.task(program_cleans_up_slowly).timeout(1.seconds()).kill_grace(8.seconds());
-    pipeline.task(cleans_up_for_long).timeout(1.seconds()).kill_grace(20.seconds());
-    pipeline.task(program_cleans_up_for_long).timeout(1.seconds()).kill_grace(20.seconds());
+    pipeline.task(cleans_up_slowly).timeout(1.seconds()).time_to_stop(3.seconds());
+    pipeline.task(program_cleans_up_slowly).timeout(1.seconds()).time_to_stop(8.seconds());
+    pipeline.task(cleans_up_for_long).timeout(1.seconds()).time_to_stop(20.seconds());
+    pipeline.task(program_cleans_up_for_long).timeout(1.seconds()).time_to_stop(20.seconds());
     pipeline.task(ticks_and_checkpoints);
     pipeline.task(not_ready_when_asked_to_stop);
     pipeline.task(sleeps_a_minute);
@@ -300,7 +300,7 @@ pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline
         .task(keeps_its_number)
         .after(starts_a_mapped_link.map(|_: Number| Number { n: i64::from(std::process::id()) }));
-    pipeline.task(takes_fragile).one_per("account");
+    pipeline.task(takes_fragile).one_at_a_time_per("account");
     pipeline.task(names_a_huge_program);
     pipeline.task(says_too_much);
 }

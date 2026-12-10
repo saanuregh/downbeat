@@ -180,9 +180,9 @@ pub struct Settings {
     /// How long a run stays owned without a renewal.
     pub lease: Duration,
     /// How long a function has to stop after it is asked to, before its process is killed.
-    pub kill_grace: Duration,
+    pub time_to_stop: Duration,
     /// The time the platform allows between SIGTERM and SIGKILL. On shutdown a worker waits for
-    /// functions to end on their own for what is left of it after `kill_grace` and five seconds
+    /// functions to end on their own for what is left of it after `time_to_stop` and five seconds
     /// to release its runs.
     pub stop_within: Duration,
     /// How often servers and workers look for work.
@@ -200,7 +200,7 @@ impl Settings {
     pub const DEFAULT: Settings = Settings {
         heartbeat: Duration::from_secs(15),
         lease: Duration::from_secs(180),
-        kill_grace: Duration::from_secs(10),
+        time_to_stop: Duration::from_secs(10),
         stop_within: Duration::from_secs(30),
         poll: Duration::from_secs(1),
     };
@@ -221,18 +221,18 @@ impl Settings {
     }
 
     /// On shutdown, how long a worker waits for functions to end on their own: what `stop_within`
-    /// leaves after `kill_grace` and the release time.
+    /// leaves after `time_to_stop` and the release time.
     pub(crate) fn drain(&self) -> Duration {
-        self.stop_within.saturating_sub(self.kill_grace + Self::RELEASE_TIME)
+        self.stop_within.saturating_sub(self.time_to_stop + Self::RELEASE_TIME)
     }
 
     /// Why a worker cannot start with these settings, if it cannot.
     pub(crate) fn shutdown_problem(&self) -> Option<String> {
         self.drain().is_zero().then(|| {
             format!(
-                "stop_within ({:?}) leaves no time to drain after kill grace ({:?}) and release ({:?})",
+                "stop_within ({:?}) leaves no time to drain after time_to_stop ({:?}) and release ({:?})",
                 self.stop_within,
-                self.kill_grace,
+                self.time_to_stop,
                 Self::RELEASE_TIME
             )
         })

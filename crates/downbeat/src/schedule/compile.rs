@@ -53,7 +53,7 @@ pub(crate) fn compile(
         zone,
         input,
         rule: spec.rule,
-        until_done: spec.until_done,
+        unless_already_done: spec.unless_already_done,
         runs_for: spec.runs_for,
         delay: spec.delay,
     }

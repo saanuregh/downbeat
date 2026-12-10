@@ -91,7 +91,7 @@ async fn a_run_interrupted_after_storing_its_first_checkpoint_says_it_continues_
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    // Drain (1 s), then the stop is asked and ignored, then kill_grace (1 s): the run sleeps on.
+    // Drain (1 s), then the stop is asked and ignored, then time_to_stop (1 s): the run sleeps on.
     let log = app.stop_and_read_log();
 
     let reason: Option<String> = sqlx::query_scalar("SELECT queued_reason FROM downbeat.run WHERE run_id = $1")

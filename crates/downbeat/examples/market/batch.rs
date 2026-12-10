@@ -34,7 +34,7 @@ pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
         run.progress("sleeping for 10 seconds");
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
-            () = run.stop_requested() => return Err(TaskError::msg("stopped on request")),
+            () = run.until_asked_to_stop() => return Err(TaskError::msg("stopped on request")),
         }
     }
     run.progress(format!("done on attempt {}", run.attempt()));
@@ -123,16 +123,16 @@ pub(crate) fn upload_report() -> Program {
 
 pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {
     pipeline.task(rebuild_search_index).queue(HEAVY).timeout(1.hours()).attempts(2);
-    pipeline.task(fails_once).attempts(3).backoff(5.seconds()..=20.seconds());
+    pipeline.task(fails_once).attempts(3).retry_after(5.seconds()..=20.seconds());
     pipeline
         .task(times_out_once)
         .timeout(3.seconds())
-        .retry_on([RetryOn::Error, RetryOn::Timeout])
+        .retry_on([Failure::Error, Failure::Timeout])
         .attempts(2)
-        .kill_grace(2.seconds());
+        .time_to_stop(2.seconds());
     pipeline.task(panics_on_purpose);
     pipeline.task(crashes_on_purpose);
-    pipeline.task(wait_for_upload).recheck_every(30.seconds()).give_up_after(1.hours());
+    pipeline.task(wait_for_upload).if_not_ready_wait(30.seconds()).start_within(1.hours());
     pipeline.task(request_report);
     pipeline.task(render_report).priority(5).after(request_report);
     pipeline.task(read_instruments);

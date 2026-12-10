@@ -60,7 +60,7 @@ pub async fn naps(_run: Run, input: Number) -> TaskResult<()> {
 }
 
 /// Stores a checkpoint, waits until its run is asked to stop, then ends as its input says: `ok`
-/// succeeds, `fail` calls `fail`, and anything else returns an error. `error now` returns the
+/// succeeds, `fail` calls `fail_without_retry`, and anything else returns an error. `error now` returns the
 /// error at once, never asked to stop.
 #[task]
 pub async fn stops_as_told(run: Run, input: Text) -> TaskResult<Text> {
@@ -68,10 +68,10 @@ pub async fn stops_as_told(run: Run, input: Text) -> TaskResult<Text> {
         return Err(TaskError::msg("stopped at row 500"));
     }
     run.checkpoint(&"half done").await?;
-    run.stop_requested().await;
+    run.until_asked_to_stop().await;
     match input.text.as_str() {
         "ok" => Ok(input),
-        "fail" => fail("the account closed"),
+        "fail" => fail_without_retry("the account closed"),
         _ => Err(TaskError::msg("stopped at row 500")),
     }
 }
@@ -126,7 +126,7 @@ pub async fn warns_then_fails(run: Run) -> TaskResult<()> {
 #[task]
 pub async fn warns_then_times_out(run: Run) -> TaskResult<()> {
     run.warn("fell back before timing out");
-    run.stop_requested().await;
+    run.until_asked_to_stop().await;
     Err(TaskError::msg("stopped on request"))
 }
 

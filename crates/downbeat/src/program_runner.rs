@@ -305,20 +305,20 @@ fn step_spawner() -> &'static Spawner {
 /// `run-once`), with `input` on its standard input, to its exit.
 /// The program joins this process's group, so the worker's timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
-/// after `kill_grace`. A step called once the run has been asked to stop starts nothing. Its
+/// after `time_to_stop`. A step called once the run has been asked to stop starts nothing. Its
 /// standard output and error are redacted.
 pub(crate) async fn run_step(
     run: &Run,
     spec: ProgramSpec,
     env: &ProgramEnv,
     input: String,
-    kill_grace: Duration,
+    time_to_stop: Duration,
 ) -> TaskResult<()> {
     if run.asked_to_stop() {
         return Err(TaskError::msg(format!("{} was not started: the run was asked to stop", spec.program)));
     }
     let redaction = Redaction::of(&spec, env);
-    match run_started_step(run, &spec, env, redaction, input, kill_grace).await? {
+    match run_started_step(run, &spec, env, redaction, input, time_to_stop).await? {
         ProgramEnding::Succeeded => Ok(()),
         ProgramEnding::NotReady(reason) => Err(TaskError(TaskEnding::NotReady(reason))),
         ProgramEnding::Skip(reason) => Err(TaskError(TaskEnding::Skip(reason))),
@@ -339,7 +339,7 @@ async fn run_started_step(
     env: &ProgramEnv,
     redaction: Redaction,
     input: String,
-    kill_grace: Duration,
+    time_to_stop: Duration,
 ) -> Result<ProgramEnding, TaskError> {
     let variables = RunVariables { run_id: run.id, attempt: run.attempt, dry_run: run.dry_run, for_date: run.for_date };
     let command = command(spec, env, &variables);
@@ -352,7 +352,7 @@ async fn run_started_step(
     // already, and its exit must not read as a failure of its own.
     tokio::select! {
         biased;
-        () = run.stop_requested() => {}
+        () = run.until_asked_to_stop() => {}
         status = running.process.wait() => {
             if run.asked_to_stop() {
                 return Err(stopped());
@@ -366,7 +366,7 @@ async fn run_started_step(
         Ok(_) => process::terminate_own_group(),
         Err(_) => running.process.signal_group(libc::SIGTERM),
     }
-    if tokio::time::timeout(kill_grace, running.process.wait()).await.is_err() {
+    if tokio::time::timeout(time_to_stop, running.process.wait()).await.is_err() {
         running.process.kill();
         let _ = running.process.wait().await;
     }

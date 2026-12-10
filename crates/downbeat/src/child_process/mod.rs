@@ -135,7 +135,9 @@ fn go(
         outgoing: outgoing.clone(),
         pending: Arc::clone(pending),
         registry: Arc::clone(registry),
-        kill_grace: registry.task(&info.task).map_or(registry.settings.kill_grace, |task| registry.kill_grace(task)),
+        time_to_stop: registry
+            .task(&info.task)
+            .map_or(registry.settings.time_to_stop, |task| registry.time_to_stop(task)),
         next: AtomicU64::new(0),
         warnings: Mutex::new(Warnings::default()),
     });
@@ -205,7 +207,7 @@ struct ChildLink {
     pending: Pending,
     registry: Arc<Registry>,
     /// The task's grace, for its program steps.
-    kill_grace: Duration,
+    time_to_stop: Duration,
     /// Request numbers for answers the function waits for.
     next: AtomicU64,
     /// What this call warned about, sent with its ending.
@@ -252,7 +254,7 @@ impl RunLink for ChildLink {
             program,
             &self.registry.program_env,
             String::new(),
-            self.kill_grace,
+            self.time_to_stop,
         ))
     }
 }

@@ -178,7 +178,7 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(every_hour_all_day)
         .schedule(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
-    pipeline.task(keeps_three).keep_runs_at_most(3);
+    pipeline.task(keeps_three).keep_chains_at_most(3);
     pipeline.task(backfilled_early_day).dates(the_first_and_the_third).schedule(
         schedules.when_in(
             RULES,

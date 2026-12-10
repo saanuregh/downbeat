@@ -14,7 +14,7 @@ use crate::task::KeyedInput;
 pub(crate) struct Evaluated {
     pub(crate) input: Value,
     pub(crate) input_hash: String,
-    /// For `one_per`: the field's value.
+    /// For `one_at_a_time_per`: the field's value.
     pub(crate) turn_value: Option<String>,
     /// What the task's `accepts` rule found against the input, if anything. It is acted on only
     /// after the task's `dates` rule, because a date off decides first (spec 6.3).

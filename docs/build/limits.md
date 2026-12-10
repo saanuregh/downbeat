@@ -20,7 +20,7 @@ pipeline
     .queue(HEAVY)
     .timeout(3.hours())
     .attempts(3)
-    .backoff(1.minutes()..=10.minutes());
+    .retry_after(1.minutes()..=10.minutes());
 ```
 
 | Setting | Meaning | Default |
@@ -28,15 +28,15 @@ pipeline
 | `.queue(HEAVY)` | The queue the run waits in, a `Queue` const: see [queues](#queues). | `Queue::DEFAULT`, named `default` |
 | `.priority(10)` | Higher is claimed first within a queue (an `i16`). | `0` |
 | `.timeout(2.hours())` | The function is asked to stop, then killed, after this long. The clock starts when the function is called. Preparing the run (building its input, testing its conditions) has a timeout of the same length. | 5 minutes |
-| `.kill_grace(10.minutes())` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `kill_grace`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `kill_grace` |
+| `.time_to_stop(10.minutes())` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `time_to_stop`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `time_to_stop` |
 | `.attempts(3)` | How many failed calls a run may have before it fails for good (a `u16`). | 1 |
-| `.backoff(1.minutes()..=10.minutes())` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
-| `.retry_on([RetryOn::Error, RetryOn::Timeout])` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[RetryOn::Error]` |
-| `.recheck_every(5.minutes())` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
-| `.give_up_after(4.hours())` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
-| `.one_per("account")` | No two runs with the same value of this input field execute at once. The field is named as the input's JSON spells it. | Off |
+| `.retry_after(1.minutes()..=10.minutes())` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
+| `.retry_on([Failure::Error, Failure::Timeout])` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Failure::Error]` |
+| `.if_not_ready_wait(5.minutes())` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
+| `.start_within(4.hours())` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
+| `.one_at_a_time_per("account")` | No two runs with the same value of this input field execute at once. The field is named as the input's JSON spells it. | Off |
 | `.keep_runs_for(30.days())` | How long finished runs stay in the history. For a chain, the first task's setting decides. | 30 days |
-| `.keep_runs_at_most(20)` | Also keep only the newest this many chains whose first run did not fail. | No limit |
+| `.keep_chains_at_most(20)` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `.expect_success_every(26.hours())` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
 | `.dates(trading_days)` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](dated-tasks.md#a-tasks-dates). | Every date, at any time |
 | `.accepts(is_nse_or_bse)` | Which inputs the task accepts: see [accepting an input](tasks.md#accepting-an-input). | Every input |
@@ -50,11 +50,11 @@ pipeline
   function's. Any other key fails to compile, and the error points to the pipeline entry.
 - A task supports dry runs when its function takes `dry_run: DryRun`: see
   [dry runs](tasks.md#dry-runs). Only such a task accepts a dry run.
-- A task with no input runs one at a time without `one_per`, because all its runs are the same
+- A task with no input runs one at a time without `one_at_a_time_per`, because all its runs are the same
   work.
 - `.latest_date_only()` on a task that is not dated fails to compile, because it can do nothing
   there.
-- Give a task with `one_per` a queue of its own when it can build up a backlog of
+- Give a task with `one_at_a_time_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting for the same work.
 - A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only
   way a run's settings differ from the task's.
@@ -65,14 +65,14 @@ A setting that cannot work is a [`check` problem](testing.md#check), so the work
 and a test of the definition fails:
 
 - `.attempts(0)`;
-- a zero duration, such as `0.seconds()`, for `timeout`, `kill_grace`, `recheck_every`,
-  `give_up_after`, `keep_runs_for` or `expect_success_every`;
-- `.keep_runs_at_most(0)`;
-- `retry_on` or `backoff` with one attempt (`attempts` left out, or `1`), because they do nothing
+- a zero duration, such as `0.seconds()`, for `timeout`, `time_to_stop`, `if_not_ready_wait`,
+  `start_within`, `keep_runs_for` or `expect_success_every`;
+- `.keep_chains_at_most(0)`;
+- `retry_on` or `retry_after` with one attempt (`attempts` left out, or `1`), because they do nothing
   then;
-- a backoff whose first delay is above its maximum, such as `2.hours()..=10.minutes()`;
+- a `retry_after` whose first delay is above its maximum, such as `2.hours()..=10.minutes()`;
 - `if_changed` or `accepts` on a task with no input, because there is nothing to compare or test;
-- a `one_per` field that is not one of the input's fields. A hand-written `TaskData` lists its
+- a `one_at_a_time_per` field that is not one of the input's fields. A hand-written `TaskData` lists its
   fields in `shape()`;
 - a `dates` or `accepts` rule that is a closure, a function pointer, a reference or a box. Write it
   as a named function, such as `calendars::trading_days`, because the rule's name is shown wherever
@@ -85,9 +85,9 @@ failed run fails for good.
 
 - `attempts` counts failed calls. A wait (`not_ready`) or an interruption by a deploy is not one.
 - `retry_on` says which failures get another attempt: an error by default, a timeout or a crash
-  only when listed. A panic, `fail("…")`, a bad input or an output that is too large never does.
+  only when listed. A panic, `fail_without_retry("…")`, a bad input or an output that is too large never does.
 - Between attempts the run waits in the queue as `backing_off`, for a delay that doubles from the
-  backoff's first value up to its maximum.
+  `retry_after`'s first value up to its maximum.
 - A run that fails for good starts no child, and its schedules fire as usual. To be told, write an
   `on_event` callback ([Monitoring](../run/monitoring.md)). A person can retry the step or restart
   from it ([Actions](../operate/actions.md)).
@@ -106,7 +106,7 @@ every failure reason is in [Runs](../operate/runs.md#how-a-run-failed-failed_bec
 - Name each queue once, as a `Queue` const, and give the const to the tasks that use it:
   `const HEAVY: Queue = Queue::named("heavy");` then `pipeline.task(f).queue(HEAVY)`. A misspelt
   const fails to compile, because a misspelt name would make a queue no worker serves, whose runs
-  wait until `give_up_after`.
+  wait until `start_within`.
 - `.queue("heavy")` fails to compile, because it takes a `Queue`.
 - A queue name has ASCII letters, digits, `_` and `-`, at least one. Another character fails to
   compile.

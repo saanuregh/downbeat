@@ -82,11 +82,11 @@ enum Deployment {
 }
 
 fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
-    pipeline.task(statement).schedule(daily_at([time!("07:00")]).named("statement_morning").input(7));
+    pipeline.task(statement).schedule(daily_at([time!("07:00")]).named("statement_morning").with_input(7));
     let production = deployment == Deployment::Production;
     let fetches = pipeline.task(fetch);
     if production {
-        fetches.schedule(daily_at([time!("07:00")]).named("fetch_morning").input(3));
+        fetches.schedule(daily_at([time!("07:00")]).named("fetch_morning").with_input(3));
     }
     let back_ups = pipeline.task(back_up);
     if production {
@@ -244,7 +244,7 @@ async fn a_cancelled_test_run_is_asked_to_stop() {
     assert!(run.checkpoints::<u32>().is_empty());
 }
 
-/// Once asked to stop, ends as `how` says: 0 an error, 1 `fail`, 2 `Ok`. Before that, an error.
+/// Once asked to stop, ends as `how` says: 0 an error, 1 `fail_without_retry`, 2 `Ok`. Before that, an error.
 #[task]
 async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
     if !run.asked_to_stop() {
@@ -252,7 +252,7 @@ async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
     }
     match how {
         0 => Err(TaskError::msg("stopped at row 500")),
-        1 => fail("the account closed"),
+        1 => fail_without_retry("the account closed"),
         _ => Ok(how),
     }
 }

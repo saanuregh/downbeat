@@ -90,11 +90,11 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
 | `registry/dates.rs` | What a task's one `dates` rule says about a date (every date, at any time, without one): its valid dates, when a date is ready (`from`), its latest start (`until`, or `finish_by` less one call), the default date, the previous valid date, the date of a start, an undated run's date, and the day a run's work is for (`work_day`). |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
-| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task]` and `#[program]` implement for a function that takes `dry_run: DryRun` and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the settings its pipeline entry gives (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing, and reading a `one_per` field from the input's JSON. |
+| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task]` and `#[program]` implement for a function that takes `dry_run: DryRun` and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the settings its pipeline entry gives (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing, and reading a `one_at_a_time_per` field from the input's JSON. |
 | `task/dry_run.rs` | `DryRun`, the dry-run flag a task's function may take, and the helpers the macros' generated code calls to give it. |
 | `task/data.rs` | `TaskData`, shapes, the canonical identity hash. |
-| `task/outcome.rs` | `TaskResult`, `TaskError`, `skip`, `not_ready`, `fail`, `Outcome`. |
-| `task/limits.rs` | `Limits`, its defaults, `Backoff` and `RetryOn`, and the problems of settings that cannot work, which `check` reports. |
+| `task/outcome.rs` | `TaskResult`, `TaskError`, `skip`, `not_ready`, `fail_without_retry`, `Outcome`. |
+| `task/limits.rs` | `Limits`, its defaults, `Backoff` and `Failure`, and the problems of settings that cannot work, which `check` reports. |
 | `task/queue.rs` | `Queue`, a queue named once as a const, its name checked when the const is built. |
 | `task/date_kind.rs` | The sealed `DateKind` (`Dated`, `Undated`), and `DatedTask` and `UndatedTask`, which the macros implement, so what only a dated task has (`.for_date`, `done_on_same_date`, `TestRun::dated`) does not compile for another. |
 | `task/program.rs` | `Program`, `ProgramSpec`, `ProgramEnv` (the variables every program gets), the program environment names. |
@@ -105,7 +105,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs), and the task's settings (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`). |
 | `pipeline/link.rs` | Link parents (one task or a tuple), `.when`, `.map`, and the `.when` rule's name; `unnamed`, which tells `check` when a `.when`, `dates` or `accepts` rule is not a named function. `.after` and `.or_after` are in `pipeline/mod.rs`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`; a `Need` carries the needing task, so `done_on_same_date` requires both tasks dated. |
-| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, D>` (its input `.input(value)`, `.named`, `.decide`) and `Occurrence`. `D` is the task's date kind, so only a dated task's rule can choose a date. |
+| `schedule/mod.rs` | `daily_at`, `every`, the schedule builder `Schedule<I, D>` (its input `.with_input(value)`, `.named`, `.decide`) and `Occurrence`. `D` is the task's date kind, so only a dated task's rule can choose a date. |
 | `schedule/decide.rs` | A schedule's rule: the public `Fire<D>` it returns, and its erased form, `Verdict`, that firing acts on. |
 | `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
 | `schedule/rule.rs` | A task's `dates` rule as the product writes it: the public `DateRule` trait that takes it with or without the task's input, and the type-erased `DatesRule`, given by the pipeline entry's `.dates(…)` and compared by its function for linked tasks. |
@@ -127,14 +127,14 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: the warning about a queue no task uses, slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the task's limits (`decide`, `CallFacts`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule for the run's date (off, then the latest start, then `from`), then `accepts`, `latest_date_only`, a schedule's `.until_done()`, needs and `if_changed`; and checking the date's latest start again before each later call of a run that has begun, each with the run's timeout and the task's kill grace for `finish_by`. |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule for the run's date (off, then the latest start, then `from`), then `accepts`, `latest_date_only`, a schedule's `.unless_already_done()`, needs and `if_changed`; and checking the date's latest start again before each later call of a run that has begun, each with the run's timeout and the task's time to stop for `finish_by`. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program task in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats carrying the latest progress, noticing when a run must stop, and storing checkpoints, fenced. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending expired, cancelled and given-up runs (a task missing from the build gives up after the default wait); pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic loops. |
-| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, a delayed one with its later `run_at`; for a `.until_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
+| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, a delayed one with its later `run_at`; for a `.unless_already_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Overdue and recovered tasks. |
@@ -151,7 +151,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/claim.rs` | Claiming a run, and every write its worker makes while it holds it, fenced (`Held`). |
 | `store/ending.rs` | The one ending routine, the chain lock, creating children, and marking a failed run as succeeded. |
 | `store/cancel.rs` | Cancelling a run or a chain. |
-| `store/history.rs` | Questions about finished runs: last success, needs, the same work done on a day (`done_for`, for `.until_done()`), expected duration, and the history the views read. Needs, `if_changed`, `latest_date_only`, `done_for` and a dated task's recent dates leave dry runs out. |
+| `store/history.rs` | Questions about finished runs: last success, needs, the same work done on a day (`done_for`, for `.unless_already_done()`), expected duration, and the history the views read. Needs, `if_changed`, `latest_date_only`, `done_for` and a dated task's recent dates leave dry runs out. |
 | `store/chains.rs` | Reading chains and the runs in them, for the views. |
 | `store/run_lists.rs` | The one list of runs, filtered and paged. |
 | `store/queues.rs` | Each queue's longest-waiting runs and running counts. |
@@ -207,7 +207,7 @@ Every engine table is in schema `downbeat`, created by the migrations in
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first task, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, RPC and console, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.until_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.unless_already_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
 | `occurrence_without_run` | Scheduled requests that made no run: schedule, due time, the run they joined or that had already done the work (`skipped_because`), when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Server registration and firing, override changes | Firing, task and schedule views |
@@ -228,17 +228,17 @@ Indexes and what uses them:
 | `run_claim` on `run (queue, priority DESC, run_at, task_name) WHERE status = 'queued'` | The claim, which passes over paused and unserved tasks' runs inside the index, because the index holds the task, so a claim never reads those runs one by one |
 | `run_running` on `run (run_id) WHERE status = 'running'` | The reaper's lost leases |
 | `run_expiring` on `run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry |
-| `run_waiting` on `run (created_at) WHERE status = 'queued'` | The reaper's give-up duty; the list of unfinished runs by age |
+| `run_waiting` on `run (created_at) WHERE status = 'queued'` | The reaper's `start_within` duty; the list of unfinished runs by age |
 | `run_same_work` unique on `run (task_name, for_date, input_hash) NULLS NOT DISTINCT WHERE calls = 0 AND joins_queued_work` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
 | `run_task_chain` on `run (task_name, chain_id)` | "Is this child already in the chain?" |
 | `run_chain` on `run (chain_id)` | Reading and cancelling a chain; backfill progress |
-| `run_history_task` on `(task_name, finished_at DESC)` | A task's runs; last success for needs, `if_changed`, overdue; an undated task's work done on a day for `.until_done()` |
+| `run_history_task` on `(task_name, finished_at DESC)` | A task's runs; last success for needs, `if_changed`, overdue; an undated task's work done on a day for `.unless_already_done()` |
 | `run_history_finished` on `(finished_at DESC)` | The runs list |
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
 | `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL` | Failure lists; the report's warned runs |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
-| `run_history_dated` on `(task_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated task's last 30 dates; `if_changed`, `done_on_same_date` and `.until_done()` for a date; the Runs filter by date |
+| `run_history_dated` on `(task_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL` | A dated task's last 30 dates; `if_changed`, `done_on_same_date` and `.unless_already_done()` for a date; the Runs filter by date |
 | `occurrence_without_run` primary key `(schedule, due_at)` | The calendar |
 | `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
 | `audit_lapses` on `audit (task_name, schedule, at)` for the `task_overdue`, `task_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules |
@@ -357,11 +357,11 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
 
 1. `cli::wait_for_signal` cancels `stop_claiming` and the server's stop on SIGTERM or Ctrl-C. The
    server's loops, the reaper and the listener stop.
-2. `worker::serve` waits up to `Settings::drain` (`stop_within - kill_grace - 5 s`) for its slots.
+2. `worker::serve` waits up to `Settings::drain` (`stop_within - time_to_stop - 5 s`) for its slots.
    If some are still busy, it cancels `stop_running`. Each busy call sends `Cancel` to its child
-   process (or SIGTERM to its program), waits `kill_grace`, and kills it; the run is requeued with
+   process (or SIGTERM to its program), waits `time_to_stop`, and kills it; the run is requeued with
    `interruptions + 1`.
-3. The worker waits up to `kill_grace + 5 s` for the slots, deletes its `worker` row, and the
+3. The worker waits up to `time_to_stop + 5 s` for the slots, deletes its `worker` row, and the
    process exits.
 
 ## Concurrency and failure handling

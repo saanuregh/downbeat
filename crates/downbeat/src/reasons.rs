@@ -56,7 +56,7 @@ pub(crate) fn input_unchanged(since: DateTime<Utc>, zone: Tz) -> String {
     format!("Skipped: input unchanged since the run at {}.", clock(since, zone))
 }
 
-/// A scheduled run, or an occurrence, of a `.until_done()` schedule whose work run `by` had done
+/// A scheduled run, or an occurrence, of a `.unless_already_done()` schedule whose work run `by` had done
 /// for the date. The date is left out: the calendar does not know which date a rule chose.
 pub(crate) fn already_done(by: Uuid) -> String {
     format!("Skipped: already done by run {}.", short(by))
@@ -142,7 +142,9 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     let holder = holder.map_or_else(|| "another run".to_owned(), |id| format!("run {}", short(id)));
     match turn {
         Turn::SameWork => format!("Queued: waiting for {holder}, which is doing the same work."),
-        Turn::OnePer(field) => format!("Queued: waiting for {holder}; this task runs one at a time per {}.", field.0),
+        Turn::OneAtATimePer(field) => {
+            format!("Queued: waiting for {holder}; this task runs one at a time per {}.", field.0)
+        }
     }
 }
 
@@ -163,7 +165,7 @@ pub(crate) fn failed(error: &str, attempt: u32, attempts: u16) -> String {
     }
 }
 
-/// The function returned `fail(reason)`.
+/// The function returned `fail_without_retry(reason)`.
 pub(crate) fn task_failed(reason: &str) -> String {
     format!("Failed: {}.", first_line(reason))
 }
@@ -422,13 +424,16 @@ pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task::OnePerField;
+    use crate::task::OneAtATimePerField;
 
     #[test]
     fn a_run_waiting_its_turn_says_which_rule_it_waits_under() {
         let holder = Some(Uuid::nil());
         assert!(waiting_turn(holder, Turn::SameWork).ends_with("which is doing the same work."));
-        assert!(waiting_turn(holder, Turn::OnePer(OnePerField("account"))).ends_with("one at a time per account."));
+        assert!(
+            waiting_turn(holder, Turn::OneAtATimePer(OneAtATimePerField("account")))
+                .ends_with("one at a time per account.")
+        );
     }
     #[test]
     fn a_warned_run_names_its_first_warning_unless_it_is_blank() {

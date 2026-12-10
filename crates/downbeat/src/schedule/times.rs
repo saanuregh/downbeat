@@ -27,8 +27,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) input: Value,
     /// Its rule, `.decide(…)`; without one, every occurrence runs.
     pub(crate) rule: Option<Rule>,
-    /// `.until_done()`: an occurrence whose work already succeeded for its date makes no run.
-    pub(crate) until_done: bool,
+    /// `.unless_already_done()`: an occurrence whose work already succeeded for its date makes no run.
+    pub(crate) unless_already_done: bool,
     /// `.runs_for(…)`: the run's date comes from the task's `dates` rule.
     pub(crate) runs_for: Option<super::RunDate>,
     /// `.delayed(…)`: how long after its occurrence each run starts.
@@ -173,7 +173,7 @@ mod tests {
             zone,
             input: Value::Null,
             rule: None,
-            until_done: false,
+            unless_already_done: false,
             runs_for: None,
             delay: Duration::ZERO,
         }

@@ -200,7 +200,7 @@ pub async fn takes_turns_slowly(_run: Run, input: InLane) -> TaskResult<()> {
     Ok(())
 }
 
-/// Always fails; its backoff doubles from one second.
+/// Always fails; its `retry_after` wait doubles from one second.
 #[task]
 pub async fn doubles_its_wait(_run: Run) -> TaskResult<()> {
     Err(TaskError::msg("fails on purpose"))
@@ -286,10 +286,10 @@ pub async fn checkpoints_then_fails(run: Run) -> TaskResult<Text> {
     Err(TaskError::msg("fails on purpose after saving a checkpoint"))
 }
 
-/// Fails with `fail`, though attempts remain and `retry_on` lists every retryable kind.
+/// Fails with `fail_without_retry`, though attempts remain and `retry_on` lists every retryable kind.
 #[task]
 pub async fn fails_for_good(_run: Run) -> TaskResult<()> {
-    fail("the account is closed")
+    fail_without_retry("the account is closed")
 }
 
 /// Takes 300 ms and writes `<child pid> <start ns> <end ns>` to the file its input names.
@@ -343,40 +343,43 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         .schedule(daily_at([time!("03:00")]));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.
-    pipeline.task(takes_lopsided).schedule(schedules.when_in(
-        RULES,
-        daily_at([time!("03:00")]).input(Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
-    ));
+    pipeline.task(takes_lopsided).schedule(
+        schedules.when_in(
+            RULES,
+            daily_at([time!("03:00")])
+                .with_input(Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }),
+        ),
+    );
     // Fires at 03:00 only, which no test waits for; its input shows in the console's start form.
     pipeline.task(reads_a_market).schedule(schedules.when_in(
         RULES,
-        daily_at([time!("03:00")]).named("reads_bse").input(MarketDay {
+        daily_at([time!("03:00")]).named("reads_bse").with_input(MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],
         }),
     ));
     pipeline.task(checkpoints_too_much);
-    pipeline.task(kills_itself).attempts(2).backoff(1.seconds());
-    pipeline.task(exits_with_three).attempts(2).backoff(1.seconds());
-    pipeline.task(panics_with_attempts).attempts(3).backoff(1.seconds()).retry_on([
-        RetryOn::Error,
-        RetryOn::Timeout,
-        RetryOn::Crash,
+    pipeline.task(kills_itself).attempts(2).retry_after(1.seconds());
+    pipeline.task(exits_with_three).attempts(2).retry_after(1.seconds());
+    pipeline.task(panics_with_attempts).attempts(3).retry_after(1.seconds()).retry_on([
+        Failure::Error,
+        Failure::Timeout,
+        Failure::Crash,
     ]);
-    pipeline.task(too_big_with_attempts).attempts(3).backoff(1.seconds()).retry_on([
-        RetryOn::Error,
-        RetryOn::Timeout,
-        RetryOn::Crash,
+    pipeline.task(too_big_with_attempts).attempts(3).retry_after(1.seconds()).retry_on([
+        Failure::Error,
+        Failure::Timeout,
+        Failure::Crash,
     ]);
-    pipeline.task(bad_input_with_attempts).attempts(3).backoff(1.seconds()).retry_on([
-        RetryOn::Error,
-        RetryOn::Timeout,
-        RetryOn::Crash,
+    pipeline.task(bad_input_with_attempts).attempts(3).retry_after(1.seconds()).retry_on([
+        Failure::Error,
+        Failure::Timeout,
+        Failure::Crash,
     ]);
-    pipeline.task(fails_then_waits_a_minute).attempts(2).backoff(1.minutes());
+    pipeline.task(fails_then_waits_a_minute).attempts(2).retry_after(1.minutes());
     pipeline.task(on_an_unserved_queue).queue(NOBODY_SERVES);
-    pipeline.task(waits_its_turn_for_file).one_per("lane").recheck_every(1.seconds());
+    pipeline.task(waits_its_turn_for_file).one_at_a_time_per("lane").if_not_ready_wait(1.seconds());
     pipeline.task(needed_first);
     pipeline.task(needed_second);
     pipeline.task(two_needs).needs(needed_first.done_within(1.minutes())).needs(needed_second.done_within(1.minutes()));
@@ -387,38 +390,39 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(needs_a_rehearsed_task).needs(rehearsed_need.done_within(1.minutes()));
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
     pipeline.task(may_skip).accepts(positive).schedule(
-        schedules.when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").input(Number { n: 0 })),
+        schedules
+            .when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").with_input(Number { n: 0 })),
     );
     pipeline.task(after_may_skip).after(may_skip);
     pipeline.task(relays);
     pipeline
         .task(takes_turns_slowly)
         .accepts(counts_lane_conditions)
-        .one_per("lane")
+        .one_at_a_time_per("lane")
         .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }));
-    pipeline.task(doubles_its_wait).attempts(3).backoff(1.seconds()..=8.seconds());
+    pipeline.task(doubles_its_wait).attempts(3).retry_after(1.seconds()..=8.seconds());
     pipeline.task(reports_progress);
     pipeline
         .task(ticks_unless_unchanged)
         .if_changed()
-        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() })));
+        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).with_input(Text { text: "same".into() })));
     pipeline
         .task(naps_on_the_quick_queue)
         .queue(crate::QUICK)
         .attempts(2)
-        .backoff(1.seconds())
-        .retry_on([RetryOn::Error, RetryOn::Crash]);
+        .retry_after(1.seconds())
+        .retry_on([Failure::Error, Failure::Crash]);
     pipeline.task(exits_by_itself);
-    pipeline.task(not_ready_for_two_seconds).recheck_every(2.seconds());
-    pipeline.task(exits_not_ready_for_two_seconds).recheck_every(2.seconds());
-    pipeline.task(program_is_missing).attempts(2).backoff(1.seconds());
+    pipeline.task(not_ready_for_two_seconds).if_not_ready_wait(2.seconds());
+    pipeline.task(exits_not_ready_for_two_seconds).if_not_ready_wait(2.seconds());
+    pipeline.task(program_is_missing).attempts(2).retry_after(1.seconds());
     pipeline.task(checkpoints_then_marks);
     pipeline.task(checkpoints_marks_then_waits);
-    pipeline.task(checkpoints_then_fails).attempts(2).backoff(1.seconds());
-    pipeline.task(fails_for_good).attempts(3).backoff(1.seconds()).retry_on([
-        RetryOn::Error,
-        RetryOn::Timeout,
-        RetryOn::Crash,
+    pipeline.task(checkpoints_then_fails).attempts(2).retry_after(1.seconds());
+    pipeline.task(fails_for_good).attempts(3).retry_after(1.seconds()).retry_on([
+        Failure::Error,
+        Failure::Timeout,
+        Failure::Crash,
     ]);
     pipeline.task(records_its_span);
     pipeline.task(ends_as_told);

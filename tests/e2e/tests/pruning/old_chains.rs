@@ -152,7 +152,7 @@ async fn chain_of(database: &Database, run: Uuid) -> Uuid {
 }
 
 #[tokio::test]
-async fn keep_runs_at_most_keeps_that_many_of_the_newest_chains() {
+async fn keep_chains_at_most_keeps_that_many_of_the_newest_chains() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);

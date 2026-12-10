@@ -111,13 +111,11 @@ fn per_broker(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
     let mut tokens = pipeline.task(expire_tokens);
     for (broker, name) in [(Broker::North, "north"), (Broker::South, "south"), (Broker::East, "east")] {
-        tokens = tokens.schedule(daily_at([time!("04:19")]).input(broker).named(format!("expire_tokens_{name}")));
+        tokens = tokens.schedule(daily_at([time!("04:19")]).with_input(broker).named(format!("expire_tokens_{name}")));
     }
-    pipeline.task(intraday).schedule(
-        [(market("NSE", "Equity"), "nse_equity"), (market("NSE", "F&O"), "nse_f_o")].map(|(market, name)| {
-            daily_at([time!("21:45")]).input(market).named(format!("intraday_timeseries_{name}"))
-        }),
-    );
+    pipeline.task(intraday).schedule([(market("NSE", "Equity"), "nse_equity"), (market("NSE", "F&O"), "nse_f_o")].map(
+        |(market, name)| daily_at([time!("21:45")]).with_input(market).named(format!("intraday_timeseries_{name}")),
+    ));
 }
 
 #[test]
@@ -158,10 +156,10 @@ fn assert_reported(problems: &[String], expected: &str) {
 fn misuses(pipeline: &mut Pipeline) {
     the_rest(pipeline, &["expire_tokens", "intraday"]);
     pipeline.task(expire_tokens).schedule(
-        [Broker::North, Broker::South].map(|broker| daily_at([time!("04:19")]).input(broker).named("tokens")),
+        [Broker::North, Broker::South].map(|broker| daily_at([time!("04:19")]).with_input(broker).named("tokens")),
     );
     pipeline.task(intraday).schedule(
-        [market("NSE", "Equity"), market("NSE", "F&O")].map(|market| daily_at([time!("21:45")]).input(market)),
+        [market("NSE", "Equity"), market("NSE", "F&O")].map(|market| daily_at([time!("21:45")]).with_input(market)),
     );
 }
 

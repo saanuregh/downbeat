@@ -59,7 +59,7 @@ The reaper prunes once an hour, in every process with a role.
 
 | What | Kept |
 | --- | --- |
-| Finished runs | A whole chain at a time, by the limits of its first task: until it is older than `keep_runs_for` (default 30 days), and, when `keep_runs_at_most` is set, while it is among that many newest chains whose first run did not fail. A chain that is unfinished, waits for `on_event`, or holds a task's latest success stays. |
+| Finished runs | A whole chain at a time, by the limits of its first task: until it is older than `keep_runs_for` (default 30 days), and, when `keep_chains_at_most` is set, while it is among that many newest chains whose first run did not fail. A chain that is unfinished, waits for `on_event`, or holds a task's latest success stays. |
 | Backfills that have ended | 30 days after they were started. |
 | Dated overrides | Until their date is 30 days past. |
 | Idempotency keys | 7 days. |

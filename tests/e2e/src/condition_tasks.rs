@@ -126,10 +126,10 @@ pub fn fails_with_a_secret() -> Program {
     shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])
 }
 
-/// Scheduled with `.until_done()`. Waits while a `hold-tries` file is in the app's finished
+/// Scheduled with `.unless_already_done()`. Waits while a `hold-tries` file is in the app's finished
 /// directory, then fails while a `fail-tries` file is there.
 #[task]
-pub async fn tries_until_done(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
+pub async fn tries_unless_already_done(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     if let Some(dir) = std::env::var_os(FINISHED_DIR).map(std::path::PathBuf::from) {
         while dir.join("hold-tries").exists() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -141,27 +141,27 @@ pub async fn tries_until_done(_run: Run, _dry_run: DryRun, input: Text) -> TaskR
     Ok(input)
 }
 
-/// Follows `tries_until_done`, so it runs once for each success of it.
+/// Follows `tries_unless_already_done`, so it runs once for each success of it.
 #[task]
-pub async fn after_tries_until_done(_run: Run, input: Text) -> TaskResult<Text> {
+pub async fn after_tries_unless_already_done(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-/// Hands the text `same` to `linked_until_done`.
+/// Hands the text `same` to `linked_unless_already_done`.
 #[task]
 pub async fn hands_over_same(_run: Run) -> TaskResult<Text> {
     Ok(Text { text: "same".into() })
 }
 
-/// Linked after `hands_over_same`, and also scheduled with `.until_done()` and the same input.
+/// Linked after `hands_over_same`, and also scheduled with `.unless_already_done()` and the same input.
 #[task]
-pub async fn linked_until_done(_run: Run, input: Text) -> TaskResult<Text> {
+pub async fn linked_unless_already_done(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-/// A dated task scheduled with `.until_done()`.
+/// A dated task scheduled with `.unless_already_done()`.
 #[task]
-pub async fn dated_tries_until_done(_run: Run, date: ForDate) -> TaskResult<()> {
+pub async fn dated_tries_unless_already_done(_run: Run, date: ForDate) -> TaskResult<()> {
     let _ = date;
     Ok(())
 }
@@ -179,19 +179,23 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
         .after(order_parent)
         .needs(done_recently.done_within(10.seconds()));
     pipeline.task(keyed_parent);
-    pipeline.task(changed_per_key).if_changed().one_per("key").after(keyed_parent);
+    pipeline.task(changed_per_key).if_changed().one_at_a_time_per("key").after(keyed_parent);
     pipeline.task(shows_what_it_gets);
     pipeline.task(takes_a_value);
     pipeline.task(takes_an_option);
     pipeline.task(fails_with_a_secret);
     // Daily at midnight, so they fire only when a test moves their state back.
-    pipeline.task(tries_until_done).schedule(
-        schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() }).until_done()),
+    pipeline.task(tries_unless_already_done).schedule(
+        schedules
+            .when_in(RULES, daily_at([time!("00:00")]).with_input(Text { text: "same".into() }).unless_already_done()),
     );
-    pipeline.task(dated_tries_until_done).schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).until_done()));
-    pipeline.task(after_tries_until_done).after(tries_until_done);
+    pipeline
+        .task(dated_tries_unless_already_done)
+        .schedule(schedules.when_in(RULES, daily_at([time!("00:00")]).unless_already_done()));
+    pipeline.task(after_tries_unless_already_done).after(tries_unless_already_done);
     pipeline.task(hands_over_same);
-    pipeline.task(linked_until_done).after(hands_over_same).schedule(
-        schedules.when_in(RULES, daily_at([time!("00:00")]).input(Text { text: "same".into() }).until_done()),
+    pipeline.task(linked_unless_already_done).after(hands_over_same).schedule(
+        schedules
+            .when_in(RULES, daily_at([time!("00:00")]).with_input(Text { text: "same".into() }).unless_already_done()),
     );
 }

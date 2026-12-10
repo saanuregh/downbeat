@@ -108,7 +108,7 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         .task(summarise_day)
         .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
-        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").runs_for(RunDate::LatestBefore));
+        .schedule(daily_at([time!("07:30")]).named("summarise_day_next_morning").for_previous_date());
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
     pipeline.task(close_ledger).schedule(daily_at([time!("23:30")]));
     pipeline.task(export_ledger).after(close_ledger);

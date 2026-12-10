@@ -1,4 +1,4 @@
-//! Turns: the same work never runs twice at once, nor two runs for one `one_per` value, and a run
+//! Turns: the same work never runs twice at once, nor two runs for one `one_at_a_time_per` value, and a run
 //! keeps its turn through a wait, a lost worker and an interruption.
 
 use crate::support;
@@ -150,7 +150,7 @@ async fn the_same_work_started_twice_on_purpose_runs_in_turn() {
 }
 
 #[tokio::test]
-async fn one_per_keeps_runs_for_one_value_apart_and_lets_others_run() {
+async fn one_at_a_time_per_keeps_runs_for_one_value_apart_and_lets_others_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);

@@ -197,7 +197,7 @@ a scheduled task, or one that only follows another.
 - When a run in a date's chain failed, expired or was cancelled, the backfill stops there as
   `failed`, unless it was started with **Continue past a failed date**.
 - Backfill runs have no expiry, even when the backfill names a schedule, because a person asked
-  for them. `give_up_after` still applies.
+  for them. `start_within` still applies.
 - Its progress is stored, so it survives restarts. The Task screen lists the task's backfills with
   the date each has reached.
 - Cancelling a backfill (the API's `backfills.cancel`) cancels the date it is running.

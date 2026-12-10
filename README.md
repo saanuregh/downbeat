@@ -59,8 +59,8 @@ fn market_hours(pipeline: &mut Pipeline<Market>) {
         .task(fetch_prices)
         .dates(trading_days)
         .attempts(3)
-        .backoff(10.seconds()..=2.minutes())
-        .keep_runs_at_most(50)
+        .retry_after(10.seconds()..=2.minutes())
+        .keep_chains_at_most(50)
         .schedule(daily_at(half_hours_of_the_session()));
     pipeline.task(build_candles).if_changed().queue(HEAVY).timeout(30.minutes()).after(fetch_prices);
     pipeline.task(export_csv).after(build_candles);

@@ -129,7 +129,7 @@ async fn fire(
 
 /// Creates the run for an occurrence, for `for_date`, to start `delay` after the occurrence,
 /// applying rule 1: a request for work already queued joins it. A delayed run waits as scheduled
-/// for later; its due time stays the occurrence's, and its expiry counts from its delayed start. For a `.until_done()` schedule, work that has
+/// for later; its due time stays the occurrence's, and its expiry counts from its delayed start. For a `.unless_already_done()` schedule, work that has
 /// already succeeded for the date makes no run.
 async fn create_run(
     connection: &mut PgConnection,
@@ -141,7 +141,7 @@ async fn create_run(
 ) -> Result<(), String> {
     let task = registry.task_of(schedule)?;
     let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
-    if schedule.until_done {
+    if schedule.unless_already_done {
         let day = registry.work_day(for_date, occurrence.at);
         let done = history::done_for(&mut *connection, schedule.task, &input_hash, day).await;
         if let Some(by) = done.map_err(|error| error.to_string())? {

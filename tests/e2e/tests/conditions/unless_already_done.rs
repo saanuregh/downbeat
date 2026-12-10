@@ -1,4 +1,4 @@
-//! A schedule's `.until_done()`: once the same work has succeeded for the date, by any start, its
+//! A schedule's `.unless_already_done()`: once the same work has succeeded for the date, by any start, its
 //! occurrence makes no run, or its run is skipped when it waited for that work; otherwise the
 //! occurrence runs as any other.
 
@@ -13,15 +13,15 @@ use support::rpc::{Rpc, local_rpc_in};
 use support::{Database, SOON, eventually, finished};
 use uuid::Uuid;
 
-const UNDATED: &str = "tries_until_done";
-const DATED: &str = "dated_tries_until_done";
+const UNDATED: &str = "tries_unless_already_done";
+const DATED: &str = "dated_tries_unless_already_done";
 
-/// The test product with the `Rules` schedules, so its server and worker know `.until_done()`'s.
+/// The test product with the `Rules` schedules, so its server and worker know `.unless_already_done()`'s.
 async fn product(database: &Database) -> Rpc {
     local_rpc_in(database, ScheduleGroup::Rules).await
 }
 
-/// Starts `tries_until_done` by hand with this text, and waits for it to end: its id and status.
+/// Starts `tries_unless_already_done` by hand with this text, and waits for it to end: its id and status.
 async fn by_hand(rpc: &Rpc, database: &Database, text: &str) -> (Uuid, String) {
     let run = rpc.start(UNDATED, &json!({ "text": text })).send().await.unwrap().run_id();
     (run, finished(&database.pool, run, SOON).await.status)
@@ -230,7 +230,7 @@ async fn a_child_runs_once_for_the_day_s_work_and_not_for_a_skipped_occurrence()
     fire(&database, UNDATED).await;
     assert_eq!(scheduled_outcome(&database, UNDATED).await, ran());
     let child = "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                                 WHERE task_name = 'after_tries_until_done' AND status = 'succeeded')";
+                                 WHERE task_name = 'after_tries_unless_already_done' AND status = 'succeeded')";
     eventually(&database.pool, child, SOON).await;
 
     // The same occurrence again: its work is done, so it makes no run and starts no child.
@@ -243,7 +243,7 @@ async fn a_child_runs_once_for_the_day_s_work_and_not_for_a_skipped_occurrence()
     let settled = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)";
     eventually(&database.pool, settled, SOON).await;
     assert_eq!(finished_runs(&database, UNDATED).await, 1, "one run of the task");
-    assert_eq!(finished_runs(&database, "after_tries_until_done").await, 1, "one run of its child");
+    assert_eq!(finished_runs(&database, "after_tries_unless_already_done").await, 1, "one run of its child");
 }
 
 #[tokio::test]
@@ -254,22 +254,22 @@ async fn a_run_its_link_started_counts_as_the_work_done() {
     let chain = finished(&database.pool, parent, SOON).await.chain_id;
     let linked = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE task_name = 'linked_until_done' AND chain_id = '{chain}' AND status = 'succeeded')"
+                         WHERE task_name = 'linked_unless_already_done' AND chain_id = '{chain}' AND status = 'succeeded')"
     );
     eventually(&database.pool, &linked, SOON).await;
     let by: Uuid = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run_history WHERE task_name = 'linked_until_done' AND chain_id = $1",
+        "SELECT run_id FROM downbeat.run_history WHERE task_name = 'linked_unless_already_done' AND chain_id = $1",
     )
     .bind(chain)
     .fetch_one(&database.pool)
     .await
     .unwrap();
 
-    fire(&database, "linked_until_done").await;
+    fire(&database, "linked_unless_already_done").await;
     let recorded = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.occurrence_without_run
-                         WHERE schedule = 'linked_until_done' AND run_id = '{by}' AND skipped_because = 'already_done')"
+                         WHERE schedule = 'linked_unless_already_done' AND run_id = '{by}' AND skipped_because = 'already_done')"
     );
     eventually(&database.pool, &recorded, SOON).await;
-    assert_eq!(finished_runs(&database, "linked_until_done").await, 1, "the linked run did the day's work");
+    assert_eq!(finished_runs(&database, "linked_unless_already_done").await, 1, "the linked run did the day's work");
 }

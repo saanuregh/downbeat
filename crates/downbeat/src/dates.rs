@@ -120,7 +120,7 @@ impl DateIs {
 
     /// Every call of a run for the date must be able to end by `at`, an instant or a local
     /// date-time in the definition's zone, as [`At`] says: a call may start only while its whole
-    /// timeout and kill grace still fit before `at`, and a run that would start one later ends as
+    /// timeout and time to stop still fit before `at`, and a run that would start one later ends as
     /// expired. A call with no timeout must start by `at` itself. With [`DateIs::until`] too, the
     /// earlier latest start holds. Does nothing to an off date.
     #[must_use]
@@ -169,7 +169,7 @@ impl ResolvedDate {
     }
 
     /// The latest time a call of a run for an open date may start, if it has one: the earlier of
-    /// its `until` and its `finish_by` less `longest_call`, the call's timeout and kill grace
+    /// its `until` and its `finish_by` less `longest_call`, the call's timeout and time to stop
     /// (`None` for a call with no timeout, which must start by the `finish_by` itself). On a tie,
     /// the `until`.
     pub(crate) fn latest_start(&self, longest_call: Option<Duration>) -> Option<LatestStart> {
@@ -218,7 +218,7 @@ pub(crate) struct LatestStart {
 }
 
 /// A latest start from a date's `finish_by`: the deadline, and the longest a call may last (its
-/// timeout and kill grace), or `None` for a call with no timeout.
+/// timeout and time to stop), or `None` for a call with no timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Finishing {
     pub(crate) by: DateTime<Utc>,

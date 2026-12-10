@@ -34,10 +34,10 @@ fire only on its dates, and a run started any other way for a date that does not
 
 | Then, optionally | Meaning | Default |
 | --- | --- | --- |
-| `.input(value)` | The input of every run the schedule creates. Required when the task takes an input: without it, the code does not compile. | None |
+| `.with_input(value)` | The input of every run the schedule creates. Required when the task takes an input: without it, the code does not compile. | None |
 | `.named("morning")` | The schedule's name. A task's second schedule needs one. | The task's name |
 | `.decide(rule)` | The schedule's rule: called for each occurrence, it says whether to run it, for which date, and how much later; see [deciding each occurrence](#deciding-each-occurrence). | Every occurrence runs, for its own date, at once |
-| `.until_done()` | The schedule's times within a date are tries at one piece of work: once it has succeeded for the date, the later times make no run; see [trying until the work is done](#trying-until-the-work-is-done). | Every occurrence runs |
+| `.unless_already_done()` | The schedule's times within a date are tries at one piece of work: once it has succeeded for the date, the later times make no run; see [trying until the work is done](#trying-until-the-work-is-done). | Every occurrence runs |
 
 ### Several schedules for one task
 
@@ -56,7 +56,7 @@ each after its input:
 
 ```rust
 pipeline.task(sync_account).schedule(
-    [1, 2, 3].map(|id| daily_at([time!("08:00")]).input(Account { id }).named(format!("sync_account_{id}"))),
+    [1, 2, 3].map(|id| daily_at([time!("08:00")]).with_input(Account { id }).named(format!("sync_account_{id}"))),
 );
 ```
 
@@ -88,18 +88,18 @@ A list of clock times often stands in for something else. Say what you mean:
 | "It may not be ready yet; wait for it" | `daily_at([time!("17:15")])`, and the task returns `not_ready("…")` until it is |
 | "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
-| "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).until_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
-| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at([time!("17:15")])`, and `.attempts(2).backoff(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
+| "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).unless_already_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
+| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at([time!("17:15")])`, and `.attempts(2).retry_after(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
 
 ## Trying until the work is done
 
-`.until_done()` says that a schedule's times within a date are tries at one piece of work. Once the
+`.unless_already_done()` says that a schedule's times within a date are tries at one piece of work. Once the
 task has succeeded for the date with the schedule's input, the later times make no run.
 
 ```rust
 pipeline
     .task(fetch_prices)
-    .schedule(daily_at([time!("17:15"), time!("18:15")]).named("fetch_prices_until_done").until_done());
+    .schedule(daily_at([time!("17:15"), time!("18:15")]).named("fetch_prices_unless_already_done").unless_already_done());
 ```
 
 | Earlier, for the occurrence's date | The occurrence |
@@ -120,8 +120,8 @@ pipeline
   queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). If that run then fails,
   that later time does not try again. So on a date whose [`from`](dated-tasks.md#a-tasks-dates)
   comes after several of the times, such as a late session's, those times make one run. To try
-  again after a failure whenever the date becomes ready, use `attempts` and `backoff` instead.
-- Adding `.until_done()` to a schedule does not start it again from now, because its times did not
+  again after a failure whenever the date becomes ready, use `attempts` and `retry_after` instead.
+- Adding `.unless_already_done()` to a schedule does not start it again from now, because its times did not
   change.
 - With `every`, it checks every interval until the work is done. To wait for something outside the
   product, a single time and `not_ready` is usually simpler.
@@ -169,7 +169,7 @@ How an occurrence is decided, in order:
 3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the rule's
    `.for_date`, the date `.runs_for` picks, or the occurrence's date): a date it turns off has no
    run;
-4. with [`.until_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
+4. with [`.unless_already_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
    date: no run.
 
 - The rule runs when the occurrence fires, on the server, inside the transaction that fires the
@@ -191,26 +191,26 @@ How an occurrence is decided, in order:
 
 ### Picking the run's date
 
-A dated task's run is for its occurrence's date. `.runs_for(RunDate::…)` picks another of the
-task's own dates instead, from its [dates rule](dated-tasks.md#a-tasks-dates), so the calendar
-stays on the task, where every start obeys it:
+A dated task's run is for its occurrence's date. These pick another of the task's own dates
+instead, from its [dates rule](dated-tasks.md#a-tasks-dates), so the calendar stays on the task,
+where every start obeys it:
 
-| `RunDate` | The run is for |
+| On the schedule | The run is for |
 | --- | --- |
-| `LatestBefore` | the latest of the task's dates before the occurrence's date: Friday's session on a Monday morning |
-| `LatestUpTo` | the latest of the task's dates on or before the occurrence's date: on a day off, the last session |
-| `DayBeforeIfOpen` | the day before, so each of the task's dates runs once, the morning after; when the day before is not one of them, no run |
+| `.for_previous_date()` | the latest of the task's dates before the occurrence's date: Friday's session on a Monday morning |
+| `.for_latest_date()` | the latest of the task's dates on or before the occurrence's date: on a day off, the last session |
+| `.runs_for(RunDate::DayBeforeIfOpen)` | the day before, so each of the task's dates runs once, the morning after; when the day before is not one of them, no run |
 
 ```rust
 pipeline
     .task(daily_report)
     .dates(trading_days)
-    .schedule(daily_at([time!("07:30")]).runs_for(RunDate::LatestBefore).until_done());
+    .schedule(daily_at([time!("07:30")]).for_previous_date().unless_already_done());
 ```
 
-- `LatestBefore` and `LatestUpTo` pick the same date on each day off: Saturday, Sunday and Monday
-  mornings all pick Friday. Add [`.until_done()`](#trying-until-the-work-is-done) so the date runs
-  once, or use `DayBeforeIfOpen`, which makes no run after a day off.
+- `.for_previous_date()` and `.for_latest_date()` pick the same date on each day off: Saturday, Sunday and Monday
+  mornings all pick Friday. Add [`.unless_already_done()`](#trying-until-the-work-is-done) so the date runs
+  once, or use `RunDate::DayBeforeIfOpen`, which makes no run after a day off.
 - A date counts when the dates rule does not turn it off, whatever its `from` and `until`. The
   rule is asked with the schedule's input. The search looks back at most 31 days; when none is
   found, the nearest candidate is asked, and the rule turns it off with its own reason.
@@ -243,7 +243,7 @@ account, or gives a deployment its own offset:
 pipeline.task(sync_account).schedule([1, 2, 3].map(|id| {
     let offset = std::time::Duration::from_secs(60 * id);
     daily_at([time!("08:00")])
-        .input(Account { id })
+        .with_input(Account { id })
         .named(format!("sync_account_{id}"))
         .delayed(offset)
 }));
@@ -338,13 +338,13 @@ How long an occurrence stays worth running is built in:
   Counting stops after 1,000 calls of the rule, and leaves out an occurrence whose rule fails; the
   event then has `at_least: true`.
 - The expiry is the deadline for starting any call: a run not started by then ends as `expired`,
-  and so does one still waiting then for another attempt or a recheck. A call already running is
+  and so does one still waiting then for another attempt or a wait after `not_ready`. A call already running is
   never stopped for its expiry.
 
-An expiry and the task's [`give_up_after`](limits.md) both end a run that waits too long, for
+An expiry and the task's [`start_within`](limits.md) both end a run that waits too long, for
 different reasons. The expiry belongs to the schedule and says a late occurrence is worthless: its
 run ends as `expired`, which is not a failure, and `Event::needs_attention` does not flag it.
-`give_up_after` belongs to the task and covers every run however it was started: a run still
+`start_within` belongs to the task and covers every run however it was started: a run still
 queued that long after it was created and due fails as `gave_up`, and is flagged. A scheduled run
 ends at whichever it reaches first.
 

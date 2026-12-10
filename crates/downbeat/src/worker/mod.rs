@@ -113,7 +113,7 @@ pub(crate) async fn serve(
     let drained = tokio::time::timeout(settings.drain(), async { while slots.join_next().await.is_some() {} }).await;
     if drained.is_err() {
         shutdown.stop_running.cancel();
-        let _ = tokio::time::timeout(settings.kill_grace + Registry::release_time(), async {
+        let _ = tokio::time::timeout(settings.time_to_stop + Registry::release_time(), async {
             while slots.join_next().await.is_some() {}
         })
         .await;

@@ -35,10 +35,10 @@ pub use dry_run::{run_dry_run, test_dry_run};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{program_date, run_date, test_date};
-pub use limits::{Backoff, RetryOn};
-pub(crate) use limits::{Limits, OnePerField, RetryOnSet, Turn};
+pub use limits::{Backoff, Failure};
+pub(crate) use limits::{FailureSet, Limits, OneAtATimePerField, Turn};
 pub(crate) use outcome::TaskEnding;
-pub use outcome::{Outcome, TaskError, TaskResult, fail, not_ready, skip};
+pub use outcome::{Outcome, TaskError, TaskResult, fail_without_retry, not_ready, skip};
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use queue::Queue;
@@ -185,7 +185,7 @@ pub(crate) struct InputOps {
     pub(crate) hash: fn(&Value) -> std::result::Result<String, String>,
 }
 
-/// An input ready to become a run: as its type writes it, the hash of its work, and its `one_per`
+/// An input ready to become a run: as its type writes it, the hash of its work, and its `one_at_a_time_per`
 /// value.
 pub(crate) struct KeyedInput {
     pub(crate) input: Value,
@@ -194,7 +194,7 @@ pub(crate) struct KeyedInput {
 }
 
 impl TaskSpec {
-    /// Decodes, hashes and reads `one_per` from an input, outside a child process. These call the
+    /// Decodes, hashes and reads `one_at_a_time_per` from an input, outside a child process. These call the
     /// product's types, so a panic is caught and becomes an error that names the task.
     pub(crate) fn keyed(&self, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
         crate::guard::guarded(&format!("the input type of {}", self.name), || self.key(value, strict))
@@ -206,7 +206,7 @@ impl TaskSpec {
         let hash = (self.input_ops.hash)(&input)?;
         let turn_value = match self.limits.turn {
             Turn::SameWork => None,
-            Turn::OnePer(field) => Some(field_value_text(&input, field.0)?),
+            Turn::OneAtATimePer(field) => Some(field_value_text(&input, field.0)?),
         };
         Ok(KeyedInput { input, hash, turn_value })
     }
@@ -335,11 +335,11 @@ mod tests {
         tag: Option<u8>,
     }
 
-    /// `one_per` read the field from the typed input with `serde_json::to_string(&input.field)`
+    /// `one_at_a_time_per` read the field from the typed input with `serde_json::to_string(&input.field)`
     /// until it moved to the pipeline entry; its text must not change, or a run queued before a
     /// deploy and one after it could execute at once.
     #[test]
-    fn one_per_reads_the_same_text_as_the_typed_field_gave() {
+    fn one_at_a_time_per_reads_the_same_text_as_the_typed_field_gave() {
         let order =
             Order { account: "acme".into(), amount: 7, live: true, region: Region::North, note: None, tag: None };
         let input = serde_json::to_value(&order).unwrap();

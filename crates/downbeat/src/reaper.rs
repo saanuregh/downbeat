@@ -20,7 +20,7 @@ use crate::store::audit;
 use crate::store::ending::{self, Ending};
 use crate::store::runs::{self, Call};
 use crate::store::sweeps::{self, LostRow};
-use crate::task::{Limits, RetryOn};
+use crate::task::{Failure, Limits};
 
 /// How often the sweeps run.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
@@ -221,7 +221,7 @@ impl LostCall {
             attempt,
             detail: reasons::worker_lost(worker, ran_for),
             call,
-            retry_after: limits.retry_after(RetryOn::Crash, attempt),
+            retry_after: limits.wait_before_retry(Failure::Crash, attempt),
             attempts: limits.attempts,
         }
     }
@@ -280,14 +280,14 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Queued runs still waiting past their task's `give_up_after`. A run of a task this build does not
-/// have waits the default `give_up_after`, then fails as `task_not_registered`.
+/// Queued runs still waiting past their task's `start_within`. A run of a task this build does not
+/// have waits the default `start_within`, then fails as `task_not_registered`.
 async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let tasks = &sweep.registry.tasks;
-    let unknown_task_limit = Limits::DEFAULT.give_up_after;
-    let shortest = tasks.values().map(|task| task.spec.limits.give_up_after).fold(unknown_task_limit, Duration::min);
+    let unknown_task_limit = Limits::DEFAULT.start_within;
+    let shortest = tasks.values().map(|task| task.spec.limits.start_within).fold(unknown_task_limit, Duration::min);
     let (names, limits): (Vec<&str>, Vec<_>) =
-        tasks.iter().map(|(name, task)| (*name, crate::store::interval(task.spec.limits.give_up_after))).unzip();
+        tasks.iter().map(|(name, task)| (*name, crate::store::interval(task.spec.limits.start_within))).unzip();
     let (unknown_task_interval, shortest) =
         (crate::store::interval(unknown_task_limit), crate::store::interval(shortest));
     let mut after = Some(Uuid::nil());
@@ -299,7 +299,7 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
             let ending = match sweep.registry.task(&row.task_name) {
                 Some(task) => Ending::failed(
                     FailedBecause::GaveUp,
-                    reasons::gave_up(task.spec.limits.give_up_after, row.queued_reason.as_deref()),
+                    reasons::gave_up(task.spec.limits.start_within, row.queued_reason.as_deref()),
                 ),
                 None => Ending::failed(FailedBecause::TaskNotRegistered, reasons::not_registered(unknown_task_limit)),
             };

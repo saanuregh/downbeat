@@ -1,7 +1,7 @@
-//! Grace periods: the reaper waits 10 s past an expired lease, whatever the tasks' `kill_grace`, a
+//! Grace periods: the reaper waits 10 s past an expired lease, whatever the tasks' `time_to_stop`, a
 //! call whose lease is lost is killed with no grace, even during a grace or while a checkpoint is
 //! being stored, a call that ends by itself while being stopped is recorded as it ended unless it
-//! failed, when the stop decides, and a task's own `kill_grace` replaces the definition's.
+//! failed, when the stop decides, and a task's own `time_to_stop` replaces the definition's.
 
 use crate::support;
 
@@ -42,7 +42,7 @@ async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: 
     (state.as_str(), failures) != ("running", 0)
 }
 
-// The test product has `program_cleans_up_slowly`, with a `kill_grace` of eight seconds: the margin
+// The test product has `program_cleans_up_slowly`, with a `time_to_stop` of eight seconds: the margin
 // stays ten seconds all the same.
 #[tokio::test]
 async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_grace() {
@@ -219,7 +219,7 @@ async fn a_function_that_ends_during_the_grace_period_is_recorded_as_it_ended() 
     let run = client.start(naps, Number { n: 1500 }).await.unwrap().run_id();
     eventually(&database.pool, &running_function(run), SOON).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // Drain (1 s), then the stop is asked and ignored, then kill_grace (1 s): the nap ends first.
+    // Drain (1 s), then the stop is asked and ignored, then time_to_stop (1 s): the nap ends first.
     app.stop();
 
     let done = finished(&database.pool, run, Duration::from_secs(1)).await;
@@ -255,7 +255,7 @@ async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
 }
 
 #[tokio::test]
-async fn a_tasks_own_kill_grace_lets_a_timed_out_function_and_program_finish_cleaning_up() {
+async fn a_tasks_own_time_to_stop_lets_a_timed_out_function_and_program_finish_cleaning_up() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::logging_with_env(
@@ -288,11 +288,11 @@ async fn a_tasks_own_kill_grace_lets_a_timed_out_function_and_program_finish_cle
 }
 
 #[test]
-fn check_warns_about_a_kill_grace_longer_than_stop_within() {
+fn check_warns_about_a_time_to_stop_longer_than_stop_within() {
     let (ok, printed) = support::e2e_app(&["check"]);
     assert!(ok, "{printed}");
     assert!(
-        printed.contains("warning: program_cleans_up_slowly: its kill_grace (8s) is longer than stop_within (7s)"),
+        printed.contains("warning: program_cleans_up_slowly: its time_to_stop (8s) is longer than stop_within (7s)"),
         "{printed}"
     );
     assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside stop_within is fine: {printed}");
@@ -333,7 +333,7 @@ async fn an_error_after_a_shutdown_asked_the_function_to_stop_is_an_interruption
     assert!(reason.contains("stopped at row 500"), "the function's own words are kept: {reason}");
 }
 
-// Rule 11.2: `fail` is the function's own decision, so a shutdown keeps it, as it keeps `Ok`.
+// Rule 11.2: `fail_without_retry` is the function's own decision, so a shutdown keeps it, as it keeps `Ok`.
 #[tokio::test]
 async fn fail_after_a_shutdown_asked_the_function_to_stop_is_kept() {
     let database = Database::fresh().await;

@@ -23,7 +23,7 @@ async fn check_now_calls_a_run_that_is_not_ready_again_at_once() {
     );
     eventually(&database.pool, &waiting, SOON).await;
 
-    // Its `recheck_every` is a minute, so only "check now" calls it again this soon.
+    // Its `if_not_ready_wait` is a minute, so only "check now" calls it again this soon.
     let _: Done = rpc.call(Request::RunsCheckNow { id: run.run_id() }).await;
     eventually(
         &database.pool,

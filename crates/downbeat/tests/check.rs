@@ -76,7 +76,7 @@ fn check_names_each_problem_and_its_fix() {
 #[test]
 fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
     let settings = downbeat::Settings {
-        kill_grace: std::time::Duration::from_secs(25),
+        time_to_stop: std::time::Duration::from_secs(25),
         stop_within: std::time::Duration::from_secs(30),
         ..downbeat::Settings::DEFAULT
     };

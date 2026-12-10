@@ -51,10 +51,10 @@ reaper takes it back. The reaper is the part of every downbeat process that take
 | Why | Meaning | What to do |
 | --- | --- | --- |
 | No free slot (`no_free_worker`) | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also a run just released by a shutdown, or taken back from a worker lost before its function started. | Add slots or workers for the queue, or check that a worker serving it runs. |
-| Waiting its turn (`waiting_turn`) | Another run holds its turn. It does the same work, or the task allows one run at a time per value of an input field (`one_per`) and that run has the same value. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
+| Waiting its turn (`waiting_turn`) | Another run holds its turn. It does the same work, or the task allows one run at a time per value of an input field (`one_at_a_time_per`) and that run has the same value. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
 | Paused (`paused`) | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
 | Not ready yet (`not_ready`) | The task said what it needs is not there yet, and it will check again later. In code, the function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
-| Waiting to try again (`backing_off`) | An attempt failed, and the next one waits for a pause the developer set (the backoff). The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
+| Waiting to try again (`backing_off`) | An attempt failed, and the next one waits for a pause the developer set (`retry_after`). The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
 | Not due yet (`scheduled_later`) | Started to wait until a later time (`wait_until`), or the earliest start for its date has not come yet (the `from` of the task's `dates` rule). The reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
 
 Paused, waiting its turn and no free slot are worked out when you read the run. The others were
@@ -72,7 +72,7 @@ A skipped run did not do its work. Nothing that follows it in the chain runs.
 | Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. For a dated task, the last success for the same date. A dry run's success does not count. |
 | Not the latest date (`not_latest_date`) | The task runs only for its newest date (`latest_date_only`), and it already succeeded for a newer date than this run's, not as a dry run. |
 | Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
-| Already done (`already_done`) | The run came from a schedule whose times are tries at one piece of work (`.until_done()`), and that work had already succeeded for its date, with the same input, by the run the reason names. When the work is already done as the schedule fires, the occurrence makes no run at all, and the calendar shows it skipped with the same reason. |
+| Already done (`already_done`) | The run came from a schedule whose times are tries at one piece of work (`.unless_already_done()`), and that work had already succeeded for its date, with the same input, by the run the reason names. When the work is already done as the schedule fires, the occurrence makes no run at all, and the calendar shows it skipped with the same reason. |
 | Link not taken (`link_not_taken`) | The run came after other runs in its chain (its parents), and the developer made that step happen only sometimes (a `.when` rule on the link). For what the parents handed over, the answer was no. The reason names the parents and the rule. A start by hand is never skipped this way. |
 
 ## How a run failed: `failed_because`
@@ -90,9 +90,9 @@ failure the developer allowed to retry (`retry_on`).
 | Signal (`signal`) | A program was killed by a signal the worker did not send. | Like an error |
 | Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. Also a dry run of a task that does not take `DryRun`, queued before a deploy: one queued before the task stopped supporting dry runs, or a child an older build created in a dry chain. | Never |
 | Output too large (`output_too_large`) | The task's output was over 64 KiB. | Never |
-| Task failed (`task_failed`) | The task said the run failed for good. The reason is its message. In code, the function returned `fail("…")`. | Never, whatever `retry_on` says |
-| Gave up (`gave_up`) | Still waiting in the queue when its waiting limit (`give_up_after`) passed, counted from when it was created and from when it was due. The reason ends with the last reason it waited for. | Never |
-| Task not in the build (`task_not_registered`) | The build of the process that checked the run does not have its task, and the run waited 24 hours (the default `give_up_after`) after it was created and after it was due. Usually a task that was removed or renamed. During a long rolling deploy, an old build can end a new task's runs this way too. | Never |
+| Task failed (`task_failed`) | The task said the run failed for good. The reason is its message. In code, the function returned `fail_without_retry("…")`. | Never, whatever `retry_on` says |
+| Gave up (`gave_up`) | Still waiting in the queue when its waiting limit (`start_within`) passed, counted from when it was created and from when it was due. The reason ends with the last reason it waited for. | Never |
+| Task not in the build (`task_not_registered`) | The build of the process that checked the run does not have its task, and the run waited 24 hours (the default `start_within`) after it was created and after it was due. Usually a task that was removed or renamed. During a long rolling deploy, an old build can end a new task's runs this way too. | Never |
 
 ## Attempts, calls and interruptions
 

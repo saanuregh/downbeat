@@ -1,4 +1,4 @@
-//! A run that waits goes back to the queue after `recheck_every` (spec 3.5, 4.4).
+//! A run that waits goes back to the queue after `if_not_ready_wait` (spec 3.5, 4.4).
 
 use crate::support;
 
@@ -11,9 +11,9 @@ use support::{App, Database, SOON, eventually, execute, finished};
 use uuid::Uuid;
 
 // 3.5 and 4.4: `not_ready` from a function, and exit 75 from a program, go back to the queue as
-// `not_ready` after the task's `recheck_every` (two seconds), with nothing counted.
+// `not_ready` after the task's `if_not_ready_wait` (two seconds), with nothing counted.
 #[tokio::test]
-async fn a_wait_goes_back_to_the_queue_for_recheck_every() {
+async fn a_wait_goes_back_to_the_queue_for_if_not_ready_wait() {
     let database = Database::fresh().await;
     for statement in [
         "CREATE TABLE public.waits (task text, delay float8, failures int2, state text)",
@@ -59,7 +59,7 @@ async fn a_wait_goes_back_to_the_queue_for_recheck_every() {
             .await
             .unwrap();
     for (task, delay, failures, state) in &waits {
-        assert!((1.5..=2.6).contains(delay), "{task} waited {delay} s, not its two-second recheck_every");
+        assert!((1.5..=2.6).contains(delay), "{task} waited {delay} s, not its two-second if_not_ready_wait");
         assert_eq!((*failures, state.as_str()), (0, "queued"), "{task}: back to the queue, nothing counted");
     }
 }

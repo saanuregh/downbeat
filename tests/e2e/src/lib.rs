@@ -401,7 +401,7 @@ fn after_five_seconds(_input: &Text) -> bool {
 /// Waits until it is asked to stop, then leaves the file its input names and returns.
 #[task]
 pub async fn stops_when_asked(run: Run, input: Text) -> TaskResult<()> {
-    run.stop_requested().await;
+    run.until_asked_to_stop().await;
     std::fs::write(&input.text, "asked")?;
     Ok(())
 }
@@ -480,7 +480,7 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
 }
 
 fn failures(pipeline: &mut Pipeline<AppState>) {
-    pipeline.task(flaky).attempts(3).backoff(1.seconds());
+    pipeline.task(flaky).attempts(3).retry_after(1.seconds());
     pipeline.task(panics);
     pipeline.task(after_panics).after(panics);
     pipeline.task(aborts);
@@ -489,25 +489,25 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
         .task(counts)
         .timeout(1.minutes())
         .attempts(3)
-        .backoff(1.seconds())
-        .retry_on([RetryOn::Error, RetryOn::Crash]);
-    pipeline.task(waits_for_file).recheck_every(1.seconds());
-    pipeline.task(not_ready_when_told).recheck_every(1.minutes());
+        .retry_after(1.seconds())
+        .retry_on([Failure::Error, Failure::Crash]);
+    pipeline.task(waits_for_file).if_not_ready_wait(1.seconds());
+    pipeline.task(not_ready_when_told).if_not_ready_wait(1.minutes());
     pipeline
         .task(single)
-        .one_per("account")
+        .one_at_a_time_per("account")
         .attempts(2)
-        .backoff(1.seconds())
-        .retry_on([RetryOn::Error, RetryOn::Crash]);
-    pipeline.task(per_account).one_per("account");
+        .retry_after(1.seconds())
+        .retry_on([Failure::Error, Failure::Crash]);
+    pipeline.task(per_account).one_at_a_time_per("account");
     pipeline.task(exits);
     pipeline.task(fails_with_a_text_output);
     pipeline.task(leaves_a_process_behind);
     pipeline.task(times_out_with_a_helper).timeout(1.seconds());
-    pipeline.task(panics_while_prepared).accepts(tested_then_panics).attempts(2).backoff(1.seconds()).retry_on([
-        RetryOn::Error,
-        RetryOn::Crash,
-        RetryOn::Timeout,
+    pipeline.task(panics_while_prepared).accepts(tested_then_panics).attempts(2).retry_after(1.seconds()).retry_on([
+        Failure::Error,
+        Failure::Crash,
+        Failure::Timeout,
     ]);
     pipeline.task(hangs_while_prepared).accepts(hangs_when_tested).timeout(1.seconds());
     pipeline.task(finishes_when_asked_to_stop);
@@ -517,8 +517,8 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
         .accepts(slow_the_first_time)
         .timeout(1.seconds())
         .attempts(2)
-        .backoff(1.seconds())
-        .retry_on([RetryOn::Timeout]);
+        .retry_after(1.seconds())
+        .retry_on([Failure::Timeout]);
     pipeline.task(slow_to_prepare).accepts(after_five_seconds);
     pipeline.task(stops_when_asked);
 }
@@ -533,9 +533,9 @@ fn links(pipeline: &mut Pipeline<AppState>) {
         .task(prepared_once)
         .accepts(counts_conditions)
         .attempts(2)
-        .backoff(1.seconds())
-        .retry_on([RetryOn::Error, RetryOn::Crash]);
-    pipeline.task(frequent_flop).timeout(1.minutes()).keep_runs_at_most(20);
+        .retry_after(1.seconds())
+        .retry_on([Failure::Error, Failure::Crash]);
+    pipeline.task(frequent_flop).timeout(1.minutes()).keep_chains_at_most(20);
     pipeline.task(naps);
     pipeline.task(fails_when_asked_to_stop);
     pipeline.task(stops_as_told);
@@ -548,7 +548,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(chorus).after((sings_loud, sings_soft));
     pipeline.task(warns);
     pipeline.task(after_warns).after(warns);
-    pipeline.task(warns_then_recovers).attempts(2).backoff(1.seconds());
+    pipeline.task(warns_then_recovers).attempts(2).retry_after(1.seconds());
     pipeline.task(warns_then_fails);
     pipeline.task(warns_then_times_out).timeout(1.seconds());
     pipeline.task(warns_with_a_nul);
@@ -561,7 +561,7 @@ fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     pipeline
         .task(ticker)
         .timeout(1.minutes())
-        .keep_runs_at_most(20)
+        .keep_chains_at_most(20)
         .schedule(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
     pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
     pipeline.task(files_dated).after(dated);

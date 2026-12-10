@@ -44,9 +44,9 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    - e. `latest_date_only` must compile only on a dated task. Building the registry must refuse
       `if_changed` or `accepts` on a task with no input, because neither can do anything there.
    - f. Building the registry must refuse a setting that cannot work (`attempts` 0; a zero
-      `timeout`, `kill_grace`, `recheck_every`, `give_up_after`, `keep_runs_for` or
-      `expect_success_every`; `keep_runs_at_most` 0; `retry_on` or `backoff` with one attempt; a
-      backoff whose first value is above its maximum), because a role then refuses to start and
+      `timeout`, `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for` or
+      `expect_success_every`; `keep_chains_at_most` 0; `retry_on` or `retry_after` with one attempt; a
+      `retry_after` whose first value is above its maximum), because a role then refuses to start and
       the mistake never reaches a deployment.
    - g. `queue` takes a `Queue`, so a string does not compile, and `Queue::named` refuses, in a
       const at compile time, a name that is empty or has a character other than an ASCII letter,
@@ -120,7 +120,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       prints `Skipped`, a passed latest start or a failed rule prints `Failed`, and a ready time
       still to come prints `NotReady` without waiting for it, because a person at a terminal can
       run it again. With `--ignore-conditions` neither rule is asked. The rules that read history
-      (needs, `if_changed`, `latest_date_only`, `.until_done()`) do not apply, because `run-once`
+      (needs, `if_changed`, `latest_date_only`, `.unless_already_done()`) do not apply, because `run-once`
       has no database.
    - g. Whether a task is dated is its type's `Task::Date`, `Dated` or `Undated`, so
       `done_on_same_date()` must compile only between two dated tasks, a typed start's
@@ -172,7 +172,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     They must fail on a rule that panics or fails, naming the schedule (or that task) and the date; on a `.delayed` at or past the gap to that schedule's next occurrence;
     on a schedule input its task's `accepts` rule rejects; and on a date of a run that its task's
     `dates` rule gives a latest start before its `from` (rule 6.9b), counting `finish_by` less one
-    call of the task's own timeout and kill grace. They must warn, not fail, about a
+    call of the task's own timeout and time to stop. They must warn, not fail, about a
     schedule whose runs' date (from its rule's `.for_date` or its `.runs_for`) its task's `dates`
     rule turns off on every occurrence of the window, because a task whose dates begin later is
     right to have none; and about a schedule whose rule gives a dated task with no `dates` rule a
@@ -217,7 +217,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    with warnings must have the reason "Succeeded with a warning: <first>." or "Succeeded with N
    warnings; the first: <first>.", naming the first line of the first warning, or no warning when
    that line is blank. Warnings never change a run's status, so links, needs,
-   `if_changed`, `one_per` and overdue treat it as succeeded.
+   `if_changed`, `one_at_a_time_per` and overdue treat it as succeeded.
 
 ## 3. The run lifecycle
 
@@ -258,8 +258,8 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    | --- | --- |
    | Output, within 64 KiB | `succeeded`, with the output |
    | `skip(reason)` | `skipped` (`task_skipped`) |
-   | `not_ready(reason)` | Back to the queue as `not_ready`, after `recheck_every`; nothing counted |
-   | `fail(reason)` | `failed` (`task_failed`), with the reason "Failed: <reason>." |
+   | `not_ready(reason)` | Back to the queue as `not_ready`, after `if_not_ready_wait`; nothing counted |
+   | `fail_without_retry(reason)` | `failed` (`task_failed`), with the reason "Failed: <reason>." |
    | Error | `error`: another attempt or `failed` (section 4); after the run was asked to stop, the stop decides (rules 9.4, 11.2) |
    | Panic | `failed` (`panic`) |
    | Output over 64 KiB | `failed` (`output_too_large`) |
@@ -294,15 +294,15 @@ Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    another attempt, whatever `retry_on` says. A program
    task's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
-   after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the task's backoff.
-4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `recheck_every`,
+   after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the task's `retry_after`.
+4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `if_not_ready_wait`,
    with nothing counted.
-5. A queued run whose `created_at` and `due_at` are both more than its task's `give_up_after` ago
+5. A queued run whose `created_at` and `due_at` are both more than its task's `start_within` ago
    must end as `failed`
    (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
    reason (without that reason's final full stop), if it has one. A scheduled run is due at its
    occurrence, a start with `wait_until` at that time, and any other run when it is created.
-   `give_up_after` bounds how long any run waits in the queue and fails it; a date's latest start,
+   `start_within` bounds how long any run waits in the queue and fails it; a date's latest start,
    by its task's `dates` rule (rule 6.9), bounds when its runs may start, by the clock, and expires
    them.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
@@ -351,10 +351,10 @@ and their input hashes are equal.
    | Task limit | Turn key |
    | --- | --- |
    | Default | `<task>:<input hash>`, or `<task>@<date>:<input hash>` for a dated run |
-   | `.one_per("field")` | `<task>:<field>=<the field's value as JSON>` |
+   | `.one_at_a_time_per("field")` | `<task>:<field>=<the field's value as JSON>` |
 
    The field is named as the input's JSON spells it, and its value is read from the stored input,
-   so reading it runs no product code. Only `.one_per` builds a field turn, and building the
+   so reading it runs no product code. Only `.one_at_a_time_per` builds a field turn, and building the
    registry must refuse a field that is not one of the input's fields (`TaskData::shape()`),
    because a missing field would give every run the same turn.
 
@@ -378,7 +378,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    fails cannot fail the run.
 3. Order: for a linked run, its link's `.when`; then the task's `dates` rule (rule 1.9:
    off, then the latest start, then the ready time); then its `accepts` rule; then
-   `latest_date_only` (rule 6.8); then a schedule's `.until_done()` (rule 6.10); then needs in the
+   `latest_date_only` (rule 6.8); then a schedule's `.unless_already_done()` (rule 6.10); then needs in the
    order written; then `if_changed`. The first that
    stops the run decides. An `accepts` rule that panics or fails stops the run in its own place, so
    a date off still skips the run, because the date decides before the input is judged.
@@ -394,7 +394,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed task.
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
    (`input_unchanged`) when the task's latest `succeeded` row that is not a dry run (for the same
-   date, for a dated task) has the same input hash. With `one_per`, only succeeded rows with the same turn key count.
+   date, for a dated task) has the same input hash. With `one_at_a_time_per`, only succeeded rows with the same turn key count.
 8. A run of a `latest_date_only` task must be skipped (`not_latest_date`) when the task has a
    `succeeded` run, not a dry run, for a newer date.
 9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
@@ -403,7 +403,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    - b. Then a date whose latest start is before now must end the run as `expired`, with the
       reason "Expired: its latest start for <date> was <time> (<rule>)." The latest start is the
       earlier of the rule's `until` and its `finish_by` less one call: the run's timeout (its own,
-      else the task's) and the task's kill grace, or nothing for a run with no timeout, because a
+      else the task's) and the task's time to stop, or nothing for a run with no timeout, because a
       call may start only while its whole timeout still fits before the deadline. On a tie, the
       `until`. A latest start from `finish_by` adds the sum to the reason: "(<rule>: a call of up
       to <d> must finish by <deadline>)". A latest start not after the `from` leaves the date no
@@ -411,7 +411,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    - c. Then a date whose `from` is still to come must send the run back to the queue as
       `scheduled_later` until that time, with nothing counted.
    - d. The latest start is checked again before every later call of the run (another attempt, a
-      recheck, a run taken back from a lost worker or a shutdown), with its stored input, because
+      wait after `not_ready`, a run taken back from a lost worker or a shutdown), with its stored input, because
       no call of a run for a date may start after it, except a linked run that shares the rule as
       sub-rule e says. A call already running is never stopped for it. It sets no `expires_at`, so
       a run past it ends only when a worker claims it.
@@ -428,7 +428,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    - g. The input is built and the `accepts` rule is called in one step before the date is checked,
       but the rule's answer is acted on only in its place in rule 6.3's order, so a false or
       failing `accepts` on an off date still ends the run as `date_off`.
-10. A run started by `schedule`, whose schedule in the worker's build has `.until_done()`, must be
+10. A run started by `schedule`, whose schedule in the worker's build has `.unless_already_done()`, must be
     skipped (`already_done`) when the task has a `succeeded` row that is not a dry run, with the
     same input hash, for the same date: the same `for_date` for a dated task, or a `due_at` on the
     same local date in the definition's zone for an undated one. Any start's row counts, because
@@ -552,11 +552,12 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    where a skip means no run; then the task's dates rule, asked with the schedule's input, on the
    date the run would be for (the rule's `.for_date`, else the date `.runs_for` picks, else the
    occurrence's date), where an off date means no run. Only a dated task's schedule may give
-   `.for_date` or `.runs_for`; neither compiles on another. `.runs_for` picks from the task's
-   dates rule, asked with the schedule's input, by whether a date is off: `LatestBefore` the
-   latest date before the occurrence's, `LatestUpTo` the latest on or before it, each looking back
-   at most 31 days and else the nearest candidate (which the dates rule then turns off), and
-   `DayBeforeIfOpen` the day before. Building the registry must refuse `.runs_for` on a task with
+   `.for_date` or `.runs_for`; neither compiles on another. `.for_previous_date()`,
+   `.for_latest_date()` and `.runs_for` pick from the task's dates rule, asked with the schedule's
+   input, by whether a date is off: `.for_previous_date()` the latest date before the
+   occurrence's, `.for_latest_date()` the latest on or before it, each looking back at most 31
+   days and else the nearest candidate (which the dates rule then turns off), and
+   `.runs_for(RunDate::DayBeforeIfOpen)` the day before. Building the registry must refuse `.runs_for` on a task with
    no dates rule; a rule that gives `.for_date` on a schedule with `.runs_for` fails the occurrence
    as a failed rule, because a schedule has one way to pick its runs' date. The rule must be called when the occurrence fires, when Run now asks about an
    occurrence now (rule 14.7), by the calendar, the test kit and `check` (rule 1.14); never to plan
@@ -584,7 +585,7 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 8. For each locked schedule, inside its own savepoint: if the schedule is paused, create nothing.
    Otherwise take the occurrences after its watermark up to now, and walk them newest first: pass
    over each that has no run (rule 8.2), and stop at the first that runs, which creates a run
-   (same-work rule 1 of section 5 applies) unless its schedule has `.until_done()` and the same
+   (same-work rule 1 of section 5 applies) unless its schedule has `.unless_already_done()` and the same
    work already succeeded for the run's date by rule 6.10's test: that occurrence then makes no
    run and is recorded beside the requests that joined a run, as `already_done`, naming the run
    that did the work. Or stop at the first whose expiry applies with
@@ -647,7 +648,7 @@ statement:
     the input that date's run would start with), for that date, with the input the backfill was
     started with, or, when it named a schedule and no input, that schedule's input. The run is
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
-    schedule's expiry does not apply; `give_up_after` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
+    schedule's expiry does not apply; `start_within` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
 21. A backfill must start only for a dated task that is not `latest_date_only`; a task that takes an input needs an `input` or a schedule to take it
     from.
@@ -656,7 +657,7 @@ statement:
 
 22. Building the registry must fail when two schedules share a name, because a pause, an override
     or a runbook names one schedule.
-23. A schedule's input is a value fixed when the definition is built (`.input(value)`), the same
+23. A schedule's input is a value fixed when the definition is built (`.with_input(value)`), the same
     for every occurrence, because Run now, a backfill and the lists read it for an occurrence that
     may not run.
 
@@ -694,9 +695,9 @@ sequenceDiagram
 3. When no heartbeat has succeeded for a whole `lease`, timed by the worker's own monotonic clock
    from when the last successful heartbeat was *sent*, the worker must stop the call (reason
    *unreachable*), record nothing, and later record a `DatabaseUnreachable` event.
-4. Stopping a call means: ask the function to stop, wait the task's `kill_grace` (its own, or the
+4. Stopping a call means: ask the function to stop, wait the task's `time_to_stop` (its own, or the
    definition's when it sets none; at a worker's shutdown no longer than the definition's), then
-   kill the process group. A program step gets the task's `kill_grace` too. After a timeout or a
+   kill the process group. A program step gets the task's `time_to_stop` too. After a timeout or a
    cancel, the stop decides how the call ends, whatever the function returns in its grace,
    because a person or the task's limit chose to end it. A call stopped as
    *lost* or *unreachable* must instead have its process group killed at once, with no grace,
@@ -715,15 +716,15 @@ sequenceDiagram
    | --- | --- |
    | Cancel requested | Ended as `cancelled` (rule 3.7) |
    | Function not started in this claim | Back to `queued`, fence raised, nothing counted |
-   | Function started, another attempt allowed for `Crash` (section 4) | Back to `queued` as `backing_off` after the backoff, fence raised, `failures` raised by one, a `worker_lost` call logged, `WorkerLost` event |
+   | Function started, another attempt allowed for `Crash` (section 4) | Back to `queued` as `backing_off` after the `retry_after` wait, fence raised, `failures` raised by one, a `worker_lost` call logged, `WorkerLost` event |
    | Function started, no attempt left | Ended as `failed` (`crash`) with a `worker_lost` call and a reason naming the lost worker, `WorkerLost` event |
 
    The cancel row is checked first.
 
 6. The reaper must also end: queued runs past
    `expires_at` (`expired`), whether or not their function has been called; queued runs past
-   `give_up_after` (`gave_up`); and queued runs of a task the sweeping process's build does not
-   have, past the default `give_up_after` of 24 hours (`task_not_registered`), because no process
+   `start_within` (`gave_up`); and queued runs of a task the sweeping process's build does not
+   have, past the default `start_within` of 24 hours (`task_not_registered`), because no process
    knows such a task's own limit. A run is past a limit once both its creation and its due time
    are that long ago. Every duty runs on every sweep, and a run that cannot be handled is logged
    and passed over, so a failing run holds up neither the other runs of its batch nor the other
@@ -733,7 +734,7 @@ sequenceDiagram
    the next rather than making up the missed ones.
 7. `expires_at` is the deadline for starting any call: no worker may claim a run past it, and a
    queued run past it is expired whether it waits for a first call, another attempt or a
-   recheck. It is checked when the run is claimed, so preparing a first call (its conditions)
+   wait after `not_ready`. It is checked when the run is claimed, so preparing a first call (its conditions)
    may end a few seconds after it. A call already running must never be stopped for its expiry.
 
 ## 10. Child processes and limits
@@ -785,7 +786,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    begins with `-` must fail the run as `bad_input` unless the program calls
    `.values_may_be_options()`, because a value must not add an option. When the program
    exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
-   `kill_grace`. Standard output and standard error must be piped, and each line of either redacted
+   `time_to_stop`. Standard output and standard error must be piped, and each line of either redacted
    before it reaches the same stream of the process that started the program (so the worker's
    log) or the kept tail, and before the tail
    is cut to 16 KiB: the value (4 bytes or longer) of every `pass_secret_env` variable is replaced
@@ -812,7 +813,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    exit 0 returns `Ok(())`, 75 `not_ready`, 76 `skip`, and any other status an error that, when
    the function returns it, fails the run as `exit_code` or `signal` with the standard error tail
    stored as rule 10.8 says. When the run is asked to stop, the child must catch SIGTERM, send it
-   to its process group, and SIGKILL the program after `kill_grace`; the step then returns an
+   to its process group, and SIGKILL the program after `time_to_stop`; the step then returns an
    error, which, returned by the function after the stop, leaves the stop to decide the ending
    (rule 11.2). A step whose program exits once the run has been asked to stop returns that same
    error, and a step called after it starts nothing. The program's leftovers end with the run's
@@ -828,11 +829,11 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
 
 1. On SIGTERM or SIGINT, the worker must stop claiming, and the server's loops, the reaper and the
    listener must stop.
-2. The worker must wait up to `stop_within - kill_grace - 5 s` for its slots to finish. Then it
+2. The worker must wait up to `stop_within - time_to_stop - 5 s` for its slots to finish. Then it
    must stop each running call (rule 9.4). A call that ends by itself during the grace period
    must be recorded as it ended, except a failure, which counts as stopped, because a failure
    after the stop is most often the stop's doing. For a function, a failure is an error (from `?`,
-   `TaskError::msg` or a program step); `Ok`, `skip`, `not_ready` and `fail(…)` are kept, and a
+   `TaskError::msg` or a program step); `Ok`, `skip`, `not_ready` and `fail_without_retry(…)` are kept, and a
    panic or an output over the limit is recorded as it is. A program task's program is asked to
    stop with SIGTERM, so it is recorded as ended only when it exits 0, 75 or 76 within the grace
    period; any other exit counts as stopped. "During the grace period" means an ending the worker
@@ -843,7 +844,7 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
    queue at once, as `no_free_worker`, with nothing counted.
 3. The worker must delete its own `worker` row before it exits. The server keeps no `worker`
    row.
-4. A definition whose `stop_within` is not more than `kill_grace + 5 s`, which leaves no time to
+4. A definition whose `stop_within` is not more than `time_to_stop + 5 s`, which leaves no time to
    wait for slots, must be rejected.
 
 ## 12. Callback delivery
@@ -895,7 +896,7 @@ Modules: `store/pruning.rs`.
 2. History must be removed a whole chain at a time (deleting the chain cascades to its rows), by
    the limits of the chain's first task:
    - chains started more than `keep_runs_for` ago;
-   - with `keep_runs_at_most = n`, chains beyond the newest `n` whose first run did not fail.
+   - with `keep_chains_at_most = n`, chains beyond the newest `n` whose first run did not fail.
      Each chain counts once, by its first run of that task, and a chain that may not be pruned
      (rule 13.3) still counts toward the `n`.
 3. A chain must not be pruned while it has an unfinished run, a history row waiting for its

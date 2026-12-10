@@ -35,8 +35,8 @@ async fn clash(_run: Run, date: ForDate) -> TaskResult<()> {
 
 fn picks(pipeline: &mut Pipeline) {
     pipeline.task(report).dates(weekdays).schedule([
-        daily_at([time!("07:00")]).named("before").runs_for(RunDate::LatestBefore),
-        daily_at([time!("21:00")]).named("up_to").runs_for(RunDate::LatestUpTo),
+        daily_at([time!("07:00")]).named("before").for_previous_date(),
+        daily_at([time!("21:00")]).named("up_to").for_latest_date(),
         daily_at([time!("06:00")]).named("day_before").runs_for(RunDate::DayBeforeIfOpen),
     ]);
     pipeline.task(loose).schedule(daily_at([time!("05:00")]).decide(the_day_before));
@@ -45,7 +45,7 @@ fn picks(pipeline: &mut Pipeline) {
 
 fn without_dates(pipeline: &mut Pipeline) {
     pipeline.task(report).dates(weekdays);
-    pipeline.task(loose).schedule(daily_at([time!("05:00")]).runs_for(RunDate::LatestBefore));
+    pipeline.task(loose).schedule(daily_at([time!("05:00")]).for_previous_date());
     pipeline.task(clash).dates(weekdays);
 }
 
@@ -55,7 +55,7 @@ fn beside_for_date(pipeline: &mut Pipeline) {
     pipeline
         .task(clash)
         .dates(weekdays)
-        .schedule(daily_at([time!("05:00")]).runs_for(RunDate::LatestBefore).decide(the_day_before));
+        .schedule(daily_at([time!("05:00")]).for_previous_date().decide(the_day_before));
 }
 
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
@@ -93,7 +93,7 @@ fn runs_for_picks_the_run_s_date_from_the_task_s_dates_rule() {
 fn check_warns_when_a_schedule_picks_dates_for_a_task_without_a_dates_rule() {
     let checked = downbeat::testing::check(definition(picks)).unwrap();
     let warning = checked.warnings.iter().find(|warning| warning.starts_with("loose: ")).unwrap();
-    assert!(warning.contains("no dates rule") && warning.contains(".runs_for"), "{warning}");
+    assert!(warning.contains("no dates rule") && warning.contains(".for_previous_date"), "{warning}");
     assert!(!checked.warnings.iter().any(|warning| warning.starts_with("before")), "{:?}", checked.warnings);
 }
 

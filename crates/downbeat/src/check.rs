@@ -100,14 +100,14 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
 fn warnings(registry: &Registry) -> Vec<String> {
     // A shutdown cannot wait longer than the platform allows, so such a task is cut short there.
     let grace = registry.tasks.values().filter_map(|task| {
-        let grace = task.spec.limits.kill_grace?;
+        let grace = task.spec.limits.time_to_stop?;
         (grace > registry.settings.stop_within).then(|| {
             format!(
-                "{}: its kill_grace ({}) is longer than stop_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every task at most the definition's kill_grace ({})",
+                "{}: its time_to_stop ({}) is longer than stop_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every task at most the definition's time_to_stop ({})",
                 task.spec.name,
                 crate::units::format_duration(grace),
                 crate::units::format_duration(registry.settings.stop_within),
-                crate::units::format_duration(registry.settings.kill_grace)
+                crate::units::format_duration(registry.settings.time_to_stop)
             )
         })
     });
@@ -187,7 +187,7 @@ pub(crate) async fn run_once(
                     spec,
                     &registry.program_env,
                     input.to_string(),
-                    registry.settings.kill_grace,
+                    registry.settings.time_to_stop,
                 )
                 .await
                 .map(|()| Value::Null),

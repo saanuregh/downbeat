@@ -99,7 +99,7 @@ async fn start_next_date(
         if task.has_date(date, Some(&input), registry.zone)? {
             let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(input.clone(), false)?;
             let limits = &task.spec.limits;
-            // A person asked for this date, so no occurrence expiry applies; `give_up_after` does.
+            // A person asked for this date, so no occurrence expiry applies; `start_within` does.
             let run = NewRun {
                 turn_key: Some(turn_key(name, limits, Some(date), &input_hash, turn_value.as_deref())),
                 input: Some(input),

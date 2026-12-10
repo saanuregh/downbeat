@@ -94,7 +94,7 @@ runs and failures per day, the failure rate, the median, 90th-percentile and lon
 yesterday's failed runs and runs that succeeded with warnings.
 
 - It counts only the runs the history still holds, so each task's `keep_runs_for` and
-  `keep_runs_at_most` limit how far back its counts reach.
+  `keep_chains_at_most` limit how far back its counts reach.
 - It reads every run of the days it shows on each request, so its time grows with your volume.
 - Use it for a morning check; use `on_event` for anything that must wake someone.
 

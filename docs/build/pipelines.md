@@ -175,7 +175,7 @@ is the chain's **first task**.
   parent's chain.
 - A child is created at most once per chain, through the one link whose parents are in the chain.
 - A chain's history is kept and pruned as a whole, by the first task's `keep_runs_for` and
-  `keep_runs_at_most`.
+  `keep_chains_at_most`.
 
 ## When a run ends
 
@@ -277,12 +277,12 @@ produced something new".
 - It compares with the last *success*. An input that changes and changes back is processed again,
   and a task whose last run failed tries the same input again. A dry run's success does not count.
 - For a dated task it compares only within the run's date.
-- For a task with `.one_per("field")`, it compares with the last success for the same value of that
+- For a task with `.one_at_a_time_per("field")`, it compares with the last success for the same value of that
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
   retries or backfills does the work.
 - For a schedule whose later times only try again once the work is done, use
-  [`.until_done()`](schedules.md#trying-until-the-work-is-done) on the schedule instead: it counts a
+  [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done) on the schedule instead: it counts a
   success of any start, and leaves links alone.
 - `if_changed` on a task with no input is a [`check`](testing.md#check) problem; see
   [task settings](limits.md#what-check-refuses).
@@ -298,7 +298,7 @@ Conditions are checked once, before the function is first called:
 3. The task's `accepts` rule. A false one skips the run (`not_accepted`).
 4. `latest_date_only`, for a dated task.
 5. For a run its schedule started, the schedule's
-   [`.until_done()`](schedules.md#trying-until-the-work-is-done): the same work already succeeded
+   [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done): the same work already succeeded
    for the date skips the run (`already_done`).
 6. Needs, in the order written.
 7. `if_changed`.
@@ -350,11 +350,11 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
 
 **Rule 2 has no exceptions.** One setting widens it:
 
-- `.one_per("field")` makes every run with the same value of that field wait for the others, whatever
+- `.one_at_a_time_per("field")` makes every run with the same value of that field wait for the others, whatever
   the rest of its input. A task with no input already runs one at a time, because all its runs are
   the same work.
 - A run that waits for this rule shows `queued_because = waiting_turn`. Waiting counts toward
-  `give_up_after`.
+  `start_within`.
 - A run that has begun keeps holding back the same work while it waits, such as after
   `not_ready`.
 - Runs waiting for the same work have no promised order.

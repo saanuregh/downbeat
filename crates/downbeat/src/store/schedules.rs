@@ -160,7 +160,7 @@ pub(crate) async fn record_no_run(
 pub(crate) enum NoRunBecause {
     /// It joined that queued run of the same work.
     Joined,
-    /// `.until_done()`: that run already did the same work for the date.
+    /// `.unless_already_done()`: that run already did the same work for the date.
     AlreadyDone,
 }
 

@@ -1,4 +1,4 @@
-//! Which chains `keep_runs_at_most` counts and keeps (spec 13.2).
+//! Which chains `keep_chains_at_most` counts and keeps (spec 13.2).
 
 use crate::support;
 
@@ -49,7 +49,7 @@ async fn kept(pool: &PgPool) -> Vec<Uuid> {
 // 13.2: retention comes from the chain's first task: runs of the task in chains another task started
 // are not counted, and a pruned chain goes with the runs of other tasks in it.
 #[tokio::test]
-async fn keep_runs_at_most_counts_only_chains_the_task_started() {
+async fn keep_chains_at_most_counts_only_chains_the_task_started() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let mut started = Vec::new();
@@ -77,10 +77,10 @@ async fn keep_runs_at_most_counts_only_chains_the_task_started() {
     assert_eq!(orphans, 0, "the pruned chain's echo run went with it");
 }
 
-// 13.2: a chain that may not be pruned still counts toward keep_runs_at_most, and a chain with
+// 13.2: a chain that may not be pruned still counts toward keep_chains_at_most, and a chain with
 // two runs of its first task counts once.
 #[tokio::test]
-async fn keep_runs_at_most_counts_chains_that_must_stay_and_each_chain_once() {
+async fn keep_chains_at_most_counts_chains_that_must_stay_and_each_chain_once() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     // `keeps_three`, oldest first. The newest holds the task's latest success; the one before it
@@ -114,7 +114,7 @@ async fn chains_of(database: &Database, status: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn keep_runs_at_most_leaves_out_chains_whose_first_run_failed() {
+async fn keep_chains_at_most_leaves_out_chains_whose_first_run_failed() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::start(&database);

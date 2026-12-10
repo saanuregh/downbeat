@@ -70,9 +70,9 @@ On SIGTERM or Ctrl-C:
 
 1. The worker stops claiming. The server, the reaper and the listener stop at once.
 2. The worker waits for running functions to end on their own, for what steps 3 and 4 leave of
-   `stop_within`: `stop_within - kill_grace - 5 s`.
+   `stop_within`: `stop_within - time_to_stop - 5 s`.
 3. It asks the functions still running to stop (`run.asked_to_stop()` turns true), waits
-   `kill_grace`, then kills their process groups. A function that ends meanwhile is kept as it
+   `time_to_stop`, then kills their process groups. A function that ends meanwhile is kept as it
    ended, except one that returns an error, which counts as interrupted, as a program's failing
    exit does.
 4. It releases each remaining run straight back to the queue, so another worker can claim it
@@ -87,7 +87,7 @@ downbeat that time as `stop_within`. Every role refuses to start, and `check` fa
 // Waits up to 60 s for running functions: 125 s less a 60 s grace and 5 s to release runs.
 definition.settings(downbeat::Settings {
     stop_within: std::time::Duration::from_secs(125),
-    kill_grace: std::time::Duration::from_secs(60),
+    time_to_stop: std::time::Duration::from_secs(60),
     ..downbeat::Settings::DEFAULT
 });
 ```
@@ -96,7 +96,7 @@ definition.settings(downbeat::Settings {
 | --- | --- | --- |
 | `heartbeat` | 15 s | How often a worker renews the leases of its runs. |
 | `lease` | 3 min | How long a run stays owned without a renewal. At least two heartbeats, or `check` fails. |
-| `kill_grace` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own ([task settings](../build/limits.md)). In a shutdown it still gets at most this one. |
+| `time_to_stop` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own ([task settings](../build/limits.md)). In a shutdown it still gets at most this one. |
 | `stop_within` | 30 s | The time the platform allows between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often servers and worker slots look for work. |
 

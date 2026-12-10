@@ -13,7 +13,7 @@ a link to the page that explains it.
 | Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
 | Task settings | What a task is and how far it may go, written on its pipeline entry and nowhere else: its limits, its `dates` and `accepts` rules, `if_changed` and `latest_date_only`. Every run obeys them, however it was started. See [task settings](../build/limits.md). |
-| Limit | One task setting about how a run is done, such as `queue`, `timeout`, `attempts` or `one_per`. See [task settings](../build/limits.md). |
+| Limit | One task setting about how a run is done, such as `queue`, `timeout`, `attempts` or `one_at_a_time_per`. See [task settings](../build/limits.md). |
 | `dates` rule | A task rule: a function of a date, and of the input if the task takes one, that says whether the date is one of the task's and, if so, from when and until when its runs may start, and by when each call must be able to end. See [a task's dates](../build/dated-tasks.md#a-tasks-dates). |
 | `accepts` rule | A task rule: a function of the input that says whether the task does this input. A run whose input it rejects is skipped as `not_accepted`. See [accepting an input](../build/tasks.md#accepting-an-input). |
 | Dated task | A task that takes `date: ForDate`. Each of its runs is for one date, which links carry down the chain. See [dated tasks](../build/dated-tasks.md). |
@@ -23,9 +23,9 @@ a link to the page that explains it.
 | Need | `.needs(…)`: a run goes ahead only if another task has succeeded for the same date, or within a given time; otherwise it is skipped. A need starts nothing. See [needs](../build/pipelines.md#needs-preconditions). |
 | Schedule | A named source of runs for one task: its times (`daily_at` or `every`, in the definition's zone), the input it gives, and its rule. Its state, pauses and overrides are stored under its name. See [Schedules](../build/schedules.md). |
 | Occurrence | One moment a schedule's times name, with its local time and date. |
-| Until done | `.until_done()` on a schedule: its times within a date are tries at one piece of work, so an occurrence whose work already succeeded for its date makes no run, or its run is skipped as `already_done`. See [trying until the work is done](../build/schedules.md#trying-until-the-work-is-done). |
+| Unless already done | `.unless_already_done()` on a schedule: its times within a date are tries at one piece of work, so an occurrence whose work already succeeded for its date makes no run, or its run is skipped as `already_done`. See [trying until the work is done](../build/schedules.md#trying-until-the-work-is-done). |
 | Schedule rule | `.decide(…)`: a function of an occurrence that says whether it runs and how: skip with a reason, or run, optionally for another date (`.for_date`) and after a delay (`.delayed`). It can only narrow what the task settings allow. See [deciding each occurrence](../build/schedules.md#deciding-each-occurrence). |
-| Condition | A check made before a run's first call: its link's `.when`, its `dates` rule, `accepts`, `latest_date_only`, its schedule's `.until_done()`, needs and `if_changed`. A false condition skips the run, with a reason that names it. See [the order conditions are checked in](../build/pipelines.md#the-order-conditions-are-checked-in). |
+| Condition | A check made before a run's first call: its link's `.when`, its `dates` rule, `accepts`, `latest_date_only`, its schedule's `.unless_already_done()`, needs and `if_changed`. A false condition skips the run, with a reason that names it. See [the order conditions are checked in](../build/pipelines.md#the-order-conditions-are-checked-in). |
 
 ## What happens
 
@@ -36,7 +36,7 @@ a link to the page that explains it.
 | Call | One invocation of the task's function or program for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
 | Attempt | A run's attempt number is its failed calls plus one. Only failures count. |
 | Chain | A run and every run its links started, transitively. Cancelling and retrying act on a chain. See [chains](../build/pipelines.md#chains). |
-| First task | The task of the run that began a chain. Its `keep_runs_for` and `keep_runs_at_most` decide how long the chain is kept, and a join's parents must share one. See [chains](../build/pipelines.md#chains). |
+| First task | The task of the run that began a chain. Its `keep_runs_for` and `keep_chains_at_most` decide how long the chain is kept, and a join's parents must share one. See [chains](../build/pipelines.md#chains). |
 | Due time | When a run was due: its occurrence for a scheduled run, the `wait_until` time for a start that sets one, and when it was created for any other run. `run.due_at()` reads it. See [the `Run` value](../build/tasks.md#the-run-value). |
 | Same work | Two runs of one task with an equal input and the same date. A start of work already queued joins that run; work that has begun waits its turn. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
 | Overlap policy | What happens when a start arrives for the same work: a start of work already queued joins that run, and a start of work that has begun queues one more run, which waits for the first to end. It is the same for every task. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |

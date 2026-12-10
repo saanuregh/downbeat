@@ -111,9 +111,9 @@ fn markets(pipeline: &mut Pipeline) {
     for market in ["open", "closed"] {
         let input = market.to_owned();
         summary = summary
-            .schedule(daily_at([time!("18:00")]).input(input.clone()).named(format!("market_summary_{market}")))
+            .schedule(daily_at([time!("18:00")]).with_input(input.clone()).named(format!("market_summary_{market}")))
             .schedule(
-                daily_at([time!("06:00")]).input(input.clone()).named(format!("market_morning_{market}")).decide(
+                daily_at([time!("06:00")]).with_input(input.clone()).named(format!("market_morning_{market}")).decide(
                     move |o| {
                         let day_before = o.date().pred_opt().unwrap();
                         let open = is_open(|date| market_days(date, &input), day_before);

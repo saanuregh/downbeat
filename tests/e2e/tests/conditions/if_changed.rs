@@ -81,7 +81,7 @@ async fn if_changed_compares_with_the_latest_success_only() {
 }
 
 #[tokio::test]
-async fn if_changed_with_one_per_compares_only_succeeded_rows_with_the_same_turn_key() {
+async fn if_changed_with_one_at_a_time_per_compares_only_succeeded_rows_with_the_same_turn_key() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);

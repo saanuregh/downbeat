@@ -28,7 +28,7 @@ fn summaries(pipeline: &mut Pipeline) {
         .dates(trading_days)
         .schedule(daily_at([time!("18:00")]))
         .schedule(
-            daily_at([time!("07:30")]).named("summarise_day_next_morning").runs_for(RunDate::LatestBefore).until_done(),
+            daily_at([time!("07:30")]).named("summarise_day_next_morning").for_previous_date().unless_already_done(),
         );
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
 }
@@ -77,8 +77,8 @@ for it may start, and by when. Without a rule, every date is, at any time.
   the queue until then.
 - An `until` not after the `from` leaves no time, so the date's runs expire.
 - `finish_by` is a deadline for the work, not for the start. A call may start only while its
-  whole timeout and kill grace still fit before it, so its latest start is the `finish_by` less
-  the run's timeout and the task's kill grace. Downbeat does the sum, so a new `.timeout(…)` on
+  whole timeout and time to stop still fit before it, so its latest start is the `finish_by` less
+  the run's timeout and the task's time to stop. Downbeat does the sum, so a new `.timeout(…)` on
   the pipeline entry moves the latest start with it, and so does a start's own timeout. A run with
   no timeout must start by the `finish_by` itself. The reason says the sum: "Expired: its latest
   start for <date> was <time> (<rule>: a call of up to 25m10s must finish by <deadline>)."

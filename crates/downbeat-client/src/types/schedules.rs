@@ -14,7 +14,7 @@ pub struct ScheduleView {
     pub name: String,
     /// The task it starts.
     pub task: String,
-    /// The schedule in words: its zone and times, then whether a rule decides, `until done`, which
+    /// The schedule in words: its zone and times, then whether a rule decides, `unless already done`, which
     /// date its runs are for and their delay, each when set.
     pub times: String,
     /// The first occurrence after now that runs, after dated overrides, through the schedule's
