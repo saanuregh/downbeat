@@ -69,8 +69,12 @@ API row through the API.
 | `schedules.list`, 1,000 schedules | 11.2 ms | 10.9 / 16.1 / 17.9 ms | 200 | 3 |
 | `calendar.get` for today, 10 schedules every minute, with today's runs and a month of history | 60.3 ms | 59.3 / 73.6 / 79.9 ms | 200 | 4 |
 | `calendar.get` for today, 100 schedules every minute (144,000 entries), with today's runs and a month of history | 651 ms | 641 / 772 / 1,028 ms | 50 | 22 |
-| `report.get`, 7 days | 436 ms | 428 / 454 / 749 ms | 50 | 22 |
-| `report.get`, 30 days | 1.41 s | 1.23 / 2.15 / 2.87 s | 50 | 49 |
+| `report.get`, 7 days | 479 ms | 479 / 502 / 508 ms | 50 | 23 |
+| `report.get`, 30 days | 1.45 s | 1.31 / 2.12 / 2.17 s | 50 | 59 |
+
+The two `report.get` rows were measured on 2026-12-10, on the same laptop and setup, with
+`measure::reads_over_a_month_of_history`. Four sittings that day gave 446 to 553 ms for 7 days, so
+compare these two rows only within one sitting.
 
 The two rows of runs on children vary most between measurements, because each run starts a
 process and each ending waits for the disk: in six alternating measurements on 2026-12-09, the
@@ -106,9 +110,11 @@ same 1,500,000 runs of 213 tasks, as a person in `DOWNBEAT_LOCAL` mode loads it,
 | A pipeline | 1.02 ms | 0.90 / 1.95 ms | 2 |
 | Queues (also its refresh) | 1.15 ms | 1.02 / 1.84 ms | 6 |
 | Calendar, today | 1.19 ms | 1.10 / 1.96 ms | 5 |
-| Report, 7 days | 441 ms | 443 / 475 ms | 22 |
-| Report, 30 days | 1.35 s | 1.19 / 2.10 s | 49 |
+| Report, 7 days | 446 ms | 446 / 463 ms | 23 |
+| Report, 30 days | 1.41 s | 1.25 / 2.08 s | 59 |
 | Audit, first page | 0.33 ms | 0.31 / 0.50 ms | 1 |
+
+The two Report rows were measured on 2026-12-10, on the same laptop and setup.
 
 ### What the hot paths say
 
