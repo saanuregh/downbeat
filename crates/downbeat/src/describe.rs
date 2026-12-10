@@ -9,7 +9,9 @@ use crate::schedule::{CompiledSchedule, DatePicker, Times};
 use crate::units::format_duration;
 
 /// A schedule in words: `Asia/Kolkata daily at 17:00, on weekdays, unless already done`, then which
-/// date its runs are for when it picks it.
+/// date its runs are for when it picks it, then its own window: `not before f`, `start by f`,
+/// `finish by f`, `start within 6h` and `expires quietly`, an `every` schedule's defaults included,
+/// since its entry does not show them.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => {
@@ -25,7 +27,18 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         Some(DatePicker::PreviousDate) => ", for the task's latest date before that day",
         Some(DatePicker::LatestDate) => ", for the task's latest date up to that day",
     };
-    format!("{} {times}{on}{unless_already_done}{date_picker}", schedule.zone)
+    let mut text = format!("{} {times}{on}{unless_already_done}{date_picker}", schedule.zone);
+    let window = &schedule.window;
+    for (setting, function) in window.functions() {
+        write!(text, ", {} {}", setting.replace('_', " "), function.name).ok();
+    }
+    if let Some(within) = window.start_within {
+        write!(text, ", start within {}", format_duration(within)).ok();
+    }
+    if window.expire_quietly {
+        text.push_str(", expires quietly");
+    }
+    text
 }
 
 /// What starts a task and on what conditions, one phrase each.
@@ -117,6 +130,7 @@ mod tests {
             on: None,
             unless_already_done: false,
             date_picker: None,
+            window: crate::schedule::ScheduleWindow::default(),
         }
     }
 
@@ -134,6 +148,23 @@ mod tests {
         assert_eq!(schedule(&every), "Asia/Kolkata every 5m, on weekdays");
         every.unless_already_done = true;
         assert_eq!(schedule(&every), "Asia/Kolkata every 5m, on weekdays, unless already done");
+    }
+
+    #[test]
+    fn a_schedule_writes_its_own_window() {
+        use crate::units::DurationExt;
+        fn deadline(date: chrono::NaiveDate) -> chrono::NaiveDateTime {
+            date.and_time(crate::time!("19:00"))
+        }
+        let mut windowed = at_seven();
+        windowed.window.start_by =
+            Some(crate::schedule::erase_time::<(), _>(deadline, "start_by function", "deadline"));
+        windowed.window.start_within = Some(6.hours());
+        windowed.window.expire_quietly = true;
+        assert_eq!(
+            schedule(&windowed),
+            "Asia/Kolkata daily at 07:00, 17:30, start by deadline, start within 6h, expires quietly"
+        );
     }
 
     #[test]

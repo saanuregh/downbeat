@@ -168,7 +168,12 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     exists. They must fail on a rule or time function that panics or fails, naming the schedule
     (or that task) and the date; on a schedule input its task's `accepts` rule rejects; and on a
     date of a run whose latest start is not after its `not_before` (rule 6.9b), counting
-    `finish_by` less one call of the task's own timeout and time to stop, naming both functions. They must warn, not fail, about a
+    `finish_by` less one call of the task's own timeout and time to stop, naming both functions,
+    with a scheduled run's window the entry's narrowed by its schedule's (rule 8.11); and on a
+    `daily_at` time that is after its run's latest start, from the `start_by` and `finish_by` of
+    the entry and the schedule, on every date it fires in the window, because it can never start a
+    run, naming the time and the function. The schedule's own time functions are called as its
+    task's are. They must warn, not fail, about a
     schedule whose runs' date (from its `.for_previous_date()` or `.for_latest_date()`) its task's
     `dates` rule turns off on every occurrence of the window, because a task whose dates begin later
     is right to have none. Building the registry must never run the pass,
@@ -184,9 +189,11 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    start in time: a call of it was not started before its `expires_at` (rule 9.7), within its
    task's `start_within` after it became due (rule 4.5), or before its latest start (rule 6.9).
    An expired run stores `expired_quietly`, shown on `RunView`, decided once when it expires: true
-   when its task's entry says `.expire_quietly()` or its `schedule` names an `every` schedule in
-   the build that ends it, because no other stored fact says whether an expiry should alert,
-   products judge alerts without a registry, and a deploy can remove the setting later.
+   when its task's entry says `.expire_quietly()` or its `schedule` names a schedule in the build
+   that ends it whose window says so (every `every` schedule does, rule 8.11); a run that names no
+   schedule has only its entry's setting. It is stored because no other stored fact says whether
+   an expiry should alert, products judge alerts without a registry, and a deploy can remove the
+   setting later.
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
 3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `task`. Through the
    RPC, a key's holder starts runs as `client`; in the console, a person starts them as `person`.
@@ -331,7 +338,7 @@ hashes are equal. Every run has a date (rule 1.9).
    chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
    its `expires_at` the later, or null when either is null, and its `run_at` the earlier, with
    the reason for waiting of the request that gave it, so a start that joins a run waiting for a
-   later start ends the wait. No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
+   later start, such as its schedule's `not_before` (rule 8.11), ends the wait. No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
    run was created for no longer shows it; this is accepted.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person or a program,
    unless the request is *deliberate*.
@@ -611,8 +618,8 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    (same-work rule 1 of section 5 applies) unless its schedule has `.unless_already_done()` and the same
    work already succeeded for the run's date by rule 6.10's test: that occurrence then makes no
    run and is recorded beside the requests that joined a run, as `already_done`, naming the run
-   that did the work. Or stop at the first whose expiry applies with
-   `occurrence + expiry < now`, which does not. At most one run is created, because a backlog of
+   that did the work. Or stop at the first whose run's expiry by its schedule's window (rule
+   8.11), computed as creating that run would store it, is before now, which does not. At most one run is created, because a backlog of
    the same work run one after another is never wanted. The other occurrences the rule would have
    run are dropped: those more than ten seconds old, and an expired one where the walk stopped,
    must be reported as one `OccurrencesDropped` event. Counting them calls the rule at most 1,000
@@ -624,11 +631,24 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 10. When firing one schedule returns an error, only its savepoint must be rolled back; its
     `next_due_at` must become now + 60 seconds and a `ScheduleFailed` event recorded. Other
     schedules fire.
-11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
-    expiry is one interval for `every`, or none for `daily_at`. The expiry belongs to one occurrence
-    of one schedule; a date's latest start, by its task's `start_by` and `finish_by`
-    (rule 6.9), holds for every run of the date, however started, because a deadline of the work's own date must not depend on
-    which start made the run.
+11. A schedule's window (`.not_before`, `.start_by`, `.finish_by`, `.start_within`,
+    `.expire_quietly`) binds only the runs it creates, and is stored on each when it is created,
+    because the claim and the expiry sweep already hold every run to `run_at` and `expires_at`
+    with no further read. For the run's date `d` (the occurrence's, or its picker's), with the
+    schedule's input: `due_at` = the occurrence; `run_at` = the schedule's `not_before(d)` when it
+    is after the occurrence, else the time the run is created; `expires_at` = the earliest of
+    `start_by(d)`, `finish_by(d)` less the task's timeout and time to stop, and the occurrence plus
+    `start_within`, or null when the schedule sets none. A time function's `None` sets no bound;
+    one that panics fails the firing (rule 8.10), naming the function and the schedule. An `every`
+    schedule defaults to `start_within` one interval and `expire_quietly`, because by then its next
+    run is due; `.start_within` overrides the first, and quiet has no opposite. A date's latest
+    start by its task's `start_by` and `finish_by` (rule 6.9), and the entry's `not_before`, hold
+    for every run of the date, however started, because a deadline of the work's own date must not
+    depend on which start made the run; a scheduled run so keeps the later `not_before` and the
+    earliest latest start of the two. A start with `ignore_conditions`, or in a forced chain, skips
+    the entry's window, not the stored one. Building the registry must refuse a schedule time
+    function that is not a named function, and any schedule setting given twice (`.on` included),
+    because the second would silently replace the first.
 12. A watermark must never move backwards.
 
 **Registration.** At start and every minute, each server must register its schedules, all in one
@@ -642,8 +662,9 @@ statement:
     `<times>|None|None|<zone>`: `DailyAt([09:00:00])` or
     `Every { interval: 600s, window: None }`, two literal `None` fields, then the zone, such as
     `DailyAt([09:00:00])|None|None|UTC`. This text must not change for unchanged times, because a
-    changed hash starts every schedule again from now on deploy. A schedule's `.on` rule and date
-    picker are not in it, so a changed rule decides from the next occurrence.
+    changed hash starts every schedule again from now on deploy. A schedule's `.on` rule, date
+    picker and window are not in it, because they move no occurrence: a changed rule decides from
+    the next occurrence, and a changed window applies to the next run the schedule creates.
 
 **Overrides.**
 

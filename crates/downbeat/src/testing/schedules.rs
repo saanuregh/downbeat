@@ -7,7 +7,7 @@ use super::Problems;
 use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::schedule::plan::{self, Decision, PlanSource};
-use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, Times};
+use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, RunWindow, Times};
 use crate::task::Task;
 
 /// A definition's schedules, ready to be asked about any date or instant.
@@ -57,7 +57,7 @@ impl Schedules {
                     Decision::Run { for_date } => (Some(for_date), None),
                     no_run => (None, no_run.no_run_reason()),
                 };
-                firings.push(Firing::of(compiled, occurrence, for_date, skipped));
+                firings.push(Firing::of(&self.registry, compiled, occurrence, for_date, skipped)?);
             }
         }
         sort(&mut firings);
@@ -96,10 +96,9 @@ impl Schedules {
         n: usize,
     ) -> Result<Vec<Firing>, ScheduleLookup> {
         let runs = plan::next_runs(&self.registry, compiled, &[], after, n).map_err(ScheduleLookup::Failed)?;
-        Ok(runs
-            .into_iter()
-            .map(|(occurrence, for_date)| Firing::of(compiled, occurrence, Some(for_date), None))
-            .collect())
+        runs.into_iter()
+            .map(|(occurrence, for_date)| Firing::of(&self.registry, compiled, occurrence, Some(for_date), None))
+            .collect()
     }
 
     /// The same questions, about `task`'s schedules only. A schedule is still asked about by name
@@ -224,16 +223,33 @@ pub struct Firing {
     pub skipped: Option<String>,
     /// True for an `every(…)` schedule, so a test can summarise frequent ones.
     pub repeats: bool,
+    /// When its run waits until, as the run stores it: the schedule's `not_before` for the run's
+    /// date, when that is after the occurrence. `None` when the run may start as soon as it is
+    /// made, or there is no run. The entry's `not_before` is checked again before each try.
+    pub not_before: Option<DateTime<Utc>>,
+    /// When its run expires, as the run stores it: the earliest of the schedule's `start_by`, its
+    /// `finish_by` less one try of the task, and the occurrence plus its `start_within` (one
+    /// interval for `every`). `None` when the schedule sets none of them, or there is no run. The
+    /// entry's window is checked again before each try.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Whether its run, if it expires, needs no attention: its entry or its schedule says
+    /// `.expire_quietly()`, as an `every` schedule always does.
+    pub expires_quietly: bool,
 }
 
 impl Firing {
     fn of(
+        registry: &Registry,
         compiled: &CompiledSchedule,
         occurrence: Occurrence,
         for_date: Option<NaiveDate>,
         skipped: Option<String>,
-    ) -> Firing {
-        Firing {
+    ) -> Result<Firing, ScheduleLookup> {
+        let window = match for_date {
+            Some(date) => plan::run_window(registry, compiled, &occurrence, date).map_err(ScheduleLookup::Failed)?,
+            None => RunWindow::default(),
+        };
+        Ok(Firing {
             schedule: compiled.name.clone(),
             task: compiled.task.to_owned(),
             input: compiled.input.clone(),
@@ -241,7 +257,10 @@ impl Firing {
             skipped,
             repeats: matches!(compiled.times, Times::Every { .. }),
             occurrence,
-        }
+            not_before: window.not_before,
+            expires_at: window.expires_at,
+            expires_quietly: registry.expires_quietly(compiled.task, Some(&compiled.name)),
+        })
     }
 }
 
@@ -250,7 +269,7 @@ impl Firing {
 pub enum ScheduleLookup {
     /// No schedule in the definition has this name.
     Unknown(String),
-    /// The schedule's rule or its task's dates rule failed.
+    /// The schedule's rule or time function, or its task's dates rule, failed.
     Failed(String),
 }
 

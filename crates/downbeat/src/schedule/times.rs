@@ -7,7 +7,7 @@ use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDel
 use chrono_tz::Tz;
 use serde_json::Value;
 
-use super::{DatePicker, Occurrence, OnRule};
+use super::{DatePicker, Occurrence, OnRule, ScheduleWindow};
 
 /// A schedule's times, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub(crate) struct CompiledSchedule {
     /// `.for_previous_date()` or `.for_latest_date()`: the run's date comes from the task's `dates`
     /// rule.
     pub(crate) date_picker: Option<DatePicker>,
+    /// Its own window, with an `every` schedule's defaults filled in.
+    pub(crate) window: ScheduleWindow,
 }
 
 /// What happens on one date, after dated overrides, the schedule's `.on` rule, and for a schedule
@@ -43,14 +45,6 @@ pub(crate) enum DayPlan {
 }
 
 impl CompiledSchedule {
-    /// How long an occurrence stays worth running: one interval for `every`, for ever for `daily_at`.
-    pub(crate) fn expiry(&self) -> Option<Duration> {
-        match self.times {
-            Times::Every { interval } => Some(interval),
-            Times::DailyAt(_) => None,
-        }
-    }
-
     /// The schedule's times on one local date, in order.
     pub(crate) fn occurrences_on(&self, date: NaiveDate, plan: &DayPlan) -> Vec<Occurrence> {
         self.occurrences_after(date, plan, None).collect()
@@ -165,6 +159,7 @@ mod tests {
             on: None,
             unless_already_done: false,
             date_picker: None,
+            window: ScheduleWindow::default(),
         }
     }
 
@@ -223,14 +218,6 @@ mod tests {
     }
 
     #[test]
-    fn only_every_schedules_expire_by_default() {
-        let daily = schedule(Times::DailyAt(vec![crate::time!("09:00")]), chrono_tz::UTC);
-        assert_eq!(daily.expiry(), None);
-        let every = schedule(Times::Every { interval: 10.minutes() }, chrono_tz::UTC);
-        assert_eq!(every.expiry(), Some(10.minutes()));
-    }
-
-    #[test]
     fn a_time_skipped_by_a_clock_change_fires_at_the_next_valid_instant() {
         // Clocks in New York moved from 02:00 to 03:00 on 2026-03-08.
         let s = schedule(Times::DailyAt(vec![crate::time!("02:30")]), chrono_tz::America::New_York);
@@ -253,18 +240,6 @@ mod tests {
         let occurrences = s.occurrences_on(date("2026-11-01"), &DayPlan::Normal);
         assert_eq!(occurrences.len(), 1);
         assert_eq!(occurrences[0].at.to_rfc3339(), "2026-11-01T05:30:00+00:00");
-    }
-
-    #[test]
-    fn a_daily_occurrence_never_expires_and_an_every_one_after_one_interval() {
-        use crate::schedule::plan::expires_at;
-        let from = "2026-11-20T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        let daily = schedule(Times::DailyAt(vec![crate::time!("09:00")]), chrono_tz::UTC);
-        assert_eq!(expires_at(&daily, from), None, "a daily schedule has no expiry of its own");
-        let every = schedule(Times::Every { interval: 30.minutes() }, chrono_tz::UTC);
-        assert_eq!(expires_at(&every, from), Some(from + TimeDelta::minutes(30)), "every expires after one interval");
-        let longest = schedule(Times::Every { interval: Duration::MAX }, chrono_tz::UTC);
-        assert_eq!(expires_at(&longest, from), None, "an expiry too large to add is no expiry");
     }
 
     /// How a date's occurrences were made before `occurrences_after`: every one of the day, by
@@ -350,9 +325,9 @@ mod tests {
         }
     }
 
-    // Spec 8.15: the hash covers the times and the zone, not the rule.
+    // Spec 8.15: the hash covers the times and the zone, not the rule nor the window.
     #[test]
-    fn the_times_hash_changes_with_the_times_and_the_zone_and_not_with_a_rule() {
+    fn the_times_hash_changes_with_the_times_and_the_zone_and_not_with_a_rule_or_a_window() {
         use crate::schedule::plan::times_hash;
         fn never(_date: NaiveDate) -> bool {
             false
@@ -366,6 +341,10 @@ mod tests {
         let mut with_a_rule = base.clone();
         with_a_rule.on = Some(OnRule::new(never));
         assert_eq!(times_hash(&base), times_hash(&with_a_rule));
+        let mut with_a_window = base.clone();
+        with_a_window.window.start_within = Some(6.hours());
+        with_a_window.window.expire_quietly = true;
+        assert_eq!(times_hash(&base), times_hash(&with_a_window));
     }
 
     // The hash reads as the derived `Debug` of the times did when `every` had an optional window,

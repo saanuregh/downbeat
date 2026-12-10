@@ -202,7 +202,9 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     }
 
     /// A run of the task that ends `expired`, past its `start_within`, `start_by` or `finish_by`, or
-    /// its schedule's expiry, needs no attention. Default: an expired run needs attention.
+    /// past the window of the schedule that made it, needs no attention, whoever started it. A
+    /// schedule can say `.expire_quietly()` for its own runs only. Default: an expired run needs
+    /// attention.
     pub fn expire_quietly(self) -> Self {
         self.entry.task.limits.expire_quietly = true;
         self

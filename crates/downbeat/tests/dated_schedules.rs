@@ -1,8 +1,9 @@
 //! A task's schedules fire only on the task's own dates; a schedule may pick the date before, and
 //! with an `.on` rule may run only on the day after one of the task's dates or only on its rule's
-//! dates; a dates rule that takes the input is asked with the input each schedule gives.
+//! dates; a dates rule that takes the input is asked with the input each schedule gives. A
+//! schedule's own window sets when each run it makes may start and by when.
 
-use chrono::Datelike;
+use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, Utc};
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
@@ -38,6 +39,7 @@ fn definition() -> Definition {
     definition.pipeline("markets", markets);
     definition.pipeline("backups", backups);
     definition.pipeline("polling", polling);
+    definition.pipeline("windows", windows);
     definition
 }
 
@@ -184,4 +186,122 @@ fn an_every_task_s_runs_on_each_side_of_local_midnight_are_for_different_dates()
     assert_eq!((before.local().time(), after.local().time()), (time!("23:30"), time!("00:00")));
     let dates = [&before, &after].map(|occurrence| schedules.date_for("polls", occurrence).unwrap());
     assert_eq!(dates, [Some(friday), Some(saturday)], "each run is for its occurrence's local date");
+}
+
+#[task]
+async fn confirm_archive(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn load_prices(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn sync_quotes(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// 19:00 on the date, a local time.
+fn archive_deadline(date: NaiveDate) -> NaiveDateTime {
+    date.and_time(time!("19:00"))
+}
+
+/// 07:00 on the date, a local time.
+fn prices_published(date: NaiveDate) -> NaiveDateTime {
+    date.and_time(time!("07:00"))
+}
+
+#[task]
+async fn close_books(_run: Run, market: String) -> TaskResult<()> {
+    let _ = market;
+    Ok(())
+}
+
+/// The closed market has no deadline; any other closes its books by 21:00.
+fn books_deadline(date: NaiveDate, market: &String) -> Option<NaiveDateTime> {
+    (market != "closed").then(|| date.and_time(time!("21:00")))
+}
+
+fn windows(pipeline: &mut Pipeline) {
+    pipeline.task(close_books).schedule(["open", "closed"].map(|market| {
+        daily_at(time!("20:00"))
+            .with_input(market.to_owned())
+            .named(format!("close_books_{market}"))
+            .start_by(books_deadline)
+    }));
+    pipeline.task(confirm_archive).schedule(
+        daily_at([time!("17:05"), time!("18:05")])
+            .named("confirm_from_the_bucket")
+            .start_by(archive_deadline)
+            .expire_quietly(),
+    );
+    pipeline
+        .task(load_prices)
+        .schedule(daily_at(time!("06:00")).named("load_early").not_before(prices_published))
+        .schedule(daily_at(time!("08:00")).named("load_late").not_before(prices_published));
+    pipeline
+        .task(sync_quotes)
+        .schedule(every(30.minutes()).named("sync_often"))
+        .schedule(every(1.hours()).named("sync_hourly").start_within(3.hours()));
+}
+
+fn kolkata(date: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
+    chrono::TimeZone::from_local_datetime(&chrono_tz::Asia::Kolkata, &date.and_time(time)).unwrap().to_utc()
+}
+
+#[test]
+fn a_schedule_s_start_by_is_the_expiry_of_each_run_it_makes() {
+    let schedules = Schedules::of(definition()).unwrap();
+    let friday = downbeat::date!("2026-11-27");
+    let firings: Vec<_> = schedules
+        .day(friday)
+        .unwrap()
+        .into_iter()
+        .filter(|firing| firing.schedule == "confirm_from_the_bucket")
+        .map(|firing| (firing.occurrence.local().time(), firing.not_before, firing.expires_at, firing.expires_quietly))
+        .collect();
+    let deadline = Some(kolkata(friday, time!("19:00")));
+    assert_eq!(firings, [(time!("17:05"), None, deadline, true), (time!("18:05"), None, deadline, true)]);
+}
+
+#[test]
+fn a_schedule_s_not_before_moves_its_run_s_earliest_start_and_only_later() {
+    let schedules = Schedules::of(definition()).unwrap();
+    let friday = downbeat::date!("2026-11-27");
+    let day = schedules.of_task(load_prices).day(friday).unwrap();
+    let starts: Vec<_> = day.iter().map(|firing| (firing.schedule.as_str(), firing.not_before)).collect();
+    assert_eq!(
+        starts,
+        [("load_early", Some(kolkata(friday, time!("07:00")))), ("load_late", None)],
+        "an occurrence after the not_before starts when it fires"
+    );
+    assert!(day.iter().all(|firing| firing.expires_at.is_none() && !firing.expires_quietly), "{day:#?}");
+}
+
+#[test]
+fn an_every_schedule_s_runs_expire_quietly_one_interval_after_they_are_due_unless_it_says_otherwise() {
+    let schedules = Schedules::of(definition()).unwrap();
+    let friday = downbeat::date!("2026-11-27");
+    let day = schedules.of_task(sync_quotes).day(friday).unwrap();
+    let often = day.iter().find(|firing| firing.schedule == "sync_often").unwrap();
+    assert_eq!(often.expires_at, Some(often.occurrence.at() + chrono::TimeDelta::minutes(30)));
+    assert!(often.expires_quietly && often.not_before.is_none(), "{often:?}");
+    let hourly = day.iter().find(|firing| firing.schedule == "sync_hourly").unwrap();
+    assert_eq!(hourly.expires_at, Some(hourly.occurrence.at() + chrono::TimeDelta::hours(3)), "its start_within");
+    assert!(hourly.expires_quietly, "an every schedule's runs always expire quietly");
+}
+
+#[test]
+fn a_schedule_s_time_function_may_read_the_schedule_s_input() {
+    let schedules = Schedules::of(definition()).unwrap();
+    let friday = downbeat::date!("2026-11-27");
+    let day = schedules.of_task(close_books).day(friday).unwrap();
+    let expiries: Vec<_> = day.iter().map(|firing| (firing.schedule.as_str(), firing.expires_at)).collect();
+    assert_eq!(
+        expiries,
+        [("close_books_closed", None), ("close_books_open", Some(kolkata(friday, time!("21:00"))))],
+        "None sets no bound"
+    );
 }

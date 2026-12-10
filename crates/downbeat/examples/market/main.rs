@@ -111,7 +111,9 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         .keep_chains_at_most(50);
     match deployment {
         Deployment::Production => {
-            fetches.schedule(daily_at(half_hours_of_the_session()));
+            // A fetch not started within its half hour is pointless, the next one being due, so
+            // missing it is routine, as for `every`.
+            fetches.schedule(daily_at(half_hours_of_the_session()).start_within(30.minutes()).expire_quietly());
         }
         Deployment::Dev => {
             fetches.schedule(every(5.minutes()).named("fetch_prices_dev"));

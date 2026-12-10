@@ -113,10 +113,12 @@ named function of the run's date, `fn(NaiveDate) -> T`, or of the date and the i
   it does a `finish_by` too soon after the `not_before` for one try.
 - A start without a date is for the latest date whose `not_before` has passed, whose latest start
   may have passed too: the run then expires. Name the date to run another one.
-- `start_by` holds for every start of a date. A schedule's
-  [expiry](schedules.md#late-and-missed-occurrences) holds for one occurrence.
-- An expired run needs attention unless the entry says `.expire_quietly()`
-  ([a run that does not start in time](limits.md#a-run-that-does-not-start-in-time)).
+- The entry's settings hold for every start of a date. A schedule may narrow them for the runs it
+  makes with the same words ([a schedule's own window](schedules.md#a-schedules-own-window)): the
+  later of the two `not_before`s and the earliest latest start of the two hold. The schedule's part
+  is stored on its run when it fires; the entry's is checked before each try.
+- An expired run needs attention unless the entry, or the schedule that made it, says
+  `.expire_quietly()` ([a run that does not start in time](limits.md#a-run-that-does-not-start-in-time)).
 - A time function is a named function, like the `dates` rule, and a closure is a
   [`check` problem](testing.md#check). It must not block either. One that panics is a failed call,
   tried again under `retry_on`.

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::{dates_covering, day_before};
-use super::{CompiledSchedule, DayPlan, Occurrence, Times};
+use super::{CompiledSchedule, DayPlan, Occurrence, RunWindow, Times};
 use crate::registry::{RegisteredTask, Registry};
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -107,11 +107,16 @@ pub(crate) fn ask(
     {
         return Ok(Decision::Skipped(reason));
     }
-    let date = match schedule.date_picker {
-        Some(picker) => picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input)))?,
-        None => occurrence.date,
-    };
-    Ok(Decision::Run { for_date: date })
+    Ok(Decision::Run { for_date: run_date(schedule, task, occurrence)? })
+}
+
+/// The date the run an occurrence makes is for: the one its picker gives from the task's dates
+/// rule, or the occurrence's own.
+fn run_date(schedule: &CompiledSchedule, task: &RegisteredTask, occurrence: &Occurrence) -> Result<NaiveDate, String> {
+    match schedule.date_picker {
+        Some(picker) => picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input))),
+        None => Ok(occurrence.date),
+    }
 }
 
 /// Decides one occurrence, after its overrides: the schedule ([`ask`]), then the task's dates rule
@@ -154,24 +159,25 @@ pub(crate) struct CaughtUp {
 }
 
 /// Catches up on `missed`, oldest first: walks them newest first, passing over each one with no
-/// run, and stops at the first that runs, which is the one that does, or at the first that has
-/// expired by `now`. Of the rest, those the rule would have run are dropped: the expired one where
-/// the walk stopped, and the others more than [`REPORT_DROPPED_AFTER`] old. The walk itself is not
-/// capped, since an `every` schedule's occurrences expire after one interval and a `daily_at`
-/// schedule has a few a day; counting the dropped ones stops after [`MOST_CALLS_PER_FIRING`] calls
-/// of its own. A rule that fails while counting leaves that occurrence out, so counting never
-/// keeps the run from being created; the count is then a lower bound.
+/// run, and stops at the first that runs, which is the one that does, or at the first whose run
+/// would have expired by `now` ([`expires_at`]). Of the rest, those the rule would have run are
+/// dropped: the expired one where the walk stopped, and the others more than
+/// [`REPORT_DROPPED_AFTER`] old. The walk itself is not capped, since an `every` schedule's
+/// occurrences expire after one interval and a `daily_at` schedule has a few a day; counting the
+/// dropped ones stops after [`MOST_CALLS_PER_FIRING`] calls of its own. A rule that fails while
+/// counting leaves that occurrence out, so counting never keeps the run from being created; the
+/// count is then a lower bound. A time function that fails while walking fails the catch-up.
 pub(crate) fn catch_up(
     missed: &[Occurrence],
     now: DateTime<Utc>,
-    expires_at: impl Fn(&Occurrence) -> Option<DateTime<Utc>>,
+    expires_at: impl Fn(&Occurrence) -> Result<Option<DateTime<Utc>>, String>,
     mut decide: impl FnMut(&Occurrence) -> Result<Decision, String>,
 ) -> Result<CaughtUp, String> {
     let mut caught_up = CaughtUp::default();
     let mut newest_first = missed.iter().rev();
     let mut stopped_at_expired = None;
     for occurrence in newest_first.by_ref() {
-        if expires_at(occurrence).is_some_and(|at| at < now) {
+        if expires_at(occurrence)?.is_some_and(|at| at < now) {
             stopped_at_expired = Some(occurrence);
             break;
         }
@@ -319,8 +325,9 @@ pub(crate) fn by_schedule(rows: Vec<ScheduleOverride>) -> HashMap<String, Vec<Sc
 
 /// A hash of a schedule's times, so a changed schedule starts again from now. It is written as it
 /// was when `every` had an optional window and a schedule had weekdays and days of the month, so a
-/// stored hash still matches and a deploy does not start the schedule again. A schedule's rule is
-/// not in it: a changed rule applies from the next occurrence.
+/// stored hash still matches and a deploy does not start the schedule again. A schedule's rule and
+/// its window settings are not in it, because they change no occurrence's time: a changed rule
+/// applies from the next occurrence, and a changed window from the next run the schedule makes.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => format!("DailyAt({times:?})"),
@@ -329,11 +336,27 @@ pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
     format!("{times}|None|None|{}", schedule.zone)
 }
 
-/// When an occurrence of this schedule that counts from `from` stops being worth running. An
-/// expiry too large to add to `from` is no expiry.
-pub(crate) fn expires_at(schedule: &CompiledSchedule, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let expiry = TimeDelta::from_std(schedule.expiry()?).ok()?;
-    from.checked_add_signed(expiry)
+/// What the schedule's window sets on the run `occurrence` makes for `for_date`
+/// ([`CompiledSchedule::run_window`]), a try of its task lasting its timeout and time to stop.
+pub(crate) fn run_window(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    occurrence: &Occurrence,
+    for_date: NaiveDate,
+) -> Result<RunWindow, String> {
+    let task = registry.task_of(schedule)?;
+    schedule.run_window(occurrence, for_date, registry.longest_call(task, None))
+}
+
+/// When the run `occurrence` would make expires by its schedule's window, for the date it would be
+/// for, as firing stores it; `None` when the schedule sets no latest start.
+pub(crate) fn expires_at(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    occurrence: &Occurrence,
+) -> Result<Option<DateTime<Utc>>, String> {
+    let date = run_date(schedule, registry.task_of(schedule)?, occurrence)?;
+    Ok(run_window(registry, schedule, occurrence, date)?.expires_at)
 }
 
 #[cfg(test)]
@@ -359,7 +382,7 @@ mod tests {
         catch_up(
             missed,
             at(now),
-            |_| None,
+            |_| Ok(None),
             |o| Ok(if rule(minute(o)) { run() } else { Decision::Skipped("odd".into()) }),
         )
         .unwrap()
@@ -378,7 +401,7 @@ mod tests {
     #[test]
     fn the_walk_stops_at_the_first_expired_occurrence_which_is_dropped_if_the_rule_runs_it() {
         let missed = minutes(3);
-        let expired_before_2 = |o: &Occurrence| (o.at < at(3)).then_some(o.at + TimeDelta::seconds(30));
+        let expired_before_2 = |o: &Occurrence| Ok((o.at < at(3)).then_some(o.at + TimeDelta::seconds(30)));
         let decide = |_: &Occurrence| Ok(Decision::Skipped("held".into()));
         let caught_up = catch_up(&missed, at(3) + TimeDelta::seconds(5), expired_before_2, decide).unwrap();
         assert_eq!(caught_up, CaughtUp::default(), "a skip at 3, then minute 2 has expired: nothing runs");
@@ -403,7 +426,7 @@ mod tests {
     }
 
     fn caught_up_at(missed: &[Occurrence], now: DateTime<Utc>) -> CaughtUp {
-        catch_up(missed, now, |_| None, |_| Ok(run())).unwrap()
+        catch_up(missed, now, |_| Ok(None), |_| Ok(run())).unwrap()
     }
 
     #[test]
@@ -429,16 +452,23 @@ mod tests {
     fn a_rule_that_fails_while_counting_leaves_that_occurrence_out_and_the_run_still_runs() {
         let missed = minutes(3);
         let decide = |o: &Occurrence| if o.at == at(1) { Err("the rule panicked".to_owned()) } else { Ok(run()) };
-        let caught_up = catch_up(&missed, at(4), |_| None, decide).unwrap();
+        let caught_up = catch_up(&missed, at(4), |_| Ok(None), decide).unwrap();
         assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(3)));
         assert_eq!(caught_up.dropped.iter().map(|o| o.at).collect::<Vec<_>>(), [at(2), at(0)]);
         assert!(caught_up.dropped_at_least, "the count is a lower bound");
     }
 
     #[test]
+    fn a_time_function_that_fails_while_walking_fails_the_catch_up() {
+        let missed = minutes(1);
+        let failed = catch_up(&missed, at(2), |_| Err("the start_by panicked".to_owned()), |_| Ok(run()));
+        assert_eq!(failed, Err("the start_by panicked".to_owned()));
+    }
+
+    #[test]
     fn a_rule_that_fails_fails_the_catch_up() {
         let missed = minutes(1);
-        let failed = catch_up(&missed, at(2), |_| None, |_| Err("the rule panicked".to_owned()));
+        let failed = catch_up(&missed, at(2), |_| Ok(None), |_| Err("the rule panicked".to_owned()));
         assert_eq!(failed, Err("the rule panicked".to_owned()));
     }
 }

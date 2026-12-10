@@ -78,6 +78,24 @@ pub async fn takes_a_day(_run: Run, day: NaiveDate) -> TaskResult<NaiveDate> {
     Ok(day)
 }
 
+/// Started by the schedules here with a window of their own, which fire at midnight only in
+/// `firing`.
+#[task]
+pub async fn has_a_schedule_window(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// The last second of the date, a local time.
+pub fn end_of_the_day(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("23:59:59"))
+}
+
+/// One second into the date, a local time: a deadline a midnight occurrence misses when it is
+/// caught up later.
+pub fn a_second_after_midnight(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("00:00:01"))
+}
+
 /// Always fails, so a backfill of it stops at its first date. Its dates are the 31sts.
 #[task]
 pub async fn fails_on_its_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
@@ -141,6 +159,18 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
                 midnight().with_input(downbeat::date!("2030-01-02")).named("even_days").on(is_even_day),
             ),
         );
+    // Each makes a run at midnight whose window the schedule sets: one waits for the end of the
+    // day, two must start by then, one of them quietly, and one must start a second after
+    // midnight, which a test that catches it up later has missed.
+    pipeline
+        .task(has_a_schedule_window)
+        .schedule(schedules.when_in(FIRING, midnight().named("waits_for_the_evening").not_before(end_of_the_day)))
+        .schedule(schedules.when_in(FIRING, midnight().named("starts_by_the_evening").start_by(end_of_the_day)))
+        .schedule(schedules.when_in(
+            FIRING,
+            midnight().named("starts_by_the_evening_quietly").start_by(end_of_the_day).expire_quietly(),
+        ))
+        .schedule(schedules.when_in(FIRING, midnight().named("starts_by_midnight").start_by(a_second_after_midnight)));
     // Its task has only the 31sts, so a backfill over a range has few dates.
     pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
 }

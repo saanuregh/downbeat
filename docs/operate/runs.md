@@ -18,7 +18,7 @@ what is happening or what happened, and why, such as "Skipped: input unchanged s
 | `skipped` | It did not do its work; `skipped_because` says why. |
 | `failed` | It failed for good; `failed_because` says how. |
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
-| `expired` | It did not start in time: its schedule's occurrence expired first, it waited in the queue past its task's `start_within` after it became due, or its latest start (the task's `start_by`, its `finish_by` less one call, or its `start_within`) had passed when a worker picked it up. The reason names the time function or `start_within`, and ends with the reason it last waited for when the server ended it. It needs attention unless the run's view says `expired_quietly`: its task's entry says `.expire_quietly()`, or an `every` schedule started it. |
+| `expired` | It did not start in time: it passed the expiry its schedule's window stored on it (the schedule's `start_by`, its `finish_by` less one call, or its `start_within` after the occurrence; one interval for `every`), it waited in the queue past its task's `start_within` after it became due, or its latest start (the task's `start_by`, its `finish_by` less one call, or its `start_within`) had passed when a worker picked it up. The reason names the time function or `start_within`, or the due time and expiry, and ends with the reason it last waited for when the server ended it. It needs attention unless the run's view says `expired_quietly`: its task's entry says `.expire_quietly()`, or the schedule that made it does, as every `every` schedule does. |
 
 ```mermaid
 stateDiagram-v2

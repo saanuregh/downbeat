@@ -24,6 +24,10 @@ fn prices_are_fetched_every_half_hour_of_a_trading_day() {
     assert_eq!(times.len(), 13);
 
     assert_eq!(schedules.date_for("fetch_prices", &monday[0]).unwrap(), Some(date(2026, 11, 23)));
+    let first = schedules.of_task(fetch_prices).day(date(2026, 11, 23)).unwrap().remove(0);
+    let half_an_hour = downbeat::chrono::TimeDelta::minutes(30);
+    assert_eq!(first.expires_at, Some(first.occurrence.at() + half_an_hour), "worth starting within its half hour");
+    assert!(first.expires_quietly, "a missed fetch is routine");
 }
 
 #[test]

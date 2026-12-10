@@ -1,8 +1,9 @@
 # Schedules
 
 For product developers saying when tasks start. It covers `daily_at` and `every`, helpers that
-build schedules, trying until the work is done, a schedule's rule, zones, special days, late
-occurrences, pausing, deployments with different schedules, and where deploys are covered.
+build schedules, trying until the work is done, a schedule's rule, zones, special days, a
+schedule's own window, late occurrences, pausing, deployments with different schedules, and where
+deploys are covered.
 
 Two words used here, with the rest in the [glossary](../reference/glossary.md):
 
@@ -39,6 +40,7 @@ fire only on its dates, and a run started any other way for a date that does not
 | `.on(rule)` | Fire only on the local dates a named function, `fn(NaiveDate) -> bool`, is true for; see [deciding each occurrence](#deciding-each-occurrence). | Every date |
 | `.for_previous_date()` or `.for_latest_date()` | Make each run for one of the task's own dates, picked from its dates rule; see [picking the run's date](#picking-the-runs-date). | The occurrence's date |
 | `.unless_already_done()` | The schedule's times within a date are tries at one piece of work: once it has succeeded for the date, the later times make no run; see [trying until the work is done](#trying-until-the-work-is-done). | Every occurrence runs |
+| `.not_before(f)`, `.start_by(f)`, `.finish_by(f)`, `.start_within(d)`, `.expire_quietly()` | The entry's window words, binding only this schedule's runs; see [a schedule's own window](#a-schedules-own-window). | None, except `every`'s defaults |
 
 ### Several schedules for one task
 
@@ -91,6 +93,7 @@ A list of clock times often stands in for something else. Say what you mean:
 | "Try again an hour after a failure, whenever the date becomes ready" | `daily_at(time!("17:15"))`, and `.retries(1).retry_after(1.hours())` on the task; a [`.finish_by(…)`](dated-tasks.md#when-a-dates-run-may-start) on the task bounds the retry |
 | "Not before the market closes" | `.not_before(market_close)` on the task, a [time function](dated-tasks.md#when-a-dates-run-may-start), not a later time on the schedule |
 | "Worthless once the market opens" | `.start_by(market_open)` on the task |
+| "These times are worth trying only until 19:00; other starts may run later" | `.start_by(deadline)` on the [schedule](#a-schedules-own-window) |
 
 ## Trying until the work is done
 
@@ -292,6 +295,70 @@ For a given schedule and date, the first of these that applies wins:
 - Backfills ignore overrides. They follow the task's dates rule.
 - The test kit's `Schedules` does not apply overrides, because they live in the database.
 
+## A schedule's own window
+
+The entry's [window](dated-tasks.md#when-a-dates-run-may-start) binds every run of the task, however
+it starts. A schedule can narrow it for the runs it makes, with the entry's words:
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `.not_before(f)` | Its run for a date waits until this time. | No wait |
+| `.start_by(f)` | No try of its run starts after this time. | None |
+| `.finish_by(f)` | A try of its run starts only while the task's timeout and time to stop still fit before this time. | None |
+| `.start_within(d)` | No try of its run starts later than this after the occurrence was due. | None; one interval for `every` |
+| `.expire_quietly()` | Its run that ends `expired` needs no attention. | It needs attention; quiet for `every` |
+
+```rust
+/// The shared bucket's copy is gone after 19:00.
+fn shared_archive_deadline(date: NaiveDate) -> NaiveDateTime {
+    date.and_time(time!("19:00"))
+}
+
+pipeline
+    .task(fetch_prices)
+    .dates(trading_days)
+    .schedule(
+        daily_at([time!("17:05"), time!("18:05")])
+            .named("fetch_prices_from_shared_bucket")
+            .start_by(shared_archive_deadline)
+            .expire_quietly()
+            .unless_already_done(),
+    );
+```
+
+Here a run this schedule makes must start by 19:00 and, if it cannot, ends `expired` without an
+alert. A person's start of `fetch_prices`, or a run from another schedule, keeps the entry's
+window and alerts when it expires.
+
+- A time function is the same kind the entry takes: a named function of the run's date, or of the
+  date and the schedule's input. The run's date is the occurrence's, or the one the schedule
+  [picks](#picking-the-runs-date). `None` sets no bound for that date.
+- The schedule's part is stored on the run when the schedule fires, because the claim and the
+  server's sweep already hold every run to them. The run starts no earlier than the later of the
+  occurrence and the schedule's `not_before`. It expires at the earliest of the schedule's
+  `start_by`, its `finish_by` less one try (the task's timeout and time to stop), and the
+  occurrence plus its `start_within`. A run past its expiry is never started; the server ends it
+  `expired`.
+- The entry's window is still checked before each try, so the later `not_before` and the earlier
+  latest start hold. A start with `ignore_conditions` skips the entry's window, not the
+  schedule's.
+- Whether an expiry needs attention is decided by the schedule the run names. A run started by a
+  person, a program, a link or a backfill names none, so only the entry's `.expire_quietly()`
+  counts for it.
+- A start that joins a run waiting for its schedule's `not_before` starts it at once
+  ([the same work](pipelines.md#the-same-work-is-done-once)).
+- An `every` schedule defaults to `.start_within` its interval and expires quietly, because by then
+  its next run is due. `.start_within(d)` on it sets another limit. Its runs cannot be made to
+  alert on expiry.
+- A time function that panics fails the schedule's firing, which is tried again a minute later, as
+  a panicking `.on` rule does. The other schedules fire as usual.
+- `check` refuses a time function that is not a named function, a setting given twice (`.on`
+  too), a latest start not after the `not_before` (entry and schedule together) on a date it
+  samples, and a daily time that is past the latest start on every sampled date it fires, since
+  it can never start a run. The tools print each schedule's window, an `every` schedule's
+  defaults included.
+- Changing a schedule's window does not start it again from now, because its times did not change.
+
 ## Late and missed occurrences
 
 An occurrence can be late for two reasons:
@@ -299,35 +366,31 @@ An occurrence can be late for two reasons:
 - no server was running when it was due (a deploy, a crash, an outage); or
 - its run was created on time, but no worker started it (workers down or busy, or the task paused).
 
-How long an occurrence stays worth running is built in:
+How long an occurrence stays worth running is its schedule's [own window](#a-schedules-own-window):
 
 | Schedule | Expires | Because |
 | --- | --- | --- |
-| `every(…)` | One interval after its time | A check a whole interval late is pointless; the next one is already due. |
-| `daily_at(…)` | Never | Late is better than never. |
+| `every(…)` | One interval after its time, unless it sets `.start_within` | A check a whole interval late is pointless; the next one is already due. |
+| `daily_at(…)` | At its latest start, when it sets one; otherwise never | Late is better than never, unless the schedule says when it is not. |
 
 - When a schedule has missed several occurrences, only **one** runs. Firing walks them from the
   newest back, passes over each that has no run (a dated override, a date the `.on` rule is false
-  for, a date the task's dates rule turns off), and stops at the first that runs, which runs, or at the first that
-  has expired, which does not.
+  for, a date the task's dates rule turns off), and stops at the first that runs, which runs, or
+  at the first whose run would already have expired, which does not.
 - The others the rule would have run are dropped. Those more than ten seconds late, and an expired
   one where the walk stopped, are reported to `on_event` as `OccurrencesDropped`, with the count.
   Counting stops after 1,000 calls of the rule, and leaves out an occurrence whose rule fails; the
   event then has `at_least: true`.
 - The expiry is the deadline for starting any call: a run not started by then ends as `expired`,
-  and so does one still waiting then for another attempt or a wait after `not_ready`. A call already running is
-  never stopped for its expiry.
+  and so does one still waiting then for another attempt or a wait after `not_ready`. A call
+  already running is never stopped for its expiry.
 
 An expiry and the task's [`start_within`](limits.md#a-run-that-does-not-start-in-time) both end a
-run that waits too long as `expired`, for different reasons. The expiry belongs to the schedule and
-says a late occurrence is worthless, so an `every` schedule's run expires quietly:
-`Event::needs_attention` does not flag it. `start_within` belongs to the task and covers every run
-however it was started: a run not started that long after it became due expires, and is flagged
-unless the task's entry says `.expire_quietly()`. A scheduled run ends at whichever it reaches
-first.
-
-A task's `.start_by(…)` and `.finish_by(…)` may also end a run as `expired`, for every start of a
-date; see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start).
+run that waits too long as `expired`. The expiry belongs to the schedule and holds for its runs
+only. The entry's `start_within`, `start_by` and `finish_by` cover every run however it was started
+([when a date's run may start](dated-tasks.md#when-a-dates-run-may-start)). A scheduled run ends at
+whichever it reaches first. It needs attention unless its entry or its schedule says
+`.expire_quietly()`.
 
 ## Pausing
 

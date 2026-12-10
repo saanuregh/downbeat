@@ -103,7 +103,7 @@ async fn fire(
         let caught_up = plan::catch_up(
             &missed,
             now,
-            |occurrence| plan::expires_at(schedule, occurrence.at),
+            |occurrence| plan::expires_at(registry, schedule, occurrence),
             |occurrence| plan::decide(registry, schedule, occurrence),
         )?;
         if let Some((occurrence, for_date)) = &caught_up.runs {
@@ -129,7 +129,8 @@ async fn fire(
 
 /// Creates the run for an occurrence, for `for_date`, applying rule 1: a request for work already
 /// queued joins it. For a `.unless_already_done()` schedule, work that has already succeeded for
-/// the date makes no run.
+/// the date makes no run. The schedule's own window is stored on the run: its `not_before` as the
+/// run's earliest start, and its latest start as the run's expiry.
 async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
@@ -148,14 +149,15 @@ async fn create_run(
         }
     }
     let limits = &task.spec.limits;
-    let expires_at = plan::expires_at(schedule, occurrence.at);
+    let window = plan::run_window(registry, schedule, occurrence, for_date)?;
     let run = NewRun {
         turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
         input_hash: Some(input_hash),
         joins_queued_work: true,
         due_at: Some(occurrence.at),
-        expires_at,
+        not_before: window.not_before,
+        expires_at: window.expires_at,
         schedule: Some(schedule.name.clone()),
         ..NewRun::new(
             schedule.task,

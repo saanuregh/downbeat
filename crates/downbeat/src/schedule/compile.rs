@@ -42,6 +42,13 @@ pub(crate) fn compile(
             Times::Every { interval }
         }
     };
+    // An `every` schedule's run is only worth starting within one interval, the next run being
+    // due by then, so missing one is routine: it defaults to that `start_within` and is quiet.
+    let mut window = spec.window;
+    if let Times::Every { interval } = times {
+        window.start_within = window.start_within.or(Some(interval));
+        window.expire_quietly = true;
+    }
     let input = spec.input.unwrap_or_else(|error| {
         problems.add(name, format!("its input cannot be written as JSON: {error}"));
         Value::Null
@@ -55,5 +62,6 @@ pub(crate) fn compile(
         on: spec.on,
         unless_already_done: spec.unless_already_done,
         date_picker: spec.date_pickers.first().copied(),
+        window,
     }
 }

@@ -224,15 +224,16 @@ impl Registry {
     }
 
     /// Whether a run of `task` that names `schedule` and ends `expired` needs no attention: its
-    /// entry says `.expire_quietly()`, or it names an `every` schedule in this build, whose run is
-    /// only worth starting within one interval, so missing it is routine. A run a deploy left
-    /// without its task or schedule is not quiet. Decided when the run expires and stored, because
-    /// products judge alerts without a registry.
+    /// entry says `.expire_quietly()`, or the schedule it names does in this build, as an `every`
+    /// schedule always does. A run that names no schedule, such as a linked run or one a person
+    /// started, has only its entry's setting, and a run a deploy left without its task or schedule
+    /// is not quiet. Decided when the run expires and stored, because products judge alerts
+    /// without a registry.
     pub(crate) fn expires_quietly(&self, task: &str, schedule: Option<&str>) -> bool {
         let entry = self.task(task).is_some_and(|task| task.spec.limits.expire_quietly);
-        let every =
-            schedule.and_then(|name| self.schedules.get(name)).is_some_and(|schedule| schedule.expiry().is_some());
-        entry || every
+        let schedule =
+            schedule.and_then(|name| self.schedules.get(name)).is_some_and(|schedule| schedule.window.expire_quietly);
+        entry || schedule
     }
 
     /// The tasks linked after `parent` that a run of it can create: none that is off, and for a dry
@@ -322,6 +323,14 @@ fn register(
         }
         if let Some(is) = schedule.on.as_ref().and_then(|rule| unnamed(rule.name)) {
             problems.add(&name, format!("its .on rule is {is}; write it as a named function"));
+        }
+        for (setting, function) in schedule.window.functions() {
+            if let Some(is) = unnamed(function.name) {
+                problems.add(&name, format!("its {setting} function is {is}; write it as a named function"));
+            }
+        }
+        for method in &schedule.given_twice {
+            problems.add(&name, format!("{method} is given twice, and the second would replace the first; keep one"));
         }
         let compiled = compile::compile(&name, task_name, schedule, zone, problems);
         if schedules.insert(name.clone(), compiled).is_some() {

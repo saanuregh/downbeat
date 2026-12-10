@@ -50,7 +50,10 @@ arguments and reads the [every-role](environment.md#every-role) and
 
 Builds the definition as a real start would, prints
 every pipeline, and exits with failure when the definition has problems, including those of its
-year-ahead pass over every schedule's rule and every `dates` rule and time function. Warnings go to standard
+year-ahead pass over every schedule's rule and time functions and every `dates` rule and time function. Each
+schedule's line ends with its [own window](../build/schedules.md#a-schedules-own-window), such as `start by
+shared_archive_deadline, expires quietly`, and an `every` schedule's with its defaults, `start within 15m, expires
+quietly`. Warnings go to standard
 error and do not fail it. It needs no database. What it reports is in [Testing](../build/testing.md#check).
 
 ## `schedules`
@@ -60,8 +63,9 @@ Prints each schedule's next runs, walking forward through its
 line is a run's local time in the definition's zone and the date the run is for. It needs no database, so dated overrides and pauses are not
 applied; a note on standard error says so. A schedule with no run within 1,000 occurrences or 400
 days prints `none soon`, and one whose task is
-[off](../build/schedules.md#different-deployments) prints `never:` with the reason. It fails when
-a rule panics.
+[off](../build/schedules.md#different-deployments) prints `never:` with the reason. Each
+schedule's first line ends with its own window, as `check` prints it. It fails when a rule
+panics.
 
 | Argument | Meaning |
 | --- | --- |

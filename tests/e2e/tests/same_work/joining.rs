@@ -176,6 +176,44 @@ async fn a_scheduled_run_that_joins_keeps_the_later_expiry() {
     assert_eq!(joins, 1);
 }
 
+// Rule 5.2: a start that joins a run waiting for a later start ends the wait.
+#[tokio::test]
+async fn a_start_that_joins_a_scheduled_run_waiting_for_its_schedule_s_not_before_brings_it_forward() {
+    let database = Database::fresh().await;
+    let firing = || definition_for(ScheduleGroup::Firing);
+    downbeat::measure::register_schedules(&database.pool, firing()).await.unwrap();
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'waits_for_the_evening'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 day'
+          WHERE schedule = 'waits_for_the_evening'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    downbeat::measure::fire_due_schedules(&database.pool, firing()).await.unwrap();
+    let waiting =
+        "SELECT run_id, run_at > now(), queued_because FROM downbeat.run WHERE task_name = 'has_a_schedule_window'";
+    let (run, later, because): (Uuid, bool, Option<String>) =
+        sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
+    assert!(later, "the run waits for its schedule's not_before");
+    assert_eq!(because.as_deref(), Some("scheduled_later"));
+
+    let client = InAppClient::connect(firing, &database.url).await.unwrap();
+    let joined = client
+        .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
+        .for_date(Utc::now().date_naive())
+        .await
+        .unwrap();
+    assert_eq!(joined, Started::Joined(run));
+    let (_, later, because): (Uuid, bool, Option<String>) =
+        sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
+    assert!(!later, "the start that joined brought it forward");
+    assert_eq!(because, None, "it no longer waits for a later start");
+}
+
 #[tokio::test]
 async fn a_request_for_work_already_queued_joins_it() {
     let database = Database::fresh().await;

@@ -6,6 +6,7 @@ mod on;
 pub(crate) mod plan;
 mod rule;
 pub(crate) mod times;
+mod window;
 
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -19,6 +20,7 @@ pub(crate) use on::OnRule;
 pub use rule::{DateRule, TimeFunction, WindowTime};
 pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times};
+pub(crate) use window::{RunWindow, ScheduleWindow};
 
 /// Fire every day at one wall-clock time, `daily_at(time!("07:33"))`, or at each of a list,
 /// `daily_at([time!("07:33"), time!("16:00")])`. A list may be an array, a `Vec` or a slice, so
@@ -157,6 +159,12 @@ pub(crate) struct ScheduleSpec {
     /// Each `.for_previous_date()` and `.for_latest_date()`, in the order given; `check` refuses
     /// more than one.
     pub(crate) date_pickers: Vec<DatePicker>,
+    /// From `.not_before(…)`, `.start_by(…)`, `.finish_by(…)`, `.start_within(…)` and
+    /// `.expire_quietly()`.
+    pub(crate) window: ScheduleWindow,
+    /// Each setting given again after it was set, such as a second `.on(…)`, which would replace
+    /// the first; `check` refuses them.
+    pub(crate) given_twice: Vec<&'static str>,
 }
 
 /// Which of its task's dates a schedule's run is for, from [`Schedule::for_previous_date`] or
@@ -216,6 +224,8 @@ impl Schedule<()> {
                 on: None,
                 unless_already_done: false,
                 date_pickers: Vec::new(),
+                window: ScheduleWindow::default(),
+                given_twice: Vec::new(),
             },
             marker: PhantomData,
         }
@@ -251,7 +261,8 @@ impl<I> Schedule<I> {
     where
         R: Fn(NaiveDate) -> bool + Copy + Send + Sync + 'static,
     {
-        self.spec.on = Some(OnRule::new(rule));
+        let rule = OnRule::new(rule);
+        set_once(&mut self.spec.on, rule, ".on", &mut self.spec.given_twice);
         self
     }
 
@@ -284,5 +295,66 @@ impl<I> Schedule<I> {
     pub fn unless_already_done(mut self) -> Self {
         self.spec.unless_already_done = true;
         self
+    }
+
+    /// A run this schedule makes for a date waits until the time this named function gives for
+    /// the date: the run is created when the schedule fires and starts no earlier than that. It
+    /// binds only this schedule's runs; the entry's `not_before` binds every run, so the later of
+    /// the two holds. A function of the date, or of the date and the schedule's input, as the
+    /// entry's [`not_before`](crate::TaskBuilder::not_before) takes. Default: no wait.
+    #[must_use]
+    pub fn not_before<F: TimeFunction<I, M>, M>(mut self, function: F) -> Self {
+        let function = erase_time(function, "not_before function", crate::pipeline::rule_name::<F>());
+        set_once(&mut self.spec.window.not_before, function, ".not_before", &mut self.spec.given_twice);
+        self
+    }
+
+    /// No try of a run this schedule makes for a date starts after the time this named function
+    /// gives for the date: the run ends `expired`. It binds only this schedule's runs, beside the
+    /// entry's window; the earlier latest start holds. Default: none.
+    #[must_use]
+    pub fn start_by<F: TimeFunction<I, M>, M>(mut self, function: F) -> Self {
+        let function = erase_time(function, "start_by function", crate::pipeline::rule_name::<F>());
+        set_once(&mut self.spec.window.start_by, function, ".start_by", &mut self.spec.given_twice);
+        self
+    }
+
+    /// Every try of a run this schedule makes for a date must be able to end by the time this
+    /// named function gives for the date: no try starts later than that time less the task's
+    /// timeout and time to stop, and a run that would ends `expired`. It binds only this
+    /// schedule's runs. Default: none.
+    #[must_use]
+    pub fn finish_by<F: TimeFunction<I, M>, M>(mut self, function: F) -> Self {
+        let function = erase_time(function, "finish_by function", crate::pipeline::rule_name::<F>());
+        set_once(&mut self.spec.window.finish_by, function, ".finish_by", &mut self.spec.given_twice);
+        self
+    }
+
+    /// No try of a run this schedule makes starts later than this after the occurrence was due:
+    /// the run ends `expired`. It binds only this schedule's runs, beside the entry's own
+    /// `start_within`. Default: none for `daily_at`; one interval for `every`.
+    #[must_use]
+    pub fn start_within(mut self, within: Duration) -> Self {
+        set_once(&mut self.spec.window.start_within, within, ".start_within", &mut self.spec.given_twice);
+        self
+    }
+
+    /// A run this schedule makes that ends `expired` needs no attention; the schedule's other
+    /// settings and the entry's are unchanged. Default: an expired run needs attention, except an
+    /// `every` schedule's, which always expires quietly.
+    #[must_use]
+    pub fn expire_quietly(mut self) -> Self {
+        if self.spec.window.expire_quietly {
+            self.spec.given_twice.push(".expire_quietly");
+        }
+        self.spec.window.expire_quietly = true;
+        self
+    }
+}
+
+/// Sets `slot` to `value`, noting `method` in `given_twice` when it was set already.
+fn set_once<T>(slot: &mut Option<T>, value: T, method: &'static str, given_twice: &mut Vec<&'static str>) {
+    if slot.replace(value).is_some() {
+        given_twice.push(method);
     }
 }

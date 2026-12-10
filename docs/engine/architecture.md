@@ -85,7 +85,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings), `schedules --next` and `run-once`. |
 | `task_usage.rs` | `tasks`: the task list and how to run one task, from the console's reading of an input shape and `describe.rs`'s phrases; the refusals for a wrong or missing task name, with the closest name. |
-| `year_ahead.rs` | `check`'s year-ahead pass: each schedule's occurrences from today decided through its `.on` rule and its task's `dates` rule, and each unscheduled task's `dates` rule called for each day of the year, for panics, rejected inputs and an always-off picked date. Called by `check` and `testing::check` only, never by `Registry::build`, because every process builds the registry. |
+| `year_ahead.rs` | `check`'s year-ahead pass: each schedule's occurrences from today decided through its `.on` rule and its task's `dates` rule, with the entry's window narrowed by the schedule's for each run's date, and each unscheduled task's `dates` rule called for each day of the year, for panics, rejected inputs, a window that leaves no time, a daily time past its latest start on every date, and an always-off picked date. Called by `check` and `testing::check` only, never by `Registry::build`, because every process builds the registry. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins) or in `schedule/compile.rs`, which it calls. |
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
 | `registry/dates.rs` | What a task's `dates` rule (every date without one) and time functions (no bound without them) say about a date: its valid dates, its `Window`, the default date, and the date of a start. |
@@ -102,14 +102,15 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `task/for_date.rs` | `ForDate`, the date a run is for, which a function that reads it takes. |
 | `task/choices.rs` | The values a person can pick for a field: an enum's unit variants, read from its serde code. |
 | `pipeline/mod.rs` | `Pipeline<S>` and `TaskBuilder`: what starts a task and on what conditions (schedules, links, needs), and the task's settings (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`). |
-| `pipeline/link.rs` | Link parents (one task or a tuple), `.when`, `.map`, and the `.when` rule's name; `unnamed`, which tells `check` when a `.when`, `dates`, `accepts` or schedule `.on` rule is not a named function. `.after` and `.or_after` are in `pipeline/mod.rs`. |
+| `pipeline/link.rs` | Link parents (one task or a tuple), `.when`, `.map`, and the `.when` rule's name; `unnamed`, which tells `check` when a `.when`, `dates`, `accepts` or schedule `.on` rule, or an entry's or a schedule's time function, is not a named function. `.after` and `.or_after` are in `pipeline/mod.rs`. |
 | `pipeline/need.rs` | `done_within`, `done_on_same_date`; a `Need` carries the needing task. |
-| `schedule/mod.rs` | `daily_at` and the times it takes (`IntoTimes`), `every`, the schedule builder `Schedule<I>` (its input `.with_input(value)`, `.named`, `.on`, the date pickers `.for_previous_date()` and `.for_latest_date()`, `.unless_already_done()`) and `Occurrence`. |
+| `schedule/mod.rs` | `daily_at` and the times it takes (`IntoTimes`), `every`, the schedule builder `Schedule<I>` (its input `.with_input(value)`, `.named`, `.on`, the date pickers `.for_previous_date()` and `.for_latest_date()`, `.unless_already_done()`, and its window `.not_before`, `.start_by`, `.finish_by`, `.start_within` and `.expire_quietly`, each refused by `check` when given twice) and `Occurrence`. |
+| `schedule/window.rs` | A schedule's own window: its settings (`ScheduleWindow`, with an `every` schedule's defaults filled in by `compile.rs`), its `Window` for a run's date, and what it stores on a run it creates (`RunWindow`: the earliest start and the expiry). |
 | `schedule/on.rs` | A schedule's `.on` rule with its type erased, named by its function, and the reason a date it is false for gives. |
-| `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
+| `schedule/compile.rs` | A schedule ready to fire: its name, its times checked, and an `every` schedule's default window (`start_within` one interval, quiet). |
 | `schedule/rule.rs` | A task's `dates` rule and time functions as the product writes them: the public `DateRule` and `TimeFunction` traits that take them with or without the task's input, `WindowTime`, the sealed set of times a time function may return, and the type-erased `DateFunction` behind `DatesRule` and `TimeFn`, given by the pipeline entry's `.dates(…)`, `.not_before(…)`, `.start_by(…)` and `.finish_by(…)`. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
-| `schedule/plan.rs` | A date's plan and deciding one occurrence ([spec, rules 8.1-8.2](spec.md#8-schedules-and-occurrences)); occurrences between two instants; the next runs through the rules (`next_runs`); the catch-up walk over missed occurrences and the dropped ones; the times hash and an occurrence's expiry. No database: the caller reads the overrides. Every caller decides an occurrence through `plan::decide`. |
+| `schedule/plan.rs` | A date's plan and deciding one occurrence ([spec, rules 8.1-8.2](spec.md#8-schedules-and-occurrences)); occurrences between two instants; the next runs through the rules (`next_runs`); the catch-up walk over missed occurrences and the dropped ones, which stops at the first whose run's expiry, by the schedule's window, has passed; the times hash. No database: the caller reads the overrides. Every caller decides an occurrence through `plan::decide`. |
 | `state.rs` | `LazyState<S>`: the definition's state, built at most once per process, on the first call of a task that takes it. |
 | `units.rs` | `30.minutes()` and compact duration text. |
 | `reasons.rs` | Every reason sentence, in one place. |
@@ -133,7 +134,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending cancelled runs, and expiring queued runs past their `expires_at` or their task's `start_within`, each quiet as `Registry::expires_quietly` says (a task missing from the build fails after the default `start_within`); pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic loops. |
-| `server/fire.rs` | Registering and firing schedules; creating scheduled runs; for a `.unless_already_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
+| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, with the schedule's window stored as their `run_at` and `expires_at`; for a `.unless_already_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Overdue and recovered tasks. |
@@ -288,7 +289,8 @@ sequenceDiagram
    the database's `now()`, reads the batch's overrides and schedule pauses in one statement each,
    and for each schedule in a savepoint: computes the occurrences since the watermark
    (`schedule::plan`, `schedule::times`), and calls `create_run` for the latest. `create_run`
-   computes the input in the server process, normalises and hashes it, and calls
+   computes the input in the server process, normalises and hashes it, computes the schedule's
+   window for the run's date (`schedule::window`, no database read), and calls
    `store::runs::create`, whose one statement either creates the run and its chain or joins a
    queued one (`INSERT … ON CONFLICT` on the same work, with the chain inserted only for a created
    run). The watermark and next due time are updated in the same transaction. A full batch is
