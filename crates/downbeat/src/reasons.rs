@@ -52,8 +52,10 @@ pub(crate) fn link_not_taken(parents: &[&str], rule: &str) -> String {
     format!("Skipped: after {}, {rule} was false.", parents.join(" and "))
 }
 
-pub(crate) fn input_unchanged(since: DateTime<Utc>, zone: Tz) -> String {
-    format!("Skipped: input unchanged since the run at {}.", clock(since, zone))
+/// A run its link with `.when_changed()` started, whose `parents` handed over what they had handed
+/// over behind the child's last success through the link for the date, which finished at `since`.
+pub(crate) fn parent_output_unchanged(parents: &[&str], since: DateTime<Utc>, zone: Tz) -> String {
+    format!("Skipped: what {} handed over is unchanged since the run at {}.", parents.join(" and "), clock(since, zone))
 }
 
 /// A scheduled run, or an occurrence, of a `.unless_already_done()` schedule whose work run `by` had done

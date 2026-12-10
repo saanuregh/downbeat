@@ -11,7 +11,7 @@ help: the trait `Parents<u32>` is not implemented for `bse_report`
    |
  3 | #[task]
    | ^^^^^^^
-   = note: adapt it with `.map(|output| …)`, as in `.after(parent.map(…))` or `.or_after(parent.map(…))`, or list several parents as a tuple: `.after((first, second))`
+   = note: adapt it with a named function, as in `.after(parent.map(to_input))` or `.or_after(parent.map(to_input))`, give a fixed input with `.after(parent.with_input(value))`, or list several parents as a tuple: `.after((first, second))`
 help: `bse_report` implements trait `Parents<In>`
   --> tests/compile_fail/when_hands_over_the_input.rs:3:1
    |

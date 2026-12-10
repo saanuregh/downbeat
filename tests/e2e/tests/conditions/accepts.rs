@@ -1,5 +1,5 @@
 //! A task's `accepts` test: a false one skips every kind of start, it is checked before needs and
-//! `if_changed`, and it is not called under `ignore_conditions`.
+//! a link's `.when_changed()`, and it is not called under `ignore_conditions`.
 
 use crate::support;
 
@@ -79,7 +79,7 @@ async fn checked(client: &InAppClient, database: &Database, passes: bool) -> (St
 }
 
 #[tokio::test]
-async fn the_first_condition_that_stops_a_run_decides_accepts_then_needs_then_if_changed() {
+async fn the_first_condition_that_stops_a_run_decides_accepts_then_needs_then_when_changed() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -92,13 +92,13 @@ async fn the_first_condition_that_stops_a_run_decides_accepts_then_needs_then_if
     assert_eq!(checked(&client, &database, true).await, ("succeeded".into(), None, None));
     assert_eq!(
         checked(&client, &database, true).await,
-        ("skipped".into(), some("input_unchanged"), None),
-        "the need is met, so if_changed decides"
+        ("skipped".into(), some("parent_output_unchanged"), None),
+        "the need is met, so when_changed decides"
     );
     assert_eq!(
         checked(&client, &database, false).await,
         ("skipped".into(), some("not_accepted"), None),
-        "accepts comes before if_changed"
+        "accepts comes before when_changed"
     );
     assert!(tokio::time::Instant::now() < window_ends, "the cases above ran within the need's window");
 
@@ -106,12 +106,12 @@ async fn the_first_condition_that_stops_a_run_decides_accepts_then_needs_then_if
     assert_eq!(
         checked(&client, &database, false).await,
         ("skipped".into(), some("not_accepted"), None),
-        "accepts comes before an unmet need and if_changed"
+        "accepts comes before an unmet need and when_changed"
     );
     assert_eq!(
         checked(&client, &database, true).await,
         ("skipped".into(), some("need_not_met"), None),
-        "an unmet need comes before if_changed"
+        "an unmet need comes before when_changed"
     );
 }
 

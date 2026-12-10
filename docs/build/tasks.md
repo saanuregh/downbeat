@@ -41,7 +41,8 @@ Each argument is optional and comes in this order: the signature says what the f
 - a stored form (JSON);
 - a published shape, so callers know what to send;
 - a comparison, which decides whether two requests are [the same work](pipelines.md#the-same-work-is-done-once)
-  and whether an input is [unchanged](pipelines.md#only-when-something-changed).
+  and, for an output, whether what a parent handed over is
+  [unchanged](pipelines.md#only-when-something-changed).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -57,7 +58,8 @@ pub struct Prices {
 - Derive `Serialize` and `Deserialize` beside `TaskData`, because a derive macro cannot add other
   derives. The prelude brings both into scope.
 - `#[task_data(not_compared)]` leaves a field out of the comparison: a timestamp, a duration, a host
-  name.
+  name. On an output it matters too: a link's `.when_changed()` compares a parent's output without
+  it, so a timestamp does not make every output differ.
 - Field names follow serde: the field's `#[serde(rename = "…")]`, else the struct's `rename_all`.
   A field serde never reads (`skip`, `skip_deserializing`) is left out of the published shape.
 - `#[serde(flatten)]` does not compile, because the shape cannot describe it. Write the fields in
@@ -82,7 +84,7 @@ from the console:
 - An enum with data in a variant, or a field read with `deserialize_with`, stays a JSON box.
 
 An output should say what was produced: counts, ids, a content hash, a pointer to a file. Children
-receive it, and a child's `if_changed` compares it.
+receive it, and a link's `.when_changed()` compares it.
 
 ## How a function ends
 

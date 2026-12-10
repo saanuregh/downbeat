@@ -231,8 +231,9 @@ words! {
         NotAccepted => "not_accepted",
         /// A need was not met.
         NeedNotMet => "need_not_met",
-        /// `if_changed`: the input equals the input of the task's last success.
-        InputUnchanged => "input_unchanged",
+        /// A link's `.when_changed()`: the parents handed over what they handed over behind the
+        /// task's last success through that link for the date.
+        ParentOutputUnchanged => "parent_output_unchanged",
         /// A `latest_date_only` task's run for a date older than the latest.
         NotLatestDate => "not_latest_date",
         /// A run for a date that is not one of its task's: the task's `dates` rule turns it off.
@@ -326,7 +327,8 @@ words! {
         /// A date of the task with no run that did or decided its work (a cancelled or expired one
         /// counts as none).
         Missing => "missing",
-        /// Its latest run was skipped (a condition, `if_changed`, or the task itself said so).
+        /// Its latest run was skipped (a condition, such as a link's `.when_changed()`, or the task
+        /// itself said so).
         Skipped => "skipped",
         /// A run for the date is running.
         Running => "running",

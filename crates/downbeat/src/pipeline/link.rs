@@ -3,9 +3,10 @@
 //!
 //! `.after(parent)` and `.or_after(parent)` accept anything that implements [`Parents`] for the
 //! child's input type: a task whose output is that type, a tuple of tasks whose outputs make that
-//! tuple, either one with a `.when(rule)`, and any of those adapted with `.map(…)`. A child that
-//! takes no input follows any of them: there is nothing to hand over. Nothing else is converted
-//! silently, so a mismatch fails to compile.
+//! tuple, either one with a `.when(rule)`, and any of those adapted with `.map(function)` or given
+//! a fixed input with `.with_input(value)`, then optionally `.when_changed()`. A child that takes
+//! no input follows any of them: there is nothing to hand over. Nothing else is converted silently,
+//! so a mismatch fails to compile, and `.map` and `.with_input` on one link do not compile either.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -20,21 +21,47 @@ pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send
 /// Tests what the parents handed over, in the order they are listed, with a link's `.when` rule.
 pub(crate) type WhenTest = Arc<dyn Fn(&[Value]) -> Result<bool, String> + Send + Sync>;
 
+/// For `.when_changed()`: the hash of what the parents handed over, in the order they are listed,
+/// as the input hash is made, so a field marked `#[task_data(not_compared)]` in a parent's output
+/// changes nothing.
+pub(crate) type HandedOverKey = fn(&[Value]) -> Result<String, String>;
+
 /// A link with its types erased. Public only so [`Parents`] can return it; nothing outside the
 /// crate can name it.
 #[derive(Clone)]
 pub struct LinkSpec {
     pub(crate) parents: Vec<&'static str>,
     pub(crate) adapt: Adapter,
-    /// Whether the link adapts its parents' data with `.map`.
-    pub(crate) mapped: bool,
+    /// What the child receives, as `describe` and `check` show it; `adapt` makes it.
+    pub(crate) input: LinkInput,
     pub(crate) when: Option<WhenRule>,
+    /// `.when_changed()`: a run the link starts is skipped when this key of what the parents
+    /// handed over is the one behind the child's last success through the link for the date.
+    pub(crate) when_changed: Option<HandedOverKey>,
+}
+
+/// What a link hands its child.
+#[derive(Debug, Clone)]
+pub(crate) enum LinkInput {
+    /// What the parents handed over, or nothing for a child that takes no input.
+    HandedOver,
+    /// `.map(function)`: what the function, by this name, makes of what the parents handed over;
+    /// [`CLOSURE_NAME`] or [`POINTER_NAME`] for one `check` refuses.
+    Mapped(&'static str),
+    /// `.with_input(value)`: the value as its type writes it, whatever the parents handed over, or
+    /// why it could not be written.
+    Fixed(Result<Value, String>),
 }
 
 impl std::fmt::Debug for LinkSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let when = self.when.as_ref().map(|when| when.name);
-        f.debug_struct("LinkSpec").field("parents", &self.parents).field("when", &when).finish_non_exhaustive()
+        f.debug_struct("LinkSpec")
+            .field("parents", &self.parents)
+            .field("input", &self.input)
+            .field("when", &when)
+            .field("when_changed", &self.when_changed.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -103,7 +130,7 @@ pub(crate) fn unnamed(name: &str) -> Option<&'static str> {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not hand over what this task takes (`{In}`)",
     label = "its output is not this task's input",
-    note = "adapt it with `.map(|output| …)`, as in `.after(parent.map(…))` or `.or_after(parent.map(…))`, or list several parents as a tuple: `.after((first, second))`"
+    note = "adapt it with a named function, as in `.after(parent.map(to_input))` or `.or_after(parent.map(to_input))`, give a fixed input with `.after(parent.with_input(value))`, or list several parents as a tuple: `.after((first, second))`"
 )]
 pub trait Parents<In>: Sized {
     #[doc(hidden)]
@@ -115,7 +142,17 @@ pub trait Parents<In>: Sized {
 /// of another type fails with [`Parents`]'s message, which names `.map`.
 #[doc(hidden)]
 pub fn one_parent(name: &'static str) -> LinkSpec {
-    LinkSpec { parents: vec![name], adapt: Arc::new(|mut values| Ok(values.remove(0))), mapped: false, when: None }
+    handed_over(vec![name], Arc::new(|values| Ok(first(values))))
+}
+
+/// A link that hands over what its parents handed over, as `adapt` combines it.
+fn handed_over(parents: Vec<&'static str>, adapt: Adapter) -> LinkSpec {
+    LinkSpec { parents, adapt, input: LinkInput::HandedOver, when: None, when_changed: None }
+}
+
+/// What a single parent handed over.
+fn first(values: Vec<Value>) -> Value {
+    values.into_iter().next().unwrap_or(Value::Null)
 }
 
 /// The link to one task by a child that takes no input: the parent's output is not handed over.
@@ -127,19 +164,14 @@ pub fn one_parent_ignored(name: &'static str) -> LinkSpec {
 }
 
 fn ignored(parents: Vec<&'static str>) -> LinkSpec {
-    LinkSpec { parents, adapt: Arc::new(|_| Ok(Value::Null)), mapped: false, when: None }
+    handed_over(parents, Arc::new(|_| Ok(Value::Null)))
 }
 
 macro_rules! tuple_parents {
     ($($name:ident),+) => {
         impl<$($name: Task),+> Parents<($($name::Output,)+)> for ($($name,)+) {
             fn into_link(self) -> LinkSpec {
-                LinkSpec {
-                    parents: vec![$($name::NAME),+],
-                    adapt: Arc::new(|values| Ok(Value::Array(values))),
-                    mapped: false,
-                    when: None,
-                }
+                handed_over(vec![$($name::NAME),+], Arc::new(|values| Ok(Value::Array(values))))
             }
         }
 
@@ -157,7 +189,7 @@ tuple_parents!(A, B);
 tuple_parents!(A, B, C);
 tuple_parents!(A, B, C, D);
 
-/// Parents whose output is adapted with `.map(…)` before the child receives it.
+/// Parents whose output is adapted with `.map(function)` before the child receives it.
 #[derive(Debug, Clone, Copy)]
 pub struct Mapped<P, F, From> {
     parents: P,
@@ -173,14 +205,56 @@ where
     F: Fn(From) -> To + Send + Sync + 'static,
 {
     fn into_link(self) -> LinkSpec {
-        let LinkSpec { parents, adapt: inner, when, .. } = self.parents.into_link();
-        let map = self.map;
+        let link = self.parents.into_link();
+        let (inner, map) = (link.adapt, self.map);
         let adapt: Adapter = Arc::new(move |values| {
             let from: From = decode(inner(values)?)?;
             serde_json::to_value(map(from)).map_err(|error| error.to_string())
         });
-        LinkSpec { parents, adapt, mapped: true, when }
+        LinkSpec { adapt, input: LinkInput::Mapped(rule_name::<F>()), ..link }
     }
+}
+
+/// Parents whose child receives a fixed input, made by `.with_input(value)`.
+#[derive(Debug, Clone, Copy)]
+pub struct WithInput<P, To> {
+    parents: P,
+    input: To,
+}
+
+impl<P, To> Parents<To> for WithInput<P, To>
+where
+    P: HandsOver + Parents<P::Data>,
+    To: TaskData,
+{
+    fn into_link(self) -> LinkSpec {
+        let fixed = serde_json::to_value(&self.input).map_err(|error| error.to_string());
+        let handed = fixed.clone();
+        let adapt: Adapter = Arc::new(move |_| handed.clone());
+        LinkSpec { adapt, input: LinkInput::Fixed(fixed), ..self.parents.into_link() }
+    }
+}
+
+/// A link whose runs go ahead only when the parents handed over something else than behind the
+/// child's last success through it for the date. Made by `.when_changed()`.
+#[derive(Debug, Clone, Copy)]
+pub struct WhenChanged<L> {
+    link: L,
+}
+
+impl<L, In> Parents<In> for WhenChanged<L>
+where
+    L: HandsOver + Parents<In>,
+{
+    fn into_link(self) -> LinkSpec {
+        LinkSpec { when_changed: Some(handed_over_key::<L>), ..self.link.into_link() }
+    }
+}
+
+/// The key `.when_changed()` compares: the hash of what `L`'s parents handed over, read as their
+/// output types, so it honours `#[task_data(not_compared)]` as the input hash does.
+fn handed_over_key<L: HandsOver>(values: &[Value]) -> Result<String, String> {
+    crate::task::hash::<L::Data>(&L::combine(values.to_vec()))
 }
 
 /// Parents whose link is taken only when a rule about what they handed over holds. Made by
@@ -213,33 +287,90 @@ where
     }
 }
 
-/// `.map(…)` on a task, a tuple of tasks or a `.when`, so what it hands over can be adapted to
-/// what a child takes.
-pub trait MapExt: Sized {
-    /// What it hands its children: a task's output, or a tuple of its tasks' outputs.
+/// What a link's parents hand over, whatever the link then gives its child: every form of a
+/// link has it, so `.when_changed()` can follow any of them. Its methods come after the link's
+/// other words.
+pub trait HandsOver: Sized {
+    /// What the parents hand over: a task's output, or a tuple of its tasks' outputs.
     type Data: TaskData;
-    /// Adapt what this hands its children.
+
+    /// `Data` as JSON, from each parent's output in the order they are listed.
+    #[doc(hidden)]
+    fn combine(values: Vec<Value>) -> Value;
+
+    /// Start the child through this link only when the parents handed over something else than
+    /// behind its last success through this link for the run's date; otherwise the child is
+    /// skipped as `parent_output_unchanged`. Fields marked `#[task_data(not_compared)]` in a
+    /// parent's output are left out. A run started any other way always goes ahead.
+    fn when_changed(self) -> WhenChanged<Self> {
+        WhenChanged { link: self }
+    }
+}
+
+impl<J: Task> HandsOver for J {
+    type Data = J::Output;
+
+    fn combine(values: Vec<Value>) -> Value {
+        first(values)
+    }
+}
+
+impl<P: HandsOver<Data = Data>, R, Data: TaskData> HandsOver for When<P, R, Data> {
+    type Data = Data;
+
+    fn combine(values: Vec<Value>) -> Value {
+        P::combine(values)
+    }
+}
+
+impl<P: HandsOver<Data = From>, F, From: TaskData> HandsOver for Mapped<P, F, From> {
+    type Data = From;
+
+    fn combine(values: Vec<Value>) -> Value {
+        P::combine(values)
+    }
+}
+
+impl<P: HandsOver, To> HandsOver for WithInput<P, To> {
+    type Data = P::Data;
+
+    fn combine(values: Vec<Value>) -> Value {
+        P::combine(values)
+    }
+}
+
+/// `.map(function)` or `.with_input(value)` on a task, a tuple of tasks or a `.when`: what the
+/// child receives instead of what the parents hand over. A link has one of them at most.
+pub trait MapExt: HandsOver {
+    /// Adapt what the parents hand over with a named function, whose result the child takes. Write
+    /// it as a named function, so `check` and the console can name it.
     fn map<To, F>(self, map: F) -> Mapped<Self, F, Self::Data>
     where
         F: Fn(Self::Data) -> To,
     {
         Mapped { parents: self, map, from: PhantomData }
     }
+
+    /// Give the child this input, whatever the parents hand over; its type is the child's input.
+    fn with_input<To: TaskData>(self, input: To) -> WithInput<Self, To> {
+        WithInput { parents: self, input }
+    }
 }
 
-impl<J: Task> MapExt for J {
-    type Data = J::Output;
-}
+impl<J: Task> MapExt for J {}
 
-impl<P, R, Data: TaskData> MapExt for When<P, R, Data> {
-    type Data = Data;
-}
+impl<P: HandsOver<Data = Data>, R, Data: TaskData> MapExt for When<P, R, Data> {}
 
 macro_rules! tuple_map {
     ($($name:ident),+) => {
-        impl<$($name: Task),+> MapExt for ($($name,)+) {
+        impl<$($name: Task),+> HandsOver for ($($name,)+) {
             type Data = ($($name::Output,)+);
+
+            fn combine(values: Vec<Value>) -> Value {
+                Value::Array(values)
+            }
         }
+        impl<$($name: Task),+> MapExt for ($($name,)+) {}
         impl<$($name: Task),+> WhenExt for ($($name,)+) {}
     };
 }

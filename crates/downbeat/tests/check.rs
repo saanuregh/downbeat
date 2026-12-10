@@ -43,9 +43,9 @@ fn open_days(_date: NaiveDate) -> bool {
 }
 
 fn broken(pipeline: &mut Pipeline) {
-    pipeline.task(first).if_changed().schedule(daily_at(time!("07:00")));
+    pipeline.task(first).schedule(daily_at(time!("07:00")));
     pipeline.task(second).schedule(every(1.hours()));
-    pipeline.task(needs_both).after((first, second));
+    pipeline.task(needs_both).after((first, second).map(|both: (u32, u32)| both));
     pipeline.task(loop_a).after(loop_b);
     pipeline.task(loop_b).after(loop_a);
     pipeline.task(waits_on_itself).needs(waits_on_itself.done_within(1.hours()));
@@ -62,7 +62,7 @@ fn check_names_each_problem_and_its_fix() {
     let problems = downbeat::testing::check(definition()).unwrap_err();
     let problems = problems.lines();
     let expect = [
-        "first: if_changed needs a task that takes an input",
+        "needs_both: its .map function after first and second is a closure; write it as a named function",
         "needs_both: its parents can never end in the same chain",
         "loop_a: its links form a cycle",
         "forgotten: no pipeline names this task",

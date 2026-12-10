@@ -57,6 +57,11 @@ pub async fn starts_a_mapped_link(_run: Run, input: Number) -> TaskResult<Number
     Ok(input)
 }
 
+/// The id of the process the link's adapter runs in, whatever the parent handed over.
+fn process_id(_: Number) -> Number {
+    Number { n: i64::from(std::process::id()) }
+}
+
 #[task]
 pub async fn keeps_its_number(_run: Run, input: Number) -> TaskResult<Number> {
     Ok(input)
@@ -297,9 +302,7 @@ pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(sleeps_a_minute);
     pipeline.task(function_times_out_with_a_helper).timeout(1.seconds());
     pipeline.task(starts_a_mapped_link);
-    pipeline
-        .task(keeps_its_number)
-        .after(starts_a_mapped_link.map(|_: Number| Number { n: i64::from(std::process::id()) }));
+    pipeline.task(keeps_its_number).after(starts_a_mapped_link.map(process_id));
     pipeline.task(takes_fragile).one_at_a_time_per("account");
     pipeline.task(names_a_huge_program);
     pipeline.task(says_too_much);

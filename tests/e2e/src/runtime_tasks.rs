@@ -125,6 +125,11 @@ fn counts_lane_conditions(input: &InLane) -> bool {
     crate::counts_conditions(&Text { text: input.text.clone() })
 }
 
+/// Puts a relayed text in the `slow` lane, for `takes_turns_slowly`.
+fn in_slow_lane(relayed: Text) -> InLane {
+    InLane { lane: "slow".into(), text: relayed.text }
+}
+
 /// Needed first by `two_needs`.
 #[task]
 pub async fn needed_first(_run: Run) -> TaskResult<()> {
@@ -149,7 +154,7 @@ pub async fn rehearses_a_change(_run: Run, _dry_run: DryRun, input: Text) -> Tas
     Ok(input)
 }
 
-/// `if_changed`, linked after `rehearses_a_change`, so a dry-run chain reaches it too.
+/// After `rehearses_a_change.when_changed()`, so a dry-run chain reaches it too.
 #[task]
 pub async fn changed_after_rehearsal(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     Ok(input)
@@ -165,12 +170,6 @@ pub async fn rehearsed_need(_run: Run, _dry_run: DryRun) -> TaskResult<()> {
 #[task]
 pub async fn needs_a_rehearsed_task(_run: Run) -> TaskResult<()> {
     Ok(())
-}
-
-/// `if_changed`, with no link.
-#[task]
-pub async fn only_when_changed(_run: Run, input: Text) -> TaskResult<Text> {
-    Ok(input)
 }
 
 /// Skipped unless its number is positive; `after_may_skip` follows it with `.after`. Its schedule
@@ -226,10 +225,9 @@ pub async fn reports_progress(run: Run, input: Text) -> TaskResult<()> {
     Ok(())
 }
 
-/// `if_changed`, on a schedule every second in the `Rules` schedule group that always gives the text
-/// `same`.
+/// On a schedule daily at midnight in the `Rules` schedule group that always gives the text `same`.
 #[task]
-pub async fn ticks_unless_unchanged(_run: Run, input: Text) -> TaskResult<Text> {
+pub async fn ticks_at_midnight(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
@@ -392,9 +390,8 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(needed_first);
     pipeline.task(needed_second);
     pipeline.task(two_needs).needs(needed_first.done_within(1.minutes())).needs(needed_second.done_within(1.minutes()));
-    pipeline.task(only_when_changed).if_changed();
     pipeline.task(rehearses_a_change);
-    pipeline.task(changed_after_rehearsal).if_changed().after(rehearses_a_change);
+    pipeline.task(changed_after_rehearsal).after(rehearses_a_change.when_changed());
     pipeline.task(rehearsed_need);
     pipeline.task(needs_a_rehearsed_task).needs(rehearsed_need.done_within(1.minutes()));
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
@@ -408,13 +405,12 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         .task(takes_turns_slowly)
         .accepts(counts_lane_conditions)
         .one_at_a_time_per("lane")
-        .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }));
+        .after(relays.map(in_slow_lane));
     pipeline.task(fails_once_per_file).retries(1).retry_after(1.seconds());
     pipeline.task(doubles_its_wait).retries(2).retry_after(1.seconds()..=8.seconds());
     pipeline.task(reports_progress);
     pipeline
-        .task(ticks_unless_unchanged)
-        .if_changed()
+        .task(ticks_at_midnight)
         .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).with_input(Text { text: "same".into() })));
     pipeline
         .task(naps_on_the_quick_queue)

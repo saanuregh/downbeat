@@ -53,7 +53,6 @@ fn every_setting(pipeline: &mut Pipeline) {
         .expect_success_every(26.hours())
         .dates(weekdays)
         .accepts(is_large)
-        .if_changed()
         .latest_date_only();
     pipeline.task(plain);
 }
@@ -73,7 +72,6 @@ fn each_setter_reaches_check_output() {
     let printed = checked(every_setting).unwrap();
     for line in [
         "for dates by weekdays, the latest only",
-        "if its input changed",
         "if is_large accepts its input",
         "queue reports",
         "priority 3",

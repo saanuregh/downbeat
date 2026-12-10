@@ -1,10 +1,10 @@
 //! Preparing a run, before its function is first called: for a linked run, test its link's `.when`
 //! rule; build its input and test it with the task's `accepts` rule in the worker, store the
 //! input, check the task's `dates` rule and window about the run's date, and check
-//! `.unless_already_done()`, needs and `if_changed` against history. A run that has begun its work
-//! is never prepared again; only its latest start is checked again before each later call. A run
-//! started with `ignore_conditions` checks none of it; a later run of the chain it started checks
-//! all but the `dates` rule and the window.
+//! `.unless_already_done()`, needs and the link's `.when_changed()` against history. A run that has
+//! begun its work is never prepared again; only its latest start is checked again before each later
+//! call. A run started with `ignore_conditions` checks none of it; a later run of the chain it
+//! started checks all but the `dates` rule and the window.
 
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
 use crate::dates::{CallAt, LatestStart, Window};
-use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
+use crate::evaluate::{self, ComparedHandOver, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::RegisteredTask;
@@ -262,20 +262,35 @@ async fn check_conditions(
         let unmet = reasons::need_unmet(need.task, &what);
         return Err(Decision::End(Ending::skipped(SkippedBecause::NeedNotMet, reasons::skipped_need(&unmet))));
     }
-    let compared = matches!(run.started_by, StartedBy::Schedule | StartedBy::Link);
-    if task.spec.if_changed && compared {
+    // Only a run its link started compares: a person's or a program's retry of a linked run that
+    // ended before it was prepared is started by `link` too, and names who retried it.
+    if run.started_by == StartedBy::Link
+        && run.actor.is_none()
+        && let Some(compared) = &prepared.when_changed
+    {
         let per_value = matches!(task.spec.limits.turn, crate::task::Turn::OneAtATimePer(_)).then_some(turn);
-        if let Some((Some(last_hash), at)) =
-            history::last_success(pool, &run.task_name, date, per_value).await.map_err(Decision::database)?
-            && last_hash == prepared.input_hash
+        let last = history::last_success_through(pool, &run.task_name, date, per_value, &compared.parents)
+            .await
+            .map_err(Decision::database)?;
+        if let Some(last) = last
+            && handed_over_the_same(compared, last.outputs.as_deref())
         {
             return Err(Decision::End(Ending::skipped(
-                SkippedBecause::InputUnchanged,
-                reasons::input_unchanged(at, context.registry.zone),
+                SkippedBecause::ParentOutputUnchanged,
+                reasons::parent_output_unchanged(&compared.parents, last.finished_at, context.registry.zone),
             )));
         }
     }
     Ok(())
+}
+
+/// Whether the parents handed over to an earlier run, `earlier`, what they handed over to this
+/// one. Parent runs that are gone, or outputs that no longer read as their types, count as
+/// different: the run goes ahead.
+fn handed_over_the_same(compared: &ComparedHandOver, earlier: Option<&[Value]>) -> bool {
+    let Some(earlier) = earlier else { return false };
+    let what = "the output types of an earlier run's parents";
+    crate::guard::guarded(what, || (compared.key_of)(earlier)).is_ok_and(|key| key == compared.key)
 }
 
 /// Whether the run's schedule, in this build, has `.unless_already_done()`. A schedule a deploy removed has

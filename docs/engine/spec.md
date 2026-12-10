@@ -36,13 +36,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       first if it reads its run's date, then `dry_run: DryRun` if it supports dry runs, then at most its
       input, and must return `Program`; its output is `()`, because a program reports only its
       exit status.
-   - d. A task's settings (its limits, `dates`, `accepts`, `latest_date_only` and `if_changed`)
+   - d. A task's settings (its limits, `dates`, `accepts` and `latest_date_only`)
       are written on its pipeline entry, beside what starts it and what it follows; they bind
       every start, because a task is in exactly one pipeline. A second call of a setter replaces
       the first. The attribute takes only `name`, and must refuse any other key with an error
       that points to the pipeline entry.
-   - e. Building the registry must refuse `if_changed` or `accepts` on a task with no input,
-      because neither can do anything there.
+   - e. Building the registry must refuse `accepts` on a task with no input, because it has
+      nothing to test there.
    - f. Building the registry must refuse a setting that cannot work (a zero `timeout`,
       `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for` or
       `expect_success_every`; `keep_chains_at_most` 0; `retry_on` or `retry_after` set without
@@ -93,7 +93,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    writes itself (such as one with `skip_serializing_if`) is known. A stored value must be decoded
    leniently.
 9. Every run carries the date it is for (`for_date`), whatever its task's function takes, because
-   which work a run does, its turn, `if_changed` and backfills are all per date; a function that
+   which work a run does, its turn, a link's `.when_changed()` and backfills are all per date; a function that
    takes a `ForDate` only reads it. Dates follow these rules:
    - a. A run's date is fixed when the run is created: a scheduled run's occurrence date, or the
       date its schedule picks with `.for_previous_date()` or `.for_latest_date()` (rule 8.2); a
@@ -116,8 +116,8 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       prints `Skipped`, a passed latest start or a failed rule prints `Failed`, and a `not_before`
       still to come prints `NotReady` without waiting for it, because a person at a terminal can
       run it again. With `--ignore-conditions` none of them is asked. The rules that read history
-      (needs, `if_changed`, `latest_date_only`, `.unless_already_done()`) do not apply, because `run-once`
-      has no database.
+      (needs, `latest_date_only`, `.unless_already_done()`) do not apply, because `run-once`
+      has no database, and a link's `.when_changed()` applies only to a run its link starts.
    - f. Any task may name a date: a start's `.for_date`, a backfill, `latest_date_only`, a
       `done_on_same_date()` need on it or from it, a schedule's date picker (on a task with a
       `dates` rule, rule 8.2) and `TestRun::date`. Whether a function reads the date is kept on
@@ -200,7 +200,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `InAppClient` starts runs as `client`. No run is started as `task` now; the word stays readable
    because runs stored by earlier versions' `run.start` carry it.
 4. A finished run must have exactly one reason sentence. A skipped run must have one
-   `skipped_because`: `task_skipped`, `not_accepted`, `need_not_met`, `input_unchanged`,
+   `skipped_because`: `task_skipped`, `not_accepted`, `need_not_met`, `parent_output_unchanged`,
    `not_latest_date`, `date_off`, `link_not_taken` or `already_done`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `timeout`, `exit_code`, `signal`, `bad_input`,
@@ -222,7 +222,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    with warnings must have the reason "Succeeded with a warning: <first>." or "Succeeded with N
    warnings; the first: <first>.", naming the first line of the first warning, or no warning when
    that line is blank. Warnings never change a run's status, so links, needs,
-   `if_changed`, `one_at_a_time_per` and overdue treat it as succeeded.
+   `.when_changed()`, `one_at_a_time_per` and overdue treat it as succeeded.
 
 ## 3. The run lifecycle
 
@@ -411,7 +411,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 3. Order: for a linked run, its link's `.when`; then the task's `dates` rule and time functions
    (rule 6.9: off, then the latest start, then the `not_before`); then its `accepts` rule; then
    `latest_date_only` (rule 6.8); then a schedule's `.unless_already_done()` (rule 6.10); then needs in the
-   order written; then `if_changed`. The first that
+   order written; then the link's `.when_changed()` (rule 6.7). The first that
    stops the run decides. An `accepts` rule that panics or fails stops the run in its own place, so
    a date off still skips the run, because the date decides before the input is judged.
 4. An input the task's `accepts` rule does not accept must end the run as `skipped`
@@ -424,9 +424,17 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    is false for this run's date, because the needed task has no run to wait for there. A dry run's
    `succeeded` row meets neither, because a dry run does none of the work.
 6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed task.
-7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
-   (`input_unchanged`) when the task's latest `succeeded` row that is not a dry run, for the same
-   date, has the same input hash. With `one_at_a_time_per`, only succeeded rows with the same turn key count.
+7. A link's `.when_changed()` applies only to a run its link started (`started_by = link`, with no
+   actor, so a person's or a program's retry of a link run always goes ahead), because every other
+   start asks for the work on purpose. It must skip the run (`parent_output_unchanged`), with the
+   reason "Skipped: what <parents> handed over is unchanged since the run at <time>.", when the
+   task's latest `succeeded` row that is not a dry run, for the same date, whose parent runs are
+   of that link's tasks in its order, had parents whose outputs hash as the current parents'
+   outputs do: each parent's output read as its task's output type, without its `not_compared`
+   fields, as an input is hashed (rule 1.7). With `one_at_a_time_per`, only succeeded rows with
+   the same turn key count. A row whose parent runs are gone counts as changed. The earlier
+   parents' outputs are read from `run_history` in the one query that finds the row; no column
+   stores a copy.
 8. A run of a `latest_date_only` task must be skipped (`not_latest_date`) when the task has a
    `succeeded` run, not a dry run, for a newer date.
 9. Whatever started a run, its date is checked against the task's `dates` rule and then its time
@@ -494,17 +502,19 @@ transaction:
    satisfied.
 
 **Links.** A task has its links in the order written: `.after(…)`, then any number of
-`.or_after(…)`. Each link is one parent or a join of up to four, optionally with a `.when` rule and
-then a `.map`. A child that takes no input may follow any link without a `.map`: nothing is
-handed over, so its input is `null`, and a `.when` rule still tests what the parents handed over.
+`.or_after(…)`. Each link is one parent or a join of up to four, optionally with a `.when` rule,
+then a `.map` or a `.with_input(value)` (both do not compile), then `.when_changed()` (rule 6.7). A
+child that takes no input may follow any link without a `.map`: nothing is handed over, so its
+input is `null`, and a `.when` rule still tests what the parents handed over.
 
 1. `check` must refuse a task named as a parent in two links of one child, so a child's parents'
    tasks name the link that created it, with no column of its own.
 2. `check` must refuse two links of one child whose parents share a task among their ancestors or
    themselves, because one chain could then create the child once through each. So a chain can
    satisfy at most one link of a child, and once per chain per child is once per chain per link.
-3. A link's `.when` rule must be a named function; `check` refuses a closure, a function pointer,
-   a reference or a box, because the skip reason and the console show its name.
+3. A link's `.when` rule and `.map` function must be named functions; `check` refuses a closure, a
+   function pointer, a reference or a box, because the skip reason, `check` and the console show
+   its name.
 
 **Child creation.** For each task linked after the ended run's task, through the link that names
 it, a child must be created when all of these hold:
@@ -547,8 +557,10 @@ output. A single parent's value is passed as is; several parents' values form a 
 1. The link's `.when` rule is called first, with that value, under the run's timeout. False must
    end the child as `skipped` (`link_not_taken`), with the reason "Skipped: after <parents>,
    <rule> was false.", and build no input. With `ignore_conditions` it is not called.
-2. Then the `.map` adapter is applied. A value that does not fit must fail the child as
-   `bad_input`; a panic in `.when` or `.map` fails it as `panic`, and leaves the parent as it was.
+2. Then the `.map` adapter is applied, or the link's `.with_input` value is taken whatever the
+   parents handed over. For a link with `.when_changed()`, the parents' outputs are hashed for
+   rule 6.7. A value that does not fit must fail the child as `bad_input`; a panic in `.when`,
+   `.map` or an output type fails it as `panic`, and leaves the parent as it was.
 3. Only a link calls `.when`; any other start, such as a person's, does not.
 
 **Chain actions.**

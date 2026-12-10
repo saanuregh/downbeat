@@ -51,7 +51,7 @@ async fn conditions_skip_with_a_reason() {
 }
 
 #[tokio::test]
-async fn if_changed_skips_a_child_whose_input_did_not_change() {
+async fn when_changed_skips_a_child_whose_parent_output_did_not_change() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -87,7 +87,7 @@ async fn if_changed_skips_a_child_whose_input_did_not_change() {
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert_eq!(because.as_deref(), Some("input_unchanged"));
+    assert_eq!(because.as_deref(), Some("parent_output_unchanged"));
 }
 
 #[tokio::test]

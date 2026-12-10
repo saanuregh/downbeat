@@ -1,8 +1,9 @@
 # Pipelines
 
 For product developers wiring tasks together. It covers links, joins, several links with
-`.or_after`, `.when` and branches, chains, what happens when a run ends, needs, `if_changed`, the
-order conditions are checked in, and the rules that keep the same work from running twice. Its words are defined in the [glossary](../reference/glossary.md).
+`.or_after`, `.when` and branches, a fixed input with `.with_input`, chains, what happens when a run
+ends, needs, `.when_changed()`, the order conditions are checked in, and the rules that keep the
+same work from running twice. Its words are defined in the [glossary](../reference/glossary.md).
 
 A pipeline is a function that names a group of tasks belonging to one flow, and says for each task
 what starts it, on what conditions, and the task's [settings](limits.md). It reads from top to
@@ -24,9 +25,10 @@ definition.pipeline("market_hours", market_hours);
 - Every task is named in exactly one pipeline. A task that only people or programs start is named
   too, as a bare `pipeline.task(name);`. `check` fails on a task no pipeline names, and on a task
   named twice.
-- A task's [settings](limits.md), such as `.queue(…)`, `.timeout(…)`, its `dates` and `accepts`
-  rules and `if_changed`, are written on its entry too. They bind every start, however the task is
-  started, because a task is in exactly one pipeline.
+- A task's [settings](limits.md), such as `.queue(…)`, `.timeout(…)` and its `dates` and
+  `accepts` rules, are written on its entry too. They bind every start, however the task is
+  started, because a task is in exactly one pipeline. What a link says, such as `.when` and
+  `.when_changed()`, binds only the runs that link starts.
 - A false condition ends the run as `skipped`, with a sentence that names the condition, so there
   is always a row that says what happened.
 
@@ -37,7 +39,7 @@ definition.pipeline("market_hours", market_hours);
 | A test of what one link's parents handed over | `.after(parent.when(rule))`, a named `fn(&Output) -> bool` |
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
 | A test of the input | `.accepts(rule)`, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
-| An input that changed | `.if_changed()` |
+| Parents that handed over something new | `.after(parent.when_changed())`; see [only when something changed](#only-when-something-changed) |
 | The task's own dates | `.dates(rule)`; see [a task's dates](dated-tasks.md#a-tasks-dates) |
 | When each date is ready, and its latest start | `.not_before(f)`, `.start_by(f)`, `.finish_by(f)`; see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start) |
 | Nothing, in this deployment | `.off_if(condition, reason)`; see [different deployments](schedules.md#different-deployments) |
@@ -57,16 +59,39 @@ pipeline.task(build_candles).after(fetch_prices);
 - To react to a failure, such as paging someone, write an `on_event` callback; see
   [Monitoring](../run/monitoring.md).
 
-### Adapting with `.map`
+### Adapting with `.map`, or a fixed input with `.with_input`
 
-When the child wants a different shape, the link adapts the parent's output with `.map`. Nothing
-is converted silently, except that a child with no input follows any parent, join or `.when` as
-it is: there is nothing to hand over, and a `.when` rule still tests what the parents handed over.
+When the child wants a different shape, the link adapts the parent's output with `.map(function)`,
+a named function from what the parents handed over to the child's input. When the child wants the
+same input whatever the parents returned, the link gives it with `.with_input(value)`, whose type is
+the child's input. Nothing is converted silently, except that a child with no input follows any
+parent, join or `.when` as it is: there is nothing to hand over, and a `.when` rule still tests what
+the parents handed over.
 
 ```rust
-pipeline.task(send_summary).after(build_candles.map(|c: Candles| Summary { date: c.date }));
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
+struct Rebuild {
+    full: bool,
+}
+
+#[task]
+async fn rebuild_index(request: Rebuild) -> TaskResult<()> {
+    let _ = request;
+    Ok(())
+}
+
+fn summary_of(candles: Candles) -> Summary {
+    Summary { date: candles.date }
+}
+
+pipeline.task(send_summary).after(build_candles.map(summary_of));
 pipeline.task(refresh_cache).after(build_candles);   // a child with no input
+pipeline.task(rebuild_index).after(build_candles.with_input(Rebuild { full: true }));
 ```
+
+- `check` refuses a `.map` closure, a function pointer, a reference or a box, because `check` and
+  the console show the function's name.
+- A link has `.map` or `.with_input`, not both: the second does not compile.
 
 ### Joins: several parents
 
@@ -80,8 +105,12 @@ async fn day_report(run: Run, (prices, candles): (Prices, Candles)) -> TaskResul
     Ok(())
 }
 
+fn date_of((prices, _): (Prices, Candles)) -> NaiveDate {
+    prices.date
+}
+
 pipeline.task(day_report).after((fetch_prices, build_candles));
-pipeline.task(day_digest).after((fetch_prices, build_candles).map(|(p, _)| p.date));
+pipeline.task(day_digest).after((fetch_prices, build_candles).map(date_of));
 ```
 
 ### Several links: `.or_after`
@@ -112,8 +141,8 @@ pipeline.task(bse_candles).schedule(daily_at(time!("17:15")));
 pipeline.task(roll_up_candles).after(nse_candles).or_after(bse_candles);
 ```
 
-- Each link is one parent or a join, with its own `.when` and `.map`, and the compiler checks each
-  against the child's input on its own.
+- Each link is one parent or a join, with its own `.when`, `.map` or `.with_input`, and
+  `.when_changed()`, and the compiler checks each against the child's input on its own.
 - When a run succeeds, each link that names its task creates the child in that run's chain, once
   all the link's parents have succeeded there. Each chain creates its own child, with its own input:
   above, the NSE chain and the BSE chain each roll up once. Runs of two chains are never merged,
@@ -127,14 +156,14 @@ pipeline.task(roll_up_candles).after(nse_candles).or_after(bse_candles);
 ### Taking a link only sometimes: `.when`
 
 `.when(rule)` on a link's parents takes the link only when `rule` holds for what they handed over.
-It comes before `.map`, which then sees only what passed.
+It comes before `.map` or `.with_input`, and `.map` then sees only what passed.
 
 ```rust
 fn has_rows(candles: &Candles) -> bool {
     candles.rows > 0
 }
 
-pipeline.task(send_summary).after(build_candles.when(has_rows).map(|c: Candles| Summary { date: c.date }));
+pipeline.task(send_summary).after(build_candles.when(has_rows).map(summary_of));
 pipeline.task(refresh_cache).after(build_candles.when(has_rows));   // a child with no input
 ```
 
@@ -197,7 +226,7 @@ A skip stops a chain: nothing follows it. That is why a function with nothing to
 not an empty `Ok`.
 
 A child's input is built in the worker just before it first runs: the link's `.when`, then its
-`map`. A child of a dry run is a dry run too, so a dry run creates only the children whose task
+`.map` or `.with_input`. A child of a dry run is a dry run too, so a dry run creates only the children whose task
 takes `DryRun` ([dry runs](tasks.md#dry-runs)). The chain view says why it left out the others, and
 every task below them.
 
@@ -265,26 +294,32 @@ async fn build_candles(prices: Prices) -> TaskResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
 
-pipeline.task(build_candles).if_changed().after(fetch_prices);
+pipeline.task(build_candles).after(fetch_prices.when_changed());
 ```
 
-`.if_changed()` skips a run whose input equals the input this task last succeeded on, as
-`input_unchanged`. Since a child's input is its parent's output, it reads as "only when the parent
-produced something new".
+`.when_changed()` on a link skips a run that link started when the parents handed over what they
+handed over behind the child's last success through the same link for the run's date, as
+`parent_output_unchanged`. It reads as "only when the parent produced something new", whatever the
+child's input: a child linked with `.after(fetch_prices.with_input(Rebuild { full: true }).when_changed())`
+always takes the same input, and runs only when the prices changed.
 
-- "Equal" is decided by `TaskData`. A `not_compared` field, such as a timestamp, does not defeat it.
-- It compares with the last *success*. An input that changes and changes back is processed again,
-  and a task whose last run failed tries the same input again. A dry run's success does not count.
+- It is the link's last word, after `.when`, `.map` or `.with_input`, and works on a join too:
+  `.after((fetch_prices, build_candles).when_changed())` compares both outputs.
+- "The same" is decided by each parent's output type, as `TaskData` compares an input. A
+  [`not_compared`](tasks.md#inputs-outputs-and-taskdata) field, such as a timestamp, does not
+  make an output differ.
+- It compares with the last *success* through that link. An output that changes and changes back is
+  processed again, and a child whose last run failed tries again. A dry run's success does not
+  count, and neither does a success through the child's other links.
 - It compares only within the run's [date](dated-tasks.md).
-- For a task with `.one_at_a_time_per("field")`, it compares with the last success for the same value of that
-  field.
-- It applies only to runs a schedule or a link started. A run that a person or program starts,
+- For a task with `.one_at_a_time_per("field")`, it compares with the last success for the same
+  value of that field.
+- It applies only to runs its link starts. A run that a schedule, a person or a program starts,
   retries or backfills does the work.
+- When the earlier success's parent runs are no longer kept, it counts as changed.
 - For a schedule whose later times only try again once the work is done, use
   [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done) on the schedule instead: it counts a
   success of any start, and leaves links alone.
-- `if_changed` on a task with no input is a [`check`](testing.md#check) problem; see
-  [task settings](limits.md#what-check-refuses).
 
 ## The order conditions are checked in
 
@@ -302,7 +337,9 @@ Conditions are checked once, before the function is first called:
    [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done): the same work already succeeded
    for the date skips the run (`already_done`).
 7. Needs, in the order written.
-8. `if_changed`.
+8. For a run its link started, the link's `.when_changed()`: what the parents handed over is
+   the same as behind the last success through that link for the date skips the run
+   (`parent_output_unchanged`).
 
 - This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Every later run of its chain skips
@@ -335,7 +372,7 @@ Requests with different inputs do not affect each other.
 The same work merges only while it is queued, not once ever: a request after its run has begun
 makes one more run. To do something once for a key, start it with an
 [idempotency key](../integrate/api.md#idempotency); to skip an input that has not changed since
-the last success, use [`if_changed`](#only-when-something-changed).
+the last success, use [`.when_changed()`](#only-when-something-changed) on a link.
 
 | Task | What happens |
 | --- | --- |

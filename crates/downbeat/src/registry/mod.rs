@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
-use crate::pipeline::{Entry, LinkSpec, NeedSpec, Pipeline, unnamed};
+use crate::pipeline::{Entry, LinkInput, LinkSpec, NeedSpec, Pipeline, unnamed};
 use crate::schedule::CompiledSchedule;
 use crate::schedule::compile;
 use crate::store::history::Watched;
@@ -278,9 +278,6 @@ fn register(
     problems: &mut Problems,
 ) -> RegisteredTask {
     let task_name = entry.task.name;
-    if entry.task.if_changed && !entry.task.takes_input {
-        problems.add(task_name, "if_changed needs a task that takes an input; with none, every run is the same");
-    }
     if entry.task.accepts.is_some() && !entry.task.takes_input {
         problems.add(
             task_name,
@@ -345,10 +342,15 @@ fn register(
         problems.add(task_name, problem);
     }
     for link in &entry.links {
-        let Some(when) = &link.when else { continue };
-        if let Some(is) = unnamed(when.name) {
-            let after = link.parents.join(" and ");
-            problems.add(task_name, format!("its .when rule after {after} is {is}; write it as a named function"));
+        let after = link.parents.join(" and ");
+        let functions = [
+            (".when rule", link.when.as_ref().map(|when| when.name)),
+            (".map function", if let LinkInput::Mapped(name) = link.input { Some(name) } else { None }),
+        ];
+        for (which, name) in functions {
+            if let Some(is) = name.and_then(unnamed) {
+                problems.add(task_name, format!("its {which} after {after} is {is}; write it as a named function"));
+            }
         }
     }
     RegisteredTask {

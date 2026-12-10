@@ -125,8 +125,6 @@ pub struct TaskSpec {
     pub(crate) finish_by: Option<TimeFn>,
     /// `accepts = rule`: whether the task accepts a run's input; every input without it.
     pub(crate) accepts: Option<AcceptsRule>,
-    /// `if_changed`: a run whose input is the one the task last succeeded on is skipped.
-    pub(crate) if_changed: bool,
     /// Its function takes `dry_run: DryRun`: only such a task accepts a dry run.
     pub(crate) supports_dry_run: bool,
     /// `.off_if(condition, reason)`: the task is off in this deployment, for this reason; every start is refused.
@@ -251,7 +249,6 @@ impl TaskSpec {
             start_by: None,
             finish_by: None,
             accepts: None,
-            if_changed: false,
             supports_dry_run: false,
             off: None,
             body,
@@ -307,7 +304,9 @@ pub(crate) fn normalize<T: TaskData>(value: Value, strict: bool) -> std::result:
     Ok(encoded)
 }
 
-fn hash<T: TaskData>(value: &Value) -> std::result::Result<String, String> {
+/// The hash that identifies a value of `T`: of its fields, without those marked
+/// `#[task_data(not_compared)]`. An input's hash, and what `.when_changed()` compares.
+pub(crate) fn hash<T: TaskData>(value: &Value) -> std::result::Result<String, String> {
     let typed: T = decode(value.clone())?;
     Ok(identity_hash(&typed.identity()))
 }

@@ -133,7 +133,7 @@ start. The console's options are in [Start](../operate/actions.md#start).
 | `dry_run` | `.dry_run()` | A dry run. Only a task whose function takes `dry_run: DryRun` accepts one: the API refuses it for another task ("… does not support dry runs"), and `InAppClient`'s typed start offers `.dry_run()` only for such a task. A dry run's children are only those whose task takes `DryRun`; the start's preview lists only those. |
 | `without_children` | `.without_children()` | Nothing linked after the task starts when the run ends. |
 | `even_if_queued` | `.even_if_queued()` | Create a run even when the same work is already queued. |
-| `ignore_conditions` | `.ignore_conditions()` | Run even when the task's `accepts` rule, a need, `if_changed`, `latest_date_only` or the task's `dates` rule would skip it or hold it back. Every later run of its chain skips its own task's `dates` rule and checks the rest. |
+| `ignore_conditions` | `.ignore_conditions()` | Run even when the task's `accepts` rule, a need, `latest_date_only` or the task's `dates` rule would skip it or hold it back. Every later run of its chain skips its own task's `dates` rule and checks the rest. |
 | `timeout_seconds` | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds; `0` means none. |
 | `for_date` | `.for_date(date)` | The [date](../build/dated-tasks.md) the run is for (`YYYY-MM-DD`), in place of its latest ready date. |
 
@@ -187,9 +187,10 @@ start. The console's options are in [Start](../operate/actions.md#start).
   `PipelineNode.parents` names every parent across them, as `TaskView.parents` does.
 - `ChainNode.parents` names the parents of the link through which the chain reaches the task, the
   link that creates its run there; for the chain's first task, every task it follows.
-- `skipped_because` is `link_not_taken` for a linked run whose link's `.when` rule was false
-  ([Reading runs](../operate/runs.md#why-a-run-was-skipped-skipped_because)); a client older than
-  the word reads it as `unknown`.
+- `skipped_because` is `link_not_taken` for a linked run whose link's `.when` rule was false, and
+  `parent_output_unchanged` for one whose link's `.when_changed()` found its parents handed over
+  the same as before ([Reading runs](../operate/runs.md#why-a-run-was-skipped-skipped_because)); a
+  client older than a word reads it as `unknown`.
 - `reads_date` says the task's function takes `date: ForDate`; every run has a date either way.
   `latest_date_only` says only the latest date runs, and `dates` names the task's `dates` rule;
   null without one.

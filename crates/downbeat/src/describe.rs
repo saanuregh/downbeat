@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::pipeline::NeedTest;
+use crate::pipeline::{LinkInput, LinkSpec, NeedTest};
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, DatePicker, Times};
 use crate::units::format_duration;
@@ -41,6 +41,26 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     text
 }
 
+/// A link in words: `after a and b when rule, when changed, mapped by function`, or `with input`
+/// and the input's JSON in place of `mapped by`.
+fn link(link: &LinkSpec) -> String {
+    let mut text = format!("after {}", link.parents.join(" and "));
+    if let Some(when) = &link.when {
+        write!(text, " when {}", when.name).ok();
+    }
+    if link.when_changed.is_some() {
+        text.push_str(", when changed");
+    }
+    let input = match &link.input {
+        LinkInput::HandedOver => return text,
+        LinkInput::Mapped(function) => format!("mapped by {function}"),
+        LinkInput::Fixed(Ok(input)) => format!("with input {input}"),
+        LinkInput::Fixed(Err(error)) => format!("with an input that cannot be written: {error}"),
+    };
+    write!(text, ", {input}").ok();
+    text
+}
+
 /// What starts a task and on what conditions, one phrase each.
 pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
     let mut lines = Vec::new();
@@ -55,13 +75,7 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
     }
     for (index, link) in task.links.iter().enumerate() {
         let or = if index == 0 { "" } else { "or " };
-        let parents = link.parents.join(" and ");
-        let when = link.when.as_ref().map_or_default(|when| format!(" when {}", when.name));
-        let adapted = if link.mapped { ", adapted" } else { "" };
-        lines.push(format!("{or}after {parents}{when}{adapted}"));
-    }
-    if task.spec.if_changed {
-        lines.push("if its input changed".to_owned());
+        lines.push(format!("{or}{}", self::link(link)));
     }
     for need in &task.needs {
         let what = match need.test {

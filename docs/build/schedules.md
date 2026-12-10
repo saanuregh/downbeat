@@ -94,7 +94,7 @@ A list of clock times often stands in for something else. Say what you mean:
 | --- | --- |
 | "Run once; if it fails, try again" | `daily_at(time!("07:33"))`, and `.retries(2)` on the task |
 | "It may not be ready yet; wait for it" | `daily_at(time!("17:15"))`, and the task returns `not_ready("…")` until it is |
-| "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
+| "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `.after(task.when_changed())` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
 | "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).unless_already_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
 | "Try again an hour after a failure, whenever the date becomes ready" | `daily_at(time!("17:15"))`, and `.retries(1).retry_after(1.hours())` on the task; a [`.finish_by(…)`](dated-tasks.md#when-a-dates-run-may-start) on the task bounds the retry |
@@ -138,8 +138,9 @@ pipeline
   change.
 - With `every`, it checks every interval until the work is done. To wait for something outside the
   product, a single time and `not_ready` is usually simpler.
-- [`if_changed`](pipelines.md#only-when-something-changed) answers another question: whether an
-  input is new since the task's last success, whatever started the run.
+- A link's [`.when_changed()`](pipelines.md#only-when-something-changed) answers another
+  question: whether a parent handed over something new since the child's last success through
+  that link.
 
 ## Deciding each occurrence
 

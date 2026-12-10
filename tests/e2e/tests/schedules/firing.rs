@@ -380,16 +380,16 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     let database = Database::fresh().await;
     measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Rules)).await.unwrap();
     for statement in [
-        "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'ticks_unless_unchanged'",
+        "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'ticks_at_midnight'",
         "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '25 hours'
-          WHERE schedule = 'ticks_unless_unchanged'",
+          WHERE schedule = 'ticks_at_midnight'",
     ] {
         sqlx::query(statement).execute(&database.pool).await.unwrap();
     }
     let state = async || -> (i64, Option<chrono::DateTime<chrono::Utc>>) {
         sqlx::query_as(
-            "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticks_unless_unchanged'),
-                    (SELECT watermark FROM downbeat.schedule_state WHERE schedule = 'ticks_unless_unchanged')",
+            "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticks_at_midnight'),
+                    (SELECT watermark FROM downbeat.schedule_state WHERE schedule = 'ticks_at_midnight')",
         )
         .fetch_one(&database.pool)
         .await
@@ -398,7 +398,7 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     let before = state().await;
 
     let mut holder = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'ticks_unless_unchanged' FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'ticks_at_midnight' FOR UPDATE")
         .execute(&mut *holder)
         .await
         .unwrap();

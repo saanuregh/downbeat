@@ -105,7 +105,7 @@ async fn after_either(_run: Run, n: u32) -> TaskResult<u32> {
 
 fn parent_in_two_links(pipeline: &mut Pipeline) {
     pipeline.task(plain);
-    pipeline.task(takes_number).after(plain).or_after(plain.map(|n: u32| n + 1));
+    pipeline.task(takes_number).after(plain).or_after(plain.map(add_one));
 }
 
 #[test]
@@ -200,6 +200,34 @@ fn a_when_rule_written_as_a_closure_is_reported() {
     assert_reported(&problems, "takes_number: its .when rule after plain is a closure; write it as a named function");
     let problems = problems_of(&[("p", when_by_function)]);
     assert!(!problems.iter().any(|problem| problem.starts_with("takes_number")), "a named rule is fine: {problems:#?}");
+}
+
+fn map_by_closure(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.map(|n: u32| n + 1));
+}
+
+fn add_one(n: u32) -> u32 {
+    n + 1
+}
+
+fn map_by_function(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(takes_number).after(plain.when(is_positive).map(add_one).when_changed());
+}
+
+#[test]
+fn a_map_function_written_as_a_closure_is_reported() {
+    let problems = problems_of(&[("p", map_by_closure)]);
+    assert_reported(
+        &problems,
+        "takes_number: its .map function after plain is a closure; write it as a named function",
+    );
+    let problems = problems_of(&[("p", map_by_function)]);
+    assert!(
+        !problems.iter().any(|problem| problem.starts_with("takes_number")),
+        "a named function is fine: {problems:#?}"
+    );
 }
 
 fn too_short_interval(pipeline: &mut Pipeline) {

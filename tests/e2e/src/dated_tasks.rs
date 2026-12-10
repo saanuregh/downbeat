@@ -39,9 +39,10 @@ pub async fn dated_child(_run: Run, date: ForDate, input: Text) -> TaskResult<Te
     Ok(Text { text: format!("{} then {date}", input.text) })
 }
 
-/// Follows `dated_parent`, skipped when its input is the one it last succeeded on for the date.
+/// Follows `dated_parent`, skipped when its parent handed over what it handed over behind its last
+/// success for the date.
 #[task]
-pub async fn dated_if_changed(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
+pub async fn dated_when_changed(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
     let _ = date;
     Ok(input)
 }
@@ -385,7 +386,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(odd_by_its_own_rule).dates(odd_days_by_another_rule).after(odd_root);
     pipeline.task(odd_needs_dated_target).dates(odd_days).needs(dated_target.done_on_same_date()).after(odd_root);
     pipeline.task(every_date_follower).after(odd_root);
-    pipeline.task(dated_if_changed).if_changed().after(dated_parent);
+    pipeline.task(dated_when_changed).after(dated_parent.when_changed());
     pipeline.task(undated_parent);
     pipeline.task(dated_after_undated).after(undated_parent);
     pipeline.task(undated_middle).after(dated_parent);

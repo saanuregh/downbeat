@@ -14,7 +14,7 @@ pub struct Keyed {
     pub fail: bool,
 }
 
-/// Whether its task accepts a run; left out of the comparison, so `if_changed` ignores it.
+/// Whether its task accepts a run; left out of the comparison, so `.when_changed()` ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct OrderCase {
     pub tag: String,
@@ -69,8 +69,8 @@ fn passes(input: &OrderCase) -> bool {
     input.passes
 }
 
-/// `accepts` by `passes`, a need of `done_recently` within ten seconds, and
-/// `if_changed`, after `order_parent`.
+/// `accepts` by `passes`, a need of `done_recently` within ten seconds, and after
+/// `order_parent.when_changed()`.
 #[task]
 pub async fn checked_in_order(_run: Run, input: OrderCase) -> TaskResult<OrderCase> {
     Ok(input)
@@ -82,12 +82,39 @@ pub async fn keyed_parent(_run: Run, input: Keyed) -> TaskResult<Keyed> {
     Ok(input)
 }
 
-/// One run per key at a time, `if_changed`, after `keyed_parent`; fails when told to.
+/// One run per key at a time, after `keyed_parent.when_changed()`; fails when told to.
 #[task]
 pub async fn changed_per_key(_run: Run, input: Keyed) -> TaskResult<Keyed> {
     if input.fail {
         return Err(TaskError::msg("told to fail"));
     }
+    Ok(input)
+}
+
+/// A reading of a source; when it was read is left out of its comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
+pub struct Reading {
+    pub value: String,
+    #[task_data(not_compared)]
+    pub read_at: String,
+}
+
+/// Starts `rebuilds_when_changed` through a link with `.when_changed()`.
+#[task]
+pub async fn reads_source(_run: Run, input: Reading) -> TaskResult<Reading> {
+    Ok(input)
+}
+
+/// Starts `rebuilds_when_changed` through a link without `.when_changed()`.
+#[task]
+pub async fn reads_other_source(_run: Run, input: Reading) -> TaskResult<Reading> {
+    Ok(input)
+}
+
+/// Takes the fixed text `rebuild` from either link: after `reads_source` only when its reading
+/// changed, after `reads_other_source` always.
+#[task]
+pub async fn rebuilds_when_changed(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
@@ -175,11 +202,16 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
     pipeline
         .task(checked_in_order)
         .accepts(passes)
-        .if_changed()
-        .after(order_parent)
+        .after(order_parent.when_changed())
         .needs(done_recently.done_within(10.seconds()));
     pipeline.task(keyed_parent);
-    pipeline.task(changed_per_key).if_changed().one_at_a_time_per("key").after(keyed_parent);
+    pipeline.task(changed_per_key).one_at_a_time_per("key").after(keyed_parent.when_changed());
+    pipeline.task(reads_source);
+    pipeline.task(reads_other_source);
+    pipeline
+        .task(rebuilds_when_changed)
+        .after(reads_source.with_input(Text { text: "rebuild".into() }).when_changed())
+        .or_after(reads_other_source.with_input(Text { text: "rebuild".into() }));
     pipeline.task(shows_what_it_gets);
     pipeline.task(takes_a_value);
     pipeline.task(takes_an_option);

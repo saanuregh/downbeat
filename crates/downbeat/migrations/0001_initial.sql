@@ -156,7 +156,7 @@ CREATE INDEX run_history_attention ON downbeat.run_history (finished_at DESC)
     WHERE status = 'failed' OR warnings IS NOT NULL;
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
--- A task's runs by date: if_changed, done_on_same_date, latest_date_only and `.unless_already_done()`
+-- A task's runs by date: .when_changed(), done_on_same_date, latest_date_only and `.unless_already_done()`
 -- ask about one date.
 CREATE INDEX run_history_by_date ON downbeat.run_history (task_name, for_date, finished_at DESC);
 -- Finished runs waiting for on_event: the ending adds one, and marking a run as succeeded adds it

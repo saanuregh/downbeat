@@ -1,7 +1,8 @@
 //! Pipelines: how, when and where each task runs, after what, and on what conditions, written as
 //! one function per flow that reads from top to bottom. A task is named in exactly one pipeline, so
-//! the settings on its entry (its limits, its `dates` and `accepts` rules, its time functions,
-//! `if_changed`) bind every start, whoever makes it.
+//! the settings on its entry (its limits, its `dates` and `accepts` rules, its time functions) bind
+//! every start, whoever makes it. What its links say (`.when`, `.when_changed()`) binds only the
+//! runs those links start.
 
 mod link;
 mod need;
@@ -14,9 +15,9 @@ use crate::schedule::{DateRule, Schedule, ScheduleSpec, TimeFunction};
 use crate::state::LazyState;
 use crate::task::{Backoff, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
 
+pub(crate) use link::{HandedOverKey, LinkInput, rule_name, unnamed};
+pub use link::{HandsOver, MapExt, Mapped, Parents, When, WhenChanged, WhenExt, WithInput};
 pub use link::{LinkSpec, one_parent, one_parent_ignored};
-pub use link::{MapExt, Mapped, Parents, When, WhenExt};
-pub(crate) use link::{rule_name, unnamed};
 pub use need::{Need, NeedOn};
 pub(crate) use need::{NeedSpec, NeedTest};
 
@@ -131,7 +132,8 @@ impl<'a, J: Task, P> TaskBuilder<'a, J, P> {
 #[allow(clippy::return_self_not_must_use)]
 impl<J: Task> TaskBuilder<'_, J, HasParents> {
     /// Also start the task when these parents have all succeeded in a chain: another link, with
-    /// its own parents, `.when` and `.map`, each checked against the task's input. Each chain
+    /// its own parents, `.when`, `.map` or `.with_input` and `.when_changed()`, each checked
+    /// against the task's input. Each chain
     /// creates the task through the one link its parents are in.
     pub fn or_after<Ps: Parents<J::Input>>(self, parents: Ps) -> Self {
         self.entry.links.push(parents.into_link());
@@ -284,12 +286,6 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         if condition {
             self.entry.task.off = Some(reason.into());
         }
-        self
-    }
-
-    /// Skip a run whose input is the one the task last succeeded on.
-    pub fn if_changed(self) -> Self {
-        self.entry.task.if_changed = true;
         self
     }
 

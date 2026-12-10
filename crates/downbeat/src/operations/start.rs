@@ -242,7 +242,7 @@ async fn false_conditions(
             false_now.push(format!("needs {}", need.task));
         }
     }
-    // `if_changed` is not listed: it applies only to runs a schedule or a link starts.
+    // A link's `.when_changed()` is not listed: it applies only to runs that link starts.
     Ok(false_now)
 }
 

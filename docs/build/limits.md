@@ -43,7 +43,6 @@ pipeline
 | `.not_before(market_close)`, `.start_by(market_open)`, `.finish_by(nightly_cleanup)` | When a date's run may start, and by when: see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start). | Any time |
 | `.accepts(is_nse_or_bse)` | Which inputs the task accepts: see [accepting an input](tasks.md#accepting-an-input). | Every input |
 | `.latest_date_only()` | Skip a run for a date older than one the task has succeeded for: see [dates](dated-tasks.md#which-date-a-run-is-for). | Off |
-| `.if_changed()` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
 
 - The table's last column gives each default.
 - A second call of a setter replaces the first, so a pipeline may set a default and override it,
@@ -70,7 +69,7 @@ and a test of the definition fails:
 - `retry_on` or `retry_after` without `retries` (left out, or `0`), even when set to the default,
   because they do nothing then;
 - a `retry_after` whose first delay is above its maximum, such as `2.hours()..=10.minutes()`;
-- `if_changed` or `accepts` on a task with no input, because there is nothing to compare or test;
+- `accepts` on a task with no input, because there is nothing to test;
 - a `one_at_a_time_per` field that is not one of the input's fields. A hand-written `TaskData` lists its
   fields in `shape()`;
 - a `dates` or `accepts` rule that is a closure, a function pointer, a reference or a box. Write it

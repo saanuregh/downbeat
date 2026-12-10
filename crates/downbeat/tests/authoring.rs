@@ -100,6 +100,19 @@ fn has_files(archive: &Archive) -> bool {
     archive.count > 0
 }
 
+fn is_signed(archive: &Archive) -> bool {
+    !archive.sha256.is_empty()
+}
+
+#[allow(clippy::needless_pass_by_value, reason = "a .map function takes what the parents handed over by value")]
+fn first_broker_ohlc(archive: Archive) -> OhlcInput {
+    OhlcInput { date: archive.day.0, broker_id: 1 }
+}
+
+fn second_broker_ohlc((archive, _): (Archive, Candles)) -> OhlcInput {
+    OhlcInput { date: archive.day.0, broker_id: 2 }
+}
+
 fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(bhav_archive)
@@ -108,19 +121,20 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
         .schedule(every(30.minutes()))
         .schedule(daily_at(time!("07:30")).named("morning"))
         .schedule(daily_at(time!("19:00")).named("evening").on(every_day));
-    pipeline.task(bhav_candles).accepts(has_files).if_changed().queue(HEAVY).timeout(3.hours()).after(bhav_archive);
-    pipeline.task(snapshot_candles);
     pipeline
-        .task(eod_ohlc)
+        .task(bhav_candles)
+        .accepts(has_files)
         .queue(HEAVY)
-        .timeout(2.hours())
-        .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 1 }));
+        .timeout(3.hours())
+        .after(bhav_archive.when(is_signed).when_changed());
+    pipeline.task(snapshot_candles);
+    pipeline.task(eod_ohlc).queue(HEAVY).timeout(2.hours()).after(bhav_archive.map(first_broker_ohlc));
     pipeline
         .task(eod_report)
         .one_at_a_time_per("broker_id")
         .retries(2)
         .retry_on([Failure::Error, Failure::Timeout])
-        .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
+        .after((bhav_archive, bhav_candles).map(second_broker_ohlc));
     pipeline.task(day_report).after((bhav_archive, bhav_candles));
 }
 
@@ -156,7 +170,7 @@ fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: chrono::NaiveTime) {
         .dates(nse_dates)
         .schedule(daily_at(time!("07:00")).with_input(7).for_previous_date())
         .needs(broker_dates.done_on_same_date());
-    pipeline.task(export_statement).latest_date_only().after(broker_statement.map(|_: String| 7));
+    pipeline.task(export_statement).latest_date_only().after(broker_statement.with_input(7));
     pipeline.task(broker_dates);
 }
 
@@ -252,6 +266,19 @@ fn an_entry_names_its_dates_rule_and_its_time_functions() {
     let confirm =
         "    not before nse_close\n    start by shared_archive_deadline\n    finish by shared_archive_deadline\n";
     assert!(printed.contains(confirm), "{printed}");
+}
+
+#[test]
+fn a_link_is_described_with_its_words() {
+    let printed = downbeat::testing::check(definition()).unwrap().pipelines;
+    for line in [
+        "  bhav_candles\n    after bhav_archive when is_signed, when changed\n",
+        "  eod_ohlc (program)\n    after bhav_archive, mapped by first_broker_ohlc\n",
+        "  eod_report\n    after bhav_archive and bhav_candles, mapped by second_broker_ohlc\n",
+        "  export_statement (program)\n    after broker_statement, with input 7\n",
+    ] {
+        assert!(printed.contains(line), "missing {line:?} in\n{printed}");
+    }
 }
 
 #[test]

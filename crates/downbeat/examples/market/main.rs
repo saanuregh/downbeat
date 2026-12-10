@@ -119,7 +119,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
             fetches.schedule(every(5.minutes()).named("fetch_prices_dev"));
         }
     }
-    pipeline.task(build_candles).if_changed().queue(HEAVY).timeout(30.minutes()).after(fetch_prices);
+    pipeline.task(build_candles).queue(HEAVY).timeout(30.minutes()).after(fetch_prices.when_changed());
     pipeline.task(export_csv).after(build_candles);
 }
 

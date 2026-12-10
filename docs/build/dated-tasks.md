@@ -231,8 +231,8 @@ let open = trading_days(christmas);
 | A **Retry this step** or a **Restart from here** | The original run's date. |
 | Any other start | The date it names, or the task's default date: its latest date up to today whose `not_before` has passed, in the definition's zone (today, for a task with no `dates` rule or `not_before`). A person's start before today's close is then for the last closed session. |
 
-- Two runs for different dates are never the same work, and `if_changed` compares only within a
-  date. They still take turns: no two tries of one task with the same input run at the same
+- Two runs for different dates are never the same work, and a link's `.when_changed()` compares
+  only within a date. They still take turns: no two tries of one task with the same input run at the same
   moment, whatever their dates (see [rule 2](../engine/spec.md)). So an `every` task's run begun
   before midnight and the next date's first run do not overlap. A run that only waits, after
   `not_ready`, between retries or for its `not_before`, holds up no other date.

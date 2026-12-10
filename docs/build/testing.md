@@ -171,13 +171,12 @@ the fix, on:
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
 - a task named as a parent in two links of one child, two links of one child where one task leads
-  to the parents of both, and a link's `.when` rule written as a closure, a function pointer, a
-  reference or a box (see [several links](pipelines.md#several-links-or_after));
+  to the parents of both, and a link's `.when` rule or `.map` function written as a closure, a
+  function pointer, a reference or a box (see [several links](pipelines.md#several-links-or_after));
 - a task that needs itself;
 - [settings that cannot work](limits.md#what-check-refuses): `retry_on` or `retry_after` on a task
   without `retries`, where they do nothing; a `retry_after` whose first delay is above its maximum; a zero `timeout`, `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for`
-  or `expect_success_every`; `.keep_chains_at_most(0)`; `if_changed` or `accepts` on a task with no
-  input; a `one_at_a_time_per` field that is not one of the input's fields; a `dates` or `accepts` rule
+  or `expect_success_every`; `.keep_chains_at_most(0)`; `accepts` on a task with no input; a `one_at_a_time_per` field that is not one of the input's fields; a `dates` or `accepts` rule
   written as a closure, a function pointer, a reference or a box;
 - an interval under one second or over one day, a second schedule with no name, `daily_at` with no
   times, an input that cannot be written as JSON, an `.on` rule written as a closure, a function

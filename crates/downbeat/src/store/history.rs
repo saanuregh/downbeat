@@ -12,26 +12,48 @@ use uuid::Uuid;
 use super::ending::HistoryRow;
 use super::interval;
 
-/// The task's latest real success, not a dry run, for this date: its input hash and when it
-/// finished. With a turn key, only runs that held that turn count (for `one_at_a_time_per`, "the
-/// same value"). Served by `run_history_by_date`.
-pub(crate) async fn last_success(
+/// The task's latest real success, not a dry run, for this date, through the link after
+/// `parents`: when it finished, and what its parent runs handed over, in the link's order. A
+/// success came through the link when its parent runs are of the link's tasks, in its order.
+/// `outputs` is `None` when a parent run is gone, so the link cannot be told and nothing is
+/// compared. With a turn key, only runs that held that turn count (for `one_at_a_time_per`, "the
+/// same value"). One statement; served by `run_history_by_date` and the primary key.
+pub(crate) async fn last_success_through(
     pool: &PgPool,
     task: &str,
     for_date: NaiveDate,
     turn_key: Option<&str>,
-) -> sqlx::Result<Option<(Option<String>, DateTime<Utc>)>> {
+    parents: &[&str],
+) -> sqlx::Result<Option<LastSuccess>> {
     sqlx::query_as(
-        "SELECT input_hash, finished_at FROM downbeat.run_history
-          WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded' AND NOT dry_run
-            AND ($3::text IS NULL OR turn_key = $3)
-          ORDER BY finished_at DESC LIMIT 1",
+        "SELECT child.finished_at, CASE WHEN handed.complete THEN handed.outputs END AS outputs
+           FROM downbeat.run_history child
+          CROSS JOIN LATERAL (
+                SELECT array_agg(COALESCE(parent.output, 'null'::jsonb) ORDER BY p.position) AS outputs,
+                       count(parent.run_id) = count(*) AS complete,
+                       bool_and(parent.run_id IS NULL OR parent.task_name = ($5::text[])[p.position]) AS through
+                  FROM unnest(child.parents) WITH ORDINALITY AS p(run_id, position)
+                  LEFT JOIN downbeat.run_history parent ON parent.run_id = p.run_id) AS handed
+          WHERE child.task_name = $1 AND child.for_date = $2 AND child.status = 'succeeded' AND NOT child.dry_run
+            AND ($3::text IS NULL OR child.turn_key = $3)
+            AND cardinality(child.parents) = $4 AND handed.through
+          ORDER BY child.finished_at DESC LIMIT 1",
     )
     .bind(task)
     .bind(for_date)
     .bind(turn_key)
+    .bind(i32::try_from(parents.len()).unwrap_or(i32::MAX))
+    .bind(parents)
     .fetch_optional(pool)
     .await
+}
+
+/// A child's last success through a link, for `.when_changed()`.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct LastSuccess {
+    pub(crate) finished_at: DateTime<Utc>,
+    /// What its parent runs handed over, in the link's order; `None` when one of them is gone.
+    pub(crate) outputs: Option<Vec<serde_json::Value>>,
 }
 
 /// Whether the task has succeeded for this date, not as a dry run.

@@ -1,5 +1,5 @@
 //! The date every run is for, from a schedule, a start or a link, whether or not its function
-//! reads it; which dates a task has; and the rules that read the date (same work, `if_changed`,
+//! reads it; which dates a task has; and the rules that read the date (same work, `.when_changed()`,
 //! needs, the latest date only, backfills).
 
 use crate::support;
@@ -127,7 +127,7 @@ async fn a_linked_child_inherits_the_date() {
 }
 
 #[tokio::test]
-async fn if_changed_compares_with_the_last_success_for_the_same_date() {
+async fn when_changed_compares_with_the_last_success_for_the_same_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
@@ -136,14 +136,14 @@ async fn if_changed_compares_with_the_last_success_for_the_same_date() {
         async move {
             rpc.start_task_with("dated_parent", input(text("a")).for_date(date(day))).await;
             let sql = format!(
-                "SELECT count(*) = 1 FROM downbeat.run_history WHERE task_name = 'dated_if_changed' AND for_date = '{day}'
+                "SELECT count(*) = 1 FROM downbeat.run_history WHERE task_name = 'dated_when_changed' AND for_date = '{day}'
                     AND finished_at > now() - interval '30 seconds'
-                    AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'dated_if_changed')"
+                    AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'dated_when_changed')"
             );
             eventually(pool, &sql, SOON).await;
             let status: (String, Option<String>) = sqlx::query_as(
                 "SELECT status, skipped_because FROM downbeat.run_history
-                  WHERE task_name = 'dated_if_changed' ORDER BY finished_at DESC LIMIT 1",
+                  WHERE task_name = 'dated_when_changed' ORDER BY finished_at DESC LIMIT 1",
             )
             .fetch_one(pool)
             .await
@@ -158,17 +158,17 @@ async fn if_changed_compares_with_the_last_success_for_the_same_date() {
     finished(pool, started.run_id(), SOON).await;
     eventually(
         pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'dated_if_changed' AND status = 'skipped')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'dated_when_changed' AND status = 'skipped')",
         SOON,
     )
     .await;
     let skipped: (NaiveDate, Option<String>) = sqlx::query_as(
-        "SELECT for_date, skipped_because FROM downbeat.run_history WHERE task_name = 'dated_if_changed' AND status = 'skipped'",
+        "SELECT for_date, skipped_because FROM downbeat.run_history WHERE task_name = 'dated_when_changed' AND status = 'skipped'",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(skipped, (date("2030-01-03"), Some("input_unchanged".into())));
+    assert_eq!(skipped, (date("2030-01-03"), Some("parent_output_unchanged".into())));
 }
 
 #[tokio::test]

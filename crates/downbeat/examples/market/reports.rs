@@ -105,9 +105,14 @@ fn invoice_days(date: NaiveDate) -> bool {
     matches!(date.day(), 1 | 15)
 }
 
+/// How many prices a day has, for its digest.
+fn price_count((prices, _): (Prices, Candles)) -> u32 {
+    prices.count
+}
+
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     pipeline.task(day_report).dates(trading_days).not_before(market_close).after((fetch_prices, build_candles));
-    pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
+    pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(price_count));
     pipeline.task(refresh_cache).latest_date_only().after(build_candles);
     pipeline
         .task(summarise_day)

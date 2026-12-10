@@ -490,7 +490,7 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(echo);
     pipeline.task(shout).after(echo);
     pipeline.task(both).after((echo, shout));
-    pipeline.task(after_change).if_changed().after(echo);
+    pipeline.task(after_change).after(echo.when_changed());
     pipeline.task(guarded).accepts(positive);
     pipeline.task(empty);
     pipeline.task(noop);
@@ -550,12 +550,16 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(stops_when_asked);
 }
 
+/// The length of a line, for `counts_letters`.
+#[allow(clippy::needless_pass_by_value, reason = "a .map function takes what the parents handed over by value")]
+fn letters_in(line: Text) -> Number {
+    Number { n: i64::try_from(line.text.len()).unwrap_or(0) }
+}
+
 fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(starts_line);
     pipeline.task(on_its_own_queue).queue(crate::QUICK).priority(5).after(starts_line);
-    pipeline
-        .task(counts_letters)
-        .after(starts_line.map(|line: Text| Number { n: i64::try_from(line.text.len()).unwrap_or(0) }));
+    pipeline.task(counts_letters).after(starts_line.map(letters_in));
     pipeline
         .task(prepared_once)
         .accepts(counts_conditions)
@@ -569,7 +573,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(reads_the_state);
     pipeline.task(hands_on);
     pipeline.task(lines_up);
-    pipeline.task(in_turn).after(lines_up.map(|_: Text| Text { text: "in turn".into() }));
+    pipeline.task(in_turn).after(lines_up.with_input(Text { text: "in turn".into() }));
     pipeline.task(sings_loud).after(hands_on);
     pipeline.task(sings_soft).after(hands_on);
     pipeline.task(chorus).after((sings_loud, sings_soft));
