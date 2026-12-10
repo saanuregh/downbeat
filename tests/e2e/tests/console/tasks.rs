@@ -126,7 +126,7 @@ async fn a_person_starts_a_task_from_its_input_form_and_the_run_names_them() {
     assert_eq!(actor.as_deref(), Some("local@localhost"));
     let id_text = id.to_string();
     let heading = run.text("heading").unwrap_or_default();
-    assert!(heading.ends_with(&id_text[id_text.len() - 8..]), "the browser is sent on to the run: {heading}");
+    assert!(heading.contains(&id_text[id_text.len() - 8..]), "the browser is sent on to the run: {heading}");
     let input: serde_json::Value =
         sqlx::query_scalar("SELECT input FROM downbeat.run_history WHERE run_id = $1 UNION ALL SELECT input FROM downbeat.run WHERE run_id = $1")
             .bind(id)
@@ -272,7 +272,10 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
         sqlx::query_scalar("SELECT created_by FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
     assert_eq!(by, "local@localhost");
     assert_eq!(audit(&database.pool).await, [("start_backfill".to_owned(), "local@localhost".to_owned())]);
-    assert!(console.page("/tasks/echo").await.text("backfill").is_none(), "an undated task offers no backfill");
+    assert!(
+        console.page("/tasks/echo").await.text("backfill").is_some(),
+        "a task whose function takes no date offers a backfill too"
+    );
 
     let runs = "SELECT run_id FROM downbeat.run WHERE task_name = 'dated' \
                 UNION ALL SELECT run_id FROM downbeat.run_history WHERE task_name = 'dated'";

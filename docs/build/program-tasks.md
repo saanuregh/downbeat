@@ -27,15 +27,16 @@ fn export_ledger(input: Export) -> Program {
 pipeline.task(export_ledger).queue(HEAVY);
 ```
 
-The function is not async, takes only its input (a dated one takes `date: ForDate` first, and one
-that supports dry runs takes `dry_run: DryRun` after its date, before its input), and does not do
+The function is not async, takes only its input (one that reads its run's date takes
+`date: ForDate` first, and one that supports dry runs takes `dry_run: DryRun` after its date,
+before its input), and does not do
 the work. Its settings are on its pipeline entry, as for any task. It describes the program to start. The worker calls it in its own process,
 so it must be quick.
 
 | Rule | Detail |
 | --- | --- |
 | Arguments | `.args([…])` takes fixed words and options, written in the code: it accepts only string literals (`&'static str`), so a value cannot pass through it unchecked. `.arg(value)` takes exactly one value, whatever it contains. There is no shell. A value that begins with `-` fails the run (`bad_input`), unless the program calls `.values_may_be_options()`, so a value cannot smuggle in an option. |
-| Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN` (`1` or `0`), and `TASK_DATE` for a dated run. With none of the first three it has no `PATH`; `check` warns about such a program task when it takes no input. |
+| Environment | The program starts with an empty environment. It gets only: the variables named in `.pass_env([…])` or `.pass_secret_env([…])`, copied from the worker when set there; those the definition names for every program with `pass_env` or `pass_secret_env`; `.env(name, value)`; and `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN` (`1` or `0`), and `TASK_DATE`, the run's date. With none of the first three it has no `PATH`; `check` warns about such a program task when it takes no input. |
 | Input | The whole input is written as JSON to its standard input. |
 | Ending | Exit status 0 is success. Status 75 (`EXIT_NOT_READY`) means not ready, and status 76 (`EXIT_SKIP`) skips the run (`task_skipped`); the last line of standard error is the reason for either. 75 and 76 are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps a third-party tool should map the tool's exit statuses. Any other status fails the run as `exit_code`, or `signal` when a signal killed it. A program that cannot start fails as `error`. Each is retried like an `Error`. |
 | Output | None: a program task's output is `()`, and a task linked after it receives `()`. A program that makes data leaves it where the next task reads it, such as a file or a table. |

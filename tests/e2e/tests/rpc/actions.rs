@@ -100,18 +100,15 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
 }
 
 #[tokio::test]
-async fn a_backfill_needs_a_dated_task() {
+async fn a_backfill_names_only_one_of_its_task_s_schedules() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let day = downbeat::date!("2030-01-07");
 
-    assert!(rpc.task("dated").await.dated);
-    assert!(!rpc.task("report").await.dated);
+    assert!(rpc.task("dated").await.reads_date);
+    assert!(!rpc.task("report").await.reads_date, "its function takes no date");
 
     let backfill = |request| Request::BackfillsStart { request, preview: false };
-    let unnamed = rpc.refused(backfill(BackfillRequest::new("report", day, day))).await;
-    assert_eq!(refusal(&unnamed), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{unnamed}");
-    assert!(message(&unnamed).starts_with("report is not dated"), "{unnamed}");
     let named = rpc.refused(backfill(BackfillRequest::new("dated", day, day).schedule("report"))).await;
     assert_eq!(refusal(&named), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{named}");
     assert_eq!(message(&named), "report is not one of dated's schedules");

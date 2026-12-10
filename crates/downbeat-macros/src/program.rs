@@ -8,11 +8,10 @@ use syn::{ItemFn, PathArguments, ReturnType, Type};
 
 use crate::task::{Places, Signature, description, input_and_state, is_by_value};
 
-/// Where a dated program's `date: ForDate` and a program's `dry_run: DryRun` go, said wherever
-/// another place is used.
+/// Where a program's `date: ForDate` and `dry_run: DryRun` go, said wherever another place is used.
 const PROGRAM_PLACES: Places = Places {
     run: "a #[program] takes no `run: Run`: the worker starts its program and watches it",
-    date: "a dated #[program] takes `date: ForDate` first, by value, then its input",
+    date: "a #[program] takes `date: ForDate` first, by value, then its input",
     dry_run: "a #[program] takes `dry_run: DryRun` after its date and before its input, by value",
 };
 
@@ -26,7 +25,7 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
         ));
     }
     let mut parameters = function.sig.inputs.iter().peekable();
-    let dated = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
+    let reads_date = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
     let dry_run = parameters.next_if(|parameter| is_by_value(parameter, "DryRun")).is_some();
     let (input, state) = input_and_state(parameters, &PROGRAM_PLACES)?;
     if let Some(state) = &state {
@@ -36,7 +35,7 @@ pub(crate) fn program_signature(function: &ItemFn) -> syn::Result<Signature> {
         ));
     }
     returns_program(&function.sig.output)?;
-    Ok(Signature { takes_run: false, dated, dry_run, input, state, output: syn::parse_quote!(()) })
+    Ok(Signature { takes_run: false, reads_date, dry_run, input, state, output: syn::parse_quote!(()) })
 }
 
 /// Refuses a return type other than `Program`.
@@ -69,14 +68,15 @@ pub(crate) fn program_parts(function: &ItemFn, signature: &Signature, input_type
     } else {
         (quote!(let _ = input;), quote!(), quote!())
     };
-    let (test_date, run_date, date_argument) = if signature.dated {
+    let (test_date, run_date, date_argument, date_fact) = if signature.reads_date {
         (
             quote!(let __date = ::downbeat::__private::test_date(run);),
-            quote!(let __date = ::downbeat::__private::program_date(__date)?;),
+            quote!(let __date = ::downbeat::__private::program_date(__date);),
             quote!(__date,),
+            quote!(.reads_date()),
         )
     } else {
-        (quote!(let _ = run;), quote!(let _ = __date;), quote!())
+        (quote!(let _ = run;), quote!(let _ = __date;), quote!(), quote!())
     };
     let (test_dry_run, run_dry_run, dry_run_argument, dry_run_fact) = if signature.dry_run {
         (
@@ -90,15 +90,9 @@ pub(crate) fn program_parts(function: &ItemFn, signature: &Signature, input_type
     };
     let (test_input_value, test_input_parameter) =
         if signature.input.is_some() { (quote!(&input), quote!(input)) } else { (quote!(&()), quote!(_)) };
-    let test_documentation = if signature.dated {
-        "The program this task would start for an input on the date of `run`, for a test, or how \
+    let test_documentation = "The program this task would start for an input on the date of `run`, for a test, or how \
          the run would fail before starting it, as in production: an input goes through JSON, and \
-         a value that looks like an option is refused. Make `run` with `TestRun::dated(task, date)`."
-    } else {
-        "The program this task would start for an input, for a test, or how the run would fail \
-         before starting it, as in production: an input goes through JSON, and a value that looks \
-         like an option is refused."
-    };
+         a value that looks like an option is refused.";
     quote! {
         impl #handle {
             #[doc = #test_documentation]
@@ -116,7 +110,7 @@ pub(crate) fn program_parts(function: &ItemFn, signature: &Signature, input_type
 
             fn __program(
                 input: ::downbeat::__private::Value,
-                __date: ::core::option::Option<::downbeat::__private::NaiveDate>,
+                __date: ::downbeat::__private::NaiveDate,
                 __dry_run: bool,
             ) -> ::core::result::Result<::downbeat::ProgramSpec, ::std::string::String> {
                 #run_date
@@ -128,6 +122,7 @@ pub(crate) fn program_parts(function: &ItemFn, signature: &Signature, input_type
 
             fn __spec() -> ::downbeat::__private::TaskSpec {
                 ::downbeat::__private::TaskSpec::program::<Self>(#description, Self::__program)
+                #date_fact
                 #dry_run_fact
             }
         }

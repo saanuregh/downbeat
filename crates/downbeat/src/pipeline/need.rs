@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use crate::task::{DatedTask, Task};
+use crate::task::Task;
 
 /// When a need is met. Each variant is named after the method that makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,12 +47,9 @@ pub trait NeedOn: Task {
         Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneWithin(within) }, needing: PhantomData }
     }
 
-    /// Met when this task has succeeded for the needing run's date. Both tasks are dated, or it
-    /// does not compile.
-    fn done_on_same_date<For: DatedTask>(self) -> Need<For>
-    where
-        Self: DatedTask,
-    {
+    /// Met when this task has succeeded for the needing run's date, or when that date is not one of
+    /// this task's dates.
+    fn done_on_same_date<For: Task>(self) -> Need<For> {
         Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneOnSameDate }, needing: PhantomData }
     }
 }

@@ -1,14 +1,17 @@
 //! Turns: the same work never runs twice at once, nor two runs for one `one_at_a_time_per` value, and a run
-//! keeps its turn through a wait, a lost worker and an interruption.
+//! keeps its turn through a wait, a lost worker and an interruption. Two tries of one task with the
+//! same input never run at once, whatever their dates, and a run that only waits holds up no other
+//! date.
 
 use crate::support;
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::InAppClient;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
+use support::rpc::{input, local_rpc, queued_because};
 use support::{App, Database, Finished, SOON, eventually, finished};
 use uuid::Uuid;
 
@@ -273,4 +276,113 @@ async fn a_run_whose_turn_was_taken_is_prepared_again_on_its_next_claim() {
         let _ = std::fs::remove_file(format!("{base}-{side}.conditions"));
     }
     assert!(tested >= 2, "the run that waited its turn was prepared {tested} time(s)");
+}
+
+fn day(text: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+}
+
+#[tokio::test]
+async fn tries_of_one_task_and_input_for_two_dates_never_run_at_once() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let rpc = local_rpc(&database).await;
+
+    // `in_turn` follows `lines_up` with the same input whatever its parent's, and a linked run has
+    // no input until it is prepared, so both are claimed and one finds the other's try running only
+    // when its function would start.
+    for date in [day("2030-01-03"), day("2030-01-04")] {
+        rpc.start_task_with("lines_up", input(Text { text: "x".into() }).for_date(date)).await;
+    }
+    let waiting_turn =
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'in_turn' AND queued_because = 'waiting_turn')";
+    eventually(pool, waiting_turn, SOON).await;
+    let (waiting, failures): (Uuid, i16) = sqlx::query_as(
+        "SELECT run_id, failures FROM downbeat.run WHERE task_name = 'in_turn' AND queued_because = 'waiting_turn'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(failures, 0, "a taken turn is not a failure");
+
+    let done = finished(pool, waiting, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!((done.failures, done.calls, done.interruptions), (0, 1, 0), "nothing was counted");
+    eventually(
+        pool,
+        "SELECT count(DISTINCT for_date) = 2 FROM downbeat.run_history WHERE task_name = 'in_turn' AND status = 'succeeded'",
+        SOON,
+    )
+    .await;
+    assert!(!overlapped(&database, "in_turn", "true").await, "two dates' tries of the same input ran at once");
+}
+
+#[tokio::test]
+async fn a_run_waiting_after_not_ready_does_not_hold_up_another_date() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let rpc = local_rpc(&database).await;
+    let told = std::env::temp_dir().join(format!("turns-{}", Uuid::new_v4()));
+    let waits = Text { text: told.display().to_string() };
+
+    // It waits a minute after saying it is not ready.
+    let first = rpc.start_task_with("not_ready_when_told", input(&waits).for_date(day("2030-01-03"))).await.run_id();
+    wait_started(pool, first).await;
+    std::fs::write(&told, "now").unwrap();
+    let not_ready = |run: Uuid| {
+        format!(
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND calls > 0 AND queued_because = 'not_ready')"
+        )
+    };
+    eventually(pool, &not_ready(first), SOON).await;
+
+    let second = rpc.start_task_with("not_ready_when_told", input(&waits).for_date(day("2030-01-04"))).await.run_id();
+    eventually(pool, &not_ready(second), SOON).await;
+    let _ = std::fs::remove_file(&told);
+    let first_waits: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(not_ready(first))).fetch_one(pool).await.unwrap();
+    assert!(first_waits, "the other date's try ran while the first run waited");
+}
+
+#[tokio::test]
+async fn a_retry_waits_while_another_date_s_try_of_the_same_input_runs() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let rpc = local_rpc(&database).await;
+    let file = std::env::temp_dir().join(format!("turns-{}", Uuid::new_v4()));
+    let text = Text { text: file.display().to_string() };
+
+    // The first fails at once and is retried a second later; the second's try takes three seconds.
+    let first = rpc.start_task_with("fails_once_per_file", input(&text).for_date(day("2030-01-03"))).await.run_id();
+    eventually(
+        pool,
+        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{first}' AND failures = 1)"),
+        SOON,
+    )
+    .await;
+    let second = rpc.start_task_with("fails_once_per_file", input(&text).for_date(day("2030-01-04"))).await.run_id();
+    wait_started(pool, second).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while queued_because(&rpc, first).await != "waiting_turn" {
+        assert!(tokio::time::Instant::now() < deadline, "the due retry was not shown waiting its turn");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let first = finished(pool, first, SOON).await;
+    let second = finished(pool, second, SOON).await;
+    let _ = std::fs::remove_file(&file);
+    assert_eq!((first.status.as_str(), second.status.as_str()), ("succeeded", "succeeded"), "{}", first.reason);
+    assert_eq!(first.failures, 1);
+    let (retried_at, second_ended): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT (f.call_log->-1->>'started_at')::timestamptz, (s.call_log->-1->>'ended_at')::timestamptz
+           FROM downbeat.run_history f, downbeat.run_history s WHERE f.run_id = $1 AND s.run_id = $2",
+    )
+    .bind(first.run_id)
+    .bind(second.run_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        retried_at >= second_ended,
+        "the retry started at {retried_at}, before the other date's try ended at {second_ended}"
+    );
 }

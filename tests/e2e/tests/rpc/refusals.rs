@@ -99,33 +99,6 @@ async fn the_audit_and_the_calendar_refuse_a_parameter_they_do_not_take() {
     rpc.call::<Value>(Request::CalendarGet { date }).await;
 }
 
-// A start names a date only for a dated task; an undated task's start refuses one rather than
-// silently dropping it, through the task and through its schedule.
-#[tokio::test]
-async fn a_date_for_an_undated_task_is_refused() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    let date = downbeat::date!("2030-01-07");
-    let dated = StartRequest::new(json!({ "text": "x" })).for_date(date);
-    for preview in [false, true] {
-        let request =
-            Request::TasksStart { name: "echo".into(), request: dated.clone(), idempotency_key: None, preview };
-        let error = rpc.refused(request).await;
-        assert_eq!(refusal(&error), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "preview {preview}");
-        assert!(error.to_string().contains("for_date"), "{error}");
-    }
-    let schedule = Request::SchedulesRunNow {
-        name: "report".into(),
-        request: StartRequest::default().for_date(date),
-        idempotency_key: None,
-        preview: false,
-    };
-    let error = rpc.refused(schedule).await;
-    assert_eq!(refusal(&error), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "a schedule of an undated task");
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
-    assert_eq!(runs, 0, "nothing was started");
-}
-
 #[tokio::test]
 async fn a_misspelt_preview_parameter_is_refused_instead_of_acting() {
     let database = Database::fresh().await;

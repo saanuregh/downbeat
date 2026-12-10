@@ -8,7 +8,7 @@ a link to the page that explains it.
 | Word | Meaning |
 | --- | --- |
 | Definition | Everything the product tells downbeat: the zone, the state, the settings, the pipelines and `on_event`. Every downbeat process builds it, so it must come out the same in each process of one deployment. See [Tasks](../build/tasks.md#state). |
-| Task | A unit of work: a `#[task] async fn` with its input, its output and, for a dated task, its date. Its name is the function's name. See [Tasks](../build/tasks.md). |
+| Task | A unit of work: a `#[task] async fn` with its input and its output. Its name is the function's name. See [Tasks](../build/tasks.md). |
 | Handle | The value `#[task]` or `#[program]` puts in place of the function, under the same name. Pipelines, starts and tests name the task through it, never through a string. See [Tasks](../build/tasks.md). |
 | Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
@@ -16,7 +16,8 @@ a link to the page that explains it.
 | Limit | One task setting about how a run is done, such as `queue`, `timeout`, `retries` or `one_at_a_time_per`. See [task settings](../build/limits.md). |
 | `dates` rule | A task rule: a function of a date, and of the input if the task takes one, that says whether the date is one of the task's and, if so, from when and until when its runs may start, and by when each call must be able to end. See [a task's dates](../build/dated-tasks.md#a-tasks-dates). |
 | `accepts` rule | A task rule: a function of the input that says whether the task does this input. A run whose input it rejects is skipped as `not_accepted`. See [accepting an input](../build/tasks.md#accepting-an-input). |
-| Dated task | A task that takes `date: ForDate`. Each of its runs is for one date, which links carry down the chain. See [dated tasks](../build/dated-tasks.md). |
+| Date | The date a run is for. Every run has one: its occurrence's or the date its schedule picks, its parent's, the date its start names, or else the task's default date. A function reads it by taking `date: ForDate`. See [dates](../build/dated-tasks.md). |
+| Default date | The date a start that names none is for: the task's latest date up to today, in the definition's zone, whose `from` has passed; today for a task with no `dates` rule. See [dates](../build/dated-tasks.md#which-date-a-run-is-for). |
 | Pipeline | A named group of tasks with their links, needs and schedules. Each task is in exactly one pipeline. See [Pipelines](../build/pipelines.md). |
 | Link | `.after(…)` or `.or_after(…)`: when its parents succeed, a run of this task starts in their chain, with their output, adapted by `.map`, as its input. A link is one parent or a join of up to four. See [links](../build/pipelines.md#links-data-flows-from-parent-to-child). |
 | `.when` | A rule on one link: the link is taken only when the rule holds for what its parents handed over. Otherwise the child is skipped as `link_not_taken`. See [`.when`](../build/pipelines.md#taking-a-link-only-sometimes-when). |
@@ -33,16 +34,16 @@ a link to the page that explains it.
 | Word | Meaning |
 | --- | --- |
 | Start | Anything that asks for a run. A run records which kind started it: `schedule`, `link`, `person` (the console), `client` (the API or `InAppClient`), `backfill`, or `task` on a run stored by an earlier version's `run.start`. |
-| Run | One request to do a task with one input, and one date for a dated task. It is `queued` or `running` until it ends as `succeeded`, `skipped`, `failed`, `cancelled` or `expired`, with one reason. See [Runs](../operate/runs.md). |
+| Run | One request to do a task with one input, for one date. It is `queued` or `running` until it ends as `succeeded`, `skipped`, `failed`, `cancelled` or `expired`, with one reason. See [Runs](../operate/runs.md). |
 | Call | One invocation of the task's function or program for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
 | Attempt | A run's attempt number is its failed calls plus one. Only failures count. A run has its task's `retries` plus one attempts. |
 | Retry | Another try of a run after a failed call, as the task's `retries` and `retry_on` allow. `run.retries_so_far()` counts them: 0 on the first try. |
 | Chain | A run and every run its links started, transitively. Cancelling and retrying act on a chain. See [chains](../build/pipelines.md#chains). |
 | First task | The task of the run that began a chain. Its `keep_runs_for` and `keep_chains_at_most` decide how long the chain is kept, and a join's parents must share one. See [chains](../build/pipelines.md#chains). |
 | Due time | When a run was due: its occurrence for a scheduled run, the `wait_until` time for a start that sets one, and when it was created for any other run. `run.due_at()` reads it. See [the `Run` value](../build/tasks.md#the-run-value). |
-| Same work | Two runs of one task with an equal input and the same date. A start of work already queued joins that run; work that has begun waits its turn. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
+| Same work | Two runs of one task with an equal input and the same date. A start of work already queued joins that run; work that has begun waits its turn. Two tries of one task with an equal input never run at once, whatever their dates. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
 | Overlap policy | What happens when a start arrives for the same work: a start of work already queued joins that run, and a start of work that has begun queues one more run, which waits for the first to end. It is the same for every task. See [the same work is done once](../build/pipelines.md#the-same-work-is-done-once). |
-| Backfill | Runs a dated task for each date in a range, one date at a time and in order, stopping at the first failure unless `continue_on_failure`. See [Actions](../operate/actions.md). |
+| Backfill | Runs a task for each of its dates in a range, one date at a time and in order, stopping at the first failure unless `continue_on_failure`. See [Actions](../operate/actions.md). |
 | Event | What downbeat tells the product's `on_event`: a run finished, a worker was lost, a task is overdue or recovered, a schedule dropped occurrences or failed, the database is unreachable. See [Monitoring](../run/monitoring.md). |
 
 ## Operating

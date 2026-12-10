@@ -57,8 +57,7 @@ error and do not fail it. It needs no database. What it reports is in [Testing](
 
 Prints each schedule's next runs, walking forward through its
 [rule](../build/schedules.md#deciding-each-occurrence) and its task's `dates` rule from now. Each
-line is a run's local time in the definition's zone and the date the run is for (for a dated
-task). It needs no database, so dated overrides and pauses are not
+line is a run's local time in the definition's zone and the date the run is for. It needs no database, so dated overrides and pauses are not
 applied; a note on standard error says so. A schedule with no run within 1,000 occurrences or 400
 days prints `none soon`, and one whose task is
 [off](../build/schedules.md#different-deployments) prints `never:` with the reason. It fails when
@@ -80,13 +79,13 @@ summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, on weekdays
 Lists the tasks, or shows how to run one. It needs no database and builds no state.
 
 - `tasks` prints each pipeline's tasks, sorted, one line each: the name, tags (`input <type>`,
-  `dated`, `dry run`, `program`, `off`), and the first sentence of the task's doc comment.
+  `reads date`, `dry run`, `program`, `off`), and the first sentence of the task's doc comment.
 - `tasks <task>` prints:
   - the task's pipeline and whole doc comment;
   - its input: for a struct, each field with whether it is required, its type in words, every
     value an enum field takes, and the field's doc comment;
   - what starts it and its conditions, as `check` prints them;
-  - whether it is dated or takes a dry run;
+  - that each run is for a date, and whether it takes a dry run;
   - commands to paste: `run-once`, then `start` with and without `--preview`.
 - The commands' example input holds only the required fields: an enum field's first value, an
   empty list, `false`, or a placeholder such as `"<date>"` to replace. A text placeholder such as
@@ -129,7 +128,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | --- | --- |
 | `<task>` (positional) | Required. The task's name; `tasks` lists them. |
 | `--input <json>` | The input, as JSON. Default `null`. |
-| `--for-date <YYYY-MM-DD>` | For a [dated task](../build/dated-tasks.md), the date the run is for. Default: its latest date. Refused for an undated task. |
+| `--for-date <YYYY-MM-DD>` | The [date](../build/dated-tasks.md) the run is for. Default: the task's latest date. |
 | `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
 | `--ignore-conditions` | Call the function even when the task's `dates` or `accepts` rule would stop it. |
 
@@ -138,7 +137,7 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 
 - Before the call it asks the task's own rules, as a worker does before a run's first call, and
   prints the outcome instead of calling when one stops it:
-  - the [`dates` rule](../build/dated-tasks.md) about the date (an undated task's is today):
+  - the [`dates` rule](../build/dated-tasks.md) about the run's date:
     an off date prints `Skipped`, a date past its latest start prints `Failed` with
     "Expired: …", and a date whose ready time is still to come prints `NotReady` with that time,
     without waiting;

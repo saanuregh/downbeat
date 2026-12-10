@@ -56,7 +56,6 @@ pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::
 /// are not applied. Fails when a rule fails.
 pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCode, ProcessError> {
     use crate::schedule::plan;
-    use std::fmt::Write as _;
     let registry = Registry::build_or_explain(definition)?;
     let now = chrono::Utc::now();
     let mut code = ExitCode::SUCCESS;
@@ -76,11 +75,7 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
                 for (occurrence, for_date) in runs {
                     let local = occurrence.local();
                     let time = if local.format("%S").to_string() == "00" { "%H:%M" } else { "%H:%M:%S" };
-                    let mut line = format!("  {} {}", local.format("%a %Y-%m-%d"), local.format(time));
-                    if let Some(date) = for_date {
-                        let _ = write!(line, " for {date}");
-                    }
-                    println!("{line}");
+                    println!("  {} {} for {for_date}", local.format("%a %Y-%m-%d"), local.format(time));
                 }
             }
             Err(error) => {
@@ -114,14 +109,14 @@ fn warnings(registry: &Registry) -> Vec<String> {
 /// A program task whose program gets no passed variable (its own or the definition's) and no `env`
 /// starts with an empty environment, so a
 /// missing `PATH` or credential shows only when it runs. Only a program task with no input that is
-/// not off can be looked at here: its function is called as a run would call it (for today, when it
-/// is dated), guarded, and a program task whose function fails or panics is not warned about.
+/// not off can be looked at here: its function is called as a run for today would call it, guarded,
+/// and a program task whose function fails or panics is not warned about.
 fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::task::ProgramEnv) -> Option<String> {
     let Body::Program(program) = &task.spec.body else { return None };
     if task.spec.takes_input || task.off().is_some() {
         return None;
     }
-    let date = task.spec.dated.then(|| chrono::Utc::now().date_naive());
+    let date = chrono::Utc::now().date_naive();
     // A panic only means no warning here.
     let spec = crate::guard::without_panic_messages(|| {
         crate::guard::guarded(&format!("the program function of {}", task.spec.name), || {
@@ -160,9 +155,6 @@ pub(crate) async fn run_once(
     };
     let input = (found.spec.input_ops.normalize)(input, true)
         .map_err(|error| crate::Error::input(format!("the input does not fit {task}: {error}")))?;
-    if date.is_some() && !found.spec.dated {
-        return Err(ProcessError::Refused(format!("{task} is not dated, so it takes no --for-date; leave it out")));
-    }
     let date = registry
         .start_date(found, date, Some(&input), chrono::Utc::now())
         .map_err(|error| crate::Error::Dates { task: task.to_owned(), error })?;
@@ -201,18 +193,16 @@ fn print_outcome(outcome: &Outcome<Value>) -> ExitCode {
 }
 
 /// What stops `run-once` before its call, as preparing a run stops it before its first call (spec
-/// 6.3 and 6.9): the task's `dates` rule about the date (an undated task's is today in the
-/// definition's zone), then its `accepts` rule. A date not ready yet is reported, not waited for,
+/// 6.3 and 6.9): the task's `dates` rule about the run's date, then its `accepts` rule. A date not ready yet is reported, not waited for,
 /// because a person at a terminal can run it again. `None` lets the call go ahead.
 fn stopped_by_task_rules(
     registry: &Registry,
     task: &RegisteredTask,
-    date: Option<NaiveDate>,
+    date: NaiveDate,
     input: &Value,
 ) -> Option<Outcome<Value>> {
     let now = chrono::Utc::now();
     if let Some(rule) = &task.spec.dates {
-        let date = registry.date_of_run(date, now);
         let is = match rule.call(date, Some(input), registry.zone) {
             Ok(is) => is,
             Err(error) => return Some(Outcome::Failed(reasons::date_rule_failed(&error))),

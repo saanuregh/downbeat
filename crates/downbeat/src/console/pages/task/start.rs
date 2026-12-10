@@ -184,7 +184,7 @@ async fn run_now(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
 }
 
 /// The date a start without one gets: the task's latest date that is not off, as its page lists
-/// them; none for an undated task.
+/// them; none when the page lists no dates.
 fn default_date(task: &TaskView) -> Option<String> {
     task.recent_dates.iter().rev().find(|day| day.state != DateState::Off).map(|day| day.date.to_string())
 }
@@ -213,13 +213,11 @@ async fn start_page(
         heading(title: &title, subtitle: task.description.as_deref().and_then(|text| text.split("\n\n").next()))
         <form class="panel" method="post" action=(format!("{path}/start")) data-test="start-form">
             csrf_field()
-            if task.dated {
-                <label for="for-date">"Date " <span class="muted">"the date this run is for"</span></label>
-                <input id="for-date" type="date" name=(FOR_DATE) value=(options.for_date.as_str()) data-test="for-date" aria-invalid=(date_error.is_some())>
-                <p class="hint">"Left empty, the run is for the task's latest date up to today. Its children run for the same date."</p>
-                if let Some(error) = date_error {
-                    <p class="field-error" data-test="field-error">(error)</p>
-                }
+            <label for="for-date">"Date " <span class="muted">"the date this run is for"</span></label>
+            <input id="for-date" type="date" name=(FOR_DATE) value=(options.for_date.as_str()) data-test="for-date" aria-invalid=(date_error.is_some())>
+            <p class="hint">"Left empty, the run is for the task's latest date up to today. Its children run for the same date."</p>
+            if let Some(error) = date_error {
+                <p class="field-error" data-test="field-error">(error)</p>
             }
             if takes_input {
                 <h2>"Input"</h2>

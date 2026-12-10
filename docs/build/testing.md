@@ -17,7 +17,8 @@ async fn skips_when_nothing_is_published() {
     use downbeat::chrono::TimeZone;
     // Before the open: 08:30 in Mumbai is 03:00 UTC.
     let before_open = downbeat::chrono::Utc.with_ymd_and_hms(2026, 11, 20, 3, 0, 0).unwrap();
-    let run = TestRun::dated(fetch_prices, downbeat::date!("2026-11-20"))
+    let run = TestRun::new(fetch_prices)
+        .date(downbeat::date!("2026-11-20"))
         .clock_at(before_open)
         .with_state(Market { exchange: Exchange });
     let outcome = fetch_prices.test(&run).await;
@@ -41,19 +42,12 @@ The input and output go through JSON as in production, so a test fails where a r
 
 ### Setting up the run
 
-A `TestRun` is made for the task it tests, and its date kind decides how:
-
-| Constructor | For |
-| --- | --- |
-| `TestRun::new(task)` | An undated task. |
-| `TestRun::dated(task, date)` | A dated task or program task: the date its run is for, which it gets as its `ForDate`. |
-
-Either one on the other kind of task fails to compile, so a dated task's test cannot leave its date
-out. The run is on its first try, due now, on the real clock in UTC and never cancelled. Builders change
-that:
+`TestRun::new(task)` makes a run for the task it tests: on its first try, for its today, due now,
+on the real clock in UTC and never cancelled. Builders change that:
 
 | Builder | What the function sees |
 | --- | --- |
+| `.date(date)` | The date the run is for, which a function that takes `date: ForDate` gets (its `run.today()` otherwise). A function that takes no date runs the same either way. |
 | `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
 | `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
@@ -87,8 +81,8 @@ A task function receives a `Run`, which has none of these, so only the test read
 
 For a program task, `.test(&run, input)` (`.test(&run)` for one without input) returns
 `Outcome::Succeeded` with the `ProgramSpec` it would start. Read it through `program()`, `args()`,
-`env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A dated program task takes its date from the
-`TestRun`, made with `TestRun::dated`. Only the engine starts a `ProgramSpec`.
+`env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A program task that takes `date: ForDate`
+gets the `TestRun`'s date, given with `.date(date)`. Only the engine starts a `ProgramSpec`.
 
 As in production, the input goes through JSON, and a value passed with `.arg(…)` that begins with
 `-` is `Failed`, unless the program calls `.values_may_be_options()`.
@@ -135,7 +129,7 @@ instant:
 | `.of_task(task)` | The same questions about one task's schedules, named by the task itself: `.names()`, `.day(date)`, `.on(date)` (every one of its schedules' runs, by time) and `.next(after, n)` (the first `n` runs of any of them). Name a schedule only to ask about one of several. |
 | `.between(schedule, after, until)` | What a server that was down in between would find missed, planned as `.next_after` plans, before each is decided. |
 | `.input_of(schedule)` | The input every run of the schedule receives, as JSON. |
-| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: `None` for an undated task and when the occurrence has no run; otherwise the date the schedule picks, or the occurrence's date. |
+| `.date_for(schedule, &occurrence)` | The date a run for that occurrence is for: the date the schedule picks, or the occurrence's date; `None` when the occurrence has no run. |
 
 `Schedules` reads no run history, so it lists every occurrence of an
 [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done) schedule as running. Test what the
@@ -189,7 +183,7 @@ the fix, on:
   times, an input that cannot be written as JSON, an `.on` rule written as a closure, a function
   pointer, a reference or a box, a [date picker](schedules.md#picking-the-runs-date) on a task with
   no `dates` rule, and two pickers on one schedule (a time that does not exist fails to compile
-  with `time!`, and a picker on an undated task's schedule does not compile);
+  with `time!`);
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 

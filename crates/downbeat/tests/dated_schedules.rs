@@ -38,6 +38,7 @@ fn definition() -> Definition {
     definition.pipeline("sessions", sessions);
     definition.pipeline("markets", markets);
     definition.pipeline("backups", backups);
+    definition.pipeline("polling", polling);
     definition
 }
 
@@ -79,7 +80,7 @@ fn a_rule_can_run_only_the_morning_after_each_session() {
     assert_eq!(schedules.on("summary_next_morning", sunday).unwrap().len(), 1);
 }
 
-/// Undated: it acts on "today", but only on a session's dates.
+/// Takes no date: it acts on "today", but only on a session's dates.
 #[task]
 async fn session_clear(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -115,13 +116,16 @@ fn markets(pipeline: &mut Pipeline) {
 }
 
 #[test]
-fn an_undated_task_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
+fn a_task_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
     let schedules = Schedules::of(definition()).unwrap();
     let friday = downbeat::date!("2026-11-27");
     let saturday = friday.succ_opt().unwrap();
 
     assert_eq!(schedules.on("session_clear", friday).unwrap().len(), 1);
-    assert!(schedules.on("session_clear", saturday).unwrap().is_empty(), "an undated task's dates hold too");
+    assert!(
+        schedules.on("session_clear", saturday).unwrap().is_empty(),
+        "the dates of a task that does not read its date hold too"
+    );
 
     assert_eq!(schedules.on("market_summary_open", friday).unwrap().len(), 1);
     assert!(schedules.on("market_summary_open", saturday).unwrap().is_empty());
@@ -158,4 +162,27 @@ fn a_schedule_on_a_rule_fires_only_on_the_rule_s_dates_and_names_it_when_it_skip
     assert_eq!(fired, [downbeat::date!("2026-11-28"), downbeat::date!("2026-12-05")]);
     let firing = schedules.day(friday).unwrap().into_iter().find(|firing| firing.schedule == "weekly_backup").unwrap();
     assert_eq!(firing.skipped.as_deref(), Some("2026-11-27 is not one of saturdays"));
+}
+
+/// Its function takes no date; its runs still each have one.
+#[task]
+async fn polls(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn polling(pipeline: &mut Pipeline) {
+    pipeline.task(polls).schedule(every(30.minutes()));
+}
+
+#[test]
+fn an_every_task_s_runs_on_each_side_of_local_midnight_are_for_different_dates() {
+    let schedules = Schedules::of(definition()).unwrap();
+    let friday = downbeat::date!("2026-11-27");
+    let saturday = friday.succ_opt().unwrap();
+    let polls_on = |date| schedules.on("polls", date).unwrap();
+
+    let (before, after) = (polls_on(friday).pop().unwrap(), polls_on(saturday).remove(0));
+    assert_eq!((before.local().time(), after.local().time()), (time!("23:30"), time!("00:00")));
+    let dates = [&before, &after].map(|occurrence| schedules.date_for("polls", occurrence).unwrap());
+    assert_eq!(dates, [Some(friday), Some(saturday)], "each run is for its occurrence's local date");
 }

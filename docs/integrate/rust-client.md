@@ -156,8 +156,8 @@ match started {
   `app`). Idempotency keys are separate per actor and per task.
 - Beside the [start options](../reference/api.md#start-options) it takes `.actor(name)` and
   `.idempotency_key(key)`. It applies every check `tasks.start` applies. It is typed by the task, so
-  `.for_date(date)` exists only for a dated task and `.dry_run()` only for a task whose function
-  takes `dry_run: DryRun`; either one on another task fails to compile.
+  `.dry_run()` exists only for a task whose function takes `dry_run: DryRun`; on another task it
+  fails to compile. `.for_date(date)` works for any task.
 
 Connecting and starting fail with `downbeat::Error`, so a caller can tell these apart:
 

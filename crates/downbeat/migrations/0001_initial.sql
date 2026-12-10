@@ -36,8 +36,8 @@ CREATE TABLE downbeat.run (
     parents             uuid[] NOT NULL DEFAULT '{}',
     input               jsonb,
     input_hash          text,
-    -- The date a dated task's run is for; null for an undated task.
-    for_date            date,
+    -- The date the run is for; every run has one, whether or not its function reads it.
+    for_date            date NOT NULL,
     -- Rule 1 covers the run: a request for the same work joins it while it has not begun.
     joins_queued_work   boolean NOT NULL DEFAULT false,
     turn_key            text,
@@ -80,12 +80,16 @@ CREATE INDEX run_running ON downbeat.run (run_id) WHERE status = 'running';
 CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL;
 -- queued runs by how long they have waited (giving up; the list of unfinished runs by age).
 CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE status = 'queued';
--- Rule 1: the same work (task, date, input hash; an undated run's null date counts as one value)
--- has at most one covered run that has not begun.
-CREATE UNIQUE INDEX run_same_work ON downbeat.run (task_name, for_date, input_hash) NULLS NOT DISTINCT
+-- Rule 1: the same work (task, date, input hash) has at most one covered run that has not begun.
+CREATE UNIQUE INDEX run_same_work ON downbeat.run (task_name, for_date, input_hash)
     WHERE calls = 0 AND joins_queued_work;
 -- Rule 2: one run at a time holds a turn, from its first call until it ends.
 CREATE UNIQUE INDEX run_turn ON downbeat.run (turn_key) WHERE calls > 0;
+-- Rule 2: one try at a time of a task with one input, whatever the date, because an `every` task's
+-- try begun before midnight would otherwise overlap the next date's. Held only while a try runs
+-- (`function_started_at` is cleared whenever the run goes back to the queue), so a run that waits
+-- holds up no other date. The claim reads it too, so a blocked run is not claimed again and again.
+CREATE UNIQUE INDEX run_try ON downbeat.run (task_name, input_hash) WHERE function_started_at IS NOT NULL;
 -- "Has this child already been created in this chain?"
 CREATE INDEX run_task_chain ON downbeat.run (task_name, chain_id);
 -- Reading and cancelling a chain.
@@ -103,7 +107,7 @@ CREATE TABLE downbeat.run_history (
     parents          uuid[] NOT NULL DEFAULT '{}',
     input            jsonb,
     input_hash       text,
-    for_date         date,
+    for_date         date NOT NULL,
     turn_key         text,
     dry_run          boolean NOT NULL DEFAULT false,
     without_children boolean NOT NULL DEFAULT false,
@@ -132,8 +136,7 @@ CREATE TABLE downbeat.run_history (
     note             text
 );
 
--- A task's runs; "last success" for needs, if_changed and expect_success_every, and an undated
--- task's work done on a day for `.unless_already_done()`.
+-- A task's runs; "last success" for needs and expect_success_every.
 CREATE INDEX run_history_task ON downbeat.run_history (task_name, finished_at DESC);
 -- The runs list.
 CREATE INDEX run_history_finished ON downbeat.run_history (finished_at DESC);
@@ -144,8 +147,9 @@ CREATE INDEX run_history_attention ON downbeat.run_history (finished_at DESC)
     WHERE status = 'failed' OR warnings IS NOT NULL;
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
--- A dated task's runs by date: if_changed, done_on_same_date and `.unless_already_done()` ask about one date.
-CREATE INDEX run_history_dated ON downbeat.run_history (task_name, for_date, finished_at DESC) WHERE for_date IS NOT NULL;
+-- A task's runs by date: if_changed, done_on_same_date, latest_date_only and `.unless_already_done()`
+-- ask about one date.
+CREATE INDEX run_history_by_date ON downbeat.run_history (task_name, for_date, finished_at DESC);
 -- Finished runs waiting for on_event: the ending adds one, and marking a run as succeeded adds it
 -- again; delivery claims it by pushing deliver_after ahead and deletes it once delivered. A narrow
 -- row of its own, so delivering never rewrites the history row and its indexes. No index on

@@ -151,9 +151,8 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
             }
             calls += 1;
             match plan::decide(registry, schedule, &occurrence) {
-                Ok(Decision::Run { for_date }) => {
+                Ok(Decision::Run { for_date: chosen }) => {
                     runs = true;
-                    let chosen = for_date.unwrap_or(occurrence.date);
                     if window_checked != Some(chosen) {
                         window_checked = Some(chosen);
                         if let Some(message) = closes_before_it_opens(registry, schedule, chosen) {

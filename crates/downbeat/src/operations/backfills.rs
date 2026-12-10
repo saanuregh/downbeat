@@ -48,7 +48,7 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
     }
 }
 
-/// Starts a backfill of a dated task over a date range. Applied, it answers the backfill's id.
+/// Starts a backfill of a task over a date range. Applied, it answers the backfill's id.
 pub(crate) async fn start_backfill(
     ops: &Operations,
     actor: &Actor,
@@ -58,9 +58,6 @@ pub(crate) async fn start_backfill(
     let found = task(&ops.registry, &request.task)?;
     super::refuse_off(found)?;
     let name = &request.task;
-    if !found.spec.dated {
-        return Err(Error::BadRequest(format!("{name} is not dated: give its function a `date: ForDate` parameter")));
-    }
     if found.spec.latest_date_only {
         return Err(Error::BadRequest(format!("{name} runs for its latest date only, so it cannot be backfilled")));
     }

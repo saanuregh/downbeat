@@ -40,7 +40,7 @@ pipeline
 | `.expect_success_every(26.hours())` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
 | `.dates(trading_days)` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](dated-tasks.md#a-tasks-dates). | Every date, at any time |
 | `.accepts(is_nse_or_bse)` | Which inputs the task accepts: see [accepting an input](tasks.md#accepting-an-input). | Every input |
-| `.latest_date_only()` | For a dated task: see [dated tasks](dated-tasks.md). | Off |
+| `.latest_date_only()` | Skip a run for a date older than one the task has succeeded for: see [dates](dated-tasks.md#which-date-a-run-is-for). | Off |
 | `.if_changed()` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |
 
 - The table's last column gives each default.
@@ -50,10 +50,8 @@ pipeline
   function's. Any other key fails to compile, and the error points to the pipeline entry.
 - A task supports dry runs when its function takes `dry_run: DryRun`: see
   [dry runs](tasks.md#dry-runs). Only such a task accepts a dry run.
-- A task with no input runs one at a time without `one_at_a_time_per`, because all its runs are the same
-  work.
-- `.latest_date_only()` on a task that is not dated fails to compile, because it can do nothing
-  there.
+- A task with no input runs one try at a time without `one_at_a_time_per`, because two tries of a
+  task with the same input never run at once, whatever their dates.
 - Give a task with `one_at_a_time_per` a queue of its own when it can build up a backlog of
   thousands, because every claim on its queue reads the runs waiting for the same work.
 - A start may give one run another timeout with `.timeout(…)` or `.no_timeout()`. That is the only

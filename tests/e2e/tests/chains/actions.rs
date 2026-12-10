@@ -251,8 +251,8 @@ async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
     sqlx::query(
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES (gen_random_uuid(), 'basics', 'shout')
                     RETURNING chain_id)
-         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, parents, run_at)
-         SELECT gen_random_uuid(), 'shout', 'default', 0, now(), 'client', chain_id, ARRAY[$1::uuid], '2999-01-01'
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, parents, run_at, for_date)
+         SELECT gen_random_uuid(), 'shout', 'default', 0, now(), 'client', chain_id, ARRAY[$1::uuid], '2999-01-01', CURRENT_DATE
            FROM c",
     )
     .bind(parent)

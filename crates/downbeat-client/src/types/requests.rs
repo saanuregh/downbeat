@@ -40,8 +40,7 @@ pub struct StartRequest {
     /// A timeout for this run only, in seconds; 0 for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
-    /// For a dated task, the date the run is for; default the task's latest valid date. A start of an
-    /// undated task with a date is refused.
+    /// The date the run is for; default the task's latest valid date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_date: Option<NaiveDate>,
 }
@@ -167,12 +166,12 @@ impl PauseKind {
     }
 }
 
-/// `backfills.start`: a dated task, run for each of its dates in a range. Unknown fields are
+/// `backfills.start`: a task, run for each of its dates in a range. Unknown fields are
 /// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackfillRequest {
-    /// The dated task.
+    /// The task.
     pub task: String,
     /// One of the task's schedules: each date's input comes from it, when `input` is not given.
     /// Backfill runs have no expiry.
@@ -192,7 +191,7 @@ pub struct BackfillRequest {
 }
 
 impl BackfillRequest {
-    /// A backfill of a dated task over `from` to `to`, both included, that stops at the first
+    /// A backfill of a task over `from` to `to`, both included, that stops at the first
     /// failure. A task that takes an input needs [`BackfillRequest::input`] or
     /// [`BackfillRequest::schedule`].
     pub fn new(task: impl Into<String>, from: NaiveDate, to: NaiveDate) -> Self {

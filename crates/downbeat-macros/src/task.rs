@@ -17,8 +17,8 @@ pub(crate) enum Kind {
 pub(crate) struct Signature {
     /// It takes `run: Run`, which only a task function may.
     pub(crate) takes_run: bool,
-    /// It takes `date: ForDate`: the task is dated.
-    pub(crate) dated: bool,
+    /// It takes `date: ForDate`: the function reads its run's date.
+    pub(crate) reads_date: bool,
     /// It takes `dry_run: DryRun`: the task supports dry runs.
     pub(crate) dry_run: bool,
     pub(crate) input: Option<Type>,
@@ -60,8 +60,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         clippy::unused_async_trait_impl
     )]));
 
-    let date_kind = if signature.dated { quote!(::downbeat::Dated) } else { quote!(::downbeat::Undated) };
-    let marker_impls = marker_impls(handle, &conditions, signature.dated, signature.dry_run);
+    let marker_impls = marker_impls(handle, &conditions, signature.dry_run);
     let erased = match kind {
         Kind::Function => function_parts(&function, &signature, &input_type, output_type),
         Kind::Program => crate::program::program_parts(&function, &signature, &input_type),
@@ -104,7 +103,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
         impl ::downbeat::Task for #handle {
             type Input = #input_type;
             type Output = #output_type;
-            type Date = #date_kind;
             const NAME: &'static str = #name;
         }
 
@@ -159,15 +157,9 @@ fn is_unit_type(ty: &Type) -> bool {
     }
 }
 
-/// The marker traits the typed starts and `TestRun` ask for: `DatedTask` or `UndatedTask`, and
-/// `SupportsDryRun` for a task whose function takes `dry_run: DryRun`.
-fn marker_impls(
-    handle: &syn::Ident,
-    conditions: &[&syn::Attribute],
-    dated: bool,
-    supports_dry_run: bool,
-) -> TokenStream {
-    let date_kind = if dated { quote!(::downbeat::DatedTask) } else { quote!(::downbeat::UndatedTask) };
+/// The marker trait `.dry_run()` on a typed start and `TestRun` ask for: `SupportsDryRun`, for a
+/// task whose function takes `dry_run: DryRun`.
+fn marker_impls(handle: &syn::Ident, conditions: &[&syn::Attribute], supports_dry_run: bool) -> TokenStream {
     let dry_run = supports_dry_run.then(|| {
         quote! {
             #(#conditions)*
@@ -175,20 +167,13 @@ fn marker_impls(
             impl ::downbeat::SupportsDryRun for #handle {}
         }
     });
-    quote! {
-        #(#conditions)*
-        #[allow(deprecated)]
-        impl #date_kind for #handle {}
-
-        #dry_run
-    }
+    quote! { #dry_run }
 }
 
-/// Where a dated task's `date: ForDate` and a task's `dry_run: DryRun` go, said wherever another
-/// place is used.
+/// Where a task's `date: ForDate` and `dry_run: DryRun` go, said wherever another place is used.
 const TASK_PLACES: Places = Places {
     run: "a task takes `run: Run` first, by value, and only when it uses it",
-    date: "a dated task takes `date: ForDate` first, or right after `run: Run`, by value",
+    date: "a task takes `date: ForDate` first, or right after `run: Run`, by value",
     dry_run: "a task takes `dry_run: DryRun` right after `run: Run` and its date, each if it takes them, by value",
 };
 
@@ -211,11 +196,11 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
     }
     let mut parameters = function.sig.inputs.iter().peekable();
     let takes_run = parameters.next_if(|parameter| is_by_value(parameter, "Run")).is_some();
-    let dated = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
+    let reads_date = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
     let dry_run = parameters.next_if(|parameter| is_by_value(parameter, "DryRun")).is_some();
     let (input, state) = input_and_state(parameters, &TASK_PLACES)?;
     let output = result_output(&function.sig.output, "TaskResult")?;
-    Ok(Signature { takes_run, dated, dry_run, input, state, output })
+    Ok(Signature { takes_run, reads_date, dry_run, input, state, output })
 }
 
 /// A parameter of the type named `name` (`ForDate` or `DryRun`), by value.
@@ -376,14 +361,15 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
     } else {
         (quote!(), quote!(&()), quote!(_))
     };
-    let (test_date, run_date, date_argument) = if signature.dated {
+    let (test_date, run_date, date_argument, date_fact) = if signature.reads_date {
         (
             quote!(let __date = ::downbeat::__private::test_date(run);),
-            quote!(let __date = ::downbeat::__private::run_date(&run)?;),
+            quote!(let __date = ::downbeat::__private::run_date(&run);),
             quote!(__date,),
+            quote!(.reads_date()),
         )
     } else {
-        (quote!(), quote!(), quote!())
+        (quote!(), quote!(), quote!(), quote!())
     };
     let (test_dry_run, run_dry_run, dry_run_argument, dry_run_fact) = if signature.dry_run {
         (
@@ -409,16 +395,9 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
         ),
         None => (quote!(<__S>), quote!(__S), quote!(), quote!(), quote!(), quote!()),
     };
-    let test_documentation = if signature.dated {
-        "Calls the function directly, in this process, for a test, with the settings of `run`, \
+    let test_documentation = "Calls the function directly, in this process, for a test, with the settings of `run`, \
          and returns how the run would end. The input and output go through JSON and the stored \
-         value limit as in production. Read what the function did from `run`, made with \
-         `TestRun::dated(task, date)`, afterwards."
-    } else {
-        "Calls the function directly, in this process, for a test, with the settings of `run`, \
-         and returns how the run would end. The input and output go through JSON and the stored \
-         value limit as in production. Read what the function did from `run` afterwards."
-    };
+         value limit as in production. Read what the function did from `run` afterwards.";
 
     quote! {
         impl #handle {
@@ -460,6 +439,7 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
 
             fn __spec(body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
                 ::downbeat::__private::TaskSpec::function::<Self>(#description, body)
+                #date_fact
                 #dry_run_fact
             }
         }

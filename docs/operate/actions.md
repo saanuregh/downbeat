@@ -33,7 +33,7 @@ and backfilling. How to read a run first is in [Reading runs](runs.md).
 | [Cancel the chain…](#cancel-the-chain) | Chain | `chains.cancel` |
 | [Pause… and Resume](#pause-and-resume) | Task (the task and each schedule), Queues (each queue, and Pause everything…) | `pauses.add`, `pauses.remove` |
 | [Turn this date off](#turn-this-date-off) | Calendar | `overrides.add`, `overrides.remove` |
-| [Backfill…](#backfill) | Task, for a dated task | `backfills.start`, `backfills.cancel` |
+| [Backfill…](#backfill) | Task | `backfills.start`, `backfills.cancel` |
 
 ## Which one to use
 
@@ -52,8 +52,8 @@ run. A link per schedule fills it with the input that schedule gives a run now.
 
 - One control per field of the input, with its doc comment. An enum field is a select, a list of
   an enum is a set of checkboxes, and an input without fields is a JSON box.
-- A dated task's form asks for the date the run is for. Left empty, the run is for the task's latest
-  date up to today. Its children run for the same date.
+- The form asks for the date the run is for. Left empty, the run is for the task's latest date up
+  to today. Its children run for the same date.
 - Times are read in the definition's zone.
 - A value that cannot be read shows its error beside the field, and the form keeps what was typed.
 
@@ -87,7 +87,7 @@ input, as an occurrence now would, such as one broker's read for today.
 - Today being off for the schedule by a dated override does not hold it back,
   and neither does a pause of the schedule; the preview says when either applies.
 - The task's own checks of its dates and its input (its `dates` and `accepts` rules) apply, as for
-  any start. When the date the schedule picks, or today, is not one of a dated task's dates,
+  any start. When the date the schedule picks, or today, is not one of the task's dates,
   the run is for its latest date, and the preview says so.
 - When the same work is already queued, it joins that run.
 - The run and its audit entry record the schedule's name.
@@ -106,8 +106,8 @@ from where it broke. Children that already ran are left alone.
 
 ## Restart from here
 
-**Restart from here…** starts the run's task again with the run's input, and its date for a dated
-task, in a **new** chain, even when the same work is queued. The task and everything after it run
+**Restart from here…** starts the run's task again with the run's input and date, in a **new**
+chain, even when the same work is queued. The task and everything after it run
 again.
 
 - The console offers it on every finished run except a linked run that ended before it was
@@ -178,12 +178,11 @@ preview: the preview says how many occurrences the day loses.
 
 ## Backfill
 
-A backfill runs a [dated task](../build/dated-tasks.md) once for each of its dates in a range:
-a scheduled task, or one that only follows another.
+A backfill runs a task once for each of its [dates](../build/dated-tasks.md) in a range: a
+scheduled task, or one that only follows another, whether or not its function reads the date.
 
-- Only a dated task can be backfilled, because only its runs do a given date's work. A task that
-  runs only for its newest date (`latest_date_only`) cannot be. The console offers **Backfill…** on
-  every other dated task.
+- A task that runs only for its newest date (`latest_date_only`) cannot be backfilled. The console
+  offers **Backfill…** on every other task.
 - The dates are the task's own: a date its `dates` rule turns off is passed over. A rule that
   takes the input is asked with the input that date would start with. Dated overrides do not
   apply.

@@ -33,26 +33,26 @@ INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES
     ('task', 'noop', '2020-01-01 00:00:00+00', 'carol', 'ended long ago');
 
 INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                  status, reason, started_at, finished_at, dry_run)
+                                  status, reason, started_at, finished_at, dry_run, for_date)
 SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
-       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
+       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false, CURRENT_DATE
   FROM generate_series(1, 5) AS n
 UNION ALL
 SELECT gen_random_uuid(), 'counts', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
-       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
+       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false, CURRENT_DATE
   FROM generate_series(1, 4)
 UNION ALL
 SELECT gen_random_uuid(), 'single', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
-       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false
+       'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false, CURRENT_DATE
   FROM generate_series(1, 5);
 
 INSERT INTO downbeat.run (run_id, task_name, queue, status, run_at, due_at, started_by, chain_id, input, turn_key,
                           calls, failures, queued_because, queued_reason, lease_owner, lease_expires_at,
-                          function_started_at, started_at, progress, checkpoint, created_at)
+                          function_started_at, started_at, progress, checkpoint, created_at, for_date)
 SELECT run_id::uuid, task, queue, state, run_at, now() - interval '1 second' * n, 'client',
        '00000000-0000-0000-0000-000000000c00'::uuid, '{\"n\": 1}'::jsonb, turn_key, calls, failures, because, reason, owner,
        CASE WHEN state = 'running' THEN now() + interval '1 hour' END, function_started, first_started, progress,
-       checkpoint, now() - interval '1 second' * n
+       checkpoint, now() - interval '1 second' * n, CURRENT_DATE
   FROM (VALUES
     (1, '00000000-0000-0000-0000-000000001001', 'echo', 'default', 'queued', '2026-01-01 00:00:00+00'::timestamptz,
         NULL, 0, 0, NULL, NULL, NULL, NULL::timestamptz, NULL::timestamptz, NULL, NULL::jsonb),
@@ -301,10 +301,10 @@ async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_
     // `expected_often` has waited since a failure an hour ago, so it is overdue.
     sqlx::query(
         "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                           status, reason, started_at, finished_at, dry_run)
+                                           status, reason, started_at, finished_at, dry_run, for_date)
          VALUES (gen_random_uuid(), 'expected_often', 'default', 0, now(), 'client',
                  '00000000-0000-0000-0000-000000000c00', now() - interval '1 hour', 'failed', 'Failed.',
-                 now() - interval '1 hour', now() - interval '1 hour', false)",
+                 now() - interval '1 hour', now() - interval '1 hour', false, CURRENT_DATE)",
     )
     .execute(&database.pool)
     .await
@@ -326,10 +326,11 @@ async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_
     assert!(task("expected_often").overdue);
     assert_eq!(tasks.iter().filter(|task| task.overdue).count(), 1);
     for name in ["noop", "counts", "echo", "expected_often", "sleeps"] {
+        let single = rpc.call::<TaskView>(Request::TasksGet { name: name.into() }).await;
         assert_eq!(
-            &rpc.call::<TaskView>(Request::TasksGet { name: name.into() }).await,
+            &TaskView { recent_dates: Vec::new(), ..single },
             task(name),
-            "the list and the single task agree"
+            "the list and the single task agree, but for the dates only the single task reads"
         );
     }
     for view in &tasks {
@@ -393,10 +394,11 @@ async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
     let listed =
         rpc.call::<Vec<TaskView>>(Request::TasksList {}).await.into_iter().find(|view| view.name == task).unwrap();
     assert!(listed.overdue, "two seconds have passed since its schedule was registered");
+    let single = rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await;
     assert_eq!(
-        rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await,
+        TaskView { recent_dates: Vec::new(), ..single },
         listed,
-        "the list and the single task agree"
+        "the list and the single task agree, but for the dates only the single task reads"
     );
 }
 
@@ -432,8 +434,9 @@ async fn a_run_an_earlier_version_started_from_a_task_stays_readable() {
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES (gen_random_uuid(), 'basics', 'echo')
                     RETURNING chain_id)
          INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                           status, reason, started_at, finished_at)
-         SELECT $1, 'echo', 'default', 0, now(), 'task', chain_id, now(), 'succeeded', 'Succeeded.', now(), now() FROM c",
+                                           status, reason, started_at, finished_at, for_date)
+         SELECT $1, 'echo', 'default', 0, now(), 'task', chain_id, now(), 'succeeded', 'Succeeded.', now(), now(),
+                CURRENT_DATE FROM c",
     )
     .bind(run)
     .execute(&database.pool)

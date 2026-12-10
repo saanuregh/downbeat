@@ -25,7 +25,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 2. A task's function, attribute and pipeline entry must follow these rules; the macros reject a
    wrong function or attribute at compile time:
    - a. A task function must be `async`, non-generic, and take, in this order and each only if it
-      needs it: `run: Run`, `date: ForDate` (a dated task), `dry_run: DryRun` (a task that supports
+      needs it: `run: Run`, `date: ForDate` (a task that reads its run's date), `dry_run: DryRun` (a task that supports
       dry runs), at most one input by value, and at most one shared reference, the definition's
       state `&S`; it returns `TaskResult<T>` with `T: TaskData`. A `#[program]` function takes no
       `Run`, because the worker starts and watches its program.
@@ -33,7 +33,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       takes no state in any, because a mismatched state found at run time would fail every run of
       the task.
    - c. A program task's function (`#[program]`) must not be `async`, must take `date: ForDate`
-      first if it is dated, then `dry_run: DryRun` if it supports dry runs, then at most its
+      first if it reads its run's date, then `dry_run: DryRun` if it supports dry runs, then at most its
       input, and must return `Program`; its output is `()`, because a program reports only its
       exit status.
    - d. A task's settings (its limits, `dates`, `accepts`, `latest_date_only` and `if_changed`)
@@ -41,8 +41,8 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       every start, because a task is in exactly one pipeline. A second call of a setter replaces
       the first. The attribute takes only `name`, and must refuse any other key with an error
       that points to the pipeline entry.
-   - e. `latest_date_only` must compile only on a dated task. Building the registry must refuse
-      `if_changed` or `accepts` on a task with no input, because neither can do anything there.
+   - e. Building the registry must refuse `if_changed` or `accepts` on a task with no input,
+      because neither can do anything there.
    - f. Building the registry must refuse a setting that cannot work (a zero `timeout`,
       `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for` or
       `expect_success_every`; `keep_chains_at_most` 0; `retry_on` or `retry_after` set without
@@ -55,8 +55,8 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       task accepts a dry run.
    - i. A dry run of a task whose function does not take `dry_run: DryRun` (queued before its task
       stopped taking it, or a child an older build created in a dry chain) must fail as `bad_input`
-      when a worker claims it, before its function is called, as rule 1.9e does for a run with no
-      date, because the function cannot be told it is a dry run. Retrying such a run must be
+      when a worker claims it, before its function is called, because the function cannot be
+      told it is a dry run. Retrying such a run must be
       refused, as starting one is.
    - j. `.off_if(condition, reason)` switches a task off in this deployment when `condition` is
       true. Every start of it (by hand, a
@@ -92,15 +92,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    path; a field sent as `null` is not refused. A field the type reads but leaves out when it
    writes itself (such as one with `skip_serializing_if`) is known. A stored value must be decoded
    leniently.
-9. A task or program task whose function takes a `ForDate` is *dated*; an undated task's runs carry
-   no date. A dated task's dates follow these rules:
-   - a. Every run of a dated task carries the date it is for (`for_date`), fixed when the run is
-      created: a scheduled run's occurrence date, or the date its schedule picks with
-      `.for_previous_date()` or `.for_latest_date()` (rule 8.2); a linked child's chain's date (every dated run of a chain is for the
-      same date: the ended parent's, or any dated run's already in the chain), or the default date
-      when the chain has none;
-      a retry's and a start again's original date; otherwise the date the start names, or the
-      default date.
+9. Every run carries the date it is for (`for_date`), whatever its task's function takes, because
+   which work a run does, its turn, `if_changed` and backfills are all per date; a function that
+   takes a `ForDate` only reads it. Dates follow these rules:
+   - a. A run's date is fixed when the run is created: a scheduled run's occurrence date, or the
+      date its schedule picks with `.for_previous_date()` or `.for_latest_date()` (rule 8.2); a
+      linked child's parent's date, so every run of a chain is for the same date; a retry's and a
+      start again's original date; otherwise the date the start names, or the default date.
    - b. The default date is the latest date on or before today in the definition's zone that is
       valid and ready, looking back at most 31 days (today when none is). It does not look at the
       latest start, so it may be a date whose runs then expire (rule 6.9).
@@ -112,22 +110,18 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    - d. A task's dates rule is only its own `dates` rule: a task linked with `.after` does not take
       its parent's, because a rule a task does not name is hard to see; a linked task with the
       same dates names the same rule.
-   - e. A run of a dated task found with no date (queued before its task became dated) must fail as
-      `bad_input` when a worker claims it, before its function is called, because the date it was
-      meant for is unknown.
-   - f. `run-once` calls the function for the date given or the default date (an undated task's is
-      today in the definition's zone), after the task's `dates` rule and then its `accepts` rule,
+   - e. `run-once` calls the function for the date given or the default date, after the task's
+      `dates` rule and then its `accepts` rule,
       acted on as rules 6.3 and 6.9 say, with the same reasons: an off date or a rejected input
       prints `Skipped`, a passed latest start or a failed rule prints `Failed`, and a ready time
       still to come prints `NotReady` without waiting for it, because a person at a terminal can
       run it again. With `--ignore-conditions` neither rule is asked. The rules that read history
       (needs, `if_changed`, `latest_date_only`, `.unless_already_done()`) do not apply, because `run-once`
       has no database.
-   - g. Whether a task is dated is its type's `Task::Date`, `Dated` or `Undated`, so
-      `done_on_same_date()` must compile only between two dated tasks, a typed start's
-      `.for_date` only for a dated task, `TestRun::dated` only for a dated task and
-      `TestRun::new` only for an undated one, because a date a task cannot take, or one a dated
-      task's test leaves out, is a mistake the compiler can see.
+   - f. Any task may name a date: a start's `.for_date`, a backfill, `latest_date_only`, a
+      `done_on_same_date()` need on it or from it, a schedule's date picker (on a task with a
+      `dates` rule, rule 8.2) and `TestRun::date`. Whether a function reads the date is kept on
+      the task only to show it.
 10. A task's `dates` rule, returning `DateIs`, is a named function of the date, `fn(NaiveDate)`,
     or of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule
     reads no state, so planning a schedule never builds the definition's state. A task's `accepts`
@@ -138,10 +132,9 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     `.until(at)` and `.finish_by(at)`, which do nothing to an off date. Each `at` is an instant or
     a local date-time; the engine reads a local one in the definition's zone, by the clock-change rule of a
     schedule's times, where it calls the rule, so no reader of a rule's times sees an unread
-    local time. Undated tasks may have a `dates` rule too; an
-    undated run's date for them is the date it was due, in the definition's zone, as
-    `Run::due_date()` reads it. Where a rule that takes the input is asked without it (a linked
-    child's default date when it is created, the console's recent dates, another task's
+    local time. A task whose function does not read its date may have a `dates` rule too; it
+    judges the run's date as for any task. Where a rule that takes the input is asked without it
+    (the console's recent dates, another task's
     `done_on_same_date()` need), every date is valid and ready and has no latest start. A rule
     that panics, or whose input does not decode, fails naming the rule.
 11. Every command of the product binary must refuse to start when the environment holds a
@@ -201,7 +194,8 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `output_too_large`, `task_failed`, `gave_up` or `task_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its task or its queue;
-   2. `waiting_turn`, when another run with `calls > 0` holds its turn key;
+   2. `waiting_turn`, when another run with `calls > 0` holds its turn key, or another run of its
+      task with its input hash has a try running (rule 5.9);
    3. the stored value (`not_ready`, `backing_off`, `scheduled_later`), when the
       run's next claim time is still in the future;
    4. otherwise `no_free_worker`, with a reason saying whether any worker seen in the last minute
@@ -228,7 +222,8 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    rolling deploy another build's tasks may use them.
    A run is claimable when it is `queued`, on the worker's queue, its `run_at` has passed, its
    task is in the worker's build, no active pause covers everything, its task or queue, and no other
-   run with `calls > 0` holds its turn key (a null turn key never blocks). A queued run never has
+   run with `calls > 0` holds its turn key (a null turn key never blocks), and no other run of its
+   task with its input hash has a try running (a null hash never blocks). A queued run never has
    a cancel requested: the database refuses that state (rule 7.5).
    The most urgent is the highest `priority`, then the earliest `run_at`. Concurrent claims must
    skip locked rows.
@@ -245,8 +240,9 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    (rule 6.9).
 3. **Function start.** The worker must record `calls = calls + 1`,
    `function_started_at = now()` and a renewed lease, fenced. On the run's first call this write
-   takes the run's turn (section 5). If another run holds the turn, the write must fail, and the
-   run must go back to the queue as `waiting_turn` with no delay and nothing counted; it is then
+   takes the run's turn (section 5), and every call's write takes its task and input's one running
+   try (rule 5.9). If another run holds either, the write must fail, and the run must go back to
+   the queue as `waiting_turn` with no delay and nothing counted; one that has not begun is then
    prepared again on its next claim.
 4. **Call.** The function runs in a child process (section 10), a program task's program in a
    process of its own, under the run's timeout, lease and the worker's shutdown.
@@ -315,16 +311,15 @@ Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 Modules: `starting.rs`, `store/runs.rs` (`create`), `store/claim.rs` (`claim`, `function_started`),
 `server/fire.rs`, `store/ending.rs`.
 
-Two runs are the same work when they are of the same task, for the same date (dated tasks only),
-and their input hashes are equal.
+Two runs are the same work when they are of the same task, for the same date, and their input
+hashes are equal. Every run has a date (rule 1.9).
 
 **Rule 1: the same work is never queued twice.**
 
 1. A run that rule 1 covers is marked so (`joins_queued_work`). At most one covered run with
-   `calls = 0` may exist for a given task, date and input hash, where the null date of an undated
-   run counts as one value (a unique index, `NULLS NOT DISTINCT`). A worker that dates a queued
-   run or stores its prepared hash must clear the mark when another covered run with `calls = 0`
-   is already that work, so both run.
+   `calls = 0` may exist for a given task, date and input hash (a unique index). A worker that
+   stores a queued run's prepared hash must clear the mark when another covered run with
+   `calls = 0` is already that work, so both run.
 2. Creating a covered run of the same work as a covered run with `calls = 0` must instead *join*
    that run, in the one statement that creates a run and, for a run that begins a chain, its
    chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
@@ -352,7 +347,7 @@ and their input hashes are equal.
 
    | Task limit | Turn key |
    | --- | --- |
-   | Default | `<task>:<input hash>`, or `<task>@<date>:<input hash>` for a dated run |
+   | Default | `<task>@<date>:<input hash>` |
    | `.one_at_a_time_per("field")` | `<task>:<field>=<the field's value as JSON>` |
 
    The field is named as the input's JSON spells it, and its value is read from the stored input,
@@ -363,9 +358,17 @@ and their input hashes are equal.
 8. At most one run with a given turn key and `calls > 0` may exist (a unique index). Because
    `calls` never decreases, a run holds its turn from its first call until it leaves
    `downbeat.run`, through every requeue, wait, lost worker and interruption.
-9. Rule 2 has no exceptions. A linked run's turn key is null until it is prepared, so it never
-   blocks or is blocked before then.
-10. Among runs waiting for one turn, no order is promised.
+9. Also, at most one run of a task with a given input hash may have a try running
+   (`function_started_at` set) at once, whatever its date (a unique index), because an `every`
+   task's try begun before midnight would otherwise overlap the next date's. It is held only
+   while a try runs, not through a wait, so a run waiting after `not_ready`, between retries or for
+   its `from` holds up no other date. It applies to exactly the runs the turn key does, and to
+   every try, a retry of a begun run included. A run whose function start breaks either index
+   goes back to the queue as `waiting_turn` with nothing counted; the claim passes over a run
+   that either index would refuse, so a blocked run is not claimed again and again.
+10. Rule 2 has no exceptions. A linked run's turn key and input hash are null until it is
+   prepared, so it never blocks or is blocked before then.
+11. Among runs waiting for one turn, no order is promised.
 
 ## 6. Conditions
 
@@ -389,17 +392,17 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    because it is the task's own.
 5. A `done_within(d)` need is met when the
    needed task has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
-   started. A `done_on_same_date()` need, between two dated tasks, is met when the needed task has a
+   started. A `done_on_same_date()` need is met when the needed task has a
    `succeeded` row for this run's date, or when the needed task's dates rule takes no input and
    turns this run's date off, because the needed task has no run to wait for there. A dry run's
    `succeeded` row meets neither, because a dry run does none of the work.
 6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed task.
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
-   (`input_unchanged`) when the task's latest `succeeded` row that is not a dry run (for the same
-   date, for a dated task) has the same input hash. With `one_at_a_time_per`, only succeeded rows with the same turn key count.
+   (`input_unchanged`) when the task's latest `succeeded` row that is not a dry run, for the same
+   date, has the same input hash. With `one_at_a_time_per`, only succeeded rows with the same turn key count.
 8. A run of a `latest_date_only` task must be skipped (`not_latest_date`) when the task has a
    `succeeded` run, not a dry run, for a newer date.
-9. Whatever started a run, its date (an undated run's due date, rule 1.10) is checked against
+9. Whatever started a run, its date is checked against
    the task's `dates` rule, called once with the run's prepared input:
    - a. A date it turns off must end the run as `skipped` (`date_off`), with the rule's reason.
    - b. Then a date whose latest start is before now must end the run as `expired`, with the
@@ -432,8 +435,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
       failing `accepts` on an off date still ends the run as `date_off`.
 10. A run started by `schedule`, whose schedule in the worker's build has `.unless_already_done()`, must be
     skipped (`already_done`) when the task has a `succeeded` row that is not a dry run, with the
-    same input hash, for the same date: the same `for_date` for a dated task, or a `due_at` on the
-    same local date in the definition's zone for an undated one. Any start's row counts, because
+    same input hash, for the same `for_date`. Any start's row counts, because
     the work is done whoever did it. The reason names that row's run. The firing checks the same
     first (rule 8.8); this check covers a run created while the same work had begun, which
     same-work rule 2 makes wait for it. A request made while the same work is queued and not begun
@@ -546,7 +548,7 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
    (`off`); else, for a schedule of a task that is not off (rule 1.2j), `Off` when the schedule's
    `.on` rule is false for the date; else, for a schedule with no date picker of a task with a
-   dates rule (dated or undated), `Off` when the task's dates rule, asked with the schedule's input,
+   dates rule, `Off` when the task's dates rule, asked with the schedule's input,
    turns the date off, because the run would only be skipped; else the normal times. A schedule
    with a date picker is not planned by its task's dates, because its runs are for another date.
    The `.on` rule plans dates because it reads only the date, so `next_due_at` skips the dates it
@@ -561,8 +563,8 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    The date pickers are `.for_previous_date()`, the latest of the task's dates before the
    occurrence's, and `.for_latest_date()`, the latest on or before it; they pick from the task's
    dates rule, asked with the schedule's input, by whether a date is off, each looking back at most
-   31 days and else taking the nearest candidate (which the dates rule then turns off). Only a
-   dated task's schedule may have one; it does not compile on another. Building the registry must
+   31 days and else taking the nearest candidate (which the dates rule then turns off). Building
+   the registry must
    refuse a picker on a task with no dates rule, and two pickers on one schedule, because a
    schedule has one way to pick its runs' date. The rule must be called when the occurrence fires,
    when Run now asks about an occurrence now (rule 14.7), by the calendar, the test kit and `check`
@@ -649,7 +651,7 @@ statement:
     `started_by = backfill`, due now, with no expiry (a person asked for the date, so a named
     schedule's expiry does not apply; `start_within` does), never joined, in a new chain marked with the backfill's id. When no date is left, the
     backfill becomes `done`. An error makes it `failed`.
-21. A backfill must start only for a dated task that is not `latest_date_only`; a task that takes an input needs an `input` or a schedule to take it
+21. A backfill must start only for a task that is not `latest_date_only`; a task that takes an input needs an `input` or a schedule to take it
     from.
 
 **Schedule names and inputs.**
@@ -779,7 +781,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    because a container's memory limit is the place to bound memory.
 7. A program task's program must get a cleared environment plus the definition's and its own
    `pass_env` and `pass_secret_env` variables, its `env` variables,
-   `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN`, and `TASK_DATE` for a dated run; its input as JSON
+   `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN`, and `TASK_DATE`, the run's date; its input as JSON
    on standard input; and arguments passed directly, without a shell. `.args(…)` must take only `&'static str`
    items, so only words written in the code skip the next check. An argument from `.arg(…)` that
    begins with `-` must fail the run as `bad_input` unless the program calls
@@ -952,10 +954,9 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
 
 7. A start's input must be decoded strictly into the task's input type; failure is `bad_input`. A
    dry run of a task whose function does not take `dry_run: DryRun` is `bad_input`. A start, Run
-   now, retry or backfill of a task that is off (rule 1.2j) is `conflict`. An unknown task is `not_found`. A
-   `for_date` for an undated task must be refused as `bad_request`, naming the field. The typed
-   start (`InAppClient`) must offer `.for_date` only for a dated task and `.dry_run()` only for a
-   task whose function takes `dry_run: DryRun`, so neither mistake compiles there. A word outside its set in a filter of `runs.list`
+   now, retry or backfill of a task that is off (rule 1.2j) is `conflict`. An unknown task is `not_found`. The typed
+   start (`InAppClient`) must offer `.dry_run()` only for a task whose function takes
+   `dry_run: DryRun`, so that mistake does not compile there. A word outside its set in a filter of `runs.list`
    (`unknown` included) must be refused as `bad_request` naming the words it takes; a stored word
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a
@@ -964,7 +965,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    it is false for as `conflict` with the rule's reason, preview included, because the person can start the task
    itself with a date; refuse an `input` in the request (`bad_input`); answer `not_found` for a
    schedule not registered here and `rule_failed` for a rule that panics; ignore dated overrides
-   and a pause of the schedule; for a dated task, take the date the schedule picks, else the
+   and a pause of the schedule; take the date the schedule picks, else the
    occurrence's, or the default date when the task does not have that date, while a
    date the request names is kept and the run is then skipped when the task does not have it (rule
    6.9); record the schedule on the run and its audit row; and claim an idempotency key for the
@@ -984,8 +985,7 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    cancelled chain), and answer `Preview { effects, false_conditions }`. `runs.check_now`,
    `pauses.remove`, `overrides.remove` and `backfills.cancel` take no `preview`, because each does
    one fixed thing a preview could only restate. `false_conditions` is filled only for a start with `ignore_conditions`. A
-   start's and a retry's preview must say when the run's date (for an undated task, the date it
-   would be due) is not one of the task's dates, and that the run would then be skipped with the
+   start's and a retry's preview must say when the run's date is not one of the task's dates, and that the run would then be skipped with the
    rule's reason, or run anyway with `ignore_conditions`; or else when the date is not ready, and
    until when the run would wait. A schedule run now's preview must not also call that date off
    for the schedule.

@@ -99,7 +99,7 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
     let rpc = local_rpc_without_worker(&database).await;
 
     let task = rpc.task("dated_child").await;
-    assert!(task.dated && !task.latest_date_only, "{task:?}");
+    assert!(task.reads_date && !task.latest_date_only, "{task:?}");
     assert_eq!(task.dates.as_deref(), Some("odd_days"));
     assert_eq!(task.recent_dates.len(), 30);
     assert_eq!(task.recent_dates.first().unwrap().date, before(latest, 29));
@@ -118,15 +118,18 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
 
     let listed: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
     let listed = listed.iter().find(|task| task.name == "dated_child").unwrap();
-    assert!(listed.dated && listed.recent_dates.is_empty(), "only the single-task view reads dates");
+    assert!(listed.reads_date && listed.recent_dates.is_empty(), "only the single-task view reads dates");
 }
 
 #[tokio::test]
-async fn an_undated_task_s_view_has_no_dates() {
+async fn a_task_whose_function_takes_no_date_shows_its_dates_too() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
     let task = rpc.task("echo").await;
-    assert_eq!((task.dated, task.latest_date_only, task.dates, task.recent_dates), (false, false, None, Vec::new()));
+    assert_eq!((task.reads_date, task.latest_date_only, task.dates), (false, false, None));
+    let today = Utc::now().date_naive();
+    assert_eq!(task.recent_dates.len(), 30, "every date is one of its dates");
+    assert_eq!(task.recent_dates.last().map(|day| (day.date, day.state)), Some((today, DateState::Missing)));
 }
 
 #[tokio::test]
@@ -138,15 +141,15 @@ async fn the_runs_of_one_date_need_the_task_and_carry_their_date() {
 
     let page: Page<RunView> =
         rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(before(latest, 4)))).await;
-    let runs: Vec<(Uuid, Option<NaiveDate>)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
-    assert_eq!(runs, [(id(12), Some(before(latest, 4))), (id(11), Some(before(latest, 4)))]);
+    let runs: Vec<(Uuid, NaiveDate)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
+    assert_eq!(runs, [(id(12), before(latest, 4)), (id(11), before(latest, 4))]);
 
     let page: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(latest))).await;
-    let queued: Vec<(Uuid, RunStatus, Option<NaiveDate>)> =
+    let queued: Vec<(Uuid, RunStatus, NaiveDate)> =
         page.items.iter().map(|run| (run.run_id, run.status, run.for_date)).collect();
-    assert_eq!(queued, [(id(1), RunStatus::Queued, Some(latest))]);
-    assert_eq!(rpc.run(id(1)).await.for_date, Some(latest));
-    assert_eq!(rpc.run(id(14)).await.for_date, Some(before(latest, 6)));
+    assert_eq!(queued, [(id(1), RunStatus::Queued, latest)]);
+    assert_eq!(rpc.run(id(1)).await.for_date, latest);
+    assert_eq!(rpc.run(id(14)).await.for_date, before(latest, 6));
 
     let refused = rpc.refused(Request::RunsList(RunsQuery::new().for_date(latest))).await;
     assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");

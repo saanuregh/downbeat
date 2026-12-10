@@ -18,7 +18,7 @@ pub(crate) struct RunInfo {
     pub(crate) task: String,
     pub(crate) retries_so_far: u32,
     pub(crate) due_at: chrono::DateTime<chrono::Utc>,
-    pub(crate) for_date: Option<chrono::NaiveDate>,
+    pub(crate) for_date: chrono::NaiveDate,
     pub(crate) dry_run: bool,
 }
 

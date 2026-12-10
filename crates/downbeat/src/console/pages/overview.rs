@@ -164,7 +164,7 @@ async fn running_table(cx: &Cx, runs: &[RunView], more: bool) -> topcoat::Result
             <tr>
                 <td><a href=(format!("/tasks/{}", path_segment(&run.task))) id=(format!("running-task-{}", run.run_id))>(run.task.as_str())</a></td>
                 <td><a class="mono" href=(format!("/runs/{}", run.run_id)) id=(format!("running-run-{}", run.run_id))>(reasons::short(run.run_id))</a></td>
-                <td>(run.for_date.map_or_else(|| "—".to_owned(), |date| date.to_string()))</td>
+                <td>(run.for_date.to_string())</td>
                 <td>
                     if let Some(started) = run.started_at {
                         (clock.short(started, now)) " · " (duration((now - started).num_seconds()))

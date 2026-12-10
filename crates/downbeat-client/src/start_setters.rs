@@ -25,8 +25,7 @@ macro_rules! start_setters {
             self
         }
 
-        /// For a dated task: the date the run is for, in place of the default (the latest valid
-        /// date). The server refuses it for an undated task.
+        /// The date the run is for, in place of the default (the latest valid date).
         #[must_use]
         pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
             let $this = &mut self;

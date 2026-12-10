@@ -214,10 +214,10 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         if chains::cancelled(&ops.pool, row.chain_id).await? {
             return Err(chain_cancelled());
         }
-        // The new run is undated or for the same date, and obeys the task's date rules as any start.
+        // The new run is for the same date, and obeys the task's date rules as any start.
         let now = chrono::Utc::now();
-        let date = ops.registry.date_of_run(row.for_date, now);
-        let mut effects = super::start::date_effects(&ops.registry, found, row.input.as_ref(), date, false, None, now)?;
+        let mut effects =
+            super::start::date_effects(&ops.registry, found, row.input.as_ref(), row.for_date, false, None, now)?;
         effects.insert(
             0,
             format!(
@@ -237,7 +237,6 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         turn_key: row.turn_key.clone(),
         input: row.input.clone(),
         input_hash: row.input_hash.clone(),
-        for_date: row.for_date,
         dry_run: row.dry_run,
         actor: Some(by.to_owned()),
         ..NewRun::new(
@@ -245,6 +244,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
             limits,
             run_started_by,
             Place::Chain { chain_id: row.chain_id, parents: row.parents.clone() },
+            row.for_date,
         )
     };
     let mut transaction = ops.pool.begin().await?;

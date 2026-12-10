@@ -64,7 +64,7 @@ enum Command {
         /// The input, as JSON.
         #[arg(long)]
         input: Option<String>,
-        /// For a dated task, the date the run is for (YYYY-MM-DD); default its latest date.
+        /// The date the run is for (YYYY-MM-DD); default the task's latest date.
         #[arg(long)]
         for_date: Option<chrono::NaiveDate>,
         /// Ask for a dry run; only a task that takes `DryRun` accepts one.
@@ -101,7 +101,7 @@ struct StartArgs {
     /// The input, as JSON. Default `null`.
     #[arg(long)]
     input: Option<String>,
-    /// For a dated task, the date the run is for (YYYY-MM-DD); default its latest date.
+    /// The date the run is for (YYYY-MM-DD); default the task's latest date.
     #[arg(long)]
     for_date: Option<chrono::NaiveDate>,
     /// Run even when the task's conditions are false.

@@ -17,7 +17,6 @@ mod checks;
 mod dates;
 
 use checks::check_graph;
-pub(crate) use dates::WorkDay;
 
 /// A task with everything the pipelines say about it.
 pub(crate) struct RegisteredTask {

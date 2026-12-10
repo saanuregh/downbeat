@@ -33,8 +33,8 @@ async fn pruning_checks_a_locked_chain_again_as_the_data_is_then() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, chain_id)
-         VALUES ($1, 'noop', 'default', now(), 'person', $2)",
+        "INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, chain_id, for_date)
+         VALUES ($1, 'noop', 'default', now(), 'person', $2, CURRENT_DATE)",
     )
     .bind(Uuid::new_v4())
     .bind(old)

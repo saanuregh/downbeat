@@ -318,7 +318,7 @@ words! {
 }
 
 words! {
-    /// Where one date of a dated task stands: its latest run's outcome, or why it has none.
+    /// Where one date of a task stands: its latest run's outcome, or why it has none.
     DateState {
         /// Its latest run succeeded.
         Succeeded => "succeeded",

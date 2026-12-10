@@ -99,8 +99,8 @@ For example:
   work was already queued and the start joined it, which only a start that is not deliberate does
   ([the same-work rules](../build/pipelines.md#the-same-work-is-done-once)). `repeated` means the
   `idempotency_key` was used before.
-- `for_date` names the date a dated task's run is for; default the task's latest date that is ready.
-  An undated task refuses it (`bad_request`).
+- `for_date` names the date the run is for; default the task's latest date that is ready. Every
+  run has a date, and `RunView.for_date` is never null.
 - Whatever date is asked for, the run is created. When the task's `dates` rule turns its date off,
   it ends `skipped` with `date_off`. When the rule's `from` for the date has not come, it waits as
   `scheduled_later`. When the date's latest start (the rule's `until`, or its `finish_by` less
@@ -135,7 +135,7 @@ start. The console's options are in [Start](../operate/actions.md#start).
 | `even_if_queued` | `.even_if_queued()` | Create a run even when the same work is already queued. |
 | `ignore_conditions` | `.ignore_conditions()` | Run even when the task's `accepts` rule, a need, `if_changed`, `latest_date_only` or the task's `dates` rule would skip it or hold it back. |
 | `timeout_seconds` | `.timeout(duration)`, `.no_timeout()` | A timeout for this run only, in whole seconds; `0` means none. |
-| `for_date` | `.for_date(date)` | For a [dated task](../build/dated-tasks.md), the date the run is for (`YYYY-MM-DD`), in place of its latest ready date. The API refuses it for an undated task, and `InAppClient`'s typed start offers `.for_date(date)` only for a dated task. |
+| `for_date` | `.for_date(date)` | The [date](../build/dated-tasks.md) the run is for (`YYYY-MM-DD`), in place of its latest ready date. |
 
 - **Deliberate starts.** Any option except `priority` and `for_date` makes the start deliberate,
   so it never joins work already queued ([the same-work rules](../build/pipelines.md#the-same-work-is-done-once)).
@@ -170,8 +170,7 @@ start. The console's options are in [Start](../operate/actions.md#start).
 
 ### Backfills
 
-- Only a dated task can be backfilled; an undated task, or one that runs for its latest date only, is
-  `bad_request`.
+- Any task can be backfilled, except one that runs for its latest date only (`bad_request`).
 - `input` is the task's input for every date. Without it, `schedule` gives each date's input, as
   that schedule would have at the date's first occurrence. A task that takes an input needs one of
   them, and a `schedule` must be one of the task's (`bad_request`). An `input` that does not fit the
@@ -191,15 +190,16 @@ start. The console's options are in [Start](../operate/actions.md#start).
 - `skipped_because` is `link_not_taken` for a linked run whose link's `.when` rule was false
   ([Reading runs](../operate/runs.md#why-a-run-was-skipped-skipped_because)); a client older than
   the word reads it as `unknown`.
-- `dated` says each run is for a date, `latest_date_only` that only the latest date runs, and
-  `dates` names the task's `dates` rule; null without one.
+- `reads_date` says the task's function takes `date: ForDate`; every run has a date either way.
+  `latest_date_only` says only the latest date runs, and `dates` names the task's `dates` rule;
+  null without one.
 - `off` is the reason the task is [off in this deployment](../build/schedules.md#different-deployments),
   or null when it is on; an older server leaves it out, which reads as on. Starting, running a
   schedule of, retrying or backfilling a task that is off is `conflict`, with "<task> is off in
   this deployment: <reason>".
-- `recent_dates`, only from `tasks.get` and only for a dated task: its 30 dates ending at its default
-  date, oldest first, each with `date`, `state` and `run_id`. The states are in
-  [a dated task's dates](../integrate/api.md#a-dated-tasks-dates). At most 200 unfinished runs of the task
+- `recent_dates`, only from `tasks.get`: the task's 30 dates ending at its default date, oldest
+  first, each with `date`, `state` and `run_id`; empty for a task that is off. The states are in
+  [a task's dates](../integrate/api.md#a-tasks-dates). At most 200 unfinished runs of the task
   are read. A `dates` rule that takes the task's input cannot say here, so every date counts as
   the task's. Empty when the `dates` rule fails (logged).
 - `ScheduleView.input_now` is the input Run now would use, read as the task's input type reads it;
@@ -238,7 +238,7 @@ that is set must hold.
 | `queue` | Only this queue. |
 | `from`, `to` | Created (unfinished runs) or finished (finished runs) at or after `from` and before `to`. RFC 3339. |
 | `input` | `field=value`: only runs whose input's top-level `field` equals `value` as text, such as `date=2026-11-08`. |
-| `for_date` | `YYYY-MM-DD`: only a dated task's runs for this date. Needs `task` (`bad_request` without it). |
+| `for_date` | `YYYY-MM-DD`: only the task's runs for this date. Needs `task` (`bad_request` without it). |
 | `limit`, `cursor` | As for every page. |
 
 A word outside its set in `status`, the reason codes or `started_by` (`faild`, or `unknown`) is
@@ -311,6 +311,5 @@ It is also the answer when a rule about the call is broken:
 - an override with no note or no schedule;
 - a bad cursor;
 - `for_date` without `task` in `runs.list`;
-- a `for_date` in a start of an undated task;
 - a backfill the [notes](#backfills) refuse;
 - `days` outside 1 to 30.

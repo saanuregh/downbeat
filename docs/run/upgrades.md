@@ -59,8 +59,6 @@ Old and new builds may run against one database at the same time.
   usually because the task was removed or renamed. During a long rolling deploy, an old process
   can end a new task's runs this way too. How long it waits is in
   [`task_not_registered`](../operate/runs.md#how-a-run-failed-failed_because).
-- A task that becomes dated finds its queued runs without a date. Each fails as `bad_input` when a
-  worker claims it; start the runs again for the dates they were meant for.
 - A dry run of a task that does not take `DryRun` may be queued at a deploy: one queued before its
   task stopped taking `DryRun`, or a child an older build created in a dry chain, since an older
   build gave every child of a dry run the flag. Each fails as `bad_input` when a new worker claims

@@ -63,14 +63,12 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
     if lines.is_empty() {
         lines.push("started only by people and programs".to_owned());
     }
-    // What dates it runs for is not a trigger, so it comes after.
-    if task.spec.dated {
+    // What dates it runs for is not a trigger, so it comes after; without a rule, every date.
+    if task.spec.dates.is_some() || task.spec.latest_date_only {
         let dates =
             task.spec.dates.as_ref().map_or_else(|| "every date".to_owned(), |rule| format!("dates by {}", rule.name));
         let latest = if task.spec.latest_date_only { ", the latest only" } else { "" };
         lines.push(format!("for {dates}{latest}"));
-    } else if let Some(rule) = &task.spec.dates {
-        lines.push(format!("on dates by {}", rule.name));
     }
     lines
 }

@@ -29,9 +29,9 @@ fn supports_dry_runs<J: downbeat::SupportsDryRun>(task: J) -> J {
 #[tokio::test]
 async fn a_task_takes_dry_run_after_its_date() {
     let day = downbeat::date!("2026-11-23");
-    let dry = TestRun::dated(supports_dry_runs(settle), day).dry_run();
+    let dry = TestRun::new(supports_dry_runs(settle)).date(day).dry_run();
     assert_eq!(settle.test(&dry, 7).await, Outcome::Succeeded("2026-11-23 7 dry=true".into()));
-    let real = TestRun::dated(settle, day);
+    let real = TestRun::new(settle).date(day);
     assert_eq!(settle.test(&real, 7).await, Outcome::Succeeded("2026-11-23 7 dry=false".into()));
 
     let mut definition = Definition::without_state(chrono_tz::Europe::London);

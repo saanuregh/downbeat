@@ -1,11 +1,13 @@
-# Dated tasks
+# Dates
 
 For product developers writing a task that does one day's work. It covers `date: ForDate`, a
-task's `dates` rule, the helpers for dates, which date a run is for, and an undated task with
-dates. Its words are defined in the [glossary](../reference/glossary.md).
+task's `dates` rule, the helpers for dates, and which date a run is for. Its words are defined in
+the [glossary](../reference/glossary.md).
 
-A task that does a given day's work (a day's prices, a night's invoices) takes `date: ForDate` right
-after `run`. Every run of it is then *for* a date, and downbeat carries that date for you.
+Every run is *for* a date, and downbeat carries that date for you, from a schedule to its run and
+from a parent to its children. A task that does a given day's work (a day's prices, a night's
+invoices) reads it by taking `date: ForDate` right after `run`. A task whose function takes no date
+has dates all the same; it just does not read them.
 
 ```rust
 /// The day's summary, from that day's candles.
@@ -197,30 +199,23 @@ let open = downbeat::dates::is_open(trading_days, christmas);
 | The run | Its date |
 | --- | --- |
 | A scheduled run | Its occurrence's date, or the one of the task's dates the schedule picks with [`.for_previous_date()` or `.for_latest_date()`](schedules.md#picking-the-runs-date). |
-| A linked child | Its chain's date, even through an undated task in between. |
+| A linked child | Its parent's date, which every run of its chain shares. |
 | A **Retry this step** or a **Restart from here** | The original run's date. |
-| Any other start | The date it names, or the task's latest date up to today whose `from` has passed. A person's start before today's close is then for the last closed session. |
+| Any other start | The date it names, or the task's default date: its latest date up to today whose `from` has passed, in the definition's zone (today, for a task with no `dates` rule). A person's start before today's close is then for the last closed session. |
 
 - Two runs for different dates are never the same work, and `if_changed` compares only within a
-  date.
-- Any dated task can be [backfilled](../operate/actions.md), including one that only follows
-  another.
+  date. They still take turns: no two tries of one task with the same input run at the same
+  moment, whatever their dates (see [rule 2](../engine/spec.md)). So an `every` task's run begun
+  before midnight and the next date's first run do not overlap. A run that only waits, after
+  `not_ready`, between retries or for its `from`, holds up no other date.
+- Any task can be [backfilled](../operate/actions.md), including one that only follows another and
+  one whose function takes no date.
 - `.latest_date_only()` is for work that only makes sense for the newest date, such as filling a
   live cache. A run for a date older than one the task has already succeeded for, not as a dry
   run, is skipped as `not_latest_date`, so older results never overwrite newer ones. Such a task
   cannot be backfilled.
-- Making a task dated needs no other step, except for its runs queued before the deploy: they have
-  no date, so each fails as `bad_input` when a worker claims it. See
-  [rolling deploys](../run/upgrades.md#rolling-deploys).
-- Only a dated task has `.latest_date_only()` on its pipeline entry, `.for_date(date)` on a typed
-  start, the `done_on_same_date()` [need](pipelines.md#needs-preconditions), and `TestRun::dated`. Using one on an undated task fails to compile,
-  with an error that says the task is not dated.
-
-## An undated task with dates
-
-An undated task may have a `dates` rule too, such as a task that clears today's quotes only on a
-trading day (`clear_intraday_quotes` above).
-
-- Its run's date is the date it was due, in the definition's zone, as `run.due_date()` reads it.
-- A person's start on a holiday is skipped, where a dated task would redo the latest trading day.
-- Its schedules do not fire on its off dates.
+- Adding `date: ForDate` to a function, or removing it, changes only whether the function reads
+  the date; runs already queued keep theirs.
+- A task whose function takes no date, such as `clear_intraday_quotes` above, follows all of this:
+  its `dates` rule judges its run's date, its schedules do not fire on its off dates, and a
+  person's start on a holiday is for its latest trading day.

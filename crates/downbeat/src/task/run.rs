@@ -24,8 +24,8 @@ pub struct Run {
     pub(crate) id: Uuid,
     pub(crate) retries_so_far: u32,
     pub(crate) due_at: DateTime<Utc>,
-    /// The date a dated task's run is for; `None` for an undated task.
-    pub(crate) for_date: Option<NaiveDate>,
+    /// The date the run is for.
+    pub(crate) for_date: NaiveDate,
     pub(crate) dry_run: bool,
     /// The definition's zone, which [`Run::today`] reads the date in.
     pub(crate) zone: Tz,
@@ -168,9 +168,9 @@ impl Run {
     }
 
     /// The date of [`Run::due_at`] in the definition's zone (in a test, the zone given to
-    /// [`TestRun::in_zone`](crate::testing::TestRun::in_zone), or UTC). An undated task's `dates`
-    /// rule judged the run by this date, so work for "the day it was due" reads it, not
-    /// [`Run::today`], which moves on when the run is late or retried after midnight.
+    /// [`TestRun::in_zone`](crate::testing::TestRun::in_zone), or UTC). Unlike [`Run::today`], it
+    /// does not move on when the run is late or retried after midnight. The date the run is for
+    /// is its `date: ForDate`, which may differ.
     pub fn due_date(&self) -> NaiveDate {
         self.due_at.with_timezone(&self.zone).date_naive()
     }
@@ -188,7 +188,7 @@ impl Run {
     }
 
     /// A run for `run-once`, for this date: its first try, due now.
-    pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
+    pub(crate) fn for_run_once(for_date: NaiveDate, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
         Run {
             id: Uuid::nil(),
             retries_so_far: 0,

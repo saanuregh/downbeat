@@ -25,9 +25,9 @@ async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropp
     for (run, finished_ago) in [(stale, "25 hours"), (recent, "1 minute")] {
         sqlx::query(
             "WITH h AS (INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at)
+                    created_at, status, reason, finished_at, for_date)
              VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - $3::interval, 'succeeded', 'Succeeded.',
-                     now() - $3::interval) RETURNING run_id)
+                     now() - $3::interval, CURRENT_DATE) RETURNING run_id)
              INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
         )
         .bind(run)
@@ -61,9 +61,9 @@ async fn dropping_a_stale_delivery_logs_an_error() {
     let stale = Uuid::new_v4();
     sqlx::query(
         "WITH h AS (INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
-                created_at, status, reason, finished_at)
+                created_at, status, reason, finished_at, for_date)
          VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - interval '25 hours', 'succeeded',
-                 'Succeeded.', now() - interval '25 hours') RETURNING run_id)
+                 'Succeeded.', now() - interval '25 hours', CURRENT_DATE) RETURNING run_id)
          INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
     )
     .bind(stale)

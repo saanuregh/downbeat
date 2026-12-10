@@ -17,7 +17,9 @@ use super::runs::{Call, RunRow};
 /// The pauses are read once, not for each run: a paused queue ends the claim before the index is
 /// read, and the tasks it may take (its own, less the paused ones) are an index condition, so the
 /// runs of other tasks ahead of them are passed over inside the index. Runs waiting for a turn are
-/// still read one by one.
+/// still read one by one: a run is passed over while another run holds its turn key, or while
+/// another try of its task with its input runs, whatever its date (rule 2). A linked run not yet
+/// prepared has neither, so it is claimed and finds a taken turn when its function would start.
 pub(crate) async fn claim(
     executor: impl sqlx::PgExecutor<'_>,
     queue: &str,
@@ -47,6 +49,10 @@ pub(crate) async fn claim(
                    AND (c.turn_key IS NULL OR NOT EXISTS (
                           SELECT 1 FROM downbeat.run x
                            WHERE x.turn_key = c.turn_key AND x.calls > 0 AND x.run_id <> c.run_id))
+                   AND (c.input_hash IS NULL OR NOT EXISTS (
+                          SELECT 1 FROM downbeat.run y
+                           WHERE y.task_name = c.task_name AND y.input_hash = c.input_hash
+                             AND y.function_started_at IS NOT NULL AND y.run_id <> c.run_id))
                  ORDER BY c.priority DESC, c.run_at
                  LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING r.*"
@@ -80,7 +86,7 @@ pub(crate) async fn prepared(
         "UPDATE downbeat.run r SET input = $3, input_hash = $4, turn_key = $5,
                 joins_queued_work = joins_queued_work AND NOT EXISTS (
                     SELECT 1 FROM downbeat.run o
-                     WHERE o.task_name = r.task_name AND o.for_date IS NOT DISTINCT FROM r.for_date
+                     WHERE o.task_name = r.task_name AND o.for_date = r.for_date
                        AND o.input_hash = $4 AND o.calls = 0 AND o.joins_queued_work AND o.run_id <> r.run_id)
           WHERE run_id = $1 AND fence = $2",
     )
@@ -98,13 +104,15 @@ pub(crate) async fn prepared(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FunctionStart {
     Started,
-    /// Another run holds this run's turn; it goes back to the queue.
+    /// Another run holds this run's turn, or has a try of its task with its input running; it goes
+    /// back to the queue.
     TurnTaken,
     /// The worker no longer holds the run.
     Lost,
 }
 
-/// Records that the function is being called. On a run's first call this takes its turn.
+/// Records that the function is being called. On a run's first call this takes its turn; every
+/// call holds its task and input's one running try (`run_try`) until the run is requeued or ends.
 pub(crate) async fn function_started(pool: &PgPool, held: Held, lease: Duration) -> sqlx::Result<FunctionStart> {
     let result = sqlx::query(
         "UPDATE downbeat.run
@@ -120,7 +128,9 @@ pub(crate) async fn function_started(pool: &PgPool, held: Held, lease: Duration)
     match result {
         Ok(done) if done.rows_affected() == 1 => Ok(FunctionStart::Started),
         Ok(_) => Ok(FunctionStart::Lost),
-        Err(sqlx::Error::Database(error)) if error.constraint() == Some("run_turn") => Ok(FunctionStart::TurnTaken),
+        Err(sqlx::Error::Database(error)) if matches!(error.constraint(), Some("run_turn" | "run_try")) => {
+            Ok(FunctionStart::TurnTaken)
+        }
         Err(error) => Err(error),
     }
 }

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::schedule::{DateRule, Schedule, ScheduleSpec};
 use crate::state::LazyState;
-use crate::task::{Backoff, DatedTask, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
+use crate::task::{Backoff, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
 
 pub use link::{LinkSpec, one_parent, one_parent_ignored};
 pub use link::{MapExt, Mapped, Parents, When, WhenExt};
@@ -100,9 +100,8 @@ impl<J, P> std::fmt::Debug for TaskBuilder<'_, J, P> {
 impl<J: Task, P> TaskBuilder<'_, J, P> {
     /// Start the task at a schedule's times, or at each of several schedules' times: one
     /// schedule, or a list, an array or an `Option` of them, such as one per broker. A schedule
-    /// must supply the task's input, its rule's date kind is the task's, and every schedule after
-    /// a task's first needs a name.
-    pub fn schedule(self, schedules: impl IntoIterator<Item = Schedule<J::Input, J::Date>>) -> Self {
+    /// must supply the task's input, and every schedule after a task's first needs a name.
+    pub fn schedule(self, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self {
         self.entry.schedules.extend(schedules.into_iter().map(|schedule| schedule.spec));
         self
     }
@@ -260,12 +259,8 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     }
 
     /// Skip a run for a date older than one the task has succeeded for, so older results never
-    /// overwrite newer ones; such a task is never backfilled. Only for a dated task.
-    // The bound is on the method, not an impl, so an undated task gets `DatedTask`'s message.
-    pub fn latest_date_only(self) -> Self
-    where
-        J: DatedTask,
-    {
+    /// overwrite newer ones; such a task is never backfilled.
+    pub fn latest_date_only(self) -> Self {
         self.entry.task.latest_date_only = true;
         self
     }

@@ -51,7 +51,7 @@ reaper takes it back. The reaper is the part of every downbeat process that take
 | Why | Meaning | What to do |
 | --- | --- | --- |
 | No free slot (`no_free_worker`) | Due, and waiting for a slot. The reason says whether every slot on the queue is busy or no running worker serves the queue. Also a run just released by a shutdown, or taken back from a worker lost before its function started. | Add slots or workers for the queue, or check that a worker serving it runs. |
-| Waiting its turn (`waiting_turn`) | Another run holds its turn. It does the same work, or the task allows one run at a time per value of an input field (`one_at_a_time_per`) and that run has the same value. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
+| Waiting its turn (`waiting_turn`) | Another run holds its turn. It does the same work; or it is running a try of the same task with the same input for another date; or the task allows one run at a time per value of an input field (`one_at_a_time_per`) and that run has the same value. The reason names the run it waits for. | Usually nothing. If the holder is stuck, look at it. |
 | Paused (`paused`) | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
 | Not ready yet (`not_ready`) | The task said what it needs is not there yet, and it will check again later. In code, the function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
 | Waiting to try again (`backing_off`) | An attempt failed, and the next one waits for a pause the developer set (`retry_after`). The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
@@ -69,9 +69,9 @@ A skipped run did not do its work. Nothing that follows it in the chain runs.
 | Nothing to do (`task_skipped`) | The task said there was nothing to do. The reason is its message. In code, the function returned `skip("…")`, or the program exited with status 76 and the reason is the last line of its standard error. |
 | Input not accepted (`not_accepted`) | The task does not take this input: the input failed the task's own test of what it accepts (its `accepts` rule). The reason names the test. |
 | Need not met (`need_not_met`) | The task needs another task to have succeeded first, and it had not. A dry run of it does not count. The reason names the needed task. |
-| Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. For a dated task, the last success for the same date. A dry run's success does not count. |
+| Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. It compares with the last success for the same date. A dry run's success does not count. |
 | Not the latest date (`not_latest_date`) | The task runs only for its newest date (`latest_date_only`), and it already succeeded for a newer date than this run's, not as a dry run. |
-| Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule turns it off, and the reason gives the rule's. An undated task's run is for the date it was created. |
+| Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule turns it off, and the reason gives the rule's. |
 | Already done (`already_done`) | The run came from a schedule whose times are tries at one piece of work (`.unless_already_done()`), and that work had already succeeded for its date, with the same input, by the run the reason names. When the work is already done as the schedule fires, the occurrence makes no run at all, and the calendar shows it skipped with the same reason. |
 | Link not taken (`link_not_taken`) | The run came after other runs in its chain (its parents), and the developer made that step happen only sometimes (a `.when` rule on the link). For what the parents handed over, the answer was no. The reason names the parents and the rule. A start by hand is never skipped this way. |
 
@@ -118,7 +118,7 @@ by default) and on which kinds of failure it retries (`retry_on`, every kind by 
 
 The run's page names the person or program, and the schedule when someone ran a schedule now.
 
-## A dated task's dates
+## A task's dates
 
-For a [dated task](../build/dated-tasks.md), where each of its recent dates stands is in the API's
-`tasks.get`; see [a dated task's dates](../integrate/api.md#a-dated-tasks-dates).
+Where each of a task's recent [dates](../build/dated-tasks.md) stands is in the API's `tasks.get`;
+see [a task's dates](../integrate/api.md#a-tasks-dates).

@@ -185,6 +185,6 @@ pub(crate) mod env_names {
     pub(crate) const RUN_ID: &str = "TASK_RUN_ID";
     pub(crate) const ATTEMPT: &str = "TASK_ATTEMPT";
     pub(crate) const DRY_RUN: &str = "TASK_DRY_RUN";
-    /// A dated program task's date, `YYYY-MM-DD`.
+    /// The date the run is for, `YYYY-MM-DD`.
     pub(crate) const DATE: &str = "TASK_DATE";
 }

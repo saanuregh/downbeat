@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::runs::{Call, NewRun, Place, create};
-use crate::registry::{RegisteredTask, Registry};
+use crate::registry::Registry;
 
 /// Everything recorded about a run's ending.
 #[derive(Debug, Clone)]
@@ -73,7 +73,7 @@ pub(crate) struct HistoryRow {
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
-    pub(crate) for_date: Option<NaiveDate>,
+    pub(crate) for_date: NaiveDate,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) without_children: bool,
@@ -262,48 +262,15 @@ pub(crate) async fn create_children(
         }
         let parents = parents.into_iter().flatten().map(|(run_id, _)| run_id).collect();
         let limits = &child.spec.limits;
+        // A child is for its chain's date, which every run of the chain shares.
+        let place = Place::Chain { chain_id: ended.chain_id, parents };
         let run = NewRun {
             dry_run: ended.dry_run,
-            for_date: child_date(connection, registry, child, ended).await?,
-            ..NewRun::new(child_name, limits, StartedBy::Link, Place::Chain { chain_id: ended.chain_id, parents })
+            ..NewRun::new(child_name, limits, StartedBy::Link, place, ended.for_date)
         };
         create(connection, &run).await?;
     }
     Ok(())
-}
-
-/// The date a linked child is for: `None` when it is undated, otherwise its chain's date. Every
-/// dated run of a chain is for the same date, so that is the ended run's date, or, when it is
-/// undated (an undated parent of a join, or an undated task between two dated ones), the date of
-/// any dated run already in the chain; the child's default date only when the chain has none. A
-/// `dates` rule that fails here cannot stop the parent's ending, so the child is
-/// then for today, and the failure is logged.
-async fn child_date(
-    connection: &mut PgConnection,
-    registry: &Registry,
-    child: &RegisteredTask,
-    ended: &HistoryRow,
-) -> sqlx::Result<Option<NaiveDate>> {
-    if !child.spec.dated {
-        return Ok(None);
-    }
-    if ended.for_date.is_some() {
-        return Ok(ended.for_date);
-    }
-    let in_chain: Option<NaiveDate> = sqlx::query_scalar(
-        "SELECT for_date FROM downbeat.run_history WHERE chain_id = $1 AND for_date IS NOT NULL LIMIT 1",
-    )
-    .bind(ended.chain_id)
-    .fetch_optional(&mut *connection)
-    .await?;
-    if in_chain.is_some() {
-        return Ok(in_chain);
-    }
-    let now = Utc::now();
-    Ok(Some(registry.default_date(child, None, now).unwrap_or_else(|error| {
-        tracing::warn!(task = child.spec.name, %error, "the default date could not be chosen; the run is for today");
-        now.with_timezone(&registry.zone).date_naive()
-    })))
 }
 
 /// How each of a link's parents last ended in a chain, in the link's order: `None` for a parent

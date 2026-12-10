@@ -5,7 +5,6 @@
 //! date off, so they never fire. The ones that fire all day, and those whose rule decides, are only
 //! in `firing`, which tests use one engine step at a time with no app running.
 
-use downbeat::DateKind;
 use downbeat::prelude::*;
 
 use crate::{AppState, ScheduleGroup};
@@ -91,13 +90,8 @@ pub fn only_the_31st(date: NaiveDate) -> DateIs {
 }
 
 pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
-    // Generic fns, not closures: a closure's date kind is fixed by the first task it serves.
-    fn at_three<D: DateKind>() -> Schedule<(), D> {
-        daily_at(time!("03:00"))
-    }
-    fn midnight<D: DateKind>() -> Schedule<(), D> {
-        daily_at(time!("00:00"))
-    }
+    let at_three = || daily_at(time!("03:00"));
+    let midnight = || daily_at(time!("00:00"));
     let all_day = || every(10.minutes());
     pipeline
         .task(on_the_clock)

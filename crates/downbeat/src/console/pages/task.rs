@@ -166,12 +166,12 @@ fn subtitle(shown: &TaskView) -> String {
         _ => "Function",
     };
     let mut words = vec![format!("{kind} task on queue {}", shown.queue)];
-    if shown.dated {
-        words.push("dated".to_owned());
-        words.extend(shown.dates.as_ref().map(|rule| format!("dates: {rule}")));
-        if shown.latest_date_only {
-            words.push("only the latest date runs".to_owned());
-        }
+    if shown.reads_date {
+        words.push("reads its date".to_owned());
+    }
+    words.extend(shown.dates.as_ref().map(|rule| format!("dates: {rule}")));
+    if shown.latest_date_only {
+        words.push("only the latest date runs".to_owned());
     }
     words.join(" · ")
 }
@@ -181,7 +181,7 @@ fn subtitle(shown: &TaskView) -> String {
 async fn task_actions(cx: &Cx, path: &str, shown: &TaskView) -> topcoat::Result<impl View> {
     // A task that is off refuses every start, so none is offered.
     let on = shown.off.is_none();
-    let can_backfill = on && shown.dated && !shown.latest_date_only;
+    let can_backfill = on && !shown.latest_date_only;
     Ok(view! {
         <div class="actions" data-test="task-actions">
             if on {

@@ -103,11 +103,11 @@ fn check_names_a_task_s_dates_rule_in_either_shape() {
         "{output}"
     );
     assert!(
-        output.contains("  market_by_noon\n    started only by people and programs\n    on dates by market_hours\n"),
+        output.contains("  market_by_noon\n    started only by people and programs\n    for dates by market_hours\n"),
         "{output}"
     );
     assert!(
-        output.contains("  undated_by_noon\n    started only by people and programs\n    on dates by by_noon\n"),
+        output.contains("  undated_by_noon\n    started only by people and programs\n    for dates by by_noon\n"),
         "{output}"
     );
 }

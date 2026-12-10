@@ -48,14 +48,14 @@ pub enum Error {
         #[source]
         source: Option<serde_json::Error>,
     },
-    /// The start was refused for a reason the variants above do not name, such as a date given
-    /// for an undated task; nothing was created.
+    /// The start was refused for a reason the variants above do not name, such as a task that is
+    /// off in this deployment; nothing was created.
     #[error("{0}")]
     Refused(String),
-    /// A dated task's `dates` rule failed, so the date of its run could not be chosen.
+    /// A task's `dates` rule failed, so the date of its run could not be chosen.
     #[error("the date of a run of {task} could not be chosen: {error}")]
     Dates {
-        /// The dated task.
+        /// The task.
         task: String,
         /// How its rule failed.
         error: String,

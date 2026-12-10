@@ -27,9 +27,9 @@ async fn chain_of(pool: &PgPool, first_task: &str, runs: &[(&str, i32)]) -> Uuid
     for (task, minutes) in runs {
         sqlx::query(
             "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at)
+                    created_at, status, reason, finished_at, for_date)
              VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4),
-                     'succeeded', 'Test.', now() - make_interval(mins => $4))",
+                     'succeeded', 'Test.', now() - make_interval(mins => $4), CURRENT_DATE)",
         )
         .bind(Uuid::new_v4())
         .bind(task)

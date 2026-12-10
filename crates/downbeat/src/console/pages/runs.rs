@@ -56,13 +56,12 @@ pub(super) fn is_unfinished(status: RunStatus) -> bool {
     matches!(status, RunStatus::Queued | RunStatus::Running)
 }
 
-/// Runs in a table, newest first as given, each linking to its run; the date column only when
-/// some run has a date. `empty` is the text shown when there are none.
+/// Runs in a table, newest first as given, each linking to its run, with the date each is for.
+/// `empty` is the text shown when there are none.
 #[component]
 pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_task: bool, empty: &str) -> topcoat::Result<impl View> {
     let clock = Clock::of(cx);
     let now = Utc::now();
-    let show_date = runs.iter().any(|run| run.for_date.is_some());
     let rows: Vec<Row> = runs.iter().map(|run| Row::of(run, clock, now)).collect();
     Ok(view! {
         data_table(test: "runs-table", rows: rows.len(), empty: empty,
@@ -71,7 +70,7 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_task: bool, empty:
                     <th>"Run"</th>
                     <th>"Status"</th>
                     if show_task { <th>"Task"</th> }
-                    if show_date { <th>"For date"</th> }
+                    <th>"For date"</th>
                     <th>"Started by"</th>
                     <th>"Created"</th>
                     <th>"Took"</th>
@@ -86,7 +85,7 @@ pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_task: bool, empty:
                         if show_task {
                             <td class="name"><a href=(row.task_href) id=(format!("run-task-{}", row.id)) data-test="run-task">breakable(name: &row.task)</a></td>
                         }
-                        if show_date { <td class="nowrap">(row.for_date)</td> }
+                        <td class="nowrap">(row.for_date)</td>
                         <td data-test="started-by">(row.started_by)</td>
                         <td class="nowrap" title=(row.created_full)>(row.created)</td>
                         <td class="nowrap">(row.took)</td>
@@ -134,7 +133,7 @@ impl Row {
             status: run.status,
             task: run.task.clone(),
             task_href: format!("/tasks/{}", path_segment(&run.task)),
-            for_date: run.for_date.map_or_else(|| "–".to_owned(), |date| date.to_string()),
+            for_date: run.for_date.to_string(),
             started_by: run.actor.clone().unwrap_or_else(|| run.started_by.as_str().to_owned()),
             created: clock.short(run.created_at, now),
             created_full: clock.full(run.created_at),

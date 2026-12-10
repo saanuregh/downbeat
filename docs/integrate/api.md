@@ -2,7 +2,7 @@
 
 For developers of other services that start tasks or read runs over HTTP, in any language. It walks
 through getting a key, making a call, starting a task, idempotency, previews and errors, and lists
-a dated task's dates. Every method, with its params, result and errors, is in the
+a task's dates. Every method, with its params, result and errors, is in the
 [API reference](../reference/api.md). A Rust service can use [the Rust client](rust-client.md) instead of writing calls by hand, and a person at a
 terminal can start a task with the product's [`<binary> start`](../reference/cli.md#start).
 
@@ -94,10 +94,10 @@ Branch on the error's `data.code`, such as `not_found` or `conflict`, not on its
 its sentence. When it is `database`, try again. The error shape, an example and every code are in
 [errors](../reference/api.md#errors).
 
-## A dated task's dates
+## A task's dates
 
-`tasks.get` lists a [dated task](../build/dated-tasks.md)'s last 30 dates in `recent_dates`, each
-with where it stands:
+`tasks.get` lists a task's last 30 [dates](../build/dated-tasks.md) in `recent_dates`, each with
+where it stands:
 
 | State | Meaning |
 | --- | --- |

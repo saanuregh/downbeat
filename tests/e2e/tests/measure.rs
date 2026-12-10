@@ -125,8 +125,9 @@ async fn pruning_a_month_of_history() {
                     SELECT gen_random_uuid(), 'basics', 'noop', now() - interval '40 days' - n * interval '1 second'
                       FROM generate_series(1, 60000) AS n RETURNING chain_id, started_at)
          INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                           status, reason, finished_at)
-         SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at
+                                           status, reason, finished_at, for_date)
+         SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at,
+                started_at::date
            FROM c",
     )
     .execute(&database.pool)
@@ -270,9 +271,9 @@ async fn seed_todays_occurrences(database: &Database, count: usize) {
               c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     SELECT chain_id, 'measured', 'on_many_schedules', due FROM o)
          INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id,
-                                           created_at, calls, status, reason, started_at, finished_at)
+                                           created_at, calls, status, reason, started_at, finished_at, for_date)
          SELECT gen_random_uuid(), 'on_many_schedules', 'default', 0, due, 'schedule', schedule, chain_id, due, 1,
-                'succeeded', 'Succeeded.', due, due + interval '1 second'
+                'succeeded', 'Succeeded.', due, due + interval '1 second', due::date
            FROM o",
     )
     .bind(i32::try_from(count).unwrap())
@@ -481,9 +482,9 @@ async fn statements_of_runs_and_chain_actions() {
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
                     SELECT gen_random_uuid(), 'basics', 'noop' FROM generate_series(1, $1) RETURNING chain_id)
          INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash,
-                                           created_at, calls, status, failed_because, reason, finished_at)
+                                           created_at, calls, status, failed_because, reason, finished_at, for_date)
          SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', chain_id, jsonb_build_object('n', 1),
-                md5(chain_id::text), now(), 1, 'failed', 'error', 'Failed.', now()
+                md5(chain_id::text), now(), 1, 'failed', 'error', 'Failed.', now(), CURRENT_DATE
            FROM c RETURNING run_id",
     )
     .bind(calls)

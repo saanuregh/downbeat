@@ -48,7 +48,6 @@ pub(crate) async fn start(
 ) -> Result<Acted<Started>, Error> {
     let found = task(&ops.registry, name)?;
     refuse_off(found)?;
-    refuse_date_of_undated(found, request)?;
     let asked = Asked {
         task: found,
         input: request.input.clone(),
@@ -78,7 +77,6 @@ pub(crate) async fn start_schedule(
     if !request.input.is_null() {
         return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
     }
-    refuse_date_of_undated(found, request)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
     let chosen = match plan::ask(&ops.registry, schedule, found, &occurrence).map_err(Error::RuleFailed)? {
@@ -92,19 +90,16 @@ pub(crate) async fn start_schedule(
     // Run now is for the date the schedule would give an occurrence now, unless the request names
     // one. On a date the task does not have, it is for the task's latest date, as any start is.
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
-    let for_date = match (request.for_date, chosen) {
-        (Some(date), _) => Some(date),
-        (None, None) => None,
-        (None, Some(date)) if found.has_date(date, Some(&input), ops.registry.zone).map_err(Error::RuleFailed)? => {
-            Some(date)
-        }
-        (None, Some(date)) => {
+    let for_date = match request.for_date {
+        Some(date) => date,
+        None if found.has_date(chosen, Some(&input), ops.registry.zone).map_err(Error::RuleFailed)? => chosen,
+        None => {
             let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
             effects.push(format!(
-                "{date} is not one of {}'s dates; the run is for {latest}, its latest.",
+                "{chosen} is not one of {}'s dates; the run is for {latest}, its latest.",
                 found.spec.name
             ));
-            Some(latest)
+            latest
         }
     };
     if mode == Mode::Preview {
@@ -122,20 +117,9 @@ pub(crate) async fn start_schedule(
             Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
         }
     }
-    let asked = Asked { task: found, input, strict: false, schedule: Some(name.to_owned()), for_date, effects };
+    let asked =
+        Asked { task: found, input, strict: false, schedule: Some(name.to_owned()), for_date: Some(for_date), effects };
     start_asked(ops, actor, mode, asked, request, idempotency).await
-}
-
-/// A request field is never silently dropped: an undated task's run has no date, so a start that
-/// names one is refused.
-fn refuse_date_of_undated(found: &RegisteredTask, request: &StartRequest) -> Result<(), Error> {
-    if request.for_date.is_some() && !found.spec.dated {
-        return Err(Error::BadRequest(format!(
-            "{} is not dated, so it takes no `for_date`; leave it out",
-            found.spec.name
-        )));
-    }
-    Ok(())
 }
 
 /// A start once its task and input are known.
@@ -173,11 +157,10 @@ async fn start_asked(
         let registry = &ops.registry;
         let now = chrono::Utc::now();
         let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;
-        // The run is prepared once it is due, and an undated run's date is the date it is due.
+        // The run is prepared once it is due.
         let due = options.wait_until.map_or(now, |at| at.max(now));
-        let rules_date = registry.date_of_run(date, due);
         let ignore = options.ignore_conditions;
-        effects.extend(date_effects(registry, found, Some(&input), rules_date, ignore, options.timeout, due)?);
+        effects.extend(date_effects(registry, found, Some(&input), date, ignore, options.timeout, due)?);
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
     }
     let request = CheckedStart {
@@ -210,14 +193,12 @@ async fn preview_start(
     input: &Value,
     input_hash: &str,
     options: &StartOptions,
-    for_date: Option<NaiveDate>,
+    for_date: NaiveDate,
     mut effects: Vec<String>,
 ) -> Result<Acted<Started>, Error> {
     let name = found.spec.name;
     let queued = runs::queued_for_same_work(&ops.pool, name, for_date, input_hash).await?;
-    if let Some(date) = for_date {
-        effects.push(format!("Would run {name} for {date}."));
-    }
+    effects.push(format!("Would run {name} for {for_date}."));
     match queued {
         Some(run_id) if !options.deliberate() => {
             effects
@@ -243,7 +224,7 @@ async fn false_conditions(
     ops: &Operations,
     found: &RegisteredTask,
     input: &Value,
-    for_date: Option<NaiveDate>,
+    for_date: NaiveDate,
 ) -> Result<Vec<String>, Error> {
     let mut false_now = Vec::new();
     if let Some(rule) = &found.spec.accepts
@@ -254,13 +235,10 @@ async fn false_conditions(
     for need in &found.needs {
         let met = match need.test {
             NeedTest::DoneWithin(within) => history::succeeded_within(&ops.pool, need.task, within).await?,
-            NeedTest::DoneOnSameDate => match for_date {
-                Some(date) => {
-                    ops.registry.needed_date_off(need.task, date).map_err(Error::RuleFailed)?
-                        || history::succeeded_on_date(&ops.pool, need.task, date).await?
-                }
-                None => false,
-            },
+            NeedTest::DoneOnSameDate => {
+                ops.registry.needed_date_off(need.task, for_date).map_err(Error::RuleFailed)?
+                    || history::succeeded_on_date(&ops.pool, need.task, for_date).await?
+            }
         };
         if !met {
             false_now.push(format!("needs {}", need.task));
@@ -273,8 +251,8 @@ async fn false_conditions(
 /// What the task's `dates` rule would do to a run for `date` prepared at `at`, as preparing it
 /// would decide: skip a date it turns off, wait for a date whose `from` has not come, and expire a
 /// run whose latest start (its `until`, or its `finish_by` less a call of the run's `timeout` and
-/// the time to stop) has passed by the time it may start. `date` is the date the rule looks at, from
-/// `Registry::date_of_run`; an `input` of `None` is not known yet.
+/// the time to stop) has passed by the time it may start. `date` is the run's date; an `input` of
+/// `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,

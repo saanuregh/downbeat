@@ -1,4 +1,4 @@
-//! Tasks, a dated task's dates, pipelines and chains.
+//! Tasks, a task's dates, pipelines and chains.
 
 use std::collections::BTreeMap;
 
@@ -57,15 +57,16 @@ pub struct TaskView {
     pub paused: Option<PauseView>,
     /// Whether it has not succeeded within its `expect_success_every`.
     pub overdue: bool,
-    /// Whether each run is for a date (the function takes a `ForDate`).
-    pub dated: bool,
+    /// Whether the task's function reads the date its run is for (it takes a `ForDate`). Every
+    /// run has a date either way.
+    pub reads_date: bool,
     /// Whether only the latest date runs (`latest_date_only`).
     pub latest_date_only: bool,
-    /// The name of the rule the task's dates follow: its `dates` rule, or the one it takes from its
-    /// dated parents; null when every date is one of its dates (no rule).
+    /// The name of the rule the task's dates follow: its `dates` rule; null when every date is one
+    /// of its dates (no rule).
     pub dates: Option<String>,
-    /// Only in the single-task view, and only for a dated task: its 30 dates ending at its default
-    /// date, oldest first, each by its latest run that is not a dry run. Empty otherwise.
+    /// Only in the single-task view: its 30 dates ending at its default date, oldest first, each by
+    /// its latest run that is not a dry run. Empty otherwise, and for a task that is off.
     pub recent_dates: Vec<RecentDate>,
     /// Why the task is off in this deployment (`.off_if(condition, reason)`), so every start is
     /// refused and its schedules never fire; null when it is on. Absent from an older server, which read as on.
@@ -73,7 +74,7 @@ pub struct TaskView {
     pub off: Option<String>,
 }
 
-/// One date of a dated task and where it stands.
+/// One date of a task and where it stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentDate {
     /// The date.

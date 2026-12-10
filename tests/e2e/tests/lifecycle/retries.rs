@@ -40,8 +40,10 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
-         VALUES ($1, 'bad_input_with_attempts', 'default', 0, now(), 'client', $2, '{\"n\": \"not a number\"}', 'h', 'bad_input_with_attempts:h')",
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
+                                   for_date)
+         VALUES ($1, 'bad_input_with_attempts', 'default', 0, now(), 'client', $2, '{\"n\": \"not a number\"}', 'h',
+                 'bad_input_with_attempts@' || CURRENT_DATE || ':h', CURRENT_DATE)",
     )
     .bind(bad)
     .bind(chain)

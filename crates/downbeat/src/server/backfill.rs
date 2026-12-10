@@ -1,5 +1,5 @@
-//! Driving backfills: a dated task run for each of its dates in a range, one date at a time, in
-//! order, each date its own chain.
+//! Driving backfills: a task run for each of its dates in a range, one date at a time, in order,
+//! each date its own chain.
 
 use crate::rpc::types::{BackfillState, StartedBy};
 use chrono::NaiveDate;
@@ -101,10 +101,9 @@ async fn start_next_date(
             let limits = &task.spec.limits;
             // A person asked for this date, so no occurrence expiry applies; `start_within` does.
             let run = NewRun {
-                turn_key: Some(turn_key(name, limits, Some(date), &input_hash, turn_value.as_deref())),
+                turn_key: Some(turn_key(name, limits, date, &input_hash, turn_value.as_deref())),
                 input: Some(input),
                 input_hash: Some(input_hash),
-                for_date: Some(date),
                 schedule: backfill.schedule.clone(),
                 actor: Some(backfill.created_by.clone()),
                 ..NewRun::new(
@@ -112,6 +111,7 @@ async fn start_next_date(
                     limits,
                     StartedBy::Backfill,
                     Place::NewChain { pipeline: task.pipeline.clone(), backfill_id: Some(backfill.backfill_id) },
+                    date,
                 )
             };
             let (Created::New { chain_id, .. } | Created::Joined { chain_id, .. }) =

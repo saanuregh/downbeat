@@ -149,20 +149,33 @@ async fn queued_reasons(
             .map(|pause| (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
     }
 
-    let turns: Vec<&str> = rows
+    // Rule 2's two cases: another run holds the turn key, or has a try of the same task and input
+    // running for another date.
+    let unexplained: Vec<&RunRow> = rows
         .iter()
         .zip(&reasons)
         .filter(|(row, reason)| waiting(row) && reason.is_none())
-        .filter_map(|(row, _)| row.turn_key.as_deref())
+        .map(|(row, _)| row)
         .collect();
-    if !turns.is_empty() {
-        let holders = runs::turn_holders(pool, &turns).await?;
+    let turns: Vec<&str> = unexplained.iter().filter_map(|row| row.turn_key.as_deref()).collect();
+    let (tasks, input_hashes): (Vec<&str>, Vec<&str>) =
+        unexplained.iter().filter_map(|row| Some((row.task_name.as_str(), row.input_hash.as_deref()?))).unzip();
+    if !turns.is_empty() || !tasks.is_empty() {
+        let holders = runs::turn_holders(pool, &turns, &tasks, &input_hashes).await?;
         for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
-            let holder = row.turn_key.as_ref().and_then(|turn| holders.get(turn)).filter(|id| **id != row.run_id);
-            if let Some(holder) = holder {
+            let turn_holder =
+                row.turn_key.as_ref().and_then(|turn| holders.by_turn.get(turn)).filter(|id| **id != row.run_id);
+            let try_holder = row
+                .input_hash
+                .as_ref()
+                .and_then(|hash| holders.by_input.get(&(row.task_name.clone(), hash.clone())))
+                .filter(|(id, _)| *id != row.run_id);
+            if let Some(holder) = turn_holder {
                 let rule =
                     registry.task(&row.task_name).map_or(crate::task::Turn::SameWork, |task| task.spec.limits.turn);
                 *reason = Some((QueuedBecause::WaitingTurn, reasons::waiting_turn(Some(*holder), rule)));
+            } else if let Some((holder, date)) = try_holder {
+                *reason = Some((QueuedBecause::WaitingTurn, reasons::waiting_for_try(*holder, *date)));
             }
         }
     }

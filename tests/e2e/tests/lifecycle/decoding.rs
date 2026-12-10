@@ -22,8 +22,10 @@ async fn insert_queued(database: &Database, task: &str, input: serde_json::Value
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
-         VALUES ($1, $2, 'default', 0, now(), 'client', $3, $4, md5($1::text), $2 || ':' || md5($1::text))",
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
+                                   for_date)
+         VALUES ($1, $2, 'default', 0, now(), 'client', $3, $4, md5($1::text), $2 || '@' || CURRENT_DATE || ':' || md5($1::text),
+                 CURRENT_DATE)",
     )
     .bind(run_id)
     .bind(task)

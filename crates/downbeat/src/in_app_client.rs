@@ -14,7 +14,7 @@ use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
 use crate::starting;
 use crate::store::Store;
-use crate::task::{DatedTask, Started, SupportsDryRun, Task};
+use crate::task::{Started, SupportsDryRun, Task};
 
 /// Starts tasks from inside the product's binary.
 #[derive(Clone)]
@@ -59,7 +59,7 @@ impl InAppClient {
 }
 
 /// A pending start of the task `J`; await it. `.dry_run()` is only for a task whose function takes
-/// `dry_run: DryRun`, and `.for_date(…)` only for a dated task.
+/// `dry_run: DryRun`.
 #[must_use = "a start does nothing until it is awaited"]
 pub struct InAppStart<'a, J> {
     client: &'a InAppClient,
@@ -90,12 +90,8 @@ impl<J: Task> InAppStart<'_, J> {
         self
     }
 
-    /// The date the run is for, in place of the default (the task's latest ready date). Only for a
-    /// dated task.
-    pub fn for_date(mut self, date: chrono::NaiveDate) -> Self
-    where
-        J: DatedTask,
-    {
+    /// The date the run is for, in place of the default (the task's latest ready date).
+    pub fn for_date(mut self, date: chrono::NaiveDate) -> Self {
         if let Ok(request) = &mut self.request {
             request.for_date = Some(date);
         }

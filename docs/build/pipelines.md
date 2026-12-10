@@ -51,7 +51,7 @@ pipeline.task(build_candles).after(fetch_prices);
   that the types match.
 - A task's first link is `.after`; each further link is `.or_after`, and a second `.after` does
   not compile. See [several links](#several-links-or_after).
-- A [dated](dated-tasks.md) child is for its parent's date. Its dates are its own: it does not
+- A child is for its parent's [date](dated-tasks.md). Its dates are its own: it does not
   take its parent's `dates` rule, so name the same rule on it when it has the same dates.
 - To react to a failure, such as paging someone, write an `on_event` callback; see
   [Monitoring](../run/monitoring.md).
@@ -243,12 +243,10 @@ pipeline.task(sync_accounts).needs(refresh_token.done_within(18.hours()));
 
 | Form | For a needed task that | Met when |
 | --- | --- | --- |
-| `task.done_on_same_date()` | is [dated](dated-tasks.md), as is this task | It has succeeded for this run's date, for any input; or the date is not one of its dates, so there is nothing to wait for. |
+| `task.done_on_same_date()` | is any task | It has succeeded for this run's date, for any input; or the date is not one of its dates, so there is nothing to wait for. |
 | `task.done_within(duration)` | takes no input | It has succeeded within that time, outside a backfill. A run in a backfill's chain does not count, because a backfill redoes past dates. |
 
 - `done_within` compiles only for a task with no input.
-- `done_on_same_date` compiles only when both tasks are dated; otherwise the error names the task
-  that is not.
 - A dry run's success does not meet a need, because it did none of the work.
 - A task cannot need itself; `check` reports it.
 
@@ -276,7 +274,7 @@ produced something new".
 - "Equal" is decided by `TaskData`. A `not_compared` field, such as a timestamp, does not defeat it.
 - It compares with the last *success*. An input that changes and changes back is processed again,
   and a task whose last run failed tries the same input again. A dry run's success does not count.
-- For a dated task it compares only within the run's date.
+- It compares only within the run's [date](dated-tasks.md).
 - For a task with `.one_at_a_time_per("field")`, it compares with the last success for the same value of that
   field.
 - It applies only to runs a schedule or a link started. A run that a person or program starts,
@@ -296,7 +294,7 @@ Conditions are checked once, before the function is first called:
    `until`, or its `finish_by` less one call) has passed ends it as `expired`, and that is checked again before every later call; a date whose `from`
    has not come sends it back to the queue until it has.
 3. The task's `accepts` rule. A false one skips the run (`not_accepted`).
-4. `latest_date_only`, for a dated task.
+4. `latest_date_only`.
 5. For a run its schedule started, the schedule's
    [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done): the same work already succeeded
    for the date skips the run (`already_done`).
@@ -313,7 +311,8 @@ Conditions are checked once, before the function is first called:
 ## The same work is done once
 
 Two runs are **the same work** when they are for the same task with an equal input, as `TaskData`
-compares it, and for the same date. A task with no input has one kind of work. Two rules apply to
+compares it, and for the same date. A task with no input has one kind of work for each date. Two
+rules apply to
 every task, with nothing to write:
 
 1. **The same work is never queued twice.** A request for work that already has a run which has
@@ -321,6 +320,8 @@ every task, with nothing to write:
    called. The run keeps the higher priority and the later due time of the two.
 2. **The same work never runs twice at once.** Once a run's function has been called, another run
    of the same work waits until that run ends, through every attempt and every wait of the first.
+   Nor do two tries of one task with an equal input run at the same moment, whatever their dates:
+   a run waits while another date's try is running, but not while that run only waits.
 
 Together they give what a request during a run should get: one more run, after the current one.
 That is downbeat's [overlap policy](../reference/glossary.md#what-happens), the same for every task.
@@ -334,8 +335,7 @@ the last success, use [`if_changed`](#only-when-something-changed).
 | Task | What happens |
 | --- | --- |
 | A refresh every 30 seconds, no input, whose run is slow | Runs never overlap or pile up. One run waits behind the slow one. |
-| A dated daily task | Each date is its own work. Yesterday's run, still waiting, does not affect today's. |
-| A daily task with no input, still waiting when the next day's occurrence arrives | Today's run waits until yesterday's ends. Make the task dated to treat days separately. |
+| A daily task, still waiting when the next day's occurrence arrives | Each date is its own work: today's run does not join yesterday's, and does not wait for it while yesterday's only waits. It waits only while one of yesterday's tries is running. |
 | The same report requested twice by mistake | One run if the first has not begun; otherwise one more run after it. Use an idempotency key for an exact guarantee; see [the API](../integrate/api.md). |
 
 **Rule 1 does not apply** to a deliberate run: a linked child, a backfill run, a retry by a person,
@@ -351,12 +351,12 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
 **Rule 2 has no exceptions.** One setting widens it:
 
 - `.one_at_a_time_per("field")` makes every run with the same value of that field wait for the others, whatever
-  the rest of its input. A task with no input already runs one at a time, because all its runs are
-  the same work.
+  the rest of its input and whatever its date. A task with no input already runs one try at a
+  time.
 - A run that waits for this rule shows `queued_because = waiting_turn`. Waiting counts toward
   `start_within`.
 - A run that has begun keeps holding back the same work while it waits, such as after
-  `not_ready`.
+  `not_ready`, but not the same task and input for another date: that waits only while a try runs.
 - Runs waiting for the same work have no promised order.
 
 The exact rules are in [section 5 of the specification](../engine/spec.md#5-the-same-work-rules).

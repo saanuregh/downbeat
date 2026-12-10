@@ -75,10 +75,11 @@ pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
     sqlx::query(
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
                     SELECT gen_random_uuid(), 'basics', $1 FROM generate_series(1, $2) RETURNING chain_id)
-         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key)
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
+                                   for_date)
          SELECT gen_random_uuid(), $1, 'default', coalesce($3, (random() * 10)::int), now(), 'client', chain_id,
                 jsonb_build_object('n', (random() * 1000000)::int, 'text', chain_id::text), md5(chain_id::text),
-                coalesce($4, $1 || ':' || md5(chain_id::text))
+                coalesce($4, $1 || '@' || CURRENT_DATE || ':' || md5(chain_id::text)), CURRENT_DATE
            FROM c",
     )
     .bind(backlog.task)
@@ -144,10 +145,12 @@ pub async fn seed_history(database: &Database, tasks: &[String], days: i64, per_
                     SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], at FROM n
                     RETURNING chain_id, first_task, started_at)
          INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                           calls, status, skipped_because, failed_because, reason, started_at, finished_at)
+                                           calls, status, skipped_because, failed_because, reason, started_at, finished_at,
+                                           for_date)
          SELECT gen_random_uuid(), first_task, 'default', 0, started_at, 'client', chain_id, started_at, 1,
                 o.status, o.skipped_because, o.failed_because, o.reason,
-                started_at, started_at + (1 + (hashtext(chain_id::text) & 2147483647) % 20) * interval '1 second'
+                started_at, started_at + (1 + (hashtext(chain_id::text) & 2147483647) % 20) * interval '1 second',
+                started_at::date
            FROM c CROSS JOIN LATERAL (
                 SELECT * FROM (VALUES ('succeeded', NULL, NULL, 'Succeeded.'),
                                       ('failed', NULL, 'error', 'Failed: an error.'),
@@ -190,9 +193,9 @@ pub async fn finished_chain(pool: &PgPool, pipeline: &str, task: &str, minutes_a
         sqlx::query(
             "WITH h AS (
                 INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
-                        created_at, status, reason, finished_at)
+                        created_at, status, reason, finished_at, for_date)
                 VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
-                        'Succeeded.', now() - make_interval(mins => $4))
+                        'Succeeded.', now() - make_interval(mins => $4), CURRENT_DATE)
                 RETURNING run_id)
              INSERT INTO downbeat.run_delivery (run_id, deliver_after) SELECT run_id, now() + interval '1 day' FROM h WHERE $5",
         )

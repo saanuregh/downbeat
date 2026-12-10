@@ -210,7 +210,7 @@ methods! {
         #[serde(flatten)]
         page: PageRequest,
     },
-    /// A dated task run for each of its dates in a range: `Done`, with the backfill's id.
+    /// A task run for each of its dates in a range: `Done`, with the backfill's id.
     "backfills.start" => BackfillsStart {
         /// The task, its dates and its input.
         request: BackfillRequest,

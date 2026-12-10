@@ -23,7 +23,7 @@ pipeline
 pipeline.task(housekeeping).schedule(daily_at(time!("02:00")));
 ```
 
-`fetch_prices` is a [dated task](dated-tasks.md) with `.dates(trading_days)`, a rule that knows
+`fetch_prices` reads [its run's date](dated-tasks.md) and has `.dates(trading_days)`, a rule that knows
 weekends and holidays. So the task's schedules
 fire only on its dates, and a run started any other way for a date that does not trade is skipped.
 
@@ -63,13 +63,11 @@ pipeline.task(sync_account).schedule(
 
 ### Helpers that build schedules
 
-A schedule takes its date kind, dated or undated, from the task it is added to. A helper that
-builds schedules for both kinds of task is a generic function. A closure cannot be one: its kind is
-fixed at its first use, so using it on a task of the other kind does not compile.
+A schedule is a plain value, so a function or a closure can build it for several tasks.
 
 ```rust
-/// At the market's close, for a task of either kind.
-fn at_close<D: downbeat::DateKind>() -> Schedule<(), D> {
+/// At the market's close.
+fn at_close() -> Schedule<()> {
     daily_at(time!("16:00"))
 }
 
@@ -110,8 +108,8 @@ pipeline
 | The same work failed, was skipped, cancelled or expired, succeeded only as a dry run, or succeeded with another input | Runs |
 | Nothing | Runs |
 
-- The same work is the same task, input and date. An undated task's date is the day its run was
-  due, in the definition's zone.
+- The same work is the same task, input and date. A run's date is its occurrence's, unless the
+  schedule [picks another](#picking-the-runs-date).
 - A success ends the day's tries, so the task must not return `Ok` when it did nothing, such as when
   its file is not there yet. Return `not_ready`, `skip` or an error instead.
 - Only the schedule's own occurrences look. Run now, a start by hand, a backfill and a link run as
@@ -183,7 +181,7 @@ How an occurrence is decided, in order:
 
 ### Picking the run's date
 
-A dated task's run is for its occurrence's date. These pick another of the task's own dates
+A scheduled run is for its occurrence's date. These pick another of the task's own dates
 instead, from its [dates rule](dated-tasks.md#a-tasks-dates), so the calendar stays on the task,
 where every start obeys it:
 
@@ -266,7 +264,7 @@ Two layers handle days that differ from the usual:
 Put the calendar on the task with `.dates(rule)` on its pipeline entry. It is the one rule every start obeys (a
 schedule, a person, a program, Run now, a backfill, a link, a retry), and the task's schedules do not
 fire on a date it turns off. It returns `DateIs` (`DateIs::open()` or `DateIs::off(reason)`), may
-take the task's input, such as a market, and works on undated tasks too; see
+take the task's input, such as a market, and works whether or not the function reads its date; see
 [a task's dates](dated-tasks.md#a-tasks-dates). A schedule's [rule](#deciding-each-occurrence) limits only
 that schedule.
 

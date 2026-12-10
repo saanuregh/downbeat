@@ -200,6 +200,18 @@ pub async fn takes_turns_slowly(_run: Run, input: InLane) -> TaskResult<()> {
     Ok(())
 }
 
+/// Fails the first time it finds no file at its text, leaving one there; once the file is there it
+/// takes three seconds. One retry, a second later.
+#[task]
+pub async fn fails_once_per_file(_run: Run, input: Text) -> TaskResult<()> {
+    if !std::path::Path::new(&input.text).exists() {
+        std::fs::write(&input.text, "failed once")?;
+        return Err(TaskError::msg("fails on purpose the first time"));
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    Ok(())
+}
+
 /// Always fails; its `retry_after` wait doubles from one second.
 #[task]
 pub async fn doubles_its_wait(_run: Run) -> TaskResult<()> {
@@ -397,6 +409,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         .accepts(counts_lane_conditions)
         .one_at_a_time_per("lane")
         .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }));
+    pipeline.task(fails_once_per_file).retries(1).retry_after(1.seconds());
     pipeline.task(doubles_its_wait).retries(2).retry_after(1.seconds()..=8.seconds());
     pipeline.task(reports_progress);
     pipeline

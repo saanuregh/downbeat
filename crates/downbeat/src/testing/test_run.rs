@@ -13,19 +13,16 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::task::{
-    DatedTask, Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, TaskEnding, TaskError, TaskResult, UndatedTask,
-};
+use crate::task::{Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, TaskEnding, TaskError, TaskResult};
 
 /// A run for a task's test: make it for the task, give it to the task's generated
 /// `.test(&run, …)`, then read what the function did through it. Attempt 1, due now, on the real
 /// clock in UTC, never cancelled. Each `.test` call with the same `TestRun` adds to the same
 /// records.
 ///
-/// `J` is the task it tests: [`TestRun::new`] makes one for an undated task, and
-/// [`TestRun::dated`] one for a dated task, with its date, so a dated task's test cannot leave the
-/// date out. `S` is the state the function is given, set with [`TestRun::with_state`]; `()`
-/// without one. The test of a task that takes `&S` takes only a `TestRun` holding an `S`, so leaving
+/// `J` is the task it tests, given to [`TestRun::new`]. The run is for [`TestRun::date`], or its
+/// today without one. `S` is the state the function is given, set with [`TestRun::with_state`];
+/// `()` without one. The test of a task that takes `&S` takes only a `TestRun` holding an `S`, so leaving
 /// the state out does not compile.
 pub struct TestRun<J, S = ()> {
     retries_so_far: u32,
@@ -59,30 +56,15 @@ impl<J: Task, S> std::fmt::Debug for TestRun<J, S> {
     }
 }
 
-impl<J: UndatedTask> TestRun<J> {
-    /// A run of an undated task, on its first try, due now, on the real clock in UTC, never cancelled.
-    /// A dated task's run is made with [`TestRun::dated`].
+impl<J: Task> TestRun<J> {
+    /// A run of `task` on its first try, for its today, due now, on the real clock in UTC, never
+    /// cancelled.
     pub fn new(task: J) -> Self {
         let _ = task;
-        TestRun::with_date(None)
-    }
-}
-
-impl<J: DatedTask> TestRun<J> {
-    /// A run of a dated task for this date, which the function gets as its `ForDate`, on its first
-    /// try, due now, on the real clock in UTC, never cancelled.
-    pub fn dated(task: J, date: NaiveDate) -> Self {
-        let _ = task;
-        TestRun::with_date(Some(date))
-    }
-}
-
-impl<J: Task> TestRun<J> {
-    fn with_date(for_date: Option<NaiveDate>) -> Self {
         TestRun {
             retries_so_far: 0,
             due_at: Utc::now(),
-            for_date,
+            for_date: None,
             dry_run: false,
             zone: Tz::UTC,
             clock: None,
@@ -132,6 +114,14 @@ impl<S> TestState<S> for S {
 }
 
 impl<J: Task, S> TestRun<J, S> {
+    /// For this date, which a function that takes `date: ForDate` gets. Without it, the run is for
+    /// [`Run::today`].
+    #[must_use]
+    pub fn date(mut self, date: NaiveDate) -> Self {
+        self.for_date = Some(date);
+        self
+    }
+
     /// Due at this instant, which [`Run::due_at`] returns. It does not set [`Run::now`]; see
     /// [`TestRun::clock_at`].
     #[must_use]
@@ -242,9 +232,9 @@ impl<J: Task, S> TestRun<J, S> {
         &self.state
     }
 
-    /// The date given with [`TestRun::dated`]; `None` for an undated task's run.
-    pub(crate) fn date(&self) -> Option<NaiveDate> {
-        self.for_date
+    /// The date the run is for: the one given with [`TestRun::date`], else its today.
+    pub(crate) fn for_date(&self) -> NaiveDate {
+        self.for_date.unwrap_or_else(|| self.clock.unwrap_or_else(Utc::now).with_timezone(&self.zone).date_naive())
     }
 
     /// Whether [`TestRun::dry_run`] asked for a dry run.
@@ -259,7 +249,7 @@ impl<J: Task, S> TestRun<J, S> {
             id: Uuid::nil(),
             retries_so_far: self.retries_so_far,
             due_at: self.due_at,
-            for_date: self.for_date,
+            for_date: self.for_date(),
             dry_run: self.dry_run,
             zone: self.zone,
             clock: self.clock,

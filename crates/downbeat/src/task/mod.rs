@@ -8,7 +8,6 @@
 
 mod choices;
 mod data;
-mod date_kind;
 mod dry_run;
 mod for_date;
 mod limits;
@@ -28,7 +27,6 @@ pub use crate::rpc::types::Started;
 pub use choices::{Choices, choices};
 pub use data::{FieldShape, Shape, TaskData, without_fields};
 pub(crate) use data::{ScalarType, decode_strict, identity_hash};
-pub use date_kind::{DateKind, Dated, DatedTask, Undated, UndatedTask};
 pub use dry_run::DryRun;
 #[doc(hidden)]
 pub use dry_run::{run_dry_run, test_dry_run};
@@ -71,8 +69,6 @@ pub trait Task: Copy + Send + Sync + 'static {
     type Input: TaskData;
     /// What the function returns, and what its children receive.
     type Output: TaskData;
-    /// [`Dated`] when the function takes `date: ForDate`, [`Undated`] otherwise.
-    type Date: DateKind;
     /// The task's name, stored with every run.
     const NAME: &'static str;
 }
@@ -112,8 +108,9 @@ pub struct TaskSpec {
     pub(crate) input: Shape,
     pub(crate) output: Shape,
     pub(crate) takes_input: bool,
-    /// Its function takes `date: ForDate`: each run is for a date.
-    pub(crate) dated: bool,
+    /// Its function takes `date: ForDate`: it reads the date its run is for. Every run has a date
+    /// either way; this is only shown.
+    pub(crate) reads_date: bool,
     /// `latest_date_only`: a run for an older date than the latest is skipped, and it is never
     /// backfilled.
     pub(crate) latest_date_only: bool,
@@ -169,9 +166,9 @@ pub(crate) enum Body {
     Program(ProgramFn),
 }
 
-/// A program task's function with its types erased: from the input, for a dated one the run's
-/// date, and whether the run is dry, the program to start.
-pub type ProgramFn = fn(Value, Option<chrono::NaiveDate>, bool) -> std::result::Result<ProgramSpec, String>;
+/// A program task's function with its types erased: from the input, the run's date and whether the
+/// run is dry, the program to start.
+pub type ProgramFn = fn(Value, chrono::NaiveDate, bool) -> std::result::Result<ProgramSpec, String>;
 
 /// A task function with its types erased: decode the input, build or read the state it takes, call
 /// it, encode the output.
@@ -241,7 +238,7 @@ impl TaskSpec {
             input: J::Input::shape(),
             output: J::Output::shape(),
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
-            dated: J::Date::IS_DATED,
+            reads_date: false,
             latest_date_only: false,
             dates: None,
             accepts: None,
@@ -260,6 +257,15 @@ impl TaskSpec {
     #[must_use]
     pub fn supports_dry_run(mut self) -> Self {
         self.supports_dry_run = true;
+        self
+    }
+
+    /// The same task, marked as reading its run's date. Used by `#[task]` and `#[program]` on a
+    /// function that takes `date: ForDate`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn reads_date(mut self) -> Self {
+        self.reads_date = true;
         self
     }
 

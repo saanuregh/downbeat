@@ -27,7 +27,7 @@ fn tallies(pipeline: &mut Pipeline<Rates>) {
 #[tokio::test]
 async fn a_task_without_run_is_called_with_what_it_takes() {
     assert_eq!(tally.test(&TestRun::new(tally), 2).await, Outcome::Succeeded(3));
-    let run = TestRun::dated(dated_tally, date!("2030-01-07")).with_state(Rates { per_unit: 5 });
+    let run = TestRun::new(dated_tally).date(date!("2030-01-07")).with_state(Rates { per_unit: 5 });
     assert_eq!(dated_tally.test(&run, 3).await, Outcome::Succeeded("2030-01-07: 15".to_owned()));
 
     let mut definition = Definition::new(chrono_tz::UTC, || async { Ok::<_, String>(Rates { per_unit: 1 }) });

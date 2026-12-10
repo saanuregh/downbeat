@@ -54,7 +54,7 @@ impl Schedules {
             for occurrence in self.planned(compiled, date)? {
                 let decision = plan::decide(&self.registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?;
                 let (for_date, skipped) = match decision {
-                    Decision::Run { for_date } => (for_date, None),
+                    Decision::Run { for_date } => (Some(for_date), None),
                     no_run => (None, no_run.no_run_reason()),
                 };
                 firings.push(Firing::of(compiled, occurrence, for_date, skipped));
@@ -96,7 +96,10 @@ impl Schedules {
         n: usize,
     ) -> Result<Vec<Firing>, ScheduleLookup> {
         let runs = plan::next_runs(&self.registry, compiled, &[], after, n).map_err(ScheduleLookup::Failed)?;
-        Ok(runs.into_iter().map(|(occurrence, for_date)| Firing::of(compiled, occurrence, for_date, None)).collect())
+        Ok(runs
+            .into_iter()
+            .map(|(occurrence, for_date)| Firing::of(compiled, occurrence, Some(for_date), None))
+            .collect())
     }
 
     /// The same questions, about `task`'s schedules only. A schedule is still asked about by name
@@ -137,13 +140,13 @@ impl Schedules {
         Ok(self.schedule(schedule)?.input.clone())
     }
 
-    /// The date a run created for this occurrence would be for: `None` for an undated task, and
-    /// for an occurrence with no run; for a dated one the date the schedule picks with
-    /// `.for_previous_date()` or `.for_latest_date()`, or the occurrence's own.
+    /// The date a run created for this occurrence would be for: the date the schedule picks with
+    /// `.for_previous_date()` or `.for_latest_date()`, or the occurrence's own; `None` for an
+    /// occurrence with no run.
     pub fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<NaiveDate>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
         match plan::decide(&self.registry, compiled, occurrence).map_err(ScheduleLookup::Failed)? {
-            Decision::Run { for_date, .. } => Ok(for_date),
+            Decision::Run { for_date, .. } => Ok(Some(for_date)),
             _ => Ok(None),
         }
     }
@@ -214,7 +217,7 @@ pub struct Firing {
     /// As [`Schedules::input_of`] gives it.
     pub input: Value,
     /// The date its run is for, as [`Schedules::date_for`] gives it: the date the schedule picks,
-    /// or the occurrence's own date; `None` for an undated task, and when there is no run.
+    /// or the occurrence's own date; `None` when there is no run.
     pub for_date: Option<NaiveDate>,
     /// Why the occurrence has no run: the schedule's `.on` rule is false for its date, the run's
     /// date is not one of the task's dates, or the task is off. `None` when it runs.

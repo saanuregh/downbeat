@@ -61,11 +61,12 @@ async fn the_turn_key_of_each_limit_is_exact() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
 
-    let default = client.start(echo, Text { text: "turn".into() }).await.unwrap().run_id();
+    let day = downbeat::date!("2030-01-07");
+    let default = client.start(echo, Text { text: "turn".into() }).for_date(day).await.unwrap().run_id();
     let account = AccountWork { account: "acme".into(), seconds: 1 };
     let one_at_a_time_per = client.start(per_account, account).await.unwrap().run_id();
 
-    assert_eq!(keys(&database, default).await.1, Some(format!("echo:{}", sha256(r#"{"text":"turn"}"#))));
+    assert_eq!(keys(&database, default).await.1, Some(format!("echo@2030-01-07:{}", sha256(r#"{"text":"turn"}"#))));
     assert_eq!(keys(&database, one_at_a_time_per).await.1.as_deref(), Some(r#"per_account:account="acme""#));
 }
 

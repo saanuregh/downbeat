@@ -51,17 +51,13 @@ pub(crate) fn usage(registry: &Registry, task: &RegisteredTask, binary: &str) ->
         return text;
     }
     text.push('\n');
-    if spec.dated {
-        text.push_str(
-            "Each run is for a date: add --for-date <YYYY-MM-DD> for one date, or leave it out for its latest.\n",
-        );
-    }
+    text.push_str(
+        "Each run is for a date: add --for-date <YYYY-MM-DD> for one date, or leave it out for its latest.\n",
+    );
     if spec.supports_dry_run {
         text.push_str("It takes a dry run: add --dry-run to run-once.\n");
     }
-    if spec.dated || spec.supports_dry_run {
-        text.push('\n');
-    }
+    text.push('\n');
     let input = example_input(spec.takes_input, &spec.input)
         .map_or_else(String::new, |json| format!(" --input '{}'", json.replace('\'', r"'\''")));
     let name = spec.name;
@@ -100,7 +96,7 @@ pub(crate) fn no_task_named(registry: &Registry, binary: &str) -> String {
     text
 }
 
-/// A task's tags in the list: its input type, dated, dry run, program and off.
+/// A task's tags in the list: its input type, whether it reads its date, dry run, program and off.
 fn tags(task: &RegisteredTask) -> String {
     let spec = &task.spec;
     let mut tags = Vec::new();
@@ -108,7 +104,7 @@ fn tags(task: &RegisteredTask) -> String {
         tags.push(format!("input {}", spec.input.type_name));
     }
     for (has, tag) in [
-        (spec.dated, "dated"),
+        (spec.reads_date, "reads date"),
         (spec.supports_dry_run, "dry run"),
         (spec.is_program(), "program"),
         (task.off().is_some(), "off"),

@@ -29,26 +29,22 @@ pub(crate) struct CheckedStart {
     pub(crate) idempotency: Option<(String, String)>,
     /// The schedule that supplied the input, for a schedule run now.
     pub(crate) schedule: Option<String>,
-    /// For a dated task, the date asked for: by the request, the run that starts it, or the
-    /// schedule of a run now. Without one, the task's default date.
+    /// The date asked for: by the request, the run that starts it, or the schedule of a run now.
+    /// Without one, the task's default date.
     pub(crate) for_date: Option<NaiveDate>,
 }
 
 /// The key a run takes turns on (rule 2), given its task's limits. Only the same work is per date:
-/// `one_at_a_time_per` takes turns across a dated task's dates. An undated task's same-work
-/// key has no date, so its format is the one it always had.
+/// `one_at_a_time_per` takes turns across a task's dates.
 pub(crate) fn turn_key(
     task: &str,
     limits: &Limits,
-    for_date: Option<NaiveDate>,
+    for_date: NaiveDate,
     input_hash: &str,
     turn_value: Option<&str>,
 ) -> String {
     match limits.turn {
-        Turn::SameWork => match for_date {
-            Some(date) => format!("{task}@{date}:{input_hash}"),
-            None => format!("{task}:{input_hash}"),
-        },
+        Turn::SameWork => format!("{task}@{for_date}:{input_hash}"),
         Turn::OneAtATimePer(field) => format!("{task}:{}={}", field.0, turn_value.unwrap_or("")),
     }
 }
@@ -88,7 +84,7 @@ async fn create_started(
     pool: &PgPool,
     task: &RegisteredTask,
     request: &CheckedStart,
-    for_date: Option<NaiveDate>,
+    for_date: NaiveDate,
 ) -> sqlx::Result<Started> {
     let mut transaction = pool.begin().await?;
     // The key is claimed before the run is created. A second request with the same key waits on the
@@ -106,7 +102,6 @@ async fn create_started(
         priority: options.priority.unwrap_or(limits.priority),
         input: Some(request.input.clone()),
         input_hash: Some(request.input_hash.clone()),
-        for_date,
         turn_key: Some(turn_key(&request.task, limits, for_date, &request.input_hash, request.turn_value.as_deref())),
         joins_queued_work: !options.deliberate(),
         not_before: options.wait_until,
@@ -121,6 +116,7 @@ async fn create_started(
             limits,
             request.started_by,
             Place::NewChain { pipeline: task.pipeline.clone(), backfill_id: None },
+            for_date,
         )
     };
     let created = runs::create(&mut transaction, &run).await?;
@@ -158,16 +154,14 @@ mod tests {
     fn turn_keys_of_different_kinds_never_overlap() {
         let limits = |turn| Limits { turn, ..Limits::DEFAULT };
         let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-        let day = NaiveDate::from_ymd_opt(2030, 1, 7);
+        let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
         let keys = [
-            turn_key("task", &limits(Turn::SameWork), None, hash, None),
-            turn_key("task", &limits(Turn::SameWork), None, "", None),
             turn_key("task", &limits(Turn::SameWork), day, hash, None),
             turn_key("task", &limits(Turn::SameWork), day, "", None),
-            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), None, hash, Some("*")),
-            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), None, hash, Some(hash)),
-            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), None, hash, Some("")),
-            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("other"))), None, hash, Some(hash)),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), day, hash, Some("*")),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), day, hash, Some(hash)),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), day, hash, Some("")),
+            turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("other"))), day, hash, Some(hash)),
         ];
         let distinct: std::collections::BTreeSet<_> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:#?}");
@@ -178,16 +172,14 @@ mod tests {
     #[test]
     fn only_the_same_work_turn_is_per_date() {
         let limits = |turn| Limits { turn, ..Limits::DEFAULT };
-        let (monday, tuesday) = (NaiveDate::from_ymd_opt(2030, 1, 7), NaiveDate::from_ymd_opt(2030, 1, 8));
+        let (monday, tuesday) =
+            (NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), NaiveDate::from_ymd_opt(2030, 1, 8).unwrap());
         let same_work = |date| turn_key("task", &limits(Turn::SameWork), date, "abc", None);
-        assert_eq!(same_work(None), "task:abc", "an undated key keeps its format");
         assert_eq!(same_work(monday), "task@2030-01-07:abc");
         assert_ne!(same_work(monday), same_work(tuesday));
-        assert_ne!(same_work(monday), same_work(None));
         let across = |date| {
             turn_key("task", &limits(Turn::OneAtATimePer(OneAtATimePerField("account"))), date, "abc", Some("7"))
         };
         assert_eq!(across(monday), across(tuesday), "one_at_a_time_per takes turns across dates");
-        assert_eq!(across(monday), across(None), "one_at_a_time_per has no date in its key");
     }
 }

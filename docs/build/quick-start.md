@@ -65,8 +65,8 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 
 - `#[task]` turns the function into a *handle* with the same name. Everything else refers to the
   task through that handle, never through a string.
-- `run: Run` comes first. `date: ForDate` makes the task *dated*: each run is for one date. With
-  no `dates` rule, every calendar date is one of its dates; see [dated tasks](dated-tasks.md).
+- `run: Run` comes first. Every run is for one date; `date: ForDate` reads it. With no `dates`
+  rule, every calendar date is one of the task's dates; see [dates](dated-tasks.md).
 - Inputs and outputs are `TaskData` types. See [Tasks](tasks.md).
 - `skip(…)` ends the run as skipped, with that reason.
 

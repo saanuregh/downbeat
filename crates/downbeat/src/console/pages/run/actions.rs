@@ -100,10 +100,7 @@ async fn restart(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     let back = format!("/runs/{run_id}");
     let subtitle = super::title(&run);
     let title = format!("Restart a new chain from {}?", run.task);
-    let mut request = StartRequest::new(run.input.clone().unwrap_or_default()).even_if_queued();
-    if let Some(date) = run.for_date {
-        request = request.for_date(date);
-    }
+    let request = StartRequest::new(run.input.clone().unwrap_or_default()).even_if_queued().for_date(run.for_date);
     // The run page's button carries a new key, which the confirm form posts again.
     let idempotency = fields.get(RESTART_KEY).map(|key| Idempotency::of(&person.actor(), key.to_owned()));
     let task = run.task.clone();

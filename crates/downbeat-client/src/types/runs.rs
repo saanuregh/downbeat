@@ -79,8 +79,8 @@ pub struct RunView {
     pub marked_at: Option<DateTime<Utc>>,
     /// The note the person wrote when they marked it.
     pub note: Option<String>,
-    /// The date a dated task's run is for; null for an undated task.
-    pub for_date: Option<NaiveDate>,
+    /// The date the run is for.
+    pub for_date: NaiveDate,
     /// Only in the detail view.
     /// Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]

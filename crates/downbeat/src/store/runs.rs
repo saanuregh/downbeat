@@ -33,7 +33,7 @@ pub(crate) struct RunRow {
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
-    pub(crate) for_date: Option<NaiveDate>,
+    pub(crate) for_date: NaiveDate,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) ignore_conditions: bool,
@@ -104,8 +104,8 @@ pub(crate) struct NewRun {
     pub(crate) priority: i16,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
-    /// The date a dated task's run is for.
-    pub(crate) for_date: Option<NaiveDate>,
+    /// The date the run is for.
+    pub(crate) for_date: NaiveDate,
     pub(crate) turn_key: Option<String>,
     /// Whether rule 1 applies: a request for work that is queued and has not begun joins it.
     pub(crate) joins_queued_work: bool,
@@ -124,15 +124,16 @@ pub(crate) struct NewRun {
 }
 
 impl NewRun {
-    /// A run of `task` with the queue and priority of its limits and every other field at its default.
-    pub(crate) fn new(task: &str, limits: &Limits, started_by: StartedBy, place: Place) -> NewRun {
+    /// A run of `task` for `for_date` with the queue and priority of its limits and every other
+    /// field at its default.
+    pub(crate) fn new(task: &str, limits: &Limits, started_by: StartedBy, place: Place, for_date: NaiveDate) -> NewRun {
         NewRun {
             task: task.to_owned(),
             queue: limits.queue.name().to_owned(),
             priority: limits.priority,
             input: None,
             input_hash: None,
-            for_date: None,
+            for_date,
             turn_key: None,
             joins_queued_work: false,
             due_at: None,
@@ -336,12 +337,12 @@ pub(crate) async fn chain_of(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) 
 pub(crate) async fn queued_for_same_work(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
-    for_date: Option<NaiveDate>,
+    for_date: NaiveDate,
     input_hash: &str,
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT run_id FROM downbeat.run
-          WHERE task_name = $1 AND for_date IS NOT DISTINCT FROM $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work",
+          WHERE task_name = $1 AND for_date = $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work",
     )
     .bind(task)
     .bind(for_date)
@@ -350,17 +351,47 @@ pub(crate) async fn queued_for_same_work(
     .await
 }
 
-/// The runs that hold these turns, by turn. The `run_turn` index lets at most one run hold a turn.
+/// Who holds the turns some waiting runs need (rule 2), read in one statement.
+#[derive(Debug, Default)]
+pub(crate) struct TurnHolders {
+    /// The run holding each turn key; the `run_turn` index lets at most one run hold a turn.
+    pub(crate) by_turn: HashMap<String, Uuid>,
+    /// The run with a try running for each task and input hash, and its date; the `run_try` index
+    /// lets at most one have one.
+    pub(crate) by_input: HashMap<(String, String), (Uuid, NaiveDate)>,
+}
+
+/// The runs that hold these turns, and the runs with a try running for these tasks and input
+/// hashes, given as two lists of the same length.
 pub(crate) async fn turn_holders(
     executor: impl sqlx::PgExecutor<'_>,
     turns: &[&str],
-) -> sqlx::Result<HashMap<String, Uuid>> {
-    Ok(sqlx::query_as("SELECT turn_key, run_id FROM downbeat.run WHERE turn_key = ANY($1) AND calls > 0")
-        .bind(turns)
-        .fetch_all(executor)
-        .await?
-        .into_iter()
-        .collect())
+    tasks: &[&str],
+    input_hashes: &[&str],
+) -> sqlx::Result<TurnHolders> {
+    // A turn's row has no input hash; a try's row is the task and its input hash.
+    let rows: Vec<(String, Option<String>, Uuid, NaiveDate)> = sqlx::query_as(
+        "SELECT turn_key, NULL::text, run_id, for_date FROM downbeat.run WHERE turn_key = ANY($1) AND calls > 0
+         UNION ALL
+         SELECT r.task_name, r.input_hash, r.run_id, r.for_date
+           FROM unnest($2::text[], $3::text[]) AS asked (task_name, input_hash)
+           JOIN downbeat.run r ON r.task_name = asked.task_name AND r.input_hash = asked.input_hash
+                              AND r.function_started_at IS NOT NULL",
+    )
+    .bind(turns)
+    .bind(tasks)
+    .bind(input_hashes)
+    .fetch_all(executor)
+    .await?;
+    let mut holders = TurnHolders::default();
+    for (key, input_hash, run_id, for_date) in rows {
+        if let Some(input_hash) = input_hash {
+            holders.by_input.insert((key, input_hash), (run_id, for_date));
+        } else {
+            holders.by_turn.insert(key, run_id);
+        }
+    }
+    Ok(holders)
 }
 
 /// The unfinished runs of a chain.

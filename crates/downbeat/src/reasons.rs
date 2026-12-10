@@ -153,6 +153,14 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     }
 }
 
+/// A run waiting while another date's try of its task with the same input runs (rule 2).
+pub(crate) fn waiting_for_try(holder: Uuid, holder_date: NaiveDate) -> String {
+    format!(
+        "Queued: waiting for run {}, which is running this task with the same input for {holder_date}.",
+        short(holder)
+    )
+}
+
 pub(crate) fn another_attempt(attempt: u32, attempts: u32, error: &str, next: DateTime<Utc>, zone: Tz) -> String {
     format!(
         "Attempt {attempt} of {attempts} failed ({}); attempt {} at {}.",
@@ -222,11 +230,6 @@ pub(crate) fn bad_input(error: &str) -> String {
 
 /// A run of a dated task with no date, queued before its task became dated, which fails as
 /// `bad_input`: the date it was meant for is unknown.
-pub(crate) fn became_dated() -> String {
-    "Failed: the task became dated after this run was queued, so the run has no date; start it again for a date."
-        .to_owned()
-}
-
 /// A dry run of a task whose function does not take `DryRun`, which fails as `bad_input`.
 pub(crate) fn cannot_dry_run(task: &str) -> String {
     format!("Failed: {task} does not take `DryRun`, so it cannot do a dry run.")

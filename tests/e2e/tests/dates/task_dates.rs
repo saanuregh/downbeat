@@ -1,5 +1,6 @@
 //! A task's `dates` rule, which every start obeys: a run for a date it turns off is skipped
-//! (undated tasks too, and by the input when the rule takes it), a run for a date whose `from` has
+//! (whether or not its function reads the date, and by the input when the rule takes it), a run
+//! for a date whose `from` has
 //! not come waits, one whose `until` has passed expires, the default date is the latest ready one,
 //! and `ignore_conditions` runs it anyway (decisions 152 to 154).
 
@@ -62,36 +63,29 @@ async fn a_date_off_skips_the_run_before_its_accepts_rule_is_asked() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let run = rpc.start("today_off_accepts_panics", &market("nse")).send().await.unwrap().run_id();
+    let run = rpc.start("today_off_accepts_panics", &market("nse")).for_date(today()).send().await.unwrap().run_id();
     let (status, because, reason) = ended(&database, run).await;
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
 }
 
 #[tokio::test]
-async fn an_undated_task_s_dates_hold_for_the_date_its_run_was_due() {
+async fn a_task_whose_function_takes_no_date_obeys_its_dates_for_the_date_its_run_is_for() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let run = rpc.start("undated_today_off", &()).send().await.unwrap().run_id();
+    let run = rpc.start("undated_today_off", &()).for_date(today()).send().await.unwrap().run_id();
     let (status, because, reason) = ended(&database, run).await;
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
     assert_eq!(reason, format!("Skipped: {} is not one of this task's dates (today is off).", today()));
 
-    let preview = rpc.start("undated_today_off", &()).preview().await.unwrap();
+    let preview = rpc.start("undated_today_off", &()).for_date(today()).preview().await.unwrap();
     let expected =
         format!("{} is not one of undated_today_off's dates; the run would be skipped (today is off).", today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
 
-    // A run due yesterday, as a schedule catching up after midnight creates it, is for yesterday.
-    database.hold("undated_today_off").await;
-    let late = rpc.start("undated_today_off", &()).send().await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET due_at = now() - interval '1 day' WHERE run_id = $1")
-        .bind(late)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    database.release().await;
-    let (status, _, reason) = ended(&database, late).await;
+    // Without a date, the run is for the latest date its rule allows, yesterday.
+    let latest = rpc.start("undated_today_off", &()).send().await.unwrap().run_id();
+    let (status, _, reason) = ended(&database, latest).await;
     assert_eq!(status, "succeeded", "{reason}");
 }
 
@@ -101,8 +95,9 @@ async fn a_schedule_run_now_preview_leaves_a_date_the_task_does_not_have_to_the_
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let preview = rpc.start_schedule("undated_today_off").preview().await.unwrap();
+    let yesterday = today().pred_opt().unwrap();
     let expected =
-        format!("{} is not one of undated_today_off's dates; the run would be skipped (today is off).", today());
+        format!("{} is not one of undated_today_off's dates; the run is for {yesterday}, its latest.", today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
     assert!(
         !preview.effects.iter().any(|effect| effect.starts_with("Today is off for this schedule")),
@@ -156,7 +151,7 @@ async fn a_run_for_a_date_not_ready_waits_without_spending_an_attempt_unless_con
     )
     .await;
     let view = rpc.run(waiting).await;
-    assert_eq!(view.for_date, Some(today()), "no date is ready, so the default date stands: today");
+    assert_eq!(view.for_date, today(), "no date is ready, so the default date stands: today");
     let reason = view.reason;
     assert!(reason.starts_with("Waiting until "), "{reason}");
     assert!(reason.ends_with(&format!(", the earliest {}'s run may start (ready_in_a_century).", today())), "{reason}");

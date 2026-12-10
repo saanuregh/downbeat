@@ -135,13 +135,12 @@ async fn create_run(
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
-    for_date: Option<NaiveDate>,
+    for_date: NaiveDate,
 ) -> Result<(), String> {
     let task = registry.task_of(schedule)?;
     let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
     if schedule.unless_already_done {
-        let day = registry.work_day(for_date, occurrence.at);
-        let done = history::done_for(&mut *connection, schedule.task, &input_hash, day).await;
+        let done = history::done_for(&mut *connection, schedule.task, &input_hash, for_date).await;
         if let Some(by) = done.map_err(|error| error.to_string())? {
             return schedules::record_no_run(connection, &schedule.name, occurrence.at, by, NoRunBecause::AlreadyDone)
                 .await
@@ -154,7 +153,6 @@ async fn create_run(
         turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
         input_hash: Some(input_hash),
-        for_date,
         joins_queued_work: true,
         due_at: Some(occurrence.at),
         expires_at,
@@ -164,6 +162,7 @@ async fn create_run(
             limits,
             StartedBy::Schedule,
             Place::NewChain { pipeline: task.pipeline.clone(), backfill_id: None },
+            for_date,
         )
     };
     let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;

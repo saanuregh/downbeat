@@ -13,7 +13,7 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike as _, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
 use serde_json::Value;
 
-use crate::task::{DateKind, Dated, TaskData};
+use crate::task::TaskData;
 
 pub(crate) use on::OnRule;
 pub use rule::DateRule;
@@ -22,9 +22,8 @@ pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 
 /// Fire every day at one wall-clock time, `daily_at(time!("07:33"))`, or at each of a list,
 /// `daily_at([time!("07:33"), time!("16:00")])`. A list may be an array, a `Vec` or a slice, so
-/// computed times need no conversion. `D` is the task's date kind, inferred where the schedule is
-/// added.
-pub fn daily_at<D: DateKind>(times: impl IntoTimes) -> Schedule<(), D> {
+/// computed times need no conversion.
+pub fn daily_at(times: impl IntoTimes) -> Schedule<()> {
     Schedule::new(ScheduleForm::DailyAt(sealed::Times::into_times(times)))
 }
 
@@ -85,18 +84,17 @@ mod sealed {
 }
 
 /// Fire every interval all day, counted from local midnight. One second is the minimum.
-pub fn every<D: DateKind>(interval: Duration) -> Schedule<(), D> {
+pub fn every(interval: Duration) -> Schedule<()> {
     Schedule::new(ScheduleForm::Every(interval))
 }
 
-/// A schedule whose runs take an input of type `I`, for a task of date kind `D`. `I` is `()` until
-/// `.with_input(…)` is given.
-pub struct Schedule<I, D> {
+/// A schedule whose runs take an input of type `I`. `I` is `()` until `.with_input(…)` is given.
+pub struct Schedule<I> {
     pub(crate) spec: ScheduleSpec,
-    marker: PhantomData<fn() -> (I, D)>,
+    marker: PhantomData<fn() -> I>,
 }
 
-impl<I, D> std::fmt::Debug for Schedule<I, D> {
+impl<I> std::fmt::Debug for Schedule<I> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Schedule").field("form", &self.spec.form).field("name", &self.spec.name).finish_non_exhaustive()
     }
@@ -198,18 +196,8 @@ impl DatePicker {
     }
 }
 
-/// The date kinds whose schedules may pick a run's date: only [`Dated`].
-#[diagnostic::on_unimplemented(
-    message = "this schedule's task is not dated, so the schedule cannot pick its runs' date",
-    label = "only a dated task's schedule has `.for_previous_date()` and `.for_latest_date()`",
-    note = "a dated task's function takes `date: ForDate` first, or right after `run: Run`; an undated task's runs have no date"
-)]
-pub trait ChoosesDate: DateKind {}
-
-impl ChoosesDate for Dated {}
-
 /// One schedule is a list of one, so `.schedule(…)` on a pipeline entry takes one or many.
-impl<I, D> IntoIterator for Schedule<I, D> {
+impl<I> IntoIterator for Schedule<I> {
     type Item = Self;
     type IntoIter = std::iter::Once<Self>;
 
@@ -218,7 +206,7 @@ impl<I, D> IntoIterator for Schedule<I, D> {
     }
 }
 
-impl<D: DateKind> Schedule<(), D> {
+impl Schedule<()> {
     fn new(form: ScheduleForm) -> Self {
         Schedule {
             spec: ScheduleSpec {
@@ -236,14 +224,14 @@ impl<D: DateKind> Schedule<(), D> {
     /// The input of every run the schedule creates. Required when the task takes an input. For one
     /// schedule per input, add one per value in a loop, each `.named(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as a task's input is given everywhere.
-    pub fn with_input<T: TaskData + Clone>(self, value: T) -> Schedule<T, D> {
+    pub fn with_input<T: TaskData + Clone>(self, value: T) -> Schedule<T> {
         let mut spec = self.spec;
         spec.input = serde_json::to_value(&value).map_err(|error| error.to_string());
         Schedule { spec, marker: PhantomData }
     }
 }
 
-impl<I, D: DateKind> Schedule<I, D> {
+impl<I> Schedule<I> {
     /// The schedule's name, needed from a task's second schedule on. Default: the task's name.
     #[must_use]
     pub fn named(mut self, name: impl Into<String>) -> Self {
@@ -271,10 +259,7 @@ impl<I, D: DateKind> Schedule<I, D> {
     /// the task's own `dates` rule: a morning run for the previous session. The task must have a
     /// `dates` rule, and a schedule picks its runs' date once (`check`).
     #[must_use]
-    pub fn for_previous_date(mut self) -> Self
-    where
-        D: ChoosesDate,
-    {
+    pub fn for_previous_date(mut self) -> Self {
         self.spec.date_pickers.push(DatePicker::PreviousDate);
         self
     }
@@ -284,10 +269,7 @@ impl<I, D: DateKind> Schedule<I, D> {
     /// session. The task must have a `dates` rule, and a schedule picks its runs' date once
     /// (`check`).
     #[must_use]
-    pub fn for_latest_date(mut self) -> Self
-    where
-        D: ChoosesDate,
-    {
+    pub fn for_latest_date(mut self) -> Self {
         self.spec.date_pickers.push(DatePicker::LatestDate);
         self
     }

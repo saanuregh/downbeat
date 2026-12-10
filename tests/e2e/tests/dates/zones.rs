@@ -36,8 +36,9 @@ async fn finished_at_local(database: &Database, zone: &str, date: NaiveDate, tim
                     VALUES (gen_random_uuid(), 'basics', 'noop', ($1::date + $2::time) AT TIME ZONE $3)
                     RETURNING chain_id, started_at)
          INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
-                                           status, reason, finished_at)
-         SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at
+                                           status, reason, finished_at, for_date)
+         SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at,
+                $1::date
            FROM c",
     )
     .bind(date)

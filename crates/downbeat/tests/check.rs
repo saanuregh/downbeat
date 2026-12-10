@@ -100,7 +100,7 @@ fn undated_with_dates(pipeline: &mut Pipeline) {
 }
 
 #[test]
-fn an_undated_task_may_have_a_dates_rule() {
+fn a_task_that_does_not_read_its_date_may_have_a_dates_rule() {
     let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.pipeline("undated", undated_with_dates);
     let problems = downbeat::testing::check(definition).unwrap_err();

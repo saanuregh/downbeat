@@ -107,6 +107,7 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
         .schedule(daily_at(time!("12:00")).named("weekday_ping").on(weekdays));
     pipeline.task(read_clock);
     pipeline.task(read_dates);
+    pipeline.task(reads_its_date);
     pipeline.task(count_up);
     pipeline.task(write_report);
     pipeline.task(preview_payout);
@@ -159,7 +160,8 @@ fn a_day_lists_every_firing_by_time_then_name() {
     let fetch_firing = once[0];
     assert_eq!(
         (fetch_firing.task.as_str(), &fetch_firing.input, fetch_firing.for_date, fetch_firing.repeats),
-        ("fetch", &json!(3), None, false)
+        ("fetch", &json!(3), Some(monday()), false),
+        "a task whose function takes no date runs for the occurrence's date too"
     );
     let statement_firing = once[1];
     assert_eq!((statement_firing.task.as_str(), statement_firing.for_date), ("statement", Some(monday())));
@@ -222,6 +224,27 @@ async fn a_run_due_before_midnight_and_called_after_it_keeps_its_due_date() {
     let run = TestRun::new(read_dates).due(due).clock_at(late).in_zone(chrono_tz::Asia::Kolkata);
     let Outcome::Succeeded((due_date, today)) = read_dates.test(&run).await else { panic!("the dates read") };
     assert_eq!((due_date, today), (monday(), downbeat::date!("2026-11-24")));
+}
+
+/// The date its run is for.
+#[task]
+async fn reads_its_date(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+#[tokio::test]
+async fn a_test_run_hands_its_date_to_a_function_that_reads_it_and_one_that_does_not_runs_the_same() {
+    let friday = downbeat::date!("2026-11-27");
+    let run = TestRun::new(reads_its_date).date(friday);
+    assert_eq!(reads_its_date.test(&run).await, Outcome::Succeeded(friday));
+    // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata: without a date, the run is for its today.
+    let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
+    let run = TestRun::new(reads_its_date).clock_at(instant).in_zone(chrono_tz::Asia::Kolkata);
+    assert_eq!(reads_its_date.test(&run).await, Outcome::Succeeded(downbeat::date!("2026-11-24")));
+
+    let run = TestRun::new(read_clock).date(friday).clock_at(instant);
+    let Outcome::Succeeded((now, today, _)) = read_clock.test(&run).await else { panic!("the clock reads") };
+    assert_eq!((now, today), (instant, monday()), "a function that takes no date runs as without one");
 }
 
 #[tokio::test]

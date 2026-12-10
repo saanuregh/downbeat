@@ -66,12 +66,12 @@ pub struct WorkerView {
     pub last_seen_at: DateTime<Utc>,
 }
 
-/// A backfill: a dated task run for each of its dates in a range.
+/// A backfill: a task run for each of its dates in a range.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackfillView {
     /// The backfill's id.
     pub backfill_id: i64,
-    /// The dated task.
+    /// The task.
     pub task: String,
     /// The schedule each date's input comes from, when the request named one.
     pub schedule: Option<String>,

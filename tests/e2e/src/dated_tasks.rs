@@ -1,5 +1,5 @@
 //! Tasks for tests of dated tasks: the date a run is for, how children inherit it,
-//! which dates a task has (undated tasks too), when a date is ready, and the rules that read it. The
+//! which dates a task has (one that does not read its date too), when a date is ready, and the rules that read it. The
 //! schedules here exist only in the `Firing` schedule group, which tests drive one engine step at a
 //! time, and `Rules`, where they never fire.
 
@@ -45,7 +45,7 @@ pub async fn dated_if_changed(_run: Run, date: ForDate, input: Text) -> TaskResu
     Ok(input)
 }
 
-/// Undated; its dated child takes the default date.
+/// Takes no date; its child, which reads one, gets this run's date.
 #[task]
 pub async fn undated_parent(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -57,13 +57,13 @@ pub async fn dated_after_undated(_run: Run, date: ForDate) -> TaskResult<NaiveDa
     Ok(*date)
 }
 
-/// Undated, between two dated tasks: follows `dated_parent`.
+/// Takes no date, between two that read it: follows `dated_parent`.
 #[task]
 pub async fn undated_middle(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-/// Follows `undated_middle`, so its date comes from the chain, not its parent.
+/// Follows `undated_middle`, whose date it gets, the chain's.
 #[task]
 pub async fn dated_after_middle(_run: Run, date: ForDate, input: Text) -> TaskResult<Text> {
     Ok(Text { text: format!("{} at last on {date}", input.text) })
@@ -134,12 +134,12 @@ pub async fn every_date_follower(_run: Run, date: ForDate) -> TaskResult<NaiveDa
     Ok(*date)
 }
 
-/// Today is off: the date an undated run started now is for.
+/// Today is off.
 fn today_off(date: NaiveDate) -> DateIs {
     if date == chrono::Utc::now().date_naive() { DateIs::off("today is off") } else { DateIs::open() }
 }
 
-/// Undated, with dates that leave out today.
+/// Takes no date, with dates that leave out today.
 #[task]
 pub async fn undated_today_off(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -150,7 +150,7 @@ fn panics_when_asked(_market: &Text) -> bool {
     panic!("accepts was asked before the dates rule")
 }
 
-/// Undated, with dates that leave out today, and an `accepts` rule that panics.
+/// Takes no date, with dates that leave out today, and an `accepts` rule that panics.
 #[task]
 pub async fn today_off_accepts_panics(_run: Run, market: Text) -> TaskResult<()> {
     let _ = market;
@@ -245,7 +245,7 @@ fn by_the_input(_date: NaiveDate, deadline: &Deadline) -> DateIs {
     }
 }
 
-/// Undated; its first call outlasts its latest start and fails, so its second may not start.
+/// Takes no date; its first call outlasts its latest start and fails, so its second may not start.
 #[task]
 pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
     if run.retries_so_far() == 0 {
@@ -268,7 +268,7 @@ fn in_the_window(_date: NaiveDate, window: &Window) -> DateIs {
     DateIs::open().from(window.from).until(window.until)
 }
 
-/// Undated; a run waits for its window to open, and expires once it has closed.
+/// Takes no date; a run waits for its window to open, and expires once it has closed.
 #[task]
 pub async fn waits_then_expires(_run: Run, window: Window) -> TaskResult<()> {
     let _ = window;
@@ -292,7 +292,7 @@ fn finish_by_the_input(_date: NaiveDate, finish: &FinishBy) -> DateIs {
     }
 }
 
-/// Undated; a call lasts at most 6s (a 5s timeout and 1s of time to stop). With `first_call_ms`,
+/// Takes no date; a call lasts at most 6s (a 5s timeout and 1s of time to stop). With `first_call_ms`,
 /// its first call fails after that long.
 #[task]
 pub async fn finishes_by_input(run: Run, finish: FinishBy) -> TaskResult<()> {

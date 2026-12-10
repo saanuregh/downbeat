@@ -2,7 +2,7 @@
 
 For product developers writing tasks. It covers the task function, its inputs and outputs, how it
 ends, accepting an input, the `Run` value and the state tasks share. A task's
-[settings](limits.md), [dated tasks](dated-tasks.md) and [program tasks](program-tasks.md) have
+[settings](limits.md), [dates](dated-tasks.md) and [program tasks](program-tasks.md) have
 pages of their own. A task's settings, and what starts it and what it follows, are written on its
 pipeline entry: see [Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined
 in the [glossary](../reference/glossary.md).
@@ -20,7 +20,7 @@ Each argument is optional and comes in this order: the signature says what the f
 | --- | --- |
 | Name | The function's name is the task's name, stored with every run. Renaming the function renames the task. `#[task(name = "…")]` pins the name. |
 | `run: Run` | First, when the function uses it: to report progress, warn, save a checkpoint, run a program step or notice it was asked to stop. See [the `Run` value](#the-run-value). |
-| `date: ForDate` | Only for a dated task, by value. See [dated tasks](dated-tasks.md). |
+| `date: ForDate` | The date the run is for, by value, for a function that reads it. Every run has one. See [dates](dated-tasks.md). |
 | `dry_run: DryRun` | Only for a task that supports dry runs, by value. See [dry runs](#dry-runs). |
 | Input | At most one argument, by value. Leave it out for a task with no input. A task with several parents takes one tuple. |
 | State | At most one argument by shared reference: the definition's state, `&S`. Leave it out for a task that needs none. See [state](#state). |
@@ -215,7 +215,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 | `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
 | `run.due_at()`, `run.retries_so_far()`, `run.id()` | When the run was due; how many retries came before this try (0 on the first try, 1 on the first retry; a wait after `not_ready` or a shutdown's interruption does not count); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
-| `run.due_date()` | The date `run.due_at()` falls on in the definition's zone: the date an undated task's `dates` rule judged the run by, when its schedule is in that zone. Read it for "the day the run was due", because `run.today()` moves on when a run is late or retried after midnight. |
+| `run.due_date()` | The date `run.due_at()` falls on in the definition's zone. Unlike `run.today()`, it does not move on when a run is late or retried after midnight. The date the run is for is its `date: ForDate`, which may differ. |
 
 ### Warnings
 

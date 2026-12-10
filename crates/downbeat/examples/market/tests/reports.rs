@@ -22,7 +22,7 @@ fn a_session_is_ready_at_the_close() {
 #[tokio::test]
 async fn the_day_report_joins_prices_and_candles() {
     let monday = date(2026, 11, 23);
-    let run = TestRun::dated(day_report, monday);
+    let run = TestRun::new(day_report).date(monday);
     let prices = Prices { date: monday, count: 3_750, digest: "x".into(), fetched_at: String::new() };
     let outcome = day_report.test(&run, (prices, Candles { date: monday, rows: 3_750 })).await;
     assert_eq!(outcome, Outcome::Succeeded("report for 2026-11-23: 3750 prices in 3750 candles".into()));
@@ -94,7 +94,7 @@ fn intraday_quotes_are_cleared_on_trading_days_only() {
 
 #[test]
 fn the_ledger_export_passes_the_date_to_its_program() {
-    let run = TestRun::dated(crate::reports::export_ledger, date(2026, 11, 23));
+    let run = TestRun::new(crate::reports::export_ledger).date(date(2026, 11, 23));
     let Outcome::Succeeded(spec) = crate::reports::export_ledger.test(&run) else { panic!("the program is named") };
     assert_eq!(spec.program(), "/bin/sh");
     assert_eq!(spec.args().last().map(String::as_str), Some("2026-11-23"));

@@ -33,13 +33,12 @@ const RECENT_DATES: u64 = 30;
 /// At most this many of the task's unfinished runs are read for its recent dates.
 const RECENT_UNFINISHED: i64 = 200;
 
-/// A dated task's recent dates, oldest first, each off by its `dates` rule or with its latest run:
-/// an unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled
-/// or expired run leaves the date missing). One query. Empty for an undated task, for a task that is
-/// off, whose rule is not called, and when its `dates` rule fails, which is logged, so the task's
-/// page still shows.
+/// A task's recent dates, oldest first, each off by its `dates` rule or with its latest run: an
+/// unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled or
+/// expired run leaves the date missing). One query. Empty for a task that is off, whose rule is not
+/// called, and when its `dates` rule fails, which is logged, so the task's page still shows.
 async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<RecentDate>, Error> {
-    if !task.spec.dated || task.off().is_some() {
+    if task.off().is_some() {
         return Ok(Vec::new());
     }
     let name = task.spec.name;
@@ -55,7 +54,7 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
     let dates = match valid.await {
         Ok(dates) => dates,
         Err(error) => {
-            tracing::warn!(task = name, %error, "a dated task's dates rule failed; its view shows no dates");
+            tracing::warn!(task = name, %error, "a task's dates rule failed; its view shows no dates");
             return Ok(Vec::new());
         }
     };
@@ -123,7 +122,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             expected_seconds: expected.get(name).map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
             paused: paused_tasks.remove(name),
             overdue: waits.get(name).is_some_and(|wait| wait.overdue),
-            dated: task.spec.dated,
+            reads_date: task.spec.reads_date,
             latest_date_only: task.spec.latest_date_only,
             dates: task.spec.dates.as_ref().map(|rule| rule.name.to_owned()),
             // Only `tasks.get` reads a task's recent dates.

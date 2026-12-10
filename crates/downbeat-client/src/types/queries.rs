@@ -87,7 +87,7 @@ pub struct RunsQuery {
     /// A top-level field of the input and the value it must equal, as text.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "input_filter")]
     pub input: Option<(String, String)>,
-    /// Only runs for this date, of a dated task; needs `task`.
+    /// Only runs for this date; needs `task`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_date: Option<NaiveDate>,
     /// Which page of the runs the filters keep.

@@ -93,7 +93,8 @@ pub(crate) struct RunVariables {
     /// `TASK_ATTEMPT`: the try's number, 1 for the first.
     pub(crate) attempt: u32,
     pub(crate) dry_run: bool,
-    pub(crate) for_date: Option<NaiveDate>,
+    /// `TASK_DATE`: the date the run is for.
+    pub(crate) for_date: NaiveDate,
 }
 
 /// Why an argument is refused: one that came from a value but looks like an option, when the
@@ -121,10 +122,8 @@ pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables) 
         .envs(&spec.env)
         .env(env_names::RUN_ID, run.run_id.to_string())
         .env(env_names::ATTEMPT, run.attempt.to_string())
-        .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" });
-    if let Some(date) = run.for_date {
-        command.env(env_names::DATE, date.to_string());
-    }
+        .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" })
+        .env(env_names::DATE, run.for_date.to_string());
     if let Some(dir) = &spec.dir {
         command.current_dir(dir);
     }

@@ -9,7 +9,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Quick start](build/quick-start.md) | The crate, a first task, a pipeline and a definition, running on your machine. |
 | [Tasks](build/tasks.md) | The task function, `TaskData`, how a function ends, accepting an input, the `Run` value, state. |
 | [Task settings](build/limits.md) | Queues, timeouts, retries, retry waits and the other settings on a task's pipeline entry, with their defaults. |
-| [Dated tasks](build/dated-tasks.md) | Tasks that do one day's work, a task's `dates` rule, the date helpers, and which date a run is for. |
+| [Dates](build/dated-tasks.md) | The date every run is for, tasks that do one day's work, a task's `dates` rule and the date helpers. |
 | [Program tasks](build/program-tasks.md) | Running another program as a task, or as one step of a task. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, branches with `.when`, needs, `if_changed`, and the same-work rules. |
 | [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.on`), picking a run's date, special days, zones, different deployments, late occurrences. |
@@ -37,7 +37,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 
 | Page | Gives you |
 | --- | --- |
-| [The API](integrate/api.md) | Calling downbeat from any language: a walkthrough of keys, a first call and a start, and a dated task's dates. |
+| [The API](integrate/api.md) | Calling downbeat from any language: a walkthrough of keys, a first call and a start, and a task's dates. |
 | [The Rust client](integrate/rust-client.md) | The `downbeat-client` crate, typed task declarations, and `InAppClient`. |
 
 ## Reference: looking something up

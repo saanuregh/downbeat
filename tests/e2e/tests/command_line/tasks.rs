@@ -31,7 +31,7 @@ fn tasks_lists_every_task_by_pipeline_with_its_tags() {
     assert!(printed.lines().any(|line| line == "basics"), "pipelines head their tasks: {printed}");
     assert!(line_of(&printed, "echo").contains("[input Text]"), "{printed}");
     assert!(line_of(&printed, "says_if_dry").contains("dry run"), "{printed}");
-    assert!(line_of(&printed, "backfilled_day").contains("dated"), "{printed}");
+    assert!(line_of(&printed, "backfilled_day").contains("reads date"), "{printed}");
     assert!(line_of(&printed, "switched_off").contains("off"), "{printed}");
 
     let market = line_of(&printed, "reads_a_market");

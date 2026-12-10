@@ -150,7 +150,7 @@ fn check_date(
         return Ok(());
     }
     let registry = &context.registry;
-    let date = registry.date_of_run(run.for_date, run.due_at);
+    let date = run.for_date;
     let Some(is) = task.date_is(date, Some(input), registry.zone).map_err(|error| facts.date_rule_failed(&error))?
     else {
         return Ok(());
@@ -228,7 +228,7 @@ pub(crate) fn check_latest_start_again(
         return Ok(());
     }
     let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
-    let date = context.registry.date_of_run(run.for_date, run.due_at);
+    let date = run.for_date;
     match task.date_is(date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))? {
         Some(is) => {
             let longest_call = context.registry.longest_call(task, run.timeout_override());
@@ -257,8 +257,8 @@ async fn check_conditions(
     // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
     // "older than today", which would skip a previous-date schedule's runs and runs that waited
     // past midnight.
+    let date = run.for_date;
     if task.spec.latest_date_only
-        && let Some(date) = run.for_date
         && let Some(newer) =
             history::newest_success_after(&context.pool, &run.task_name, date).await.map_err(Decision::database)?
     {
@@ -268,13 +268,12 @@ async fn check_conditions(
         )));
     }
     let pool = &context.pool;
-    if run.started_by == StartedBy::Schedule && unless_already_done(context, run) {
-        let day = context.registry.work_day(run.for_date, run.due_at);
-        if let Some(by) =
-            history::done_for(pool, &run.task_name, &prepared.input_hash, day).await.map_err(Decision::database)?
-        {
-            return Err(Decision::End(Ending::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by))));
-        }
+    if run.started_by == StartedBy::Schedule
+        && unless_already_done(context, run)
+        && let Some(by) =
+            history::done_for(pool, &run.task_name, &prepared.input_hash, date).await.map_err(Decision::database)?
+    {
+        return Err(Decision::End(Ending::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by))));
     }
     for need in &task.needs {
         let (met, what) = match need.test {
@@ -283,17 +282,7 @@ async fn check_conditions(
                 format!("within {}", crate::units::format_duration(within)),
             ),
             NeedTest::DoneOnSameDate => {
-                let met = match run.for_date {
-                    Some(date) => done_on_same_date(context, need.task, date, facts).await?,
-                    None => false,
-                };
-                (
-                    met,
-                    format!(
-                        "for {}",
-                        run.for_date.map_or_else(|| "this run's date".to_owned(), |date| date.to_string())
-                    ),
-                )
+                (done_on_same_date(context, need.task, date, facts).await?, format!("for {date}"))
             }
         };
         if met {
@@ -306,7 +295,7 @@ async fn check_conditions(
     if task.spec.if_changed && compared {
         let per_value = matches!(task.spec.limits.turn, crate::task::Turn::OneAtATimePer(_)).then_some(turn);
         if let Some((Some(last_hash), at)) =
-            history::last_success(pool, &run.task_name, run.for_date, per_value).await.map_err(Decision::database)?
+            history::last_success(pool, &run.task_name, date, per_value).await.map_err(Decision::database)?
             && last_hash == prepared.input_hash
         {
             return Err(Decision::End(Ending::skipped(

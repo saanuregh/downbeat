@@ -213,7 +213,7 @@ fn an_on_event_closure_may_capture_values() {
 #[tokio::test]
 async fn a_task_function_can_be_called_directly() {
     let day = downbeat::date!("2026-11-20");
-    let run = TestRun::dated(bhav_archive, day).with_state(Market { exchange: Exchange { files: vec![] } });
+    let run = TestRun::new(bhav_archive).date(day).with_state(Market { exchange: Exchange { files: vec![] } });
     let outcome = bhav_archive.test(&run).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
     assert_eq!(run.progress_lines(), ["downloading"]);
@@ -222,7 +222,8 @@ async fn a_task_function_can_be_called_directly() {
 #[tokio::test]
 async fn a_test_run_records_what_the_function_warned_about() {
     let day = downbeat::date!("2026-11-20");
-    let run = TestRun::dated(bhav_archive, day)
+    let run = TestRun::new(bhav_archive)
+        .date(day)
         .with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
     let outcome = bhav_archive.test(&run).await;
     assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
@@ -469,14 +470,14 @@ fn a_not_compared_field_of_a_renamed_struct_does_not_change_identity() {
 #[tokio::test]
 async fn a_dated_task_is_tested_on_a_date() {
     let day = downbeat::date!("2026-11-20");
-    let outcome = broker_statement.test(&TestRun::dated(broker_statement, day), 7).await;
+    let outcome = broker_statement.test(&TestRun::new(broker_statement).date(day), 7).await;
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
 }
 
 #[test]
 fn a_dated_program_task_describes_its_program_for_a_date() {
     let day = downbeat::date!("2026-11-20");
-    let Outcome::Succeeded(program) = export_statement.test(&TestRun::dated(export_statement, day), 7) else {
+    let Outcome::Succeeded(program) = export_statement.test(&TestRun::new(export_statement).date(day), 7) else {
         panic!("the program is named")
     };
     assert_eq!(program.args(), ["7", "2026-11-20"]);
@@ -498,7 +499,11 @@ fn the_schedule_test_kit_says_which_date_a_run_is_for() {
         "with no rule, the occurrence's date"
     );
     let refresh = schedules.on("token_refresh", monday).unwrap();
-    assert_eq!(schedules.date_for("token_refresh", &refresh[0]).unwrap(), None, "an undated task's run has none");
+    assert_eq!(
+        schedules.date_for("token_refresh", &refresh[0]).unwrap(),
+        Some(monday),
+        "a task whose function takes no date has one too"
+    );
 }
 
 #[test]

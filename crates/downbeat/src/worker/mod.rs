@@ -188,11 +188,6 @@ async fn execute(context: &WorkerContext, run: RunRow) {
         Some(task) if let Some(reason) = task.off() => {
             Decision::End(Ending::skipped(SkippedBecause::TaskSkipped, reasons::skipped_off(task.spec.name, reason)))
         }
-        // A dated task's run with no date was queued before its task became dated; it takes no
-        // default date, because the date it was meant for is unknown.
-        Some(task) if task.spec.dated && run.for_date.is_none() => {
-            Decision::End(Ending::failed(FailedBecause::BadInput, reasons::became_dated()))
-        }
         // A dry run reaches a task that does not take `DryRun` when it was queued before the task
         // stopped taking it, or retried from such a run; the function cannot be told it is a dry run.
         Some(task) if !task.can_run(run.dry_run) => {
