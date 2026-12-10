@@ -1,12 +1,14 @@
-//! The daily report: each task's recent days, counted from the history, and yesterday's failures.
+//! The daily report: each task's recent days, counted from the history, and yesterday's runs that
+//! need attention.
 
 use crate::support;
 
+use downbeat::Event;
 use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest, Report};
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::Text;
 use support::rpc::{input, local_rpc, refusal};
-use support::{Database, SOON, eventually, finished};
+use support::{Database, Ended, SOON, ended_yesterday, eventually, finished, seed_history};
 use uuid::Uuid;
 
 /// Moves finished runs back by whole days, as if they had run then.
@@ -90,6 +92,80 @@ async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
     assert_eq!(listed, [warned], "only yesterday's, and not the marked run");
     assert_eq!(summary.warned_yesterday[0].reason, "Succeeded with 2 warnings; the first: a skipped.");
     assert!(summary.failed_yesterday.is_empty(), "a marked run is no longer failed");
+}
+
+#[tokio::test]
+async fn every_run_of_yesterday_that_needs_attention_is_listed_once_and_no_other_run_is() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let cases = [
+        Ended::new("single", "failed"),
+        Ended { dry_run: true, ..Ended::new("single", "failed") },
+        Ended::new("shout", "expired"),
+        Ended { expired_quietly: true, ..Ended::new("shout", "expired") },
+        Ended { dry_run: true, ..Ended::new("shout", "expired") },
+        Ended { warned: true, ..Ended::new("echo", "succeeded") },
+        Ended { warned: true, marked: true, ..Ended::new("echo", "succeeded") },
+        Ended::new("echo", "succeeded"),
+        Ended::new("echo", "skipped"),
+        Ended::new("echo", "cancelled"),
+    ];
+    let mut runs = Vec::new();
+    for ended in cases {
+        runs.push((ended, ended_yesterday(&database.pool, ended).await));
+    }
+
+    let report = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
+    let listed: Vec<uuid::Uuid> = report
+        .failed_yesterday
+        .iter()
+        .map(|run| run.run_id)
+        .chain(report.expired_yesterday.iter().map(|run| run.run_id))
+        .chain(report.warned_yesterday.iter().map(|run| run.run_id))
+        .collect();
+    let mut needing_attention = 0;
+    for (ended, run) in runs {
+        let needs_attention = Event::Finished(rpc.run(run).await).needs_attention();
+        let times = listed.iter().filter(|id| **id == run).count();
+        assert_eq!(times, usize::from(needs_attention), "{ended:?} is listed {times} times");
+        needing_attention += usize::from(needs_attention);
+    }
+    assert_eq!(needing_attention, 3, "a failure, a loud expiry and a warned run");
+    assert_eq!(listed.len(), needing_attention, "no other run is listed");
+    assert_eq!(report.expired_yesterday.len(), 1);
+
+    let yesterday = |task: &str| report.tasks.iter().find(|row| row.task == task).unwrap().days[5].clone();
+    let shout = yesterday("shout");
+    assert_eq!((shout.expired, shout.expired_needing_attention), (2, 1), "dry runs are not counted");
+    assert_eq!(yesterday("echo").expired_needing_attention, 0);
+    let order: Vec<&str> = report.tasks.iter().map(|row| row.task.as_str()).collect();
+    assert_eq!(order[..2], ["single", "shout"], "failures first, then expiries that need attention");
+    assert!(order[2..].is_sorted(), "then the rest by name, warned runs not moving a task up: {order:?}");
+}
+
+// The index holds only runs that need attention, so each list reads a handful of entries instead
+// of walking every run of yesterday.
+#[tokio::test]
+async fn the_reports_lists_of_yesterday_read_the_attention_index() {
+    let database = Database::fresh().await;
+    seed_history(&database, &["echo".to_owned(), "shout".to_owned()], 3, 1500).await;
+    for ended in [
+        Ended::new("single", "failed"),
+        Ended::new("single", "expired"),
+        Ended { expired_quietly: true, ..Ended::new("single", "expired") },
+        Ended { warned: true, ..Ended::new("single", "succeeded") },
+    ] {
+        ended_yesterday(&database.pool, ended).await;
+    }
+    sqlx::query("ANALYZE downbeat.run_history").execute(&database.pool).await.unwrap();
+
+    let today = chrono::Utc::now().date_naive();
+    let yesterday = today.pred_opt().unwrap();
+    let plans = downbeat::measure::report_list_plans(&database.pool, "UTC", (yesterday, today)).await.unwrap();
+    assert_eq!(plans.len(), 3, "failed, expired and warned");
+    for plan in plans {
+        assert!(plan.contains("run_history_attention"), "{plan}");
+    }
 }
 
 #[tokio::test]

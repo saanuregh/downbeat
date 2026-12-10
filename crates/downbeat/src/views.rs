@@ -262,10 +262,91 @@ pub(crate) async fn detail(
 }
 
 pub(crate) fn summary(row: &HistoryRow) -> RunSummary {
-    RunSummary { run_id: row.run_id, status: row.status, reason: row.reason.clone(), at: row.finished_at }
+    let facts = RunView {
+        status: row.status,
+        warnings: row.warnings.clone().unwrap_or_default(),
+        marked_by: row.marked_by.clone(),
+        expired_quietly: row.expired_quietly,
+        dry_run: row.dry_run,
+        ..RunView::default()
+    };
+    RunSummary {
+        run_id: row.run_id,
+        status: row.status,
+        reason: row.reason.clone(),
+        at: row.finished_at,
+        needs_attention: facts.needs_attention(),
+    }
 }
 
 /// How long ago `at` was.
 fn running_since(at: DateTime<Utc>) -> std::time::Duration {
     (Utc::now() - at).to_std().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+
+    use super::*;
+    use crate::events::Event;
+    use crate::rpc::types::StartedBy;
+
+    fn row(status: RunStatus, [warned, marked, expired_quietly, dry_run]: [bool; 4]) -> HistoryRow {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        HistoryRow {
+            run_id: Uuid::nil(),
+            task_name: "nightly".to_owned(),
+            queue: "default".to_owned(),
+            priority: 0,
+            due_at: at,
+            started_by: StartedBy::Client,
+            schedule: None,
+            chain_id: Uuid::nil(),
+            parents: Vec::new(),
+            input: None,
+            input_hash: None,
+            for_date: NaiveDate::MIN,
+            turn_key: None,
+            dry_run,
+            without_children: false,
+            calls: 1,
+            failures: 0,
+            interruptions: 0,
+            call_log: serde_json::Value::Array(Vec::new()),
+            actor: None,
+            created_at: at,
+            status,
+            skipped_because: None,
+            failed_because: None,
+            reason: "It ended.".to_owned(),
+            error_chain: None,
+            output: None,
+            stderr_tail: None,
+            warnings: warned.then(|| vec!["fell back to the last good copy".to_owned()]),
+            started_at: Some(at),
+            finished_at: at,
+            marked_by: marked.then(|| "alice".to_owned()),
+            marked_at: marked.then_some(at),
+            note: None,
+            expired_quietly,
+        }
+    }
+
+    #[test]
+    fn a_summary_needs_attention_exactly_when_its_finished_event_does() {
+        let registry = Registry::build(crate::Definition::without_state(chrono_tz::UTC)).unwrap();
+        let mut answers = Vec::new();
+        for status in
+            [RunStatus::Succeeded, RunStatus::Failed, RunStatus::Skipped, RunStatus::Cancelled, RunStatus::Expired]
+        {
+            for facts in 0..16_u8 {
+                let row = row(status, [1, 2, 4, 8].map(|bit| facts & bit != 0));
+                let event = Event::Finished(finished(&registry, row.clone(), None));
+                assert_eq!(summary(&row).needs_attention, event.needs_attention(), "{row:?}");
+                answers.push(event.needs_attention());
+            }
+        }
+        assert!(answers.contains(&true) && answers.contains(&false), "the cases cover both answers");
+    }
 }

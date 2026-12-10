@@ -1,16 +1,13 @@
-//! Running a program: a program task's, which the worker starts in place of a function, and a task's
-//! program step (`run.run_program`), which the run's child starts. Both get the same environment,
-//! redaction of standard output and error, standard error tail and reading of how the program
-//! ended from its exit status; each caller decides how to stop it.
+//! Running a program as a task's step (`run.run_program`), in the process the task runs in: its
+//! environment, its standard input, the redaction of its standard output and error, the tail of its
+//! standard error, how it ended from its exit status, and how it is stopped.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-
-use chrono::NaiveDate;
-use uuid::Uuid;
 
 use crate::process::{self, Group, Launch, Process, Spawner};
 use crate::task::{
@@ -28,7 +25,7 @@ const LONGEST_LINE: u64 = 64 * 1024;
 /// reaches this process's own stream or the kept tail: the values of the secret variables the
 /// program gets. A value spanning lines, such as a PEM key, is hidden line by line. Values shorter than four bytes are not hidden: a secret `1`
 /// would blank every digit.
-pub(crate) struct Redaction {
+struct Redaction {
     secrets: Vec<Vec<u8>>,
 }
 
@@ -37,7 +34,7 @@ impl Redaction {
 
     /// The values, in this process's environment, of the definition's and the program's secret
     /// variables, longest first, so a secret that contains another is hidden whole.
-    pub(crate) fn of(spec: &ProgramSpec, env: &ProgramEnv) -> Redaction {
+    fn of(spec: &ProgramSpec, env: &ProgramEnv) -> Redaction {
         use std::os::unix::ffi::OsStringExt;
         let mut secrets: Vec<Vec<u8>> = env
             .secret
@@ -87,16 +84,6 @@ impl Redaction {
     }
 }
 
-/// What a program learns about its run through `TASK_*` variables.
-pub(crate) struct RunVariables {
-    pub(crate) run_id: Uuid,
-    /// `TASK_ATTEMPT`: the try's number, 1 for the first.
-    pub(crate) attempt: u32,
-    pub(crate) dry_run: bool,
-    /// `TASK_DATE`: the date the run is for.
-    pub(crate) for_date: NaiveDate,
-}
-
 /// Why an argument is refused: one that came from a value but looks like an option, when the
 /// program does not allow options.
 pub(crate) fn refused_argument(spec: &ProgramSpec) -> Option<String> {
@@ -107,10 +94,15 @@ pub(crate) fn refused_argument(spec: &ProgramSpec) -> Option<String> {
     })
 }
 
+/// Why `.stdin(…)` is refused: given twice, the second would replace the first.
+pub(crate) fn refused_stdin(spec: &ProgramSpec) -> Option<&'static str> {
+    spec.stdin_given_twice.then_some(".stdin(…) is given twice, and the second would replace the first; keep one")
+}
+
 /// The program's command: a cleared environment with the definition's and its own passed
 /// variables, its `env` variables and the run's `TASK_*` variables, its arguments without a shell,
-/// and its standard streams piped.
-pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables) -> Command {
+/// and its standard streams piped. `TASK_ATTEMPT` is the try's number, 1 for the first.
+fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &Run) -> Command {
     let mut command = Command::new(&spec.program);
     command.args(&spec.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in env.pass.iter().chain(&env.secret).chain(&spec.pass_env).chain(&spec.pass_secret_env) {
@@ -120,8 +112,8 @@ pub(crate) fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &RunVariables) 
     }
     command
         .envs(&spec.env)
-        .env(env_names::RUN_ID, run.run_id.to_string())
-        .env(env_names::ATTEMPT, run.attempt.to_string())
+        .env(env_names::RUN_ID, run.id.to_string())
+        .env(env_names::ATTEMPT, (run.retries_so_far + 1).to_string())
         .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" })
         .env(env_names::DATE, run.for_date.to_string());
     if let Some(dir) = &spec.dir {
@@ -135,23 +127,17 @@ type Tail = Arc<Mutex<VecDeque<u8>>>;
 
 /// A started program, the thread that passes its standard output on, and the one that passes its
 /// standard error on and keeps its end.
-pub(crate) struct Running {
-    pub(crate) process: Process,
+struct Running {
+    process: Process,
     stdout: Option<std::thread::JoinHandle<()>>,
     tail: Option<(std::thread::JoinHandle<()>, Tail)>,
 }
 
-/// Starts a program and writes `input` to its standard input. Its standard output and error pass on
-/// to this process's, redacted, and the end of its standard error is kept. A thread the system
-/// refuses kills the program and fails the start.
-pub(crate) async fn start(
-    spawner: &Spawner,
-    command: Command,
-    redaction: Redaction,
-    group: Group,
-    input: String,
-) -> std::io::Result<Running> {
-    let mut process = spawner.spawn(Launch { command, socket: None, group }).await?;
+/// Starts a program in this process's group and writes `input` to its standard input. Its standard
+/// output and error pass on to this process's, redacted, and the end of its standard error is kept.
+/// A thread the system refuses kills the program and fails the start.
+async fn start(command: Command, redaction: Redaction, input: String) -> std::io::Result<Running> {
+    let mut process = step_spawner().spawn(Launch { command, socket: None, group: Group::Starters }).await?;
     if let Some(mut stdin) = process.child_pipes.stdin.take() {
         let writer = std::thread::Builder::new().spawn(move || {
             let _ = stdin.write_all(input.as_bytes());
@@ -195,7 +181,7 @@ pub(crate) async fn start(
 }
 
 /// How a program ended.
-pub(crate) enum ProgramEnding {
+enum ProgramEnding {
     Succeeded,
     /// Exit status 75, with the last line of standard error.
     NotReady(String),
@@ -212,7 +198,7 @@ impl Running {
     /// How the program ended, from its exit status and the end of its standard error. Waits up to
     /// two seconds for both output streams to close, which a process the program left running can
     /// hold open; the tail is then what was read by that time.
-    pub(crate) async fn ended(self, status: std::io::Result<ExitStatus>) -> ProgramEnding {
+    async fn ended(self, status: std::io::Result<ExitStatus>) -> ProgramEnding {
         let (tail_reader, tail) = self.tail.map_or((None, None), |(reader, tail)| (Some(reader), Some(tail)));
         let readers: Vec<_> = self.stdout.into_iter().chain(tail_reader).collect();
         let joined = tokio::task::spawn_blocking(move || readers.into_iter().for_each(|reader| drop(reader.join())));
@@ -302,23 +288,17 @@ fn step_spawner() -> &'static Spawner {
 }
 
 /// Runs a program as one step of a task, in the process the task runs in (its run's child, or
-/// `run-once`), with `input` on its standard input, to its exit.
+/// `run-once`), with the text `.stdin(…)` gave on its standard input, to its exit.
 /// The program joins this process's group, so the worker's timeout and final kill of
 /// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
 /// after `time_to_stop`. A step called once the run has been asked to stop starts nothing. Its
 /// standard output and error are redacted.
-pub(crate) async fn run_step(
-    run: &Run,
-    spec: ProgramSpec,
-    env: &ProgramEnv,
-    input: String,
-    time_to_stop: Duration,
-) -> TaskResult<()> {
+pub(crate) async fn run_step(run: &Run, spec: ProgramSpec, env: &ProgramEnv, time_to_stop: Duration) -> TaskResult<()> {
     if run.asked_to_stop() {
         return Err(TaskError::msg(format!("{} was not started: the run was asked to stop", spec.program)));
     }
     let redaction = Redaction::of(&spec, env);
-    match run_started_step(run, &spec, env, redaction, input, time_to_stop).await? {
+    match run_started_step(run, &spec, env, redaction, time_to_stop).await? {
         ProgramEnding::Succeeded => Ok(()),
         ProgramEnding::NotReady(reason) => Err(TaskError(TaskEnding::NotReady(reason))),
         ProgramEnding::Skip(reason) => Err(TaskError(TaskEnding::Skip(reason))),
@@ -338,15 +318,11 @@ async fn run_started_step(
     spec: &ProgramSpec,
     env: &ProgramEnv,
     redaction: Redaction,
-    input: String,
     time_to_stop: Duration,
 ) -> Result<ProgramEnding, TaskError> {
-    let variables =
-        RunVariables { run_id: run.id, attempt: run.retries_so_far + 1, dry_run: run.dry_run, for_date: run.for_date };
-    let command = command(spec, env, &variables);
-    let mut running = match start(step_spawner(), command, redaction, Group::Starters, input).await {
+    let mut running = match start(command(spec, env, run), redaction, spec.stdin().to_owned()).await {
         Ok(running) => running,
-        Err(error) => return Err(not_started(&format!("{}: {error}", spec.program))),
+        Err(error) => return Err(not_started(spec, env, &error)),
     };
     let stopped = || TaskError::msg(format!("{} was stopped: the run was asked to stop", spec.program));
     // The stop is looked at first: another step of the same run may have sent this program SIGTERM
@@ -356,7 +332,7 @@ async fn run_started_step(
         () = run.until_asked_to_stop() => {}
         status = running.process.wait() => {
             if run.asked_to_stop() {
-                return Err(stopped());
+                return ended_during_stop(running, status, stopped()).await;
             }
             return Ok(running.ended(status).await);
         }
@@ -367,15 +343,39 @@ async fn run_started_step(
         Ok(_) => process::terminate_own_group(),
         Err(_) => running.process.signal_group(libc::SIGTERM),
     }
-    if tokio::time::timeout(time_to_stop, running.process.wait()).await.is_err() {
+    let Ok(status) = tokio::time::timeout(time_to_stop, running.process.wait()).await else {
         running.process.kill();
         let _ = running.process.wait().await;
-    }
-    Err(stopped())
+        return Err(stopped());
+    };
+    ended_during_stop(running, status, stopped()).await
 }
 
-fn not_started(error: &str) -> TaskError {
-    TaskError::msg(format!("the program could not be started ({error})"))
+/// How a program that exited after its run was asked to stop ended: exit 0, 75 or 76 is its own
+/// ending, because it finished or decided by itself, and any other exit is `stopped`, returned
+/// without waiting for the program's output to close.
+async fn ended_during_stop(
+    running: Running,
+    status: std::io::Result<ExitStatus>,
+    stopped: TaskError,
+) -> Result<ProgramEnding, TaskError> {
+    let code = status.as_ref().ok().and_then(ExitStatus::code);
+    if matches!(code, Some(0 | EXIT_NOT_READY | EXIT_SKIP)) { Ok(running.ended(status).await) } else { Err(stopped) }
+}
+
+/// Why the program could not be started, with a hint when it was named without a path, was not
+/// found, and gets no `PATH` to be looked up on. A `.dir(…)` that does not exist is also "not
+/// found", and gets no hint.
+fn not_started(spec: &ProgramSpec, env: &ProgramEnv, error: &std::io::Error) -> TaskError {
+    let mut passed = env.pass.iter().chain(&env.secret).chain(&spec.pass_env).chain(&spec.pass_secret_env);
+    let gets_path = passed.any(|name| name == "PATH") || spec.env.contains_key("PATH");
+    let not_found = error.kind() == std::io::ErrorKind::NotFound && spec.dir.as_deref().is_none_or(Path::exists);
+    let hint = if not_found && !spec.program.contains('/') && !gets_path {
+        "; it gets no PATH, so give its full path or pass PATH with .pass_env([\"PATH\"])"
+    } else {
+        ""
+    };
+    TaskError::msg(format!("the program could not be started ({}: {error}){hint}", spec.program))
 }
 
 #[cfg(test)]

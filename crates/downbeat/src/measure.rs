@@ -1,10 +1,11 @@
 //! Entry points for measuring the engine's hottest statements against a real database. Used by
-//! the measurement in `tests/e2e/tests/measure.rs` and by tests of single engine steps; not part of
-//! the public API.
+//! the measurement in `tests/e2e/tests/measure.rs` and by tests of single engine steps and query
+//! plans; not part of the public API.
 
 use std::time::Duration;
 
 use crate::rpc::types::{QueuedBecause, RunStatus};
+use chrono::NaiveDate;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -12,7 +13,7 @@ use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::store::claim::{self, Counts, Held, Requeue, Requeued};
 use crate::store::ending::{self, Ending};
-use crate::store::runs;
+use crate::store::{report, runs};
 
 /// Claims one run from a queue, as a worker slot does; returns its id and fence.
 pub async fn claim(
@@ -127,6 +128,27 @@ pub async fn register_schedules<S>(pool: &PgPool, definition: Definition<S>) -> 
 pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
     crate::server::fire::fire_due(pool, &registry).await
+}
+
+/// What Postgres plans for each of the daily report's lists of runs between the two days in this
+/// zone (failed, expired, warned), as `EXPLAIN` prints it, one plan each.
+pub async fn report_list_plans(
+    pool: &PgPool,
+    zone: &str,
+    (from, to): (NaiveDate, NaiveDate),
+) -> sqlx::Result<Vec<String>> {
+    let mut plans = Vec::new();
+    for query in [report::FAILED_BETWEEN, report::EXPIRED_BETWEEN, report::WARNED_BETWEEN] {
+        let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {query}")))
+            .bind(zone)
+            .bind(from)
+            .bind(to)
+            .bind(crate::operations::report::MAX_LISTED)
+            .fetch_all(pool)
+            .await?;
+        plans.push(lines.join("\n"));
+    }
+    Ok(plans)
 }
 
 /// The registry a role would build from this definition, or the definition's problems as an error.

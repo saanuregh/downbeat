@@ -198,7 +198,7 @@ async fn a_run_that_is_not_ready_waits_without_spending_an_attempt() {
 }
 
 #[tokio::test]
-async fn a_program_task_ends_as_its_exit_status_says() {
+async fn a_program_step_ends_its_run_as_its_exit_status_says() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -206,7 +206,7 @@ async fn a_program_task_ends_as_its_exit_status_says() {
     let ok = client.start(exits, ExitPlan { code: 0 }).await.unwrap();
     let done = finished(&database.pool, ok.run_id(), SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert!(matches!(done.output, None | Some(serde_json::Value::Null)), "a program has no output: {:?}", done.output);
+    assert!(matches!(done.output, None | Some(serde_json::Value::Null)), "the task has no output: {:?}", done.output);
 
     let skipped = client.start(exits, ExitPlan { code: 76 }).await.unwrap();
     let skipped = finished(&database.pool, skipped.run_id(), SOON).await;
@@ -232,7 +232,7 @@ async fn a_program_task_ends_as_its_exit_status_says() {
 }
 
 #[tokio::test]
-async fn a_program_that_leaves_a_background_process_still_finishes() {
+async fn a_program_step_that_leaves_a_background_process_still_finishes() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);

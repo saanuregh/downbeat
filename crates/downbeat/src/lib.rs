@@ -84,7 +84,7 @@ pub use __time as time;
 
 pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, StartRequest, StartedBy};
 pub use downbeat_client::declare_task;
-pub use downbeat_macros::{TaskData, program, task};
+pub use downbeat_macros::{TaskData, task};
 
 /// Runs the product: parses the command line (`server`, `worker`, `check`, `run-once`,
 /// `health`) and starts what it asks for. Call it from `main` and do nothing else there.
@@ -137,7 +137,7 @@ pub mod prelude {
         Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver, MapExt,
         Migrations, NeedOn, Occurrence, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith,
         Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, WhenExt, daily_at, date, every,
-        fail_without_retry, not_ready, program, skip, task,
+        fail_without_retry, not_ready, skip, task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.
@@ -153,8 +153,7 @@ pub mod __private {
     pub use crate::pipeline::{LinkSpec, one_parent, one_parent_ignored};
     pub use crate::state::LazyState;
     pub use crate::task::{
-        Choices, ProgramFn, choices, decode_input, decode_value, encode_output, program_date, program_spec, run_date,
-        run_dry_run, test_date, test_dry_run, without_fields,
+        Choices, choices, decode_input, encode_output, run_date, run_dry_run, test_date, test_dry_run, without_fields,
     };
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
     pub use crate::time::parse_time;
@@ -164,7 +163,7 @@ pub mod __private {
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;
 
-    pub use crate::testing::test_call::{test_call, test_program};
+    pub use crate::testing::test_call::test_call;
 
     /// Whether the run a task's generated `.test(…)` calls has been asked to stop, read after the
     /// call, which takes the run.

@@ -52,6 +52,7 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
                 status: run.status,
                 reason: run.queued_reason.clone().unwrap_or_default(),
                 at: run.created_at,
+                needs_attention: false,
             })
             .collect();
         runs.extend(ended.iter().filter(|row| &row.task_name == task).map(views::summary));

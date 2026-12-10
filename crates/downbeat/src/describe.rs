@@ -116,8 +116,7 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
         writeln!(text, "{pipeline}").ok();
         for name in tasks {
             let Some(task) = registry.task(name) else { continue };
-            let kind = if task.spec.is_program() { " (program)" } else { "" };
-            writeln!(text, "  {name}{kind}").ok();
+            writeln!(text, "  {name}").ok();
             for line in triggers_and_conditions(registry, task) {
                 writeln!(text, "    {line}").ok();
             }

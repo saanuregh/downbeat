@@ -125,16 +125,20 @@ impl Run {
         self.last_checkpoint.clone().and_then(|state| serde_json::from_value(state).ok())
     }
 
-    /// Runs a program as one step of this task, to its exit, as a `#[program]` runs its program: a
-    /// cleared environment with its `pass_env` and `env` variables and the run's `TASK_*` variables,
-    /// no shell, a value that looks like an option refused, and its standard output and error
-    /// passed on redacted. Its standard input is empty. A program reports only its exit status.
+    /// Runs a program as one step of this task, to its exit: a cleared environment with its
+    /// `pass_env` and `env` variables and the run's `TASK_*` variables, no shell, a value that
+    /// looks like an option refused, and its standard output and error passed on redacted. Its
+    /// standard input is the text given with [`Program::stdin`](crate::Program::stdin), or empty;
+    /// `.stdin(…)` given twice fails the run without a retry, before the program starts. A program
+    /// reports only its exit status.
     ///
     /// Exit status 0 returns `Ok(())`. Exit status 75 makes this return `not_ready`, and 76 `skip`,
     /// each with the last line of standard error; returned with `?`, they end the run that way.
-    /// Another failure status returns an error that, returned with `?`, fails the run as `exit_code` or
-    /// `signal` with the end of standard error stored, as a program task's failure is. When the run is
-    /// asked to stop, the program gets SIGTERM and, after the grace period, SIGKILL.
+    /// Another failure status returns an error that, returned with `?`, fails the run as `exit_code`
+    /// or `signal` with the end of standard error stored. When the run is asked to stop, the program
+    /// gets SIGTERM and, after the grace period, SIGKILL; exit status 0, 75 or 76 then still returns
+    /// as above, and any other exit, or the SIGKILL, returns an error saying the program was
+    /// stopped.
     ///
     /// The program runs in the run's process, and in its process group, so the task's timeout
     /// covers it. A test run ([`TestRun`](crate::testing::TestRun)) starts nothing: it
@@ -145,6 +149,9 @@ impl Run {
         let spec = program.into_spec();
         if let Some(refused) = crate::program_runner::refused_argument(&spec) {
             return Err(TaskError(TaskEnding::BadInput(refused)));
+        }
+        if let Some(refused) = crate::program_runner::refused_stdin(&spec) {
+            return Err(TaskError(TaskEnding::Fail(refused.to_owned())));
         }
         self.link.run_program(self, spec).await
     }
@@ -238,7 +245,6 @@ impl RunLink for RunOnceLink {
             run,
             program,
             &self.program_env,
-            String::new(),
             crate::Settings::DEFAULT.time_to_stop,
         ))
     }

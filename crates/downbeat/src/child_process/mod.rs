@@ -26,7 +26,7 @@ use tracing::Instrument;
 use self::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::Definition;
 use crate::registry::Registry;
-use crate::task::{Body, MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, storable_text};
+use crate::task::{MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, storable_text};
 
 /// Answers the running function waits for, by request number.
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
@@ -123,8 +123,7 @@ fn go(
     pending: &Pending,
 ) {
     let run_id = info.run_id;
-    // A program task never comes here: the worker calls its function and starts its program itself.
-    let Some(Body::Function(body)) = registry.task(&info.task).map(|task| &task.spec.body) else {
+    let Some(body) = registry.task(&info.task).map(|task| &task.spec.body) else {
         let _ = outgoing.send(FromChild::Ended {
             ending: ChildEnding::BadInput(format!("this build has no task function named {}", info.task)),
             warnings: Vec::new(),
@@ -249,12 +248,6 @@ impl RunLink for ChildLink {
         run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = crate::task::TaskResult<()>> + Send + 'a>> {
-        Box::pin(crate::program_runner::run_step(
-            run,
-            program,
-            &self.registry.program_env,
-            String::new(),
-            self.time_to_stop,
-        ))
+        Box::pin(crate::program_runner::run_step(run, program, &self.registry.program_env, self.time_to_stop))
     }
 }

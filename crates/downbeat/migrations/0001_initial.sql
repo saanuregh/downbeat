@@ -151,9 +151,9 @@ CREATE INDEX run_history_task ON downbeat.run_history (task_name, finished_at DE
 CREATE INDEX run_history_finished ON downbeat.run_history (finished_at DESC);
 -- Reading a chain; how a child's parents ended.
 CREATE INDEX run_history_chain ON downbeat.run_history (chain_id);
--- Failures and warned runs: the report's lists.
+-- Failures, warned runs and expiries that were not quiet: the report's lists.
 CREATE INDEX run_history_attention ON downbeat.run_history (finished_at DESC)
-    WHERE status = 'failed' OR warnings IS NOT NULL;
+    WHERE status = 'failed' OR warnings IS NOT NULL OR (status = 'expired' AND NOT expired_quietly);
 -- The calendar: what each occurrence of a schedule became.
 CREATE INDEX run_history_schedule ON downbeat.run_history (schedule, due_at) WHERE schedule IS NOT NULL;
 -- A task's runs by date: .when_changed(), done_on_same_date, latest_date_only and `.unless_already_done()`

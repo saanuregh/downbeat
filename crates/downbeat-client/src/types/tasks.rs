@@ -25,7 +25,8 @@ pub struct TaskView {
     /// The tasks it follows, across its links (`.after(…)`, `.or_after(…)`), each once, in the
     /// order written; empty for a task with no link.
     pub parents: Vec<String>,
-    /// Whether a Rust function or a program does the work.
+    /// Always `function`: every task is a Rust function, which may run programs as its steps.
+    /// Older servers sent `program` for a task done by a program.
     pub kind: TaskKind,
     /// The queue its runs wait in.
     pub queue: String,

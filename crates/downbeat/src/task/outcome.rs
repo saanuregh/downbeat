@@ -37,7 +37,8 @@ pub(crate) enum TaskEnding {
     Error(String),
     /// The input did not decode into the task's type.
     BadInput(String),
-    /// A program step exited with a failure status: stored as a program task's failure is.
+    /// A program step exited with a failure status: stored as `exit_code` or `signal`, with the end
+    /// of its standard error.
     ProgramFailed {
         message: String,
         code: Option<i32>,

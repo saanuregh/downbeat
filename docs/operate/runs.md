@@ -82,10 +82,10 @@ by default) and on which kinds of failure it retries (`retry_on`, every kind by 
 
 | How | Meaning | Tried again? |
 | --- | --- | --- |
-| Error (`error`) | The task's code reported an error; the run's page shows it, with its causes. Also a program that could not be started; the reason says why. | While attempts remain, unless the developer left `Error` out of `retry_on` |
-| Panic (`panic`) | The task's code crashed with a panic (a Rust program's own crash). Also a panic in the product's code that the worker calls to prepare the run, such as the code that adapts a parent's output into this run's input (a link's `map`) or reads the input, or in a program task's function. | Never |
+| Error (`error`) | The task's code reported an error; the run's page shows it, with its causes. Also a program the task runs that could not be started; the reason says why. | While attempts remain, unless the developer left `Error` out of `retry_on` |
+| Panic (`panic`) | The task's code crashed with a panic (a Rust program's own crash). Also a panic in the product's code that the worker calls to prepare the run, such as the code that adapts a parent's output into this run's input (a link's `map`) or reads the input. | Never |
 | Crash (`crash`) | The process running the task died without the worker stopping it: an abort, a signal, or the machine running out of memory. Also a worker that stopped responding while the task ran; the reason names the lost worker. | While attempts remain, unless the developer left `Crash` out of `retry_on` |
-| Timeout (`timeout`) | The task ran past its time limit. Also preparing the run, or a program task's function, taking longer than the limit. | While attempts remain, unless the developer left `Timeout` out of `retry_on` |
+| Timeout (`timeout`) | The task ran past its time limit. Also preparing the run taking longer than the limit. | While attempts remain, unless the developer left `Timeout` out of `retry_on` |
 | Exit code (`exit_code`) | A program ended with a failure status: any status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like an error |
 | Signal (`signal`) | A program was killed by a signal the worker did not send. | Like an error |
 | Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. Also a dry run of a task that does not take `DryRun`, queued before a deploy: one queued before the task stopped supporting dry runs, or a child an older build created in a dry chain. | Never |

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use downbeat::prelude::*;
 
-use crate::{AppState, Number, Text, shell};
+use crate::{AppState, Number, Text};
 
 /// Starts a line of children with limits of their own, for tests of what a child takes.
 #[task]
@@ -74,12 +74,6 @@ pub async fn stops_as_told(run: Run, input: Text) -> TaskResult<Text> {
         "fail" => fail_without_retry("the account closed"),
         _ => Err(TaskError::msg("stopped at row 500")),
     }
-}
-
-/// Exits with a failure as soon as it is asked to stop.
-#[program]
-pub fn fails_when_asked_to_stop() -> Program {
-    shell("trap 'exit 3' TERM; sleep 60 & wait")
 }
 
 /// Takes the state, so its child builds it, and returns the id of the process that built it.

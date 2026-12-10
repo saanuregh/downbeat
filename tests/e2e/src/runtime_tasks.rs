@@ -67,15 +67,15 @@ pub async fn checkpoints_too_much(run: Run) -> TaskResult<Text> {
 }
 
 /// Kills its own shell with SIGKILL; may be tried twice.
-#[program]
-pub fn kills_itself() -> Program {
-    shell("kill -9 $$")
+#[task]
+pub async fn kills_itself(run: Run) -> TaskResult<()> {
+    run.run_program(shell("kill -9 $$")).await
 }
 
 /// Exits with 3; may be tried twice.
-#[program]
-pub fn exits_with_three() -> Program {
-    shell("exit 3")
+#[task]
+pub async fn exits_with_three(run: Run) -> TaskResult<()> {
+    run.run_program(shell("exit 3")).await
 }
 
 /// Panics, though every retryable kind is listed and retries remain.
@@ -254,15 +254,15 @@ pub async fn not_ready_for_two_seconds(_run: Run, input: Text) -> TaskResult<()>
 }
 
 /// Exits 75 (not ready) until the file its input names exists; checked again every two seconds.
-#[program]
-pub fn exits_not_ready_for_two_seconds(input: Text) -> Program {
-    shell(r#"[ -e "$WAIT_FOR" ] && exit 0; exit 75"#).env("WAIT_FOR", input.text)
+#[task]
+pub async fn exits_not_ready_for_two_seconds(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(shell(r#"[ -e "$WAIT_FOR" ] && exit 0; exit 75"#).env("WAIT_FOR", input.text)).await
 }
 
-/// A program that does not exist; may be tried twice.
-#[program]
-pub fn program_is_missing() -> Program {
-    Program::new("/nonexistent/downbeat-no-such-program")
+/// Its program step names a program that does not exist; may be tried twice.
+#[task]
+pub async fn program_is_missing(run: Run) -> TaskResult<()> {
+    run.run_program(Program::new("/nonexistent/downbeat-no-such-program")).await
 }
 
 /// Saves the checkpoint `stored at once`, then creates the file its input names, then takes four

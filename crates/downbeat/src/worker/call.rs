@@ -1,5 +1,5 @@
-//! Calling a run's function in a child, or a program task's function and program in the worker, under
-//! the run's timeout, cancellation and the worker's shutdown.
+//! Calling a run's function in its child under the run's timeout, cancellation and the worker's
+//! shutdown, and running short product code in the worker under the same limits.
 
 use std::time::Duration;
 
@@ -13,11 +13,9 @@ use super::child_handle::ChildHandle;
 use super::lease::{Lease, StopReason};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::OkAfterStop;
-use crate::process::{Group, describe_exit};
-use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running};
+use crate::process::describe_exit;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store::runs::RunRow;
-use crate::task::{ProgramFn, ProgramSpec};
 
 /// How product code the worker runs on a blocking thread was cut short.
 #[derive(Debug)]
@@ -26,18 +24,6 @@ pub(crate) enum Unfinished {
     TimedOut,
     Stopped(StopReason),
     Shutdown,
-}
-
-impl From<Unfinished> for CallEnding {
-    fn from(unfinished: Unfinished) -> CallEnding {
-        match unfinished {
-            Unfinished::Panicked(message) => CallEnding::Panicked(message),
-            Unfinished::TimedOut => CallEnding::TimedOut,
-            Unfinished::Stopped(reason) => CallEnding::Stopped(reason),
-            // Only a function stores a checkpoint, and only a program task's function is run in the worker.
-            Unfinished::Shutdown => CallEnding::Interrupted { has_checkpoint: false, stopped_with: None },
-        }
-    }
 }
 
 /// Runs product code (`what`) on a blocking thread of the worker, while the run's deadline, its
@@ -114,7 +100,7 @@ const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// How one call ended.
 #[derive(Debug)]
 pub(crate) enum CallEnding {
-    /// The function (or program) ended by itself.
+    /// The function ended by itself.
     Ended(ChildEnding),
     /// The process died without the worker killing it.
     Crashed {
@@ -129,16 +115,6 @@ pub(crate) enum CallEnding {
     Interrupted {
         has_checkpoint: bool,
         stopped_with: Option<String>,
-    },
-    /// A program task's function, which the worker calls, panicked; the message names it.
-    Panicked(String),
-    /// A program task's program could not be started at all, and why.
-    ProgramNotStarted(String),
-    /// A program task's program exited with a failure status.
-    ProgramFailed {
-        code: Option<i32>,
-        signal: Option<i32>,
-        stderr_tail: String,
     },
 }
 
@@ -231,9 +207,9 @@ pub(crate) async fn function(
             message = child.next() => match message {
                 Some(FromChild::Ended { ending, warnings }) => {
                     // Work that finished during a shutdown is kept, and so is a decision the
-                    // function made; a failure after the stop is the stop's doing, as a program
-                    // task's failing exit is, and so is an `Ok` when the definition says
-                    // `OkAfterStop::Stopped` (spec 11.2). A timeout or a cancel stands whatever ends.
+                    // function made; a failure after the stop is the stop's doing, and so is an
+                    // `Ok` when the definition says `OkAfterStop::Stopped` (spec 11.2). A timeout
+                    // or a cancel stands whatever ends.
                     let kept = matches!(stop, CallEnding::Interrupted { .. })
                         && !ending.may_be_the_stop()
                         && !ok_is_the_stop(&ending, &context.registry);
@@ -322,113 +298,10 @@ async fn crashed(child: &mut ChildHandle) -> CallEnding {
     }
 }
 
-/// Runs a program task: its function names the program, the worker starts it and reads how it
-/// exited. The program task's function is product code, run in the worker, guarded.
-pub(crate) async fn program(
-    context: &WorkerContext,
-    run: &RunRow,
-    task: &RegisteredTask,
-    program: ProgramFn,
-    input: Value,
-    lease: &mut Lease,
-) -> CallEnding {
-    let limits = Limits::of(run, task, &context.registry);
-    let (given, for_date, dry_run) = (input.clone(), run.for_date, run.dry_run);
-    let what = format!("the program function of {}", run.task_name);
-    let named = in_worker(&what, lease, limits.deadline, &context.shutdown.stop_running, move || {
-        program(given, for_date, dry_run)
-    });
-    let spec = match named.await {
-        Ok(Ok(spec)) => spec,
-        Ok(Err(error)) => return CallEnding::Ended(ChildEnding::BadInput(error)),
-        Err(unfinished) => return unfinished.into(),
-    };
-    if let Some(refused) = program_runner::refused_argument(&spec) {
-        return CallEnding::Ended(ChildEnding::BadInput(refused));
-    }
-    run_program(context, run, &spec, &input, &limits, lease).await
-}
-
-async fn run_program(
-    context: &WorkerContext,
-    run: &RunRow,
-    spec: &ProgramSpec,
-    input: &Value,
-    limits: &Limits,
-    lease: &mut Lease,
-) -> CallEnding {
-    let variables = RunVariables {
-        run_id: run.run_id,
-        attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
-        dry_run: run.dry_run,
-        for_date: run.for_date,
-    };
-    let env = &context.registry.program_env;
-    let command = program_runner::command(spec, env, &variables);
-    let redaction = Redaction::of(spec, env);
-    let mut running =
-        match program_runner::start(&context.spawner, command, redaction, Group::Own, input.to_string()).await {
-            Ok(running) => running,
-            Err(error) => return CallEnding::ProgramNotStarted(format!("{}: {error}", spec.program)),
-        };
-
-    let stop = tokio::select! {
-        status = running.process.wait() => return program_ended(running, status).await,
-        () = deadline(limits.deadline) => CallEnding::TimedOut,
-        reason = lease_stops(&mut lease.stop) => CallEnding::Stopped(reason),
-        // Only a function stores a checkpoint.
-        () = context.shutdown.stop_running.cancelled() => CallEnding::Interrupted { has_checkpoint: false, stopped_with: None },
-    };
-    if stop.lost_the_run() {
-        running.process.kill();
-        return stop;
-    }
-    running.process.signal_group(libc::SIGTERM);
-    let waited = tokio::select! {
-        waited = tokio::time::timeout(limits.grace(&stop, &context.registry), running.process.wait()) => waited,
-        // As for a function: a lease lost during the grace kills the program at once.
-        reason = lease_lost(&mut lease.stop) => {
-            running.process.kill();
-            return CallEnding::Stopped(reason);
-        }
-    };
-    match waited {
-        // Work that finished during a shutdown is kept, as for a function (spec 11.2). A program
-        // that failed because it was asked to stop was interrupted, not failed.
-        Ok(status) if matches!(stop, CallEnding::Interrupted { .. }) => match program_ended(running, status).await {
-            CallEnding::Ended(ending) if !ok_is_the_stop(&ending, &context.registry) => CallEnding::Ended(ending),
-            _ => stop,
-        },
-        // The program ended, but what it started in the background may still run: the group goes.
-        Ok(_) => {
-            running.process.kill_group();
-            stop
-        }
-        Err(_) => {
-            running.process.kill();
-            stop
-        }
-    }
-}
-
 /// Whether `ending`, returned after a shutdown asked the call to stop, is an `Ok` the definition's
 /// `OkAfterStop::Stopped` hands to the stop.
 fn ok_is_the_stop(ending: &ChildEnding, registry: &Registry) -> bool {
     matches!(ending, ChildEnding::Output(_)) && registry.settings.ok_after_stop == OkAfterStop::Stopped
-}
-
-/// How a program task's program ended, from its exit status and the tail of its standard error,
-/// already redacted.
-async fn program_ended(running: Running, status: std::io::Result<std::process::ExitStatus>) -> CallEnding {
-    // Anything the program left running in the background goes with it, and its standard error
-    // closes, so the tail can be read without waiting forever.
-    running.process.kill_group();
-    match running.ended(status).await {
-        ProgramEnding::Succeeded => CallEnding::Ended(ChildEnding::Output(Value::Null)),
-        ProgramEnding::NotReady(reason) => CallEnding::Ended(ChildEnding::NotReady(reason)),
-        ProgramEnding::Skip(reason) => CallEnding::Ended(ChildEnding::Skip(reason)),
-        ProgramEnding::Failed { code, signal, stderr_tail } => CallEnding::ProgramFailed { code, signal, stderr_tail },
-    }
 }
 
 fn run_info(run: &RunRow) -> RunInfo {

@@ -1,11 +1,14 @@
 use downbeat::prelude::*;
+use downbeat::testing::TestRun;
 
-#[program]
-fn export(day: u32) -> Program {
-    Program::new("./export").arg(day)
+#[task]
+async fn export(run: Run, day: u32) -> TaskResult<()> {
+    run.run_program(Program::new("./export").arg(day)).await
 }
 
-fn main() {
-    let Outcome::Succeeded(spec) = export.test(&downbeat::testing::TestRun::new(export), 7) else { return };
-    let _ = spec.program;
+#[tokio::main]
+async fn main() {
+    let run = TestRun::new(export).program_ending(Outcome::Succeeded(()));
+    let _ = export.test(&run, 7).await;
+    let _ = run.programs()[0].program;
 }

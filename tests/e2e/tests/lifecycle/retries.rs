@@ -13,7 +13,7 @@ use support::{App, Database, SOON, eventually, execute, finished};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_program_that_exits_with_a_failure_is_tried_again_as_an_error() {
+async fn a_program_step_that_exits_with_a_failure_is_tried_again_as_an_error() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -142,7 +142,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
 }
 
 #[tokio::test]
-async fn a_program_killed_by_a_signal_fails_as_signal_after_its_attempts() {
+async fn a_program_step_killed_by_a_signal_fails_as_signal_after_its_attempts() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -154,9 +154,9 @@ async fn a_program_killed_by_a_signal_fails_as_signal_after_its_attempts() {
     assert_eq!(done.calls, 2, "a signal is a program failure of kind Error, so it was tried again");
 }
 
-// 4.2: a program that cannot start is a failure of kind `Error`, retried while attempts remain.
+// 4.2: a program step that cannot start is a failure of kind `Error`, retried while attempts remain.
 #[tokio::test]
-async fn a_program_that_cannot_start_is_an_error_and_is_tried_again() {
+async fn a_program_step_that_cannot_start_is_an_error_and_is_tried_again() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -167,7 +167,11 @@ async fn a_program_that_cannot_start_is_an_error_and_is_tried_again() {
     // a second attempt is made; the reason says why it could not start.
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
     assert_eq!((done.calls, done.failures), (2, 2), "both attempts were made: {}", done.reason);
-    assert!(done.reason.starts_with("Failed: the program could not be started"), "{}", done.reason);
+    assert_eq!(
+        done.reason,
+        "Failed on attempt 2 of 2: the program could not be started (/nonexistent/downbeat-no-such-program: No such \
+         file or directory (os error 2))."
+    );
 }
 
 #[tokio::test]

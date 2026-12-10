@@ -1,6 +1,6 @@
 //! Tasks: typed async functions, and what the engine keeps about each.
 //!
-//! A product writes a task as a function with `#[task]` (or `#[program]`). The macro replaces
+//! A product writes a task as a function with `#[task]`. The macro replaces
 //! the function with a handle of the same name that implements [`Task`]; everything else refers to
 //! the task by that handle. The engine itself works with [`TaskSpec`], the same task with its types
 //! erased, so it can store inputs and outputs as JSON and call the function by name in a child
@@ -32,12 +32,12 @@ pub use dry_run::DryRun;
 pub use dry_run::{run_dry_run, test_dry_run};
 pub use for_date::ForDate;
 #[doc(hidden)]
-pub use for_date::{program_date, run_date, test_date};
+pub use for_date::{run_date, test_date};
 pub use limits::{Backoff, Failure};
 pub(crate) use limits::{FailureSet, Limits, OneAtATimePerField, Turn};
 pub(crate) use outcome::TaskEnding;
 pub use outcome::{Outcome, TaskError, TaskResult, fail_without_retry, not_ready, skip};
-pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec, program_spec};
+pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use queue::Queue;
 pub(crate) use queue::is_queue_name;
@@ -48,7 +48,7 @@ pub(crate) use warnings::Warnings;
 use crate::schedule::{DatesRule, TimeFn};
 use crate::state::LazyState;
 
-/// Every `#[task]` and `#[program]` in the binary registers its name here, so `check` can name a
+/// Every `#[task]` in the binary registers its name here, so `check` can name a
 /// task that no pipeline uses.
 #[doc(hidden)]
 #[derive(Debug)]
@@ -63,7 +63,7 @@ pub(crate) fn compiled_tasks() -> impl Iterator<Item = &'static str> {
     inventory::iter::<CompiledTask>.into_iter().map(|compiled| compiled.name)
 }
 
-/// A task: the handle `#[task]` or `#[program]` makes from a function.
+/// A task: the handle `#[task]` makes from a function.
 pub trait Task: Copy + Send + Sync + 'static {
     /// What the function takes; `()` for a task with no input.
     type Input: TaskData;
@@ -73,7 +73,7 @@ pub trait Task: Copy + Send + Sync + 'static {
     const NAME: &'static str;
 }
 
-/// A task that honours a dry run. `#[task]` and `#[program]` implement it for a task whose
+/// A task that honours a dry run. `#[task]` implements it for a task whose
 /// function takes `dry_run: DryRun`; a typed start's `.dry_run()` and `TestRun::dry_run` ask for it.
 #[diagnostic::on_unimplemented(
     message = "the task `{Self}` does not support dry runs",
@@ -129,7 +129,8 @@ pub struct TaskSpec {
     pub(crate) supports_dry_run: bool,
     /// `.off_if(condition, reason)`: the task is off in this deployment, for this reason; every start is refused.
     pub(crate) off: Option<String>,
-    pub(crate) body: Body,
+    /// The task's function, called in a child process.
+    pub(crate) body: FunctionBody,
     pub(crate) input_ops: InputOps,
     /// Decode and re-encode an output: for a person recording one by hand.
     pub(crate) normalize_output: fn(Value, bool) -> std::result::Result<Value, String>,
@@ -161,18 +162,6 @@ where
 
 /// Whether an input is accepted, or why it could not be read.
 pub(crate) type AcceptsTest = Arc<dyn Fn(&Value) -> std::result::Result<bool, String> + Send + Sync>;
-
-/// How a task's work is done.
-pub(crate) enum Body {
-    /// A Rust function, called in a child process.
-    Function(FunctionBody),
-    /// A program the worker starts, described by the program task's function, which the worker calls.
-    Program(ProgramFn),
-}
-
-/// A program task's function with its types erased: from the input, the run's date and whether the
-/// run is dry, the program to start.
-pub type ProgramFn = fn(Value, chrono::NaiveDate, bool) -> std::result::Result<ProgramSpec, String>;
 
 /// A task function with its types erased: decode the input, build or read the state it takes, call
 /// it, encode the output.
@@ -220,21 +209,10 @@ fn field_value_text(input: &Value, field: &str) -> std::result::Result<String, S
 }
 
 impl TaskSpec {
-    /// A task done by a Rust function. Used by `#[task]`.
+    /// The task as its function makes it, with the default limits and rules; its pipeline entry
+    /// sets the rest. Used by `#[task]`.
     #[doc(hidden)]
     pub fn function<J: Task>(description: Option<&'static str>, body: FunctionBody) -> Self {
-        Self::new::<J>(description, Body::Function(body))
-    }
-
-    /// A task done by a program. Used by `#[program]`.
-    #[doc(hidden)]
-    pub fn program<J: Task>(description: Option<&'static str>, program: ProgramFn) -> Self {
-        Self::new::<J>(description, Body::Program(program))
-    }
-
-    /// The task as its function makes it, with the default limits and rules; its pipeline entry
-    /// sets the rest.
-    fn new<J: Task>(description: Option<&'static str>, body: Body) -> Self {
         TaskSpec {
             name: J::NAME,
             description,
@@ -257,7 +235,7 @@ impl TaskSpec {
         }
     }
 
-    /// The same task, accepting a dry run. Used by `#[task]` and `#[program]` on a function that
+    /// The same task, accepting a dry run. Used by `#[task]` on a function that
     /// takes `dry_run: DryRun`.
     #[doc(hidden)]
     #[must_use]
@@ -266,7 +244,7 @@ impl TaskSpec {
         self
     }
 
-    /// The same task, marked as reading its run's date. Used by `#[task]` and `#[program]` on a
+    /// The same task, marked as reading its run's date. Used by `#[task]` on a
     /// function that takes `date: ForDate`.
     #[doc(hidden)]
     #[must_use]
@@ -284,10 +262,6 @@ impl TaskSpec {
             lines.push("supports dry run".to_owned());
         }
         lines
-    }
-
-    pub(crate) fn is_program(&self) -> bool {
-        matches!(self.body, Body::Program(_))
     }
 }
 
@@ -321,12 +295,6 @@ pub fn encode_output<T: TaskData>(output: &T) -> TaskResult<Value> {
 #[doc(hidden)]
 pub fn decode_input<T: TaskData>(input: Value) -> TaskResult<T> {
     decode(input).map_err(|error| TaskError(TaskEnding::BadInput(format!("the input does not decode: {error}"))))
-}
-
-/// Decode a value into its type, with the error as text; used by the code `#[task]` generates.
-#[doc(hidden)]
-pub fn decode_value<T: TaskData>(value: &Value) -> std::result::Result<T, String> {
-    decode(value.clone())
 }
 
 #[cfg(test)]

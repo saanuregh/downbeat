@@ -34,8 +34,7 @@ pub(crate) fn list(registry: &Registry, binary: &str) -> String {
 /// `tasks <name>`: what the task is, its input, what starts it, and commands to run it.
 pub(crate) fn usage(registry: &Registry, task: &RegisteredTask, binary: &str) -> String {
     let spec = &task.spec;
-    let kind = if spec.is_program() { " (program)" } else { "" };
-    let mut text = format!("{}, in pipeline {}{kind}\n", spec.name, task.pipeline);
+    let mut text = format!("{}, in pipeline {}\n", spec.name, task.pipeline);
     for line in spec.description.unwrap_or_default().lines() {
         writeln!(text, "{}", format!("  {line}").trim_end()).ok();
     }
@@ -96,19 +95,16 @@ pub(crate) fn no_task_named(registry: &Registry, binary: &str) -> String {
     text
 }
 
-/// A task's tags in the list: its input type, whether it reads its date, dry run, program and off.
+/// A task's tags in the list: its input type, whether it reads its date, dry run and off.
 fn tags(task: &RegisteredTask) -> String {
     let spec = &task.spec;
     let mut tags = Vec::new();
     if spec.takes_input {
         tags.push(format!("input {}", spec.input.type_name));
     }
-    for (has, tag) in [
-        (spec.reads_date, "reads date"),
-        (spec.supports_dry_run, "dry run"),
-        (spec.is_program(), "program"),
-        (task.off().is_some(), "off"),
-    ] {
+    for (has, tag) in
+        [(spec.reads_date, "reads date"), (spec.supports_dry_run, "dry run"), (task.off().is_some(), "off")]
+    {
         if has {
             tags.push(tag.to_owned());
         }

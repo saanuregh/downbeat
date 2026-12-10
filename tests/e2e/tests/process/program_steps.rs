@@ -1,5 +1,5 @@
-//! Programs (spec 10.6 to 10.9): a program run as one step of a task (`run.run_program`), and
-//! `check`'s warning about a program task whose program passes no environment.
+//! Programs run as one step of a task (`run.run_program`, spec 10.6 to 10.9): what a step reads,
+//! how it ends, how it is stopped, and how a test run and `run-once` run it.
 
 use crate::support;
 
@@ -43,22 +43,65 @@ fn scratch_dir() -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn a_step_value_that_looks_like_an_option_fails_as_bad_input() {
+async fn a_step_reads_the_text_given_with_stdin_and_an_empty_input_without() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let dir = scratch_dir();
+    let given = Text { text: dir.display().to_string() };
+
+    let run = client.start(step_reads_stdin, given.clone()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_else(|error| format!("{name}: {error}"));
+    let (stdin, no_stdin) = (read("stdin"), read("no-stdin"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(done.status, "succeeded", "{}: {:?}", done.reason, done.stderr_tail);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&stdin).unwrap(), json!({ "text": given.text }));
+    assert_eq!(no_stdin, "");
+}
+
+#[tokio::test]
+async fn a_second_stdin_fails_the_run_without_a_retry_before_the_program_starts() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
 
-    let refused =
-        client.start(passes_a_value_to_a_step, Text { text: "--delete-everything".into() }).await.unwrap().run_id();
-    let refused = finished(&database.pool, refused, SOON).await;
+    let run = client.start(step_given_stdin_twice, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
     assert_eq!(
-        (refused.status.as_str(), refused.failed_because.as_deref()),
-        ("failed", Some("bad_input")),
+        (done.status.as_str(), done.failed_because.as_deref(), done.calls),
+        ("failed", Some("task_failed"), 1),
         "{}",
-        refused.reason
+        done.reason
     );
-    let plain = client.start(passes_a_value_to_a_step, Text { text: "a value".into() }).await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, plain, SOON).await.status, "succeeded");
+    assert_eq!(done.reason, "Failed: .stdin(…) is given twice, and the second would replace the first; keep one.");
+}
+
+#[tokio::test]
+async fn a_step_not_found_by_name_with_no_path_says_to_give_its_full_path_or_pass_path() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+    let mut reasons = Vec::new();
+    for how in ["bare", "with PATH", "absolute", "missing dir"] {
+        let run = client.start(step_names_a_missing_program, Text { text: how.into() }).await.unwrap().run_id();
+        let done = finished(&database.pool, run, SOON).await;
+        assert_eq!(done.status, "failed", "{how}: {}", done.reason);
+        reasons.push(done.reason);
+    }
+
+    assert_eq!(
+        reasons[0],
+        "Failed: the program could not be started (downbeat-e2e-missing: No such file or directory (os error 2)); it \
+         gets no PATH, so give its full path or pass PATH with .pass_env([\"PATH\"])."
+    );
+    for reason in &reasons[1..] {
+        assert!(reason.starts_with("Failed: the program could not be started ("), "{reason}");
+        assert!(
+            !reason.contains("PATH"),
+            "no hint when PATH is passed, the path is full or its dir is missing: {reason}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -178,17 +221,6 @@ fn run_once_runs_a_step_for_real() {
     assert!(printed.contains("00000000-0000-0000-0000-000000000000 1 unset (used)"), "{printed}");
 }
 
-#[test]
-fn check_warns_about_a_program_task_whose_program_passes_no_environment() {
-    let (ok, printed) = e2e_app(&["check"]);
-    assert!(ok, "{printed}");
-    assert!(
-        printed.contains("warning: passes_no_environment: its program gets no .pass_env(…) and no .env(…)"),
-        "{printed}"
-    );
-    assert!(!printed.contains("warning: exits:"), "a program that passes PATH is not warned about: {printed}");
-}
-
 #[tokio::test]
 async fn a_step_does_not_inherit_the_childs_socket() {
     let database = Database::fresh().await;
@@ -269,18 +301,4 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(done.status, "cancelled", "{}", done.reason);
     assert!(error.contains("was not started: the run was asked to stop"), "{error}");
-}
-
-#[test]
-fn check_prints_no_panic_from_a_program_function_it_calls() {
-    let (ok, printed) = e2e_app(&["check"]);
-    assert!(ok, "{printed}");
-    assert!(!printed.contains("panics on purpose"), "{printed}");
-}
-
-#[test]
-fn run_once_starts_a_program_task_as_a_worker_would() {
-    let (ok, printed) = e2e_app(&["run-once", "dated_program", "--for-date", "2030-01-03"]);
-    assert!(ok, "{printed}");
-    assert!(printed.contains("2030-01-03 2030-01-03"), "{printed}");
 }

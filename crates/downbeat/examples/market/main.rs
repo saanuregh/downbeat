@@ -1,8 +1,8 @@
 //! An example product: a small market-data system.
 //!
 //! Every half hour during market hours it fetches the day's prices; whenever they changed it builds
-//! candles; after the close it writes a report, when that day's prices are in. A program task stands
-//! in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
+//! candles; after the close it writes a report, when that day's prices are in. A task that runs a
+//! program stands in for code not yet ported to Rust. Run it with `mise run demo` and open the console.
 //! `tests.rs` shows how a product tests its tasks and schedules. This file holds the market's tasks
 //! and the definition; `exchange.rs` holds the product code they schedule.
 //!
@@ -74,13 +74,16 @@ async fn daily_report(date: ForDate, dry_run: DryRun) -> TaskResult<String> {
     Ok(format!("report for {date} written"))
 }
 
-#[program]
-fn export_csv(candles: Candles) -> Program {
-    Program::new("/bin/sh")
-        .args(["-c", "echo \"exporting $ROWS rows for $DAY\" >&2; sleep 1"])
-        .pass_env(["PATH"])
-        .env("ROWS", candles.rows)
-        .env("DAY", candles.date)
+#[task]
+async fn export_csv(run: Run, candles: Candles) -> TaskResult<()> {
+    run.run_program(
+        Program::new("/bin/sh")
+            .args(["-c", "echo \"exporting $ROWS rows for $DAY\" >&2; sleep 1"])
+            .pass_env(["PATH"])
+            .env("ROWS", candles.rows)
+            .env("DAY", candles.date),
+    )
+    .await
 }
 
 /// Takes no input, so two of its runs are the same work and never run at once.

@@ -1,16 +1,8 @@
-//! Tasks for tests of programs: a program run as one step of a task (`run.run_program`), and
-//! `check`'s warning about a program that passes no environment.
+//! Tasks for tests of a program run as one step of a task (`run.run_program`).
 
 use downbeat::prelude::*;
 
-use crate::{AppState, Text, shell};
-
-/// Names no `pass_env` and no `env`, so `check` warns that its program starts with an empty
-/// environment.
-#[program]
-pub fn passes_no_environment() -> Program {
-    Program::new("/bin/sh").args(["-c", "exit 0"])
-}
+use crate::{AppState, Number, Text, shell};
 
 /// Runs a program step that writes its run id and attempt, and whether a variable the worker has
 /// but does not pass reached it, to `step` in the directory its input names; then reads that file
@@ -115,10 +107,43 @@ pub async fn step_after_stop(run: Run, input: Text) -> TaskResult<()> {
     Ok(())
 }
 
-/// A program task whose function panics, so `check` cannot see its program.
-#[program]
-pub fn program_function_panics() -> Program {
-    panic!("this program function panics on purpose")
+/// Gives a program step its input as JSON with `.stdin(…)`, then runs one given no `.stdin`; each
+/// writes the line it reads on standard input to a file in the directory its input names, `stdin`
+/// and `no-stdin`.
+#[task]
+pub async fn step_reads_stdin(run: Run, input: Text) -> TaskResult<()> {
+    let writes_a_line = |file: &str| {
+        shell(r#"IFS= read -r line || true; printf '%s' "$line" > "$DIR/$FILE""#)
+            .env("DIR", &input.text)
+            .env("FILE", file)
+    };
+    run.run_program(writes_a_line("stdin").stdin(serde_json::to_value(&input)?)).await?;
+    run.run_program(writes_a_line("no-stdin")).await
+}
+
+/// Gives its program step `.stdin(…)` twice.
+#[task]
+pub async fn step_given_stdin_twice(run: Run) -> TaskResult<()> {
+    run.run_program(shell("exit 0").stdin("first").stdin("second")).await
+}
+
+/// Its program step exits with the status its input names as soon as it is asked to stop.
+#[task]
+pub async fn step_exits_when_asked_to_stop(run: Run, input: Number) -> TaskResult<()> {
+    run.run_program(shell(r#"trap 'exit "$CODE"' TERM; sleep 60 & wait"#).env("CODE", input.n)).await
+}
+
+/// Its program step names a program that exists nowhere: by its name alone (`bare`), by its name
+/// with the worker's `PATH` passed (`with PATH`), or by an absolute path (anything else).
+#[task]
+pub async fn step_names_a_missing_program(run: Run, input: Text) -> TaskResult<()> {
+    let program = match input.text.as_str() {
+        "bare" => Program::new("downbeat-e2e-missing"),
+        "with PATH" => Program::new("downbeat-e2e-missing").pass_env(["PATH"]),
+        "missing dir" => Program::new("sh").dir("/nonexistent/downbeat-e2e-dir"),
+        _ => Program::new("/nonexistent/downbeat-e2e-missing"),
+    };
+    run.run_program(program).await
 }
 
 pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline<AppState>) {
@@ -126,8 +151,6 @@ pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(step_not_ready_with_a_helper);
     pipeline.task(two_steps_at_once);
     pipeline.task(step_after_stop);
-    pipeline.task(program_function_panics);
-    pipeline.task(passes_no_environment);
     pipeline.task(runs_a_step);
     pipeline.task(runs_a_dated_step);
     pipeline.task(passes_a_value_to_a_step);
@@ -136,4 +159,9 @@ pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(step_prints_secrets);
     pipeline.task(step_fails_with_a_secret);
     pipeline.task(step_sleeps);
+    pipeline.task(step_reads_stdin);
+    // Retries, so a run that fails once proves the refusal is never retried.
+    pipeline.task(step_given_stdin_twice).retries(2);
+    pipeline.task(step_exits_when_asked_to_stop);
+    pipeline.task(step_names_a_missing_program);
 }

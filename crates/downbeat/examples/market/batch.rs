@@ -1,7 +1,7 @@
 //! The `batch` pipeline: tasks started by hand in the console that show limits, failures and
 //! programs. Some fail on purpose, so the console has a retry that recovers, a timeout, a panic and
 //! a crash to show. Others show a task on the heavy queue, a task that waits for its input to arrive, a report
-//! that follows the request for it, a program run as one step, a program task that skips or is not ready, and a secret
+//! that follows the request for it, a program run as one step, a program that skips or is not ready, and a secret
 //! hidden in a failed program's output.
 
 use downbeat::prelude::*;
@@ -103,22 +103,26 @@ pub(crate) async fn read_instruments(run: Run) -> TaskResult<()> {
 
 /// Imports the day's trades: not ready in even minutes, and skipped in odd ones as there is no
 /// trades file.
-#[program]
-pub(crate) fn import_trades() -> Program {
-    Program::new("/bin/sh").args([
+#[task]
+pub(crate) async fn import_trades(run: Run) -> TaskResult<()> {
+    run.run_program(Program::new("/bin/sh").args([
         "-c",
         "if [ $(( $(date +%-M) % 2 )) -eq 0 ]; then echo 'the trades file is not here yet' >&2; exit 75; fi; \
          echo 'no trades file today' >&2; exit 76",
-    ])
+    ]))
+    .await
 }
 
 /// Uploads the report with a secret token. It fails, so the console shows its stored standard
 /// error with the token hidden.
-#[program]
-pub(crate) fn upload_report() -> Program {
-    Program::new("/bin/sh")
-        .args(["-c", "echo \"uploading with token $DEMO_UPLOAD_TOKEN\" >&2; exit 1"])
-        .pass_secret_env(["DEMO_UPLOAD_TOKEN"])
+#[task]
+pub(crate) async fn upload_report(run: Run) -> TaskResult<()> {
+    run.run_program(
+        Program::new("/bin/sh")
+            .args(["-c", "echo \"uploading with token $DEMO_UPLOAD_TOKEN\" >&2; exit 1"])
+            .pass_secret_env(["DEMO_UPLOAD_TOKEN"]),
+    )
+    .await
 }
 
 pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {

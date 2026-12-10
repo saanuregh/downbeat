@@ -12,7 +12,7 @@ Terms:
 - **Run**: one execution of a task. An unfinished run is a row of `downbeat.run`; a finished run is
   a row of `downbeat.run_history`. A run is in exactly one of the two.
 - **Chain**: one starting run and every run linked from it. A row of `downbeat.chain`.
-- **Call**: one call of a run's function (or start of a program task's program).
+- **Call**: one call of a run's function.
 - **Fence**: a counter on a run that is raised whenever the run changes hands.
 - **Now**: the database's `now()`, unless a rule says otherwise.
 
@@ -27,15 +27,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    - a. A task function must be `async`, non-generic, and take, in this order and each only if it
       needs it: `run: Run`, `date: ForDate` (a task that reads its run's date), `dry_run: DryRun` (a task that supports
       dry runs), at most one input by value, and at most one shared reference, the definition's
-      state `&S`; it returns `TaskResult<T>` with `T: TaskData`. A `#[program]` function takes no
-      `Run`, because the worker starts and watches its program.
+      state `&S`; it returns `TaskResult<T>` with `T: TaskData`.
    - b. A task that takes `&S` must compile only in a pipeline of a `Definition<S>`, and one that
       takes no state in any, because a mismatched state found at run time would fail every run of
       the task.
-   - c. A program task's function (`#[program]`) must not be `async`, must take `date: ForDate`
-      first if it reads its run's date, then `dry_run: DryRun` if it supports dry runs, then at most its
-      input, and must return `Program`; its output is `()`, because a program reports only its
-      exit status.
+   - c. Another program runs only as a step of a task function, through
+      `run.run_program(Program…)` (rule 10.9); no task's work is a program by itself, because one
+      way to run a program keeps one set of signature rules, one test kit and one way to stop it.
    - d. A task's settings (its limits, `dates`, `accepts` and `latest_date_only`)
       are written on its pipeline entry, beside what starts it and what it follows; they bind
       every start, because a task is in exactly one pipeline. A second call of a setter replaces
@@ -152,8 +150,7 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     checks, because a test that passes must not hide a run that fails: the input goes through
     JSON as a start stores it (rule 1.8) and the child decodes it, and the output is encoded, held
     to rule 1.6 and decoded back into its type, each failure returned as `Outcome::Failed`. An input
-    a start would refuse panics. A program task's `.test` returns `Outcome<ProgramSpec>` and
-    refuses a value that looks like an option as rule 10.7 does.
+    a start would refuse panics. A test run refuses a program step as a run does (rule 10.9).
 13. The engine has no notion of a deployment: every task exists wherever the definition is
     built, and any way of starting may start it. Every process of a deployment must build the same
     definition, because the server, each worker and each run's child process build it.
@@ -263,8 +260,8 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    try (rule 5.9). If another run holds either, the write must fail, and the run must go back to
    the queue as `waiting_turn` with no delay and nothing counted; one that has not begun is then
    prepared again on its next claim.
-4. **Call.** The function runs in a child process (section 10), a program task's program in a
-   process of its own, under the run's timeout, lease and the worker's shutdown.
+4. **Call.** The function runs in a child process (section 10), under the run's timeout, lease
+   and the worker's shutdown.
 5. **Decide.** How the call ended decides what is recorded:
 
    | Call ended | Recorded |
@@ -307,12 +304,12 @@ Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    than `retries`. Otherwise the run fails. `retry_on` contains every kind unless the entry lists
    fewer, because a retry is asked for to ride out a passing fault, and a timeout or a crash is as
    often one as an error. `panic`, `bad_input`, `output_too_large` and `task_failed` must never get
-   another attempt, whatever `retry_on` says. A program
-   task's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
+   another attempt, whatever `retry_on` says. A program step's failure that the function returns
+   (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
    after `min(first × 2^(n−1), max)` for retry `n` (1 for the first), where `first..=max` is the
    task's `retry_after`.
-4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `if_not_ready_wait`,
+4. A wait (`not_ready`, from the function or a program step's exit 75) must go back to the queue after `if_not_ready_wait`,
    with nothing counted.
 5. A queued run whose `created_at` and `due_at` are both more than its task's `start_within` ago
    must end as `expired`, whatever it is waiting for, with the reason "Expired: not started within
@@ -784,8 +781,7 @@ sequenceDiagram
    because the run may already be another worker's. This holds whatever the call is doing: in its
    grace after a timeout, a cancel or a shutdown, or while the worker stores a checkpoint or
    starts a task for it. Such a call records nothing, however it was being stopped.
-   Product code the worker runs itself (preparing a run, or calling a program task's function)
-   cannot be stopped: the worker stops waiting for it, and its thread runs on
+   Product code the worker runs itself (preparing a run) cannot be stopped: the worker stops waiting for it, and its thread runs on
    until the code returns, its result dropped.
 5. The reaper runs every five seconds in every process with a role; a sweep that fails or panics
    is logged and runs again on the next tick, as a server loop does. A `running` run whose lease
@@ -828,8 +824,7 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    guarded so that a panic costs only that call:
    - in the worker, on a blocking thread bounded by the run's timeout and lease: building a
      run's input (a link's `.when` rule, its adapter and the input type), its task's `dates` rule
-     (rule 6.9) and `accepts` rule (rule 3.2), and a program task's function (rule 10.7). A
-     panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
+     (rule 6.9) and `accepts` rule (rule 3.2). A panic fails the run as `panic`. Code that hangs holds its thread until it returns, while the
      run fails at its timeout; code that aborts the process takes the worker down, and the
      reaper takes its runs back (section 9);
    - in the server process: a schedule's rule and its task's dates rule (section 8); decoding and
@@ -842,8 +837,9 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    group, with a parent-death signal of SIGKILL and `oom_score_adj` 1000. It must exit at once if
    the worker died before the signal was set. When the thread that waits for the process cannot
    start, the process group must be killed and reaped, and the start fails like any other. When a
-   thread that feeds a program's input or passes on its standard output or standard error cannot
-   start, the program must be killed and the call ends as a program that did not start.
+   thread that feeds a program step's standard input or passes on its standard output or standard
+   error cannot start, the program must be killed and the step ends as a program that could not
+   start.
 3. A child must report ready within 60 seconds, and serves one run, on a multi-thread runtime.
    Messages are length-framed JSON over a Unix socket. A child must not touch the engine's tables. When
    the worker can no longer read the child's messages (it exited, or sent one over 4 MiB), a child
@@ -853,21 +849,21 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    after the run is prepared, and waits for it to report ready before it takes the run's turn, so
    an idle slot has no child, a run that ends while it is prepared never starts one, and a child
    that cannot start re-queues the run without counting it. A run that then waits for its turn
-   kills its unused child. A program task's run uses no child.
+   kills its unused child.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
    set one (`0` meaning none), else the task's `timeout`.
 6. The worker must not limit a run's memory itself. A child or program the kernel kills for
-   memory ends as any other crash (`crash` for a child, `signal` for a program task's program),
-   because a container's memory limit is the place to bound memory.
-7. A program task's program must get a cleared environment plus the definition's and its own
+   memory ends as any other crash (`crash` for a child; `signal` for a program step, when the
+   function returns its error), because a container's memory limit is the place to bound memory.
+7. A program step (rule 10.9) must get a cleared environment plus the definition's and its own
    `pass_env` and `pass_secret_env` variables, its `env` variables,
-   `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN`, and `TASK_DATE`, the run's date; its input as JSON
-   on standard input; and arguments passed directly, without a shell. `.args(…)` must take only `&'static str`
+   `TASK_RUN_ID`, `TASK_ATTEMPT`, `TASK_DRY_RUN`, and `TASK_DATE`, the run's date; on standard
+   input the text given with `Program::stdin`, then end of input, or empty standard input without
+   it, because the task's input is the function's to pass on; and arguments passed directly,
+   without a shell. `.args(…)` must take only `&'static str`
    items, so only words written in the code skip the next check. An argument from `.arg(…)` that
    begins with `-` must fail the run as `bad_input` unless the program calls
-   `.values_may_be_options()`, because a value must not add an option. When the program
-   exits, its process group must be killed. At a stop, the group gets SIGTERM, then SIGKILL after
-   `time_to_stop`. Standard output and standard error must be piped, and each line of either redacted
+   `.values_may_be_options()`, because a value must not add an option. Standard output and standard error must be piped, and each line of either redacted
    before it reaches the same stream of the process that started the program (so the worker's
    log) or the kept tail, and before the tail
    is cut to 16 KiB: the value (4 bytes or longer) of every `pass_secret_env` variable is replaced
@@ -876,33 +872,41 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    two pieces is still hidden. With nothing to hide, what is read passes on
    at once, a partial line included. Neither stream may reach the worker's log unredacted, because a
    program prints what it is given.
-8. A program reports only its exit status, so a program task's output is `()`. Exit status 0 means
-   success. Status 75 (`EXIT_NOT_READY`) means not ready
-   and status 76 (`EXIT_SKIP`) skips the run (`task_skipped`), each with the last line of standard
-   error as its reason. They are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps
+8. A program reports only its exit status, which the step returns to the function: exit status 0
+   returns `Ok(())`, status 75 (`EXIT_NOT_READY`) `not_ready` and status 76 (`EXIT_SKIP`) `skip`
+   (`task_skipped`), each with the last line of standard error as its reason. They are sysexits' `EX_TEMPFAIL` and `EX_PROTOCOL`, so a program that wraps
    a third-party tool must map the tool's exit statuses, because a tool that exits 75 or 76 would
-   otherwise wait or skip. Any other ending fails as `exit_code` or `signal`, with the last 16 KiB of
-   standard error stored, redacted as rule 10.7 says; when a process the program left running holds
-   standard output or error open, the tail is what was read within two seconds of the exit. A program that cannot be started fails as `error`,
-   with the reason naming why.
+   otherwise wait or skip. Any other ending returns an error that, when the function returns it,
+   fails the run as `exit_code` or `signal`, with the last 16 KiB of standard error stored,
+   redacted as rule 10.7 says; when a process the program left running holds standard output or
+   error open, the tail is what was read within two seconds of the exit. A program that cannot be
+   started returns an error that, returned, fails the run as `error`, with the reason "Failed: the
+   program could not be started (<program>: <error>)." (with the attempt, as for any error, when
+   the task has retries).
 9. A task's program step (`run.run_program`) is started by the run's child (or `run-once`), from
    one thread, with rule 10.2's parent-death signal and `oom_score_adj`, but in the child's process
-   group, so rules 10.4, 10.5 and 10.6 cover it. It must get rule 10.7's environment, redaction
-   and refusal of a value that looks like an option (which returns `bad_input`), and empty
-   standard input. The child's socket to the worker must be close-on-exec, so a program never
-   inherits it. It ends as rule 10.8 says, returned to the function rather than ending the run:
-   exit 0 returns `Ok(())`, 75 `not_ready`, 76 `skip`, and any other status an error that, when
-   the function returns it, fails the run as `exit_code` or `signal` with the standard error tail
-   stored as rule 10.8 says. When the run is asked to stop, the child must catch SIGTERM, send it
-   to its process group, and SIGKILL the program after `time_to_stop`; the step then returns an
-   error, which, returned by the function after the stop, leaves the stop to decide the ending
-   (rule 11.2). A step whose program exits once the run has been asked to stop returns that same
-   error, and a step called after it starts nothing. The program's leftovers end with the run's
-   group. A test run (`downbeat::testing::TestRun`) starts nothing: it records the program and
-   ends the step as the test said (success, not ready, skip or a failure), with the same refusal
-   once the run is asked to stop; a step given `Outcome::Stopped` asks the test run to stop and
-   returns an error. A test run reads a failure (rule 11.2's) returned once it was asked to stop
-   as `Outcome::Stopped`.
+   group, so rules 10.4, 10.5 and 10.6 cover it, because a run's stop and its kill must reach every
+   process it started. It gets rule 10.7's environment, standard input, redaction and refusal of a
+   value that looks like an option (which returns `bad_input`). A second `.stdin(…)` on one program must end the step before the program starts as
+   `fail_without_retry(…)` does, with the reason ".stdin(…) is given twice, and the second would
+   replace the first; keep one", because a setting given twice must not silently replace the
+   first. The child's socket to the worker must be close-on-exec, so a program never
+   inherits it. It ends as rule 10.8 says. A program named without a `/` that is not found, when neither the
+   definition nor the program passes `PATH` or sets it with `.env`, returns the start error with
+   the hint "it gets no PATH, so give its full path or pass PATH with .pass_env(["PATH"])" on the
+   same line; it is never a warning, because a warning would make a run that succeeds need
+   attention. When the run is asked to stop, the child
+   must catch SIGTERM, send it to its process group, and SIGKILL the program after
+   `time_to_stop`. A program that exits once the run has been asked to stop, before or after the
+   SIGTERM, with 0, 75 or 76 returns that ending, because it finished or decided by itself (rule
+   11.2); any other exit, or the SIGKILL, returns an error saying the program was
+   stopped, which, returned by the function after the stop, leaves the stop to decide the ending.
+   A step called after the stop starts nothing. The program's leftovers end with the run's
+   group, which the worker kills when the call ends (rule 10.4). A test run (`downbeat::testing::TestRun`) starts nothing: it refuses what a run refuses
+   before the start, records the program and ends the step as the test said (success, not ready,
+   skip or a failure), with the same refusal once the run is asked to stop; a step given
+   `Outcome::Stopped` asks the test run to stop and returns an error. A test run reads a failure
+   (rule 11.2's) returned once it was asked to stop as `Outcome::Stopped`.
 
 ## 11. Shutdown
 
@@ -915,10 +919,10 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
    must be recorded as it ended, except a failure, which counts as stopped, because a failure
    after the stop is most often the stop's doing. For a function, a failure is an error (from `?`,
    `TaskError::msg` or a program step); `Ok`, `skip`, `not_ready` and `fail_without_retry(…)` are kept, and a
-   panic or an output over the limit is recorded as it is. A program task's program is asked to
-   stop with SIGTERM, so it is recorded as ended only when it exits 0, 75 or 76 within the grace
-   period; any other exit counts as stopped. When the definition's `Settings.ok_after_stop` is
-   `OkAfterStop::Stopped`, an `Ok` (for a program, an exit 0) also counts as stopped, because
+   panic or an output over the limit is recorded as it is. A program step is asked to stop with
+   SIGTERM: one that exits 0, 75 or 76 returns that ending to the function, and any other exit, an
+   error (rule 10.9). When the definition's `Settings.ok_after_stop` is
+   `OkAfterStop::Stopped`, an `Ok` (a program step's exit 0 included) also counts as stopped, because
    some functions return `Ok` with their work cut short when asked to stop. "During the grace period" means an ending the worker
    receives after it began stopping the call. Otherwise the run must go back to the queue at once
    as `no_free_worker`, with `interruptions` raised by one and nothing else counted; the first
@@ -964,7 +968,10 @@ are not rewritten by delivery.
     expired without `expired_quietly` (rule 2.1), because a run that missed its start did no
     work, or succeeded with warnings and was not marked as succeeded by a person,
     and for `TaskOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
-    `DatabaseUnreachable`; false for every other event. `Event::summary` must be one plain
+    `DatabaseUnreachable`; false for every other event. The rule for a run is
+    `RunView::needs_attention`, which `Event::needs_attention` asks and `RunSummary.needs_attention`
+    carries, because a client holding only a run, the report and the overview must give the
+    alert's answer. `Event::summary` must be one plain
     sentence naming the task, schedule or worker; for a finished run it ends with the run's reason.
     `Event::group_key` must name only the task or schedule and the kind of event, never a run,
     worker, time or reason, so alerts group by it; `TaskRecovered` must share `TaskOverdue`'s key,
@@ -1088,8 +1095,12 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
     (section 13) is no longer counted. Its days must run from `days − 1` days ago to today by the
     database's clock, with `days` from 1 to 30. Failure rate is failed ÷ (succeeded + failed).
     `warned` counts succeeded runs with warnings that no person marked as succeeded; they are
-    counted in `succeeded` too. It lists at most 50 of yesterday's failed runs and at most 50 of
-    yesterday's warned runs, newest first.
+    counted in `succeeded` too. `expired_needing_attention` counts expired runs without
+    `expired_quietly`; they are counted in `expired` too. It lists, newest first, at most 50 each
+    of yesterday's failed runs, of its expired runs without `expired_quietly`, and of its warned
+    runs, so every run of yesterday for which `RunView::needs_attention` is true is in exactly one
+    list until a list is full. Tasks come by yesterday's failures, then by yesterday's
+    `expired_needing_attention`, most first, then by name; warned runs do not move a task up.
 14. Every list is bounded and paged in the database; a cursor the server did not return is
     `bad_request`.
 
@@ -1164,6 +1175,11 @@ operations as the RPC.
     with neither `DOWNBEAT_ALLOWED_DOMAINS` nor `DOWNBEAT_ALLOWED_GROUPS`, because then anyone the
     provider knows could sign in. The cookie key must be 64 bytes in base64; no refusal may show
     a secret.
+13. The overview must list every task whose last run needs attention (`RunSummary.needs_attention`,
+    rule 12.10), so a task whose last run was a failed dry run or expired quietly is not listed.
+    A report day cell names the first above zero of its failed runs (red), its expired runs
+    needing attention and its warned runs (both amber). An expired run's status badge stays
+    neutral on every screen, because red means failed.
 
 ## 16. Watching and health
 

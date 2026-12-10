@@ -296,9 +296,9 @@ fn shell(script: &str) -> Program {
 }
 
 /// Writes a line to standard error and exits with the status its plan names.
-#[program]
-pub fn exits(plan: ExitPlan) -> Program {
-    shell("echo 'a line on stderr' >&2; exit \"$PLAN_CODE\"").env("PLAN_CODE", plan.code)
+#[task]
+pub async fn exits(run: Run, plan: ExitPlan) -> TaskResult<()> {
+    run.run_program(shell("echo 'a line on stderr' >&2; exit \"$PLAN_CODE\"").env("PLAN_CODE", plan.code)).await
 }
 
 /// Always fails; its output type is `Text`, for a test that marks a failed run as succeeded.
@@ -467,23 +467,20 @@ pub async fn chorus(_run: Run, (loud, soft): (Text, Text)) -> TaskResult<Text> {
     Ok(Text { text: format!("{} {}", loud.text, soft.text) })
 }
 
-/// Waits until it is asked to stop, then exits cleanly at once.
-#[program]
-pub fn finishes_when_asked_to_stop() -> Program {
-    shell("trap 'exit 0' TERM; sleep 60 & wait")
-}
-
 /// Starts a helper that ignores SIGTERM in the background, writes its process id to the file the
 /// input names, then runs past its one-second timeout. Only killing the process group ends the
 /// helper.
-#[program]
-pub fn times_out_with_a_helper(input: Text) -> Program {
-    shell("(trap '' TERM; exec sleep 300) & echo $! > \"$PID_FILE\"; sleep 300").env("PID_FILE", input.text)
+#[task]
+pub async fn times_out_with_a_helper(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(
+        shell("(trap '' TERM; exec sleep 300) & echo $! > \"$PID_FILE\"; sleep 300").env("PID_FILE", input.text),
+    )
+    .await
 }
 
-#[program]
-pub fn leaves_a_process_behind() -> Program {
-    shell("sleep 300 & echo started")
+#[task]
+pub async fn leaves_a_process_behind(run: Run) -> TaskResult<()> {
+    run.run_program(shell("sleep 300 & echo started")).await
 }
 
 fn basics(pipeline: &mut Pipeline<AppState>) {
@@ -537,7 +534,6 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
         Failure::Timeout,
     ]);
     pipeline.task(hangs_while_prepared).accepts(hangs_when_tested).timeout(1.seconds());
-    pipeline.task(finishes_when_asked_to_stop);
     pipeline.task(too_big);
     pipeline
         .task(times_out_while_prepared)
@@ -568,7 +564,6 @@ fn links(pipeline: &mut Pipeline<AppState>) {
         .retry_on([Failure::Error, Failure::Crash]);
     pipeline.task(frequent_flop).timeout(1.minutes()).keep_chains_at_most(20);
     pipeline.task(naps);
-    pipeline.task(fails_when_asked_to_stop);
     pipeline.task(stops_as_told);
     pipeline.task(reads_the_state);
     pipeline.task(hands_on);

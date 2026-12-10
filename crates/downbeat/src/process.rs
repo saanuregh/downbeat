@@ -1,4 +1,4 @@
-//! Starting and stopping processes: child processes, program tasks' programs and a task's program steps.
+//! Starting and stopping processes: child processes and a task's program steps.
 //!
 //! Every process the worker starts is put in its own process group, is marked as the kernel's
 //! preferred victim when memory runs out, and gets a parent-death signal, so the operating system
@@ -29,7 +29,7 @@ pub(crate) struct Launch {
 /// Which process group a new process is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Group {
-    /// A new group it leads: a child, or a program task's program.
+    /// A new group it leads: a child.
     Own,
     /// The group of the process that starts it: a task's program step joins its run's group, so
     /// stopping and measuring the run covers it.
@@ -176,18 +176,6 @@ impl Process {
                     Group::Own => libc::killpg(self.pid, signal),
                     Group::Starters => libc::kill(self.pid, signal),
                 };
-            }
-        }
-    }
-
-    /// Kills whatever is left of the process group after its leader has exited: anything a
-    /// program started in the background. The group id stays valid while any member is alive. A
-    /// process in its starter's group leaves that to the worker, when the run ends.
-    pub(crate) fn kill_group(&self) {
-        if self.group == Group::Own {
-            // SAFETY: killpg only sends a signal.
-            unsafe {
-                libc::killpg(self.pid, libc::SIGKILL);
             }
         }
     }

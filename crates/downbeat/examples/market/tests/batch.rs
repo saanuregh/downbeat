@@ -58,21 +58,21 @@ async fn the_scrip_master_is_refreshed_once_and_the_step_kept_as_a_checkpoint() 
     assert!(retry.programs().is_empty());
 }
 
-#[test]
-fn import_trades_exits_skipped_or_not_ready() {
-    let Outcome::Succeeded(spec) = import_trades.test(&TestRun::new(import_trades)) else {
-        panic!("the program is named")
-    };
+#[tokio::test]
+async fn import_trades_exits_skipped_or_not_ready() {
+    let run = TestRun::new(import_trades).program_ending(Outcome::Skipped("no trades file today".into()));
+    assert_eq!(import_trades.test(&run).await, Outcome::Skipped("no trades file today".into()));
+    let [spec] = &run.programs()[..] else { panic!("one program: {:?}", run.programs()) };
     let script = &spec.args()[1];
     assert!(script.contains("exit 75"), "{script}");
     assert!(script.contains("exit 76"), "{script}");
 }
 
-#[test]
-fn upload_report_passes_its_token_as_a_secret() {
-    let Outcome::Succeeded(spec) = upload_report.test(&TestRun::new(upload_report)) else {
-        panic!("the program is named")
-    };
+#[tokio::test]
+async fn upload_report_passes_its_token_as_a_secret() {
+    let run = TestRun::new(upload_report).program_ending(Outcome::Failed("/bin/sh exited with status 1".into()));
+    assert!(matches!(upload_report.test(&run).await, Outcome::Failed(_)));
+    let [spec] = &run.programs()[..] else { panic!("one program: {:?}", run.programs()) };
     assert_eq!(spec.pass_secret_env(), ["DEMO_UPLOAD_TOKEN"]);
     assert!(spec.pass_env().is_empty());
 }

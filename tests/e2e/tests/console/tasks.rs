@@ -8,7 +8,7 @@ use crate::support;
 use chrono::{Datelike, Days, NaiveDate, Utc, Weekday};
 use sqlx::PgPool;
 use support::console::Page;
-use support::{Console, Database, local_console};
+use support::{Console, Database, Ended, ended_yesterday, local_console};
 use uuid::Uuid;
 
 /// Every run of `task`, queued, running or finished: its id, how it was started, and by whom.
@@ -90,7 +90,7 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
 
     let task = console.page("/tasks/on_its_own_queue").await;
     assert_eq!(task.text("heading").as_deref(), Some("on_its_own_queue"));
-    assert!(task.text("subtitle").unwrap().starts_with("Function task on queue quick"), "{:?}", task.text("subtitle"));
+    assert!(task.text("subtitle").unwrap().starts_with("On queue quick"), "{:?}", task.text("subtitle"));
     assert_eq!(task.texts("started-by"), ["local@localhost"]);
     assert_eq!(task.attribute("#task-activity", "hx-get").as_deref(), Some("/tasks/on_its_own_queue"));
     let start = task.attribute("#task-activity [data-test=start]", "id");
@@ -102,6 +102,29 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert_eq!(idle.text("runs-table").as_deref(), Some("No runs yet."));
     assert_eq!(idle.attribute("#task-activity", "hx-get"), None, "nothing unfinished, so no refresh");
     assert_eq!(console.get("/tasks/no_such_task").await.status, 404);
+}
+
+#[tokio::test]
+async fn the_overview_lists_each_task_whose_last_run_needs_attention() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+    assert_eq!(console.page("/").await.text("needs-attention").as_deref(), Some("No task's last run needs attention."));
+    for ended in [
+        Ended::new("shout", "expired"),
+        Ended { warned: true, ..Ended::new("echo", "succeeded") },
+        Ended { dry_run: true, ..Ended::new("panics", "failed") },
+        Ended { expired_quietly: true, ..Ended::new("single", "expired") },
+    ] {
+        ended_yesterday(&database.pool, ended).await;
+    }
+
+    let overview = console.page("/").await;
+    let mut listed = overview.texts("needs-attention-task");
+    listed.sort();
+    assert_eq!(listed, ["echo", "shout"], "a loud expiry and a warned success, not a dry run or a quiet expiry");
+    assert_eq!(overview.text("needs-attention-count").as_deref(), Some("2"));
+    assert_eq!(overview.attribute("#needs-attention-count", "href").as_deref(), Some("#needs-attention"));
+    assert!(overview.attribute("h2#needs-attention", "id").is_some(), "the count leads to its section");
 }
 
 #[tokio::test]

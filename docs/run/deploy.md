@@ -276,11 +276,11 @@ volumes:
   its own, killed with its process group when the run ends, so tokio tasks, threads and processes the
   function left behind cannot touch the next run. A function should still await what it spawns,
   because what is left is killed, not finished.
-- **A program's background processes** are killed when the program exits only if they stayed in
+- **A program's background processes** end when its run's call ends, and only if they stayed in
   its process group. A program that detaches them is not contained; run such a worker in a
   container whose teardown kills everything inside.
-- **Only task functions run in children.** The product code that prepares a run, and a program
-  task's function, run in the worker itself, guarded and bounded by the run's timeout; which code
+- **Only task functions run in children.** The product code that prepares a run runs in the
+  worker itself, guarded and bounded by the run's timeout; which code
   that is is in [rule 10.1 of the specification](../engine/spec.md#10-child-processes-and-limits).
   A panic there fails the run as `panic`. Code that hangs fails the run at its timeout but holds a
   worker thread until it returns. Code that aborts the process, such as a stack overflow, stops

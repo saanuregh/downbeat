@@ -14,12 +14,12 @@ flowchart LR
         server["Server role<br/>· fires schedules<br/>· drives backfills<br/>· delivers callbacks<br/>· watches overdue tasks<br/>· console and RPC (DOWNBEAT_LISTEN)<br/>· reaper"]
         worker["Worker role<br/>· claims runs<br/>· keeps leases<br/>· supervises child processes<br/>· reaper"]
         children["Child processes<br/>same binary, DOWNBEAT_CHILD_FD=3<br/>· run task functions<br/>· never touch the engine's tables"]
-        programs["Programs of program tasks<br/>started by the worker"]
+        programs["Programs<br/>steps of a task function"]
     end
     server --> postgres[("Product Postgres<br/>schema downbeat")]
     worker --> postgres
     worker -- supervises --> children
-    worker -- starts --> programs
+    children -- start --> programs
 ```
 
 - **The product binary** embeds the `downbeat` crate and calls `downbeat::run(definition)`. Its
@@ -42,12 +42,13 @@ flowchart LR
   because a child that never served an earlier run cannot carry its tokio tasks, threads,
   processes or globals into the next.
 - **Product code in the worker.** Preparing a run (a link's `.when` and adapter, the input type,
-  conditions) and a program task's function run in the worker, on blocking threads, guarded and
-  bounded by the run's timeout, because that keeps one path for preparing, previews and program
-  tasks, and a run whose condition is false needs no child. The cost: such code that hangs holds a
-  thread, and code that aborts stops the worker.
-- **Programs of program tasks** are started by the worker itself, from what the task's function
-  returned. A program task's run uses no child process.
+  conditions) runs in the worker, on blocking threads, guarded and bounded by the run's timeout,
+  because that keeps one path for preparing and previews, and a run whose condition is false needs
+  no child. The cost: such code that hangs holds a thread, and code that aborts stops the worker.
+- **Programs** run only as steps of a task function (`run.run_program`): the run's child starts
+  them in its own process group, so the run's timeout, stop and final kill cover them. One way to
+  run a program costs a child per run, a few milliseconds, and keeps one set of signature rules,
+  one test kit and one way to stop it.
 - **The console and the RPC** are served by the server role on its `DOWNBEAT_LISTEN` address, beside
   `/healthz` and `/readyz`: `POST /rpc` for services with a key, and every other path for the
   server-rendered console, when `DOWNBEAT_CONSOLE_URL` or `DOWNBEAT_LOCAL` is set. Both call the same
@@ -65,7 +66,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | --- | --- |
 | `crates/downbeat` | The engine. A product depends on it. |
 | `crates/downbeat-client` | The API's request and answer types and the Rust client. A service that only calls downbeat depends on it alone; `downbeat` re-exports it as `downbeat::rpc`. |
-| `crates/downbeat-macros` | `#[task]`, `#[program]` and `#[derive(TaskData)]`. Re-exported by `downbeat`; its generated code names `::downbeat`. |
+| `crates/downbeat-macros` | `#[task]` and `#[derive(TaskData)]`. Re-exported by `downbeat`; its generated code names `::downbeat`. |
 | `tests/e2e` | The end-to-end tests and their test product. |
 | `tests/guide` | Compiles every Rust sample of the README and `docs/`. |
 
@@ -77,12 +78,12 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `definition.rs` | `Definition<S>` (zone, how to build the state `S`, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; reading the roles' settings; starting roles; signal handling; the `start`, `health` and `keygen` commands; resolving a command's task name. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, how a setting is read from one, and the refusal of any other. |
-| `guard.rs` | Calls into product code outside a child process (schedules' rules, dates rules and time functions, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
+| `guard.rs` | Calls into product code outside a child process (schedules' rules, dates rules and time functions, callbacks, evaluating a run), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input (the link's `.when` rule and adapter, the input type), keying it, keying what the parents handed over for a link's `.when_changed()`, and testing it with the task's `accepts` rule, guarded and with no database; used by the worker and by a start preview. |
 | `conditions.rs` | The decision before a run's first try, after `evaluate.rs` built its input: the task's `dates` rule and window for the run's date, `accepts`, `latest_date_only`, a schedule's `.unless_already_done()`, needs and a link's `.when_changed()`, in that order (`decide`, returning a `Fate`). Its questions about earlier runs go through the `History` trait, which `worker/prepare.rs` answers from the database and `testing::ChainTest` from its record, so both decide by one function; each is asked only when the conditions before it let the run go on, so the worker's round trips are those of the conditions it checks. Also `before_claim`, the claim's and the sweep's rule on a run's stored `run_at` and `expires_at`, for the test kit, which has no database. |
 | `dates.rs` | `At`, the instant or local date-time a time function gives; `Window`, a run's `not_before`, `start_by` and `finish_by` for its date read in the definition's zone, the only form the engine reads them in, and `LatestStart`, a date's latest start for a call of a given length (its `start_by`, or its `finish_by` less the call), each naming the time function that set it; the public helper `dates::latest_open_before`, the 31-day look-back it shares with `registry/dates.rs`, and `date!` with the `const fn` that parses its literal. |
 | `time.rs` | The public `time::at`: a local time on a date as an instant, by `schedule/times.rs`'s clock-change rule; and `time!`, a `NaiveTime` checked when the code is built, as `dates.rs` has `date!`. |
-| `testing/` | The test kit: `TestRun<J, S>` (`test_run.rs`), the run a task's `.test(…)` takes, made for the task `J` (`new`, with `.date(d)` for the run's date) and holding its state `S`, and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database, and `TaskSchedules`, one task's; `ChainTest` (`chain_test.rs`), a definition's chains played out with no database and no task function called, its clock, its record of successes (the `History` the conditions ask) and its starts (`start`, `start_with`, `fire`), and `TestChain` with `Waiting` (`test_chain.rs`), one chain's runs, each decided by `conditions::decide` when created and again when its wait has passed. |
+| `testing/` | The test kit: `TestRun<J, S>` (`test_run.rs`), the run a task's `.test(…)` takes, made for the task `J` (`new`, with `.date(d)` for the run's date) and holding its state `S`, and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON and size checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database, and `TaskSchedules`, one task's; `ChainTest` (`chain_test.rs`), a definition's chains played out with no database and no task function called, its clock, its record of successes (the `History` the conditions ask) and its starts (`start`, `start_with`, `fire`), and `TestChain` with `Waiting` (`test_chain.rs`), one chain's runs, each decided by `conditions::decide` when created and again when its wait has passed. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
 | `check.rs` | `check` (print, warnings), `schedules --next` and `run-once`. |
 | `task_usage.rs` | `tasks`: the task list and how to run one task, from the console's reading of an input shape and `describe.rs`'s phrases; the refusals for a wrong or missing task name, with the closest name. |
@@ -93,7 +94,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
 | `registry/dates.rs` | What a task's `dates` rule (every date without one) and time functions (no bound without them) say about a date: its valid dates, its `Window`, the default date, and the date of a start. |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
-| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task]` and `#[program]` implement for a function that takes `dry_run: DryRun` and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the settings its pipeline entry gives (limits, `dates`, `accepts`, `latest_date_only`); input normalising and hashing (`hash`, which `.when_changed()` also uses for outputs), and reading a `one_at_a_time_per` field from the input's JSON. |
+| `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task]` implements for a function that takes `dry_run: DryRun` and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the settings its pipeline entry gives (limits, `dates`, `accepts`, `latest_date_only`); input normalising and hashing (`hash`, which `.when_changed()` also uses for outputs), and reading a `one_at_a_time_per` field from the input's JSON. |
 | `task/dry_run.rs` | `DryRun`, the dry-run flag a task's function may take, and the helpers the macros' generated code calls to give it. |
 | `task/data.rs` | `TaskData`, shapes, the canonical identity hash. |
 | `task/outcome.rs` | `TaskResult`, `TaskError`, `skip`, `not_ready`, `fail_without_retry`, `Outcome`. |
@@ -125,13 +126,13 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `error.rs` | `Error`, what `migrate`, `InAppClient` and `run-once` fail with. |
 | `process_error.rs` | `ProcessError` (crate-private), why a role, a command or a child process stopped; printed before the process exits. |
 | `process.rs` | Spawning processes from one thread: process groups (a program step joins its run's), parent-death signal, OOM score. Used by the worker and by a child process's program steps. Most of the `unsafe` code; the rest is `child_process/mod.rs` taking its descriptor. |
-| `program_runner.rs` | Running a program: a program task's in the worker, and a task's program step (`run.run_program`) in its run's child process; its environment, redaction of standard output and error (secret values, a line at a time), standard error tail and ending. |
+| `program_runner.rs` | Running a task's program step (`run.run_program`) in its run's child process, or in `run-once`: its environment, standard input, redaction of standard output and error (secret values, a line at a time), standard error tail, ending and stop. |
 | `child_process/mod.rs` | The child process: calling one run's task function. |
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: the warning about a queue no task uses, slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the task's limits (`decide`, `CallFacts`): an ending or a re-queue. |
 | `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, then deciding the run with `conditions::decide`, whose history questions it answers from the database (`StoreHistory`), and turning its `Fate` into an ending or a re-queue; and checking the latest start again before each later call of a run that has begun, each with the run's timeout and the task's time to stop for `finish_by`. An expired run is quiet as `Registry::expires_quietly` says. |
-| `worker/call.rs` | Calling a function in its child process (`function`), or a program task in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
+| `worker/call.rs` | Calling a function in its child process (`function`) under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats carrying the latest progress, noticing when a run must stop, and storing checkpoints, fenced. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
@@ -193,10 +194,9 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 
 | Module | Owns |
 | --- | --- |
-| `lib.rs` | The entry points of `#[task]`, `#[program]` and `#[derive(TaskData)]`, each handing over to its module below, with their doc comments. |
+| `lib.rs` | The entry points of `#[task]` and `#[derive(TaskData)]`, each handing over to its module below, with their doc comments. |
 | `task.rs` | `#[task]`: signature checks, the handle, `.test`, and the task's `RunsWith<S>`: for every `S` when it takes no state, for its own `S` alone when it takes `&S`. |
-| `program.rs` | `#[program]`'s signature and parts. |
-| `arguments.rs` | Parsing the arguments both attributes take: only `name`. Any other key is refused with an error that names the pipeline entry's setter. |
+| `arguments.rs` | Parsing the arguments `#[task]` takes: only `name`. Any other key is refused with an error that names the pipeline entry's setter. |
 | `data.rs` | `#[derive(TaskData)]`. |
 | `doc.rs` | A function's or field's doc comment, as the console shows it. |
 
@@ -240,7 +240,7 @@ Indexes and what uses them:
 | `run_history_task` on `(task_name, finished_at DESC)` | A task's runs; last success for needs and overdue |
 | `run_history_finished` on `(finished_at DESC)` | The runs list |
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
-| `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL` | Failure lists; the report's warned runs |
+| `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL OR (status = 'expired' AND NOT expired_quietly)` | Failure lists; the report's expired runs that need attention and its warned runs |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
 | `run_history_by_date` on `(task_name, for_date, finished_at DESC)` | A task's last 30 dates; `.when_changed()`, `done_on_same_date`, `latest_date_only` and `.unless_already_done()` for a date; the Runs filter by date |
 | `occurrence_without_run` primary key `(schedule, due_at)` | The calendar |
@@ -326,9 +326,8 @@ sequenceDiagram
 6. **Call.** `worker::call::function` sends the child `Go`. The child calls the
    function and sends `Progress` and `Checkpoint` messages, and finally `Ended`, with what
    the call warned about (`run.warn`). The worker stores a `Checkpoint` at once and answers it. Meanwhile `worker::lease` heartbeats with the latest progress, and `call`
-   watches the timeout, lease and shutdown. The child is then killed with its process group. A
-   program task instead goes through `worker::call::program`: the worker calls its function,
-   starts the program and reads its exit status, with no child.
+   watches the timeout, lease and shutdown. The child is then killed with its process group,
+   which holds the programs its steps started.
 7. **Decide and record.** `worker::decide` maps the ending to a `Decision`: `End`, `Requeue`, or
    `Nothing` when the worker no longer holds the run. An `End` keeps the call's warnings; a
    `Requeue` drops them. `worker::record` writes it: `store::ending::end` for an ending,
@@ -376,7 +375,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
    server's loops, the reaper and the listener stop.
 2. `worker::serve` waits up to `Settings::drain` (`stop_within - time_to_stop - 5 s`) for its slots.
    If some are still busy, it cancels `stop_running`. Each busy call sends `Cancel` to its child
-   process (or SIGTERM to its program), waits `time_to_stop`, and kills it; the run is requeued with
+   process, waits `time_to_stop`, and kills it; the run is requeued with
    `interruptions + 1`.
 3. The worker waits up to `time_to_stop + 5 s` for the slots, deletes its `worker` row, and the
    process exits.
@@ -411,8 +410,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
   60-second statement timeout.
 - **Isolation.** Task functions run in child processes, one per run, so a crash, a kernel's memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
-  product code runs guarded in the worker (conditions, adapters, the input type, program task
-  functions) or in the server (schedules' rules, dates rules and time functions,
+  product code runs guarded in the worker (conditions, adapters, the input type) or in the server (schedules' rules, dates rules and time functions,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback

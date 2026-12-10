@@ -119,8 +119,8 @@ impl<S> Definition<S> {
         self.log_link = Some(template.to_owned());
     }
 
-    /// Copy these variables from the worker's environment into every program, program tasks' and steps'
-    /// alike, beside the names each program passes itself.
+    /// Copy these variables from the worker's environment into every program a task runs, beside
+    /// the names each program passes itself.
     pub fn pass_env<I, N>(&mut self, names: I)
     where
         I: IntoIterator<Item = N>,
@@ -171,7 +171,7 @@ pub enum Migrations {
     Manual,
 }
 
-/// How a function or program that ends with `Ok` after a worker's shutdown asked it to stop ends.
+/// How a function that ends with `Ok` after a worker's shutdown asked it to stop ends.
 /// After a timeout or a cancel, the stop decides whatever it returns, under either.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OkAfterStop {

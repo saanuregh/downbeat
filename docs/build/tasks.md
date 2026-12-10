@@ -2,7 +2,7 @@
 
 For product developers writing tasks. It covers the task function, its inputs and outputs, how it
 ends, accepting an input, the `Run` value and the state tasks share. A task's
-[settings](limits.md), [dates](dated-tasks.md) and [program tasks](program-tasks.md) have
+[settings](limits.md), [dates](dated-tasks.md) and [programs](program-tasks.md) have
 pages of their own. A task's settings, and what starts it and what it follows, are written on its
 pipeline entry: see [Pipelines](pipelines.md) and [Schedules](schedules.md). Its words are defined
 in the [glossary](../reference/glossary.md).
@@ -106,7 +106,7 @@ receive it, and a link's `.when_changed()` compares it.
   with, as thiserror's `"…: {0}"` with `#[from]` writes, is not repeated.
 - For an error without an error value, use `TaskError::msg("…")`.
 - `error.outcome()` says how a `TaskError` would end the run, such as the `not_ready` of a
-  [program step](program-tasks.md#a-program-as-one-step-of-a-task), so the function can handle one ending itself
+  [program step](program-tasks.md), so the function can handle one ending itself
   and return the others.
 - Use `skip` when something else will ask again, such as a schedule that checks every half hour.
 - Use `not_ready` when this run is the only one that will ask, such as a task scheduled once a day.
@@ -216,7 +216,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 | `run.warn("12 rows had no price; left out")` | Something people should look at although the run succeeds. See [warnings](#warnings). |
 | `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
-| `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
+| `run.run_program(program).await?` | Run a program as one step of this task. See [running programs](program-tasks.md). |
 | `run.due_at()`, `run.retries_so_far()`, `run.id()` | When the run was due; how many retries came before this try (0 on the first try, 1 on the first retry; a wait after `not_ready` or a shutdown's interruption does not count); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
 

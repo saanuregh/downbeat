@@ -4,9 +4,8 @@ use super::{Run, Task};
 use crate::testing::TestRun;
 
 /// Whether a run is a dry run: it should report what it would do and change nothing. A task
-/// function takes `dry_run: DryRun` right after `run` and its date (a `#[program]` takes it after
-/// its date, before its input); only a task that takes it accepts a dry run. A program task that
-/// takes it still gets the `TASK_DRY_RUN` variable.
+/// function takes `dry_run: DryRun` right after `run` and its date; only a task that takes it
+/// accepts a dry run. A program the task runs reads it as the `TASK_DRY_RUN` variable.
 ///
 /// The engine gives it from the run. A helper's test can make one with `DryRun::from(true)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +30,7 @@ pub fn run_dry_run(run: &Run) -> DryRun {
     DryRun(run.dry_run)
 }
 
-/// Whether a test run is dry, for the code `#[task]` and `#[program]` generate.
+/// Whether a test run is dry, for the code `#[task]` generates.
 #[doc(hidden)]
 pub fn test_dry_run<J: Task, S>(run: &TestRun<J, S>) -> DryRun {
     DryRun(run.is_dry())

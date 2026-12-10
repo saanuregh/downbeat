@@ -1,13 +1,13 @@
 use downbeat::prelude::*;
 
-#[program]
-fn export(region: String) -> Program {
-    Program::new("./export").args(["--region", region.as_str()])
+#[task]
+async fn export(run: Run, region: String) -> TaskResult<()> {
+    run.run_program(Program::new("./export").args(["--region", region.as_str()])).await
 }
 
-#[program]
-fn export_all(regions: Vec<String>) -> Program {
-    Program::new("./export").args(regions)
+#[task]
+async fn export_all(run: Run, regions: Vec<String>) -> TaskResult<()> {
+    run.run_program(Program::new("./export").args(regions)).await
 }
 
 fn main() {}

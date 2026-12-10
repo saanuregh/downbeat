@@ -16,9 +16,10 @@ pub(crate) struct Limits {
     pub priority: i16,
     /// The function is cancelled, then killed, after this long.
     pub timeout: Duration,
-    /// How long the function or program has to stop once asked (a timeout, a cancel), before it
-    /// is killed. `None` takes the definition's `Settings::time_to_stop`. A worker's shutdown never
-    /// waits longer than the definition's, which `stop_within` bounds. A lost lease kills at once.
+    /// How long the function and the programs it runs have to stop once asked (a timeout, a
+    /// cancel), before they are killed. `None` takes the definition's `Settings::time_to_stop`. A
+    /// worker's shutdown never waits longer than the definition's, which `stop_within` bounds. A
+    /// lost lease kills at once.
     pub time_to_stop: Option<Duration>,
     /// How many more tries a run gets after a failed one, before it fails for good.
     pub retries: u16,
@@ -243,7 +244,7 @@ impl From<RangeInclusive<Duration>> for Backoff {
 /// A kind of failure that may deserve a retry. A panic never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// The function returned an error (or a program task's program exited with a failure status).
+    /// The function returned an error, or a program it ran exited with a failure status.
     Error,
     /// The function ran past its timeout.
     Timeout,

@@ -1,4 +1,4 @@
-//! Tasks for tests of conditions, needs and program tasks.
+//! Tasks for tests of conditions, needs and programs.
 
 use downbeat::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -120,37 +120,29 @@ pub async fn rebuilds_when_changed(_run: Run, input: Text) -> TaskResult<Text> {
 
 /// Writes what its program received into the directory its input names: `env` (every exported
 /// variable), `stdin`, and one file per variable it checks.
-#[program]
-pub fn shows_what_it_gets(input: Text) -> Program {
-    shell(
-        r#"export -p > "$DIR/env"
-IFS= read -r line || true
-printf '%s' "$line" > "$DIR/stdin"
-printf '%s' "$E2E_PASSED" > "$DIR/E2E_PASSED"
-printf '%s' "$TASK_RUN_ID" > "$DIR/TASK_RUN_ID"
-printf '%s' "$TASK_ATTEMPT" > "$DIR/TASK_ATTEMPT"
-printf '%s' "$TASK_DRY_RUN" > "$DIR/TASK_DRY_RUN""#,
+#[task]
+pub async fn shows_what_it_gets(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(
+        shell(
+            r#"export -p > "$DIR/env"
+    IFS= read -r line || true
+    printf '%s' "$line" > "$DIR/stdin"
+    printf '%s' "$E2E_PASSED" > "$DIR/E2E_PASSED"
+    printf '%s' "$TASK_RUN_ID" > "$DIR/TASK_RUN_ID"
+    printf '%s' "$TASK_ATTEMPT" > "$DIR/TASK_ATTEMPT"
+    printf '%s' "$TASK_DRY_RUN" > "$DIR/TASK_DRY_RUN""#,
+        )
+        .pass_env(["E2E_PASSED", "E2E_NOT_SET"])
+        .stdin(serde_json::to_value(&input)?)
+        .env("DIR", input.text),
     )
-    .pass_env(["E2E_PASSED", "E2E_NOT_SET"])
-    .env("DIR", input.text)
-}
-
-/// Takes its input as one argument.
-#[program]
-pub fn takes_a_value(input: Text) -> Program {
-    shell("exit 0").args(["sh"]).arg(input.text)
+    .await
 }
 
 /// Takes its input as one argument, which may be an option.
-#[program]
-pub fn takes_an_option(input: Text) -> Program {
-    shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()
-}
-
-/// Fails with the value of `E2E_SECRET`, which it passes as a secret, on standard error.
-#[program]
-pub fn fails_with_a_secret() -> Program {
-    shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])
+#[task]
+pub async fn takes_an_option(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(shell("exit 0").args(["sh"]).arg(input.text).values_may_be_options()).await
 }
 
 /// Scheduled with `.unless_already_done()`. Waits while a `hold-tries` file is in the app's finished
@@ -213,9 +205,7 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
         .after(reads_source.with_input(Text { text: "rebuild".into() }).when_changed())
         .or_after(reads_other_source.with_input(Text { text: "rebuild".into() }));
     pipeline.task(shows_what_it_gets);
-    pipeline.task(takes_a_value);
     pipeline.task(takes_an_option);
-    pipeline.task(fails_with_a_secret);
     // Daily at midnight, so they fire only when a test moves their state back.
     pipeline.task(tries_unless_already_done).schedule(
         schedules

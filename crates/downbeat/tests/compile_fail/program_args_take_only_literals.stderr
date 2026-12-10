@@ -1,29 +1,13 @@
-error[E0271]: type mismatch resolving `<Vec<String> as IntoIterator>::Item == &str`
-  --> tests/compile_fail/program_args_take_only_literals.rs:10:35
-   |
-10 |     Program::new("./export").args(regions)
-   |                              ---- ^^^^^^^ expected `&str`, found `String`
-   |                              |
-   |                              required by a bound introduced by this call
-   |
-note: required by a bound in `downbeat::Program::args`
-  --> src/task/program.rs
-   |
-   | impl Program {
-...
-   |     pub fn args(mut self, args: impl IntoIterator<Item = &'static str>) -> Self {
-   |                                                   ^^^^^^^^^^^^^^^^^^^ required by this bound in `Program::args`
-
 error[E0597]: `region` does not live long enough
- --> tests/compile_fail/program_args_take_only_literals.rs:5:48
+ --> tests/compile_fail/program_args_take_only_literals.rs:5:64
   |
-4 | fn export(region: String) -> Program {
-  |           ------ binding `region` declared here
-5 |     Program::new("./export").args(["--region", region.as_str()])
-  |     -------------------------------------------^^^^^^-----------
-  |     |                                          |
-  |     |                                          borrowed value does not live long enough
-  |     argument requires that `region` is borrowed for `'static`
+4 | async fn export(run: Run, region: String) -> TaskResult<()> {
+  |                           ------ binding `region` declared here
+5 |     run.run_program(Program::new("./export").args(["--region", region.as_str()])).await
+  |                     -------------------------------------------^^^^^^-----------
+  |                     |                                          |
+  |                     |                                          borrowed value does not live long enough
+  |                     argument requires that `region` is borrowed for `'static`
 6 | }
   | - `region` dropped here while still borrowed
   |
@@ -32,3 +16,19 @@ note: requirement that the value outlives `'static` introduced here
   |
   |     pub fn args(mut self, args: impl IntoIterator<Item = &'static str>) -> Self {
   |                                                   ^^^^^^^^^^^^^^^^^^^
+
+error[E0271]: type mismatch resolving `<Vec<String> as IntoIterator>::Item == &str`
+  --> tests/compile_fail/program_args_take_only_literals.rs:10:51
+   |
+10 |     run.run_program(Program::new("./export").args(regions)).await
+   |                                              ---- ^^^^^^^ expected `&str`, found `String`
+   |                                              |
+   |                                              required by a bound introduced by this call
+   |
+note: required by a bound in `downbeat::Program::args`
+  --> src/task/program.rs
+   |
+   | impl Program {
+...
+   |     pub fn args(mut self, args: impl IntoIterator<Item = &'static str>) -> Self {
+   |                                                   ^^^^^^^^^^^^^^^^^^^ required by this bound in `Program::args`

@@ -1,11 +1,11 @@
-//! `Program`: what a `#[program]` function returns, the program to start in its place.
+//! `Program`: a program a task runs as one of its steps, with `run.run_program(…)`.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-/// The program a program task starts, with its arguments and environment. A program reports only
-/// its exit status.
+/// A program a task runs with [`Run::run_program`](crate::Run::run_program), with its arguments,
+/// environment and standard input. A program reports only its exit status.
 ///
 /// Each `.arg(…)` is exactly one argument, whatever the value contains: no shell is involved.
 #[derive(Debug)]
@@ -13,8 +13,9 @@ pub struct Program {
     spec: ProgramSpec,
 }
 
-/// The program, its arguments and environment, as the worker receives it. A test reads what a
-/// program task would start through it; only the engine starts it.
+/// The program, its arguments, environment and standard input, as the engine starts it. A test reads
+/// what a task's step would start through it, from
+/// [`TestRun::programs`](crate::testing::TestRun::programs); only the engine starts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramSpec {
     pub(crate) program: String,
@@ -27,6 +28,10 @@ pub struct ProgramSpec {
     /// standard error.
     pub(crate) pass_secret_env: Vec<String>,
     pub(crate) dir: Option<PathBuf>,
+    /// What `.stdin(…)` gave, written to the program's standard input.
+    stdin: Option<String>,
+    /// `.stdin(…)` was given more than once, which the run refuses before the program starts.
+    pub(crate) stdin_given_twice: bool,
     /// Positions in `args` of the arguments that came from values, through `.arg(…)`.
     value_positions: Vec<usize>,
     /// `.values_may_be_options()`: an argument that came from a value may begin with `-`.
@@ -72,6 +77,11 @@ impl ProgramSpec {
         self.dir.as_deref()
     }
 
+    /// What `.stdin(…)` gave; empty when none was given.
+    pub fn stdin(&self) -> &str {
+        self.stdin.as_deref().unwrap_or_default()
+    }
+
     /// An argument that came from a value but looks like an option, when options are not allowed.
     pub(crate) fn smuggled_option(&self) -> Option<&str> {
         if self.values_may_be_options {
@@ -92,6 +102,8 @@ impl Program {
                 pass_env: Vec::new(),
                 pass_secret_env: Vec::new(),
                 dir: None,
+                stdin: None,
+                stdin_given_twice: false,
                 value_positions: Vec::new(),
                 values_may_be_options: false,
             },
@@ -152,6 +164,16 @@ impl Program {
         self
     }
 
+    /// Text written to the program's standard input, which is then closed. Without it the
+    /// standard input is empty. Given twice, the run fails without a retry before the program
+    /// starts.
+    #[must_use]
+    pub fn stdin(mut self, text: impl Display) -> Self {
+        self.spec.stdin_given_twice |= self.spec.stdin.is_some();
+        self.spec.stdin = Some(text.to_string());
+        self
+    }
+
     /// Allow arguments built from values to begin with `-`. Off by default, so a value cannot
     /// smuggle in an option.
     #[must_use]
@@ -165,13 +187,6 @@ impl Program {
     }
 }
 
-/// What a program task's generated code turns its function's `Program` into. Not public, so a product
-/// runs a program only through the engine (a program task, or `run.run_program`), which stops it
-/// and checks its arguments.
-pub fn program_spec(program: Program) -> ProgramSpec {
-    program.into_spec()
-}
-
 /// The exit status a program uses to say "not ready", like `not_ready(…)`. It is sysexits'
 /// `EX_TEMPFAIL`, so a program that wraps a third-party tool should map the tool's exit statuses.
 pub const EXIT_NOT_READY: i32 = 75;
@@ -180,7 +195,7 @@ pub const EXIT_NOT_READY: i32 = 75;
 /// `EX_PROTOCOL`, so a program that wraps a third-party tool should map the tool's exit statuses.
 pub const EXIT_SKIP: i32 = 76;
 
-/// The variables the engine itself sets for a program task.
+/// The variables the engine itself sets for a program.
 pub(crate) mod env_names {
     pub(crate) const RUN_ID: &str = "TASK_RUN_ID";
     pub(crate) const ATTEMPT: &str = "TASK_ATTEMPT";

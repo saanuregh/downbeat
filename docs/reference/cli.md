@@ -85,7 +85,7 @@ Lists the tasks, shows how to run one, or shows what one does for a run date. It
 and builds no state.
 
 - `tasks` prints each pipeline's tasks, in the order written, one line each: the name, tags (`input <type>`,
-  `reads date`, `dry run`, `program`, `off`), and the first sentence of the task's doc comment.
+  `reads date`, `dry run`, `off`), and the first sentence of the task's doc comment.
 - `tasks <task>` prints:
   - the task's pipeline and whole doc comment;
   - its input: for a struct, each field with whether it is required, its type in words, every
@@ -232,9 +232,10 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
   never checks a link's `.when_changed()`.
 - A task that takes the definition's [state](../build/tasks.md#state) builds it first, in this
   process. `check`, `start`, `health` and the server never build it.
-- A program task's program starts as a worker would start it, with its input on standard input,
-  and its standard output and error go to the terminal, redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`. It has no timeout. A
-  program step (`run.run_program`) in a function runs the same way.
+- A program step (`run.run_program`) starts as a worker's child would start it, with the text its
+  `.stdin(…)` gave on standard input, and its standard output and error go to the terminal,
+  redacted as a worker redacts them. Exit status 75 prints `NotReady`, and 76 `Skipped`, when
+  the function returns the step's ending. It has no timeout.
 
 ## `start`
 

@@ -9,8 +9,8 @@ a link to the page that explains it.
 | --- | --- |
 | Definition | Everything the product tells downbeat: the zone, the state, the settings, the pipelines and `on_event`. Every downbeat process builds it, so it must come out the same in each process of one deployment. See [Tasks](../build/tasks.md#state). |
 | Task | A unit of work: a `#[task] async fn` with its input and its output. Its name is the function's name. See [Tasks](../build/tasks.md). |
-| Handle | The value `#[task]` or `#[program]` puts in place of the function, under the same name. Pipelines, starts and tests name the task through it, never through a string. See [Tasks](../build/tasks.md). |
-| Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
+| Handle | The value `#[task]` puts in place of the function, under the same name. Pipelines, starts and tests name the task through it, never through a string. See [Tasks](../build/tasks.md). |
+| Program step | An outside program a task runs as one step of its work, with `run.run_program(Program…)`. See [running programs](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
 | Task settings | What a task is and how far it may go, written on its pipeline entry and nowhere else: its limits, its `dates` and `accepts` rules and `latest_date_only`. Every run obeys them, however it was started. See [task settings](../build/limits.md). |
 | Limit | One task setting about how a run is done, such as `queue`, `timeout`, `retries` or `one_at_a_time_per`. See [task settings](../build/limits.md). |
@@ -40,7 +40,7 @@ a link to the page that explains it.
 | --- | --- |
 | Start | Anything that asks for a run. A run records which kind started it: `schedule`, `link`, `person` (the console), `client` (the API or `InAppClient`), `backfill`, or `task` on a run stored by an earlier version's `run.start`. |
 | Run | One request to do a task with one input, for one date. It is `queued` or `running` until it ends as `succeeded`, `skipped`, `failed`, `cancelled` or `expired`, with one reason. See [Runs](../operate/runs.md). |
-| Call | One invocation of the task's function or program for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
+| Call | One invocation of the task's function for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
 | Attempt | A run's attempt number is its failed calls plus one. Only failures count. A run has its task's `retries` plus one attempts. |
 | Retry | Another try of a run after a failed call, as the task's `retries` and `retry_on` allow. `run.retries_so_far()` counts them: 0 on the first try. |
 | Chain | A run and every run its links started, transitively. Cancelling and retrying act on a chain. See [chains](../build/pipelines.md#chains). |

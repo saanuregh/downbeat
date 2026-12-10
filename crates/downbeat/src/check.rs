@@ -12,7 +12,7 @@ use crate::definition::Definition;
 use crate::evaluate::NotEvaluated;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::task::{Body, Outcome, Run, TaskEnding, TaskError};
+use crate::task::{Outcome, Run};
 
 /// Builds the definition with every schedule, runs the year-ahead pass, and prints it.
 pub(crate) fn run<S>(definition: Definition<S>) -> ExitCode {
@@ -91,50 +91,22 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
 /// Things that are allowed but worth a second look. They do not fail `check`.
 fn warnings(registry: &Registry) -> Vec<String> {
     // A shutdown cannot wait longer than the platform allows, so such a task is cut short there.
-    let grace = registry.tasks.values().filter_map(|task| {
-        let grace = task.spec.limits.time_to_stop?;
-        (grace > registry.settings.stop_within).then(|| {
-            format!(
-                "{}: its time_to_stop ({}) is longer than stop_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every task at most the definition's time_to_stop ({})",
-                task.spec.name,
-                crate::units::format_duration(grace),
-                crate::units::format_duration(registry.settings.stop_within),
-                crate::units::format_duration(registry.settings.time_to_stop)
-            )
+    registry
+        .tasks
+        .values()
+        .filter_map(|task| {
+            let grace = task.spec.limits.time_to_stop?;
+            (grace > registry.settings.stop_within).then(|| {
+                format!(
+                    "{}: its time_to_stop ({}) is longer than stop_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every task at most the definition's time_to_stop ({})",
+                    task.spec.name,
+                    crate::units::format_duration(grace),
+                    crate::units::format_duration(registry.settings.stop_within),
+                    crate::units::format_duration(registry.settings.time_to_stop)
+                )
+            })
         })
-    });
-    grace.chain(registry.tasks.values().filter_map(|task| passes_no_environment(task, &registry.program_env))).collect()
-}
-
-/// A program task whose program gets no passed variable (its own or the definition's) and no `env`
-/// starts with an empty environment, so a
-/// missing `PATH` or credential shows only when it runs. Only a program task with no input that is
-/// not off can be looked at here: its function is called as a run for today would call it, guarded,
-/// and a program task whose function fails or panics is not warned about.
-fn passes_no_environment(task: &crate::registry::RegisteredTask, env: &crate::task::ProgramEnv) -> Option<String> {
-    let Body::Program(program) = &task.spec.body else { return None };
-    if task.spec.takes_input || task.off().is_some() {
-        return None;
-    }
-    let date = chrono::Utc::now().date_naive();
-    // A panic only means no warning here.
-    let spec = crate::guard::without_panic_messages(|| {
-        crate::guard::guarded(&format!("the program function of {}", task.spec.name), || {
-            program(Value::Null, date, false)
-        })
-    })
-    .ok()?;
-    let passes_nothing = env.pass.is_empty()
-        && env.secret.is_empty()
-        && spec.pass_env.is_empty()
-        && spec.pass_secret_env.is_empty()
-        && spec.env.is_empty();
-    passes_nothing.then(|| {
-        format!(
-            "{}: its program gets no .pass_env(…) and no .env(…), so it starts with an empty environment (no PATH, no credentials)",
-            task.spec.name
-        )
-    })
+        .collect()
 }
 
 /// Calls one task's function here, in the foreground.
@@ -161,28 +133,8 @@ pub(crate) async fn run_once(
     if !ignore_conditions && let Some(stopped) = stopped_by_task_rules(registry, found, date, &input) {
         return Ok(print_outcome(&stopped));
     }
-    let result = match &found.spec.body {
-        Body::Function(body) => {
-            body(Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()), input).await
-        }
-        Body::Program(program) => {
-            let spec = program(input.clone(), date, dry_run).map_err(crate::Error::input)?;
-            println!("starting {} {:?}", spec.program, spec.args);
-            // The program starts as a worker would start it, with this process's grace period.
-            match crate::program_runner::refused_argument(&spec) {
-                Some(refused) => Err(TaskError(TaskEnding::BadInput(refused))),
-                None => crate::program_runner::run_step(
-                    &Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone()),
-                    spec,
-                    &registry.program_env,
-                    input.to_string(),
-                    registry.settings.time_to_stop,
-                )
-                .await
-                .map(|()| Value::Null),
-            }
-        }
-    };
+    let run = Run::for_run_once(date, registry.zone, dry_run, registry.program_env.clone());
+    let result = (found.spec.body)(run, input).await;
     Ok(print_outcome(&result.into()))
 }
 

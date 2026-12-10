@@ -1,5 +1,5 @@
-//! Program tasks (spec 10.6 to 10.8, 11.2): what a program receives, its standard error kept and
-//! redacted, its process group, how it ends, and a person's timeout override.
+//! Programs run as a task's steps (spec 10.6 to 10.8): what a program receives, its standard error
+//! kept and redacted, what it leaves behind, how it fails to start, and a person's timeout override.
 
 use crate::support;
 
@@ -10,15 +10,15 @@ use downbeat::InAppClient;
 use downbeat::rpc::types::StartRequest;
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::process_tasks::*;
-use downbeat_e2e::program_steps::step_prints_secrets;
+use downbeat_e2e::program_steps::{passes_a_value_to_a_step, step_prints_secrets};
 use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition};
 use serde_json::{Value, json};
 use support::rpc::local_rpc;
-use support::{App, Database, SOON, eventually, finished, one_slot};
+use support::{App, Database, SOON, finished, one_slot};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_program_gets_a_cleared_environment_with_its_variables_and_its_input_on_stdin() {
+async fn a_program_gets_a_cleared_environment_with_its_variables_and_the_text_given_as_its_stdin() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with_env(
@@ -62,36 +62,18 @@ async fn a_value_that_looks_like_an_option_fails_as_bad_input_unless_the_program
     let _app = App::start(&database);
     let option = Text { text: "--delete-everything".into() };
 
-    let refused = client.start(takes_a_value, option.clone()).await.unwrap().run_id();
+    let refused = client.start(passes_a_value_to_a_step, option.clone()).await.unwrap().run_id();
     let refused = finished(&database.pool, refused, SOON).await;
     assert_eq!(refused.status, "failed", "{}", refused.reason);
     assert_eq!(refused.failed_because.as_deref(), Some("bad_input"));
 
-    let plain = client.start(takes_a_value, Text { text: "a value; not a shell".into() }).await.unwrap().run_id();
+    let plain =
+        client.start(passes_a_value_to_a_step, Text { text: "a value; not a shell".into() }).await.unwrap().run_id();
     assert_eq!(finished(&database.pool, plain, SOON).await.status, "succeeded");
 
     let allowed = client.start(takes_an_option, option).await.unwrap().run_id();
     let allowed = finished(&database.pool, allowed, SOON).await;
     assert_eq!(allowed.status, "succeeded", "{}", allowed.reason);
-}
-
-#[tokio::test]
-async fn a_failed_program_keeps_its_stderr_tail_redacted() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", "hunter2")],
-    );
-
-    let run = client.start(fails_with_a_secret, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("exit_code"), "{}", done.reason);
-    let tail = done.stderr_tail.unwrap_or_default();
-    assert!(tail.contains("the password is [redacted]"), "{tail}");
-    assert!(!tail.contains("hunter2"), "{tail}");
 }
 
 #[tokio::test]
@@ -207,7 +189,7 @@ async fn secret_variables_are_hidden_in_the_worker_log_and_the_kept_tail_even_ac
 }
 
 #[tokio::test]
-async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_task_and_a_step() {
+async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_step() {
     const SECRET: &str = "printed-s3cr3t-0123456789";
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -218,20 +200,15 @@ async fn standard_output_and_error_reach_the_worker_log_redacted_from_a_program_
         &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", SECRET)],
     );
 
-    let program = client.start(prints_secrets, ()).await.unwrap().run_id();
-    let step = client.start(step_prints_secrets, ()).await.unwrap().run_id();
-    for run in [program, step] {
-        let done = finished(&database.pool, run, SOON).await;
-        assert_eq!(done.status, "succeeded", "{}", done.reason);
-    }
+    let run = client.start(step_prints_secrets, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
     let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap();
     app.stop();
     assert!(!log.contains(SECRET), "the worker's log hides the secret:\n{log}");
-    for who in ["program", "step"] {
-        for stream in ["stdout", "stderr"] {
-            let line = format!("{who} {stream} has [redacted]");
-            assert!(log.contains(&line), "the line still passes through: {line}\n{log}");
-        }
+    for stream in ["stdout", "stderr"] {
+        let line = format!("step {stream} has [redacted]");
+        assert!(log.contains(&line), "the line still passes through: {line}\n{log}");
     }
 }
 
@@ -249,36 +226,6 @@ async fn a_definition_wide_variable_reaches_every_program() {
     let done = finished(&database.pool, run, SOON).await;
     app.stop();
     assert_eq!(done.status, "succeeded", "{}: {:?}", done.reason, done.stderr_tail);
-}
-
-#[tokio::test]
-async fn a_program_that_says_not_ready_during_the_shutdown_grace_is_recorded_as_not_ready() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
-
-    let run = client.start(not_ready_when_asked_to_stop, ()).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
-    // The shell sets its trap before it waits.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    app.stop();
-
-    let (state, because, failures, interruptions): (String, Option<String>, i16, i16) =
-        sqlx::query_as("SELECT status, queued_because, failures, interruptions FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(state, "queued");
-    assert_eq!(because.as_deref(), Some("not_ready"), "recorded as not ready, not interrupted");
-    assert_eq!((failures, interruptions), (0, 0));
 }
 
 #[tokio::test]

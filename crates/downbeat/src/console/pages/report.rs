@@ -1,7 +1,9 @@
 //! How each task did over the last days (failure rate, yesterday's timing, each day's runs), then
-//! yesterday's failed runs and the runs that succeeded with warnings.
+//! yesterday's failed runs, the runs that expired and need attention, and the runs that succeeded
+//! with warnings.
 
-use crate::rpc::types::{DayReport, TaskReport};
+use crate::rpc::types::{DayReport, Report, TaskReport};
+use chrono::{DateTime, Utc};
 use topcoat::context::Cx;
 use topcoat::router::{RouterBuilder, page, query_params};
 use topcoat::view::{View, class, view};
@@ -54,29 +56,7 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
             _ => date.format("%a %d").to_string(),
         })
         .collect();
-    let ended = |at| clock.short(at, now);
-    let failed: Vec<YesterdayRun> = report
-        .failed_yesterday
-        .into_iter()
-        .map(|run| YesterdayRun {
-            id: run.run_id,
-            task: run.task,
-            reason: run.reason,
-            ended: ended(run.finished_at),
-            log: run.log_link,
-        })
-        .collect();
-    let warned: Vec<YesterdayRun> = report
-        .warned_yesterday
-        .into_iter()
-        .map(|run| YesterdayRun {
-            id: run.run_id,
-            task: run.task,
-            reason: run.reason,
-            ended: ended(run.finished_at),
-            log: run.log_link,
-        })
-        .collect();
+    let [failed, expired, warned] = yesterday_runs(report, clock, now);
     let subtitle = "How each task did, day by day".to_owned();
     Ok(view! {
         heading(title: "Report", subtitle: Some(subtitle.as_str()))
@@ -115,6 +95,12 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
         )
         <h2>"Failed yesterday"</h2>
         yesterday_table(test: "failed-yesterday", empty: "No failed run from yesterday is in the history.", runs: failed)
+        <h2>"Expired yesterday"</h2>
+        yesterday_table(
+            test: "expired-yesterday",
+            empty: "No expired run from yesterday that needs attention is in the history.",
+            runs: expired,
+        )
         <h2>"Warned yesterday"</h2>
         yesterday_table(
             test: "warned-yesterday",
@@ -124,7 +110,7 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
     })
 }
 
-/// One of yesterday's failed or warned runs, as the tables show it.
+/// One of yesterday's failed, expired or warned runs, as the tables show it.
 struct YesterdayRun {
     id: uuid::Uuid,
     task: String,
@@ -133,7 +119,35 @@ struct YesterdayRun {
     log: Option<String>,
 }
 
-/// Yesterday's failed or warned runs.
+/// The report's lists of yesterday's failed, expired and warned runs, as the tables show them.
+fn yesterday_runs(daily: Report, clock: Clock, now: DateTime<Utc>) -> [Vec<YesterdayRun>; 3] {
+    let listed = |id, task, reason, finished_at, log| YesterdayRun {
+        id,
+        task,
+        reason,
+        ended: clock.short(finished_at, now),
+        log,
+    };
+    [
+        daily
+            .failed_yesterday
+            .into_iter()
+            .map(|run| listed(run.run_id, run.task, run.reason, run.finished_at, run.log_link))
+            .collect(),
+        daily
+            .expired_yesterday
+            .into_iter()
+            .map(|run| listed(run.run_id, run.task, run.reason, run.finished_at, run.log_link))
+            .collect(),
+        daily
+            .warned_yesterday
+            .into_iter()
+            .map(|run| listed(run.run_id, run.task, run.reason, run.finished_at, run.log_link))
+            .collect(),
+    ]
+}
+
+/// Yesterday's failed, expired or warned runs.
 #[topcoat::view::component]
 async fn yesterday_table(cx: &Cx, test: &str, empty: &str, runs: Vec<YesterdayRun>) -> topcoat::Result<impl View> {
     Ok(view! {
@@ -201,11 +215,12 @@ fn total_runs(day: &DayReport) -> i64 {
 }
 
 fn day_text(day: &DayReport) -> String {
-    match (total_runs(day), day.failed, day.warned) {
-        (0, _, _) => "–".to_owned(),
-        (_, failed, _) if failed > 0 => format!("{failed} failed"),
-        (_, _, warned) if warned > 0 => format!("{warned} warned"),
-        (total, _, _) => total.to_string(),
+    match (total_runs(day), day.failed, day.expired_needing_attention, day.warned) {
+        (0, ..) => "–".to_owned(),
+        (_, failed, ..) if failed > 0 => format!("{failed} failed"),
+        (_, _, expired, _) if expired > 0 => format!("{expired} expired"),
+        (.., warned) if warned > 0 => format!("{warned} warned"),
+        (total, ..) => total.to_string(),
     }
 }
 
@@ -214,7 +229,7 @@ fn day_tone(day: &DayReport) -> Option<&'static str> {
         None
     } else if day.failed > 0 {
         Some("bad")
-    } else if day.warned > 0 {
+    } else if day.expired_needing_attention > 0 || day.warned > 0 {
         Some("wait")
     } else {
         None
@@ -235,6 +250,7 @@ fn describe(day: &DayReport) -> String {
         ("skipped", day.skipped),
         ("cancelled", day.cancelled),
         ("expired", day.expired),
+        ("needing attention", day.expired_needing_attention),
     ]
     .iter()
     .filter(|(_, count)| *count > 0)

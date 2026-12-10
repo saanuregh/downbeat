@@ -21,7 +21,7 @@ product's environment, not for tenants who distrust each other. The full set of 
 
 | Party | Trusted to |
 | --- | --- |
-| Code in the product (tasks, program tasks, callbacks, schedule, `dates` and `accepts` rules, links' `.when` and `map`) | Do anything; it is reviewed and deployed like any code. |
+| Code in the product (tasks and the programs they run, callbacks, schedule, `dates` and `accepts` rules, links' `.when` and `map`) | Do anything; it is reviewed and deployed like any code. |
 | A service with an API key | Call every API method. There are no scopes: a key is trust in that service. |
 | A person who signs in to the console | Do everything the console offers. There are no roles: the allowed domains and groups decide who gets in. |
 | The identity provider | Say who a person is, that their email is verified, and which groups they belong to. |

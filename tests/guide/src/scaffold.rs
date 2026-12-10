@@ -124,9 +124,9 @@ pub async fn build_candles(_run: Run, prices: Prices) -> TaskResult<Candles> {
     Ok(Candles { date: prices.date, rows: prices.count })
 }
 
-#[program]
-pub fn export_csv(candles: Candles) -> Program {
-    Program::new("./export").arg(candles.rows)
+#[task]
+pub async fn export_csv(run: Run, candles: Candles) -> TaskResult<()> {
+    run.run_program(Program::new("./export").arg(candles.rows)).await
 }
 
 #[task]

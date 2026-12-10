@@ -122,7 +122,7 @@ The [documentation map](docs/README.md) lists every page.
 | --- | --- |
 | [`downbeat`](crates/downbeat) | The engine: tasks, pipelines, schedules, the server and worker roles, the console and the API. Your product depends on this one. |
 | [`downbeat-client`](crates/downbeat-client) | The API client, for services that only call downbeat. `downbeat` re-exports it as `downbeat::rpc`. |
-| [`downbeat-macros`](crates/downbeat-macros) | `#[task]`, `#[program]` and `#[derive(TaskData)]`. Re-exported by `downbeat`. |
+| [`downbeat-macros`](crates/downbeat-macros) | `#[task]` and `#[derive(TaskData)]`. Re-exported by `downbeat`. |
 | [`crates/downbeat/examples/market`](crates/downbeat/examples/market) | A small, complete example product. |
 | [`tests/e2e`](tests/e2e) | End-to-end tests that run a test product as real processes. |
 | [`tests/guide`](tests/guide) | Compiles every Rust sample in this README and in `docs/`. |

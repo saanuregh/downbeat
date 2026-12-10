@@ -91,11 +91,7 @@ impl Event {
     /// worker, or an unreachable database. The guide's "What to alert on" table describes this rule.
     pub fn needs_attention(&self) -> bool {
         match self {
-            Event::Finished(run) => {
-                let warned = run.status == RunStatus::Succeeded && !run.warnings.is_empty() && run.marked_by.is_none();
-                let missed = run.status == RunStatus::Expired && !run.expired_quietly;
-                (run.status == RunStatus::Failed || missed || warned) && !run.dry_run
-            }
+            Event::Finished(run) => run.needs_attention(),
             Event::WorkerLost { .. }
             | Event::TaskOverdue { .. }
             | Event::OccurrencesDropped { .. }
@@ -193,37 +189,11 @@ mod tests {
         Event::Finished(run)
     }
 
-    fn expired(dry_run: bool, quietly: bool) -> Event {
-        let Event::Finished(mut view) = run(RunStatus::Expired, dry_run) else { unreachable!() };
-        view.expired_quietly = quietly;
-        Event::Finished(view)
-    }
-
-    #[test]
-    fn only_a_failed_or_loudly_expired_run_that_was_not_a_dry_run_needs_attention() {
-        assert!(run(RunStatus::Failed, false).needs_attention());
-        assert!(!run(RunStatus::Failed, true).needs_attention());
-        assert!(!run(RunStatus::Succeeded, false).needs_attention());
-        assert!(!run(RunStatus::Skipped, false).needs_attention());
-        assert!(!run(RunStatus::Cancelled, false).needs_attention());
-        assert!(expired(false, false).needs_attention(), "a missed start alerts");
-        assert!(!expired(false, true).needs_attention(), "unless its entry or schedule expires quietly");
-        assert!(!expired(true, false).needs_attention(), "a dry run never needs attention");
-    }
-
     fn warned(status: RunStatus, dry_run: bool, marked: bool) -> Event {
         let Event::Finished(mut view) = run(status, dry_run) else { unreachable!() };
         view.warnings = vec!["fell back to the last good copy".into()];
         view.marked_by = marked.then(|| "alice".into());
         Event::Finished(view)
-    }
-
-    #[test]
-    fn a_succeeded_run_with_warnings_needs_attention_unless_a_person_marked_it_or_it_was_a_dry_run() {
-        assert!(warned(RunStatus::Succeeded, false, false).needs_attention());
-        assert!(!warned(RunStatus::Succeeded, false, true).needs_attention());
-        assert!(!warned(RunStatus::Succeeded, true, false).needs_attention());
-        assert!(!warned(RunStatus::Skipped, false, false).needs_attention(), "only success is told about warnings");
     }
 
     #[test]

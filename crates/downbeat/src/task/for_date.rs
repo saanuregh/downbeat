@@ -10,7 +10,7 @@ use crate::testing::TestRun;
 
 /// The calendar date a run is for. Every run has one, from its schedule, its parent, the run that
 /// started it, or the start request, else the task's default date; a task function that takes
-/// `date: ForDate` right after `run` reads it (a `#[program]` takes it first). It reads as the
+/// `date: ForDate` right after `run` reads it. It reads as the
 /// `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
 ///
 /// Only the engine makes one. In a test, give the run a date with
@@ -38,15 +38,8 @@ pub fn run_date(run: &Run) -> ForDate {
     ForDate(run.for_date)
 }
 
-/// The date of a task's or program task's run in a test, for the code `#[task]` and `#[program]`
-/// generate.
+/// The date of a task's run in a test, for the code `#[task]` generates.
 #[doc(hidden)]
 pub fn test_date<J: Task, S>(run: &TestRun<J, S>) -> ForDate {
     ForDate(run.for_date())
-}
-
-/// The date of a program task's run, for the code `#[program]` generates.
-#[doc(hidden)]
-pub fn program_date(date: NaiveDate) -> ForDate {
-    ForDate(date)
 }

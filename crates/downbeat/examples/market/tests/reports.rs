@@ -92,10 +92,12 @@ fn intraday_quotes_are_cleared_on_trading_days_only() {
     assert!(schedules.on("clear_intraday_quotes", date(2026, 11, 21)).unwrap().is_empty());
 }
 
-#[test]
-fn the_ledger_export_passes_the_date_to_its_program() {
-    let run = TestRun::new(crate::reports::export_ledger).date(date(2026, 11, 23));
-    let Outcome::Succeeded(spec) = crate::reports::export_ledger.test(&run) else { panic!("the program is named") };
+#[tokio::test]
+async fn the_ledger_export_passes_the_date_to_its_program() {
+    let run =
+        TestRun::new(crate::reports::export_ledger).date(date(2026, 11, 23)).program_ending(Outcome::Succeeded(()));
+    assert_eq!(crate::reports::export_ledger.test(&run).await, Outcome::Succeeded(()));
+    let [spec] = &run.programs()[..] else { panic!("one program: {:?}", run.programs()) };
     assert_eq!(spec.program(), "/bin/sh");
     assert_eq!(spec.args().last().map(String::as_str), Some("2026-11-23"));
 }

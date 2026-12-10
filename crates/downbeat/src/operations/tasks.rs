@@ -109,7 +109,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             description: task.spec.description.map(str::to_owned),
             pipeline: task.pipeline.clone(),
             parents: super::parents(task),
-            kind: if task.spec.is_program() { TaskKind::Program } else { TaskKind::Function },
+            kind: TaskKind::Function,
             queue: task.spec.limits.queue.name().to_owned(),
             triggers: crate::describe::triggers_and_conditions(&ops.registry, task),
             limits: task.spec.describe_limits(),

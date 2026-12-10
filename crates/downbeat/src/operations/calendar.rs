@@ -146,6 +146,7 @@ fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>, zone: Tz) -> Option<
             NoRunBecause::AlreadyDone => reasons::already_done(no_run.run_id),
         },
         at: no_run.at,
+        needs_attention: false,
     });
     run.into_iter().chain(no_run).max_by_key(|summary| summary.at)
 }

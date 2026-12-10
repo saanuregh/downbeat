@@ -247,7 +247,7 @@ async fn every_process_is_started_from_one_dedicated_thread() {
 
     client.start(sleeps_a_minute, ()).await.unwrap();
     client.start(naps, Number { n: 60_000 }).await.unwrap();
-    // The program task's program and the function run's child, one in each slot.
+    // Each run's child, one in each slot.
     let deadline = tokio::time::Instant::now() + SOON;
     let by_thread = loop {
         let by_thread = children_by_thread(app.pid());

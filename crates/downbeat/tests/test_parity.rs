@@ -1,6 +1,6 @@
 //! A task's `.test(…)` holds its values to the checks production applies: the input and output go
-//! through JSON and the stored value limit, a program task's arguments are checked as the worker
-//! checks them, and a test run's program steps end as `TestRun::program_ending` says.
+//! through JSON and the stored value limit, a program step's arguments are checked as a run checks
+//! them, and a test run's program steps end as `TestRun::program_ending` says.
 
 use downbeat::MAX_VALUE_BYTES;
 use downbeat::prelude::*;
@@ -39,15 +39,29 @@ async fn writes_too_much(_run: Run) -> TaskResult<String> {
     Ok("x".repeat(MAX_VALUE_BYTES))
 }
 
-#[program]
-fn searches(pattern: String) -> Program {
-    Program::new("grep").arg(pattern)
+/// Runs one program step given its input as an argument.
+#[task]
+async fn searches(run: Run, pattern: String) -> TaskResult<()> {
+    run.run_program(Program::new("grep").arg(pattern)).await
 }
 
 /// Runs one program step.
 #[task]
 async fn counts_rows(run: Run) -> TaskResult<()> {
     run.run_program(Program::new("wc")).await
+}
+
+/// Runs one program step given a line on standard input, then one given none.
+#[task]
+async fn feeds_rows(run: Run) -> TaskResult<()> {
+    run.run_program(Program::new("wc").stdin("one row")).await?;
+    run.run_program(Program::new("wc")).await
+}
+
+/// Gives its program step standard input twice.
+#[task]
+async fn feeds_rows_twice(run: Run) -> TaskResult<()> {
+    run.run_program(Program::new("wc").stdin("one row").stdin("another row")).await
 }
 
 #[tokio::test]
@@ -71,12 +85,14 @@ async fn an_output_over_the_limit_fails() {
     assert!(error.contains("the limit is 64 KiB"), "{error}");
 }
 
-#[test]
-fn a_program_task_refuses_a_value_that_looks_like_an_option() {
-    let Outcome::Failed(error) = searches.test(&TestRun::new(searches), "-v".into()) else { panic!("refused") };
+#[tokio::test]
+async fn a_program_step_refuses_a_value_that_looks_like_an_option() {
+    let run = TestRun::new(searches).program_ending(Outcome::Succeeded(()));
+    let Outcome::Failed(error) = searches.test(&run, "-v".into()).await else { panic!("refused") };
     assert!(error.contains("looks like an option"), "{error}");
-    let Outcome::Succeeded(spec) = searches.test(&TestRun::new(searches), "error".into()) else { panic!("accepted") };
-    assert_eq!(spec.args(), ["error"]);
+    assert!(run.programs().is_empty(), "a refused program is not started, so not recorded");
+    assert_eq!(searches.test(&run, "error".into()).await, Outcome::Succeeded(()));
+    assert_eq!(run.programs()[0].args(), ["error"]);
 }
 
 #[tokio::test]
@@ -96,6 +112,21 @@ async fn a_program_step_ends_as_the_test_says() {
     // A step the run's stop ended asks the run to stop, so the error it returns is the stop's.
     let run = TestRun::new(counts_rows).program_ending(Outcome::Stopped("wc was stopped".into()));
     assert_eq!(counts_rows.test(&run).await, Outcome::Stopped("wc was stopped".into()));
+}
+
+#[tokio::test]
+async fn a_test_run_records_a_steps_standard_input_and_refuses_it_given_twice() {
+    let run = TestRun::new(feeds_rows).program_ending(Outcome::Succeeded(())).program_ending(Outcome::Succeeded(()));
+    assert_eq!(feeds_rows.test(&run).await, Outcome::Succeeded(()));
+    let given: Vec<String> = run.programs().iter().map(|program| program.stdin().to_owned()).collect();
+    assert_eq!(given, ["one row", ""]);
+
+    let run = TestRun::new(feeds_rows_twice).program_ending(Outcome::Succeeded(()));
+    assert_eq!(
+        feeds_rows_twice.test(&run).await,
+        Outcome::Failed(".stdin(…) is given twice, and the second would replace the first; keep one".into())
+    );
+    assert!(run.programs().is_empty(), "a refused program is not started, so not recorded");
 }
 
 #[tokio::test]

@@ -227,31 +227,51 @@ async fn a_function_that_ends_during_the_grace_period_is_recorded_as_it_ended() 
     assert_eq!((done.failures, done.interruptions), (0, 0));
 }
 
+// A step that exits 0, 75 or 76 during a shutdown keeps that ending; another exit is the stop's.
 #[tokio::test]
-async fn a_program_that_fails_because_it_was_asked_to_stop_counts_as_stopped() {
+async fn a_step_that_ends_by_itself_during_a_shutdown_keeps_its_ending_unless_it_failed() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::logging_with_env(
         &database,
         &["server", "worker"],
         ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
+        &[("DOWNBEAT_QUEUES", "default=4")],
     );
-
-    let run = client.start(fails_when_asked_to_stop, ()).await.unwrap().run_id();
-    eventually(&database.pool, &running_function(run), SOON).await;
+    let mut runs = Vec::new();
+    for code in [0, 75, 76, 3] {
+        runs.push(
+            client.start(program_steps::step_exits_when_asked_to_stop, Number { n: code }).await.unwrap().run_id(),
+        );
+    }
+    for run in &runs {
+        eventually(&database.pool, &running_function(*run), SOON).await;
+    }
+    // Lets each program set its trap.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let log = app.stop_and_read_log();
 
-    let (state, because, failures, interruptions): (String, Option<String>, i16, i16) =
-        sqlx::query_as("SELECT status, queued_because, failures, interruptions FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .fetch_optional(&database.pool)
-            .await
-            .unwrap()
-            .expect("the run is not in the history: exit 3 after SIGTERM must not end it");
-    assert_eq!(state, "queued", "the app logged:\n{log}");
-    assert_eq!(because.as_deref(), Some("no_free_worker"));
-    assert_eq!((failures, interruptions), (0, 1), "a stop, not a failure");
+    let mut endings = Vec::new();
+    for run in &runs {
+        let ending: (String, Option<String>, Option<String>, i16, i16) = sqlx::query_as(
+            "SELECT status, queued_because, NULL::text, failures, interruptions FROM downbeat.run WHERE run_id = $1
+             UNION ALL
+             SELECT status, NULL::text, coalesce(skipped_because, failed_because), failures, interruptions
+             FROM downbeat.run_history WHERE run_id = $1",
+        )
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        endings.push(ending);
+    }
+    let expected = [
+        ("succeeded".to_owned(), None, None, 0, 0),
+        ("queued".to_owned(), Some("not_ready".to_owned()), None, 0, 0),
+        ("skipped".to_owned(), None, Some("task_skipped".to_owned()), 0, 0),
+        ("queued".to_owned(), Some("no_free_worker".to_owned()), None, 0, 1),
+    ];
+    assert_eq!(endings, expected, "exit 0, 75, 76 and 3; the app logged:\n{log}");
 }
 
 #[tokio::test]
@@ -374,21 +394,27 @@ async fn ok_after_a_shutdown_asked_the_function_to_stop_is_an_interruption_when_
     )
     .await;
     let run = running_stops_as_told(&rpc, &database, "ok", None).await;
+    // A step that exits 0 during the stop returns `Ok`, which the same rule makes the stop's.
+    let step = rpc.start_task_with("step_exits_when_asked_to_stop", input(&Number { n: 0 })).await.run_id();
+    eventually(&database.pool, &running_function(step), SOON).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     rpc.app.stop();
 
-    let (state, failures, interruptions): (String, i16, i16) =
-        sqlx::query_as("SELECT status, failures, interruptions FROM downbeat.run WHERE run_id = $1")
+    for run in [run, step] {
+        let (state, failures, interruptions): (String, i16, i16) =
+            sqlx::query_as("SELECT status, failures, interruptions FROM downbeat.run WHERE run_id = $1")
+                .bind(run)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        assert_eq!((state.as_str(), failures, interruptions), ("queued", 0, 1), "back to the queue, spending no retry");
+        let stored: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
             .bind(run)
             .fetch_one(&database.pool)
             .await
             .unwrap();
-    assert_eq!((state.as_str(), failures, interruptions), ("queued", 0, 1), "back to the queue, spending no retry");
-    let stored: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert!(!stored, "the run did not finish, so its output is not stored");
+        assert!(!stored, "the run did not finish, so its output is not stored");
+    }
 }
 
 // Rule 9.4: after a timeout, the timeout decides the ending, whatever the function returns.

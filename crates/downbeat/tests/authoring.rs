@@ -1,4 +1,4 @@
-//! A product's view of the API: tasks, programs and pipelines compile as the design writes them,
+//! A product's view of the API: tasks, their program steps and pipelines compile as the design writes them,
 //! task functions can be tested directly, and the derive publishes what a form needs of each field.
 
 use downbeat::prelude::*;
@@ -83,13 +83,16 @@ async fn day_report(_run: Run, (archive, candles): (Archive, Candles)) -> TaskRe
     Ok(())
 }
 
-#[program]
-fn eod_ohlc(input: OhlcInput) -> Program {
-    Program::new("./compute")
-        .args(["eod-ohlc", "--date"])
-        .arg(input.date)
-        .env("BROKER_ID", input.broker_id)
-        .pass_env(["DATABASE_URL"])
+#[task]
+async fn eod_ohlc(run: Run, input: OhlcInput) -> TaskResult<()> {
+    run.run_program(
+        Program::new("./compute")
+            .args(["eod-ohlc", "--date"])
+            .arg(input.date)
+            .env("BROKER_ID", input.broker_id)
+            .pass_env(["DATABASE_URL"]),
+    )
+    .await
 }
 
 fn nse_dates(date: NaiveDate) -> bool {
@@ -144,10 +147,10 @@ async fn broker_statement(_run: Run, date: ForDate, broker_id: u32) -> TaskResul
     Ok(format!("broker {broker_id} on {date}"))
 }
 
-/// A dated program task, run for the latest date only.
-#[program]
-fn export_statement(date: ForDate, broker_id: u32) -> Program {
-    Program::new("/bin/export").arg(broker_id).arg(date)
+/// A dated task that runs a program, run for the latest date only.
+#[task]
+async fn export_statement(run: Run, date: ForDate, broker_id: u32) -> TaskResult<()> {
+    run.run_program(Program::new("/bin/export").arg(broker_id).arg(date)).await
 }
 
 /// True on every date, for a schedule of a task of either date kind.
@@ -273,9 +276,9 @@ fn a_link_is_described_with_its_words() {
     let printed = downbeat::testing::check(definition()).unwrap().pipelines;
     for line in [
         "  bhav_candles\n    after bhav_archive when is_signed, when changed\n",
-        "  eod_ohlc (program)\n    after bhav_archive, mapped by first_broker_ohlc\n",
+        "  eod_ohlc\n    after bhav_archive, mapped by first_broker_ohlc\n",
         "  eod_report\n    after bhav_archive and bhav_candles, mapped by second_broker_ohlc\n",
-        "  export_statement (program)\n    after broker_statement, with input 7\n",
+        "  export_statement\n    after broker_statement, with input 7\n",
     ] {
         assert!(printed.contains(line), "missing {line:?} in\n{printed}");
     }
@@ -342,12 +345,12 @@ fn limits_come_from_the_pipeline_entry() {
     assert!(printed.contains("    queue heavy\n    keep at most 20 chains\n"), "{printed}");
 }
 
-#[test]
-fn a_program_task_describes_its_program() {
+#[tokio::test]
+async fn a_test_run_describes_the_program_a_task_runs() {
     let input = OhlcInput { date: downbeat::date!("2026-11-20"), broker_id: 7 };
-    let Outcome::Succeeded(program) = eod_ohlc.test(&TestRun::new(eod_ohlc), input) else {
-        panic!("the program is named")
-    };
+    let run = TestRun::new(eod_ohlc).program_ending(Outcome::Succeeded(()));
+    assert_eq!(eod_ohlc.test(&run, input).await, Outcome::Succeeded(()));
+    let [program] = &run.programs()[..] else { panic!("one program: {:?}", run.programs()) };
     assert_eq!(program.program(), "./compute");
     assert_eq!(program.args(), ["eod-ohlc", "--date", "2026-11-20"]);
     assert_eq!(program.env()["BROKER_ID"], "7");
@@ -566,13 +569,12 @@ async fn a_dated_task_is_tested_on_a_date() {
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
 }
 
-#[test]
-fn a_dated_program_task_describes_its_program_for_a_date() {
+#[tokio::test]
+async fn a_dated_task_runs_its_program_for_its_date() {
     let day = downbeat::date!("2026-11-20");
-    let Outcome::Succeeded(program) = export_statement.test(&TestRun::new(export_statement).date(day), 7) else {
-        panic!("the program is named")
-    };
-    assert_eq!(program.args(), ["7", "2026-11-20"]);
+    let run = TestRun::new(export_statement).date(day).program_ending(Outcome::Succeeded(()));
+    assert_eq!(export_statement.test(&run, 7).await, Outcome::Succeeded(()));
+    assert_eq!(run.programs()[0].args(), ["7", "2026-11-20"]);
 }
 
 #[test]

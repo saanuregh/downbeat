@@ -8,7 +8,7 @@ task that runs on a schedule on your machine.
 | Word | Meaning |
 | --- | --- |
 | Product | Your program: the binary that embeds downbeat. |
-| Task | A typed function marked `#[task]` (Rust) or `#[program]` (done by another program). |
+| Task | A typed async function marked `#[task]`; it may run another program as a step. |
 | Run | One execution of a task, from the moment it is created until it ends. |
 | Pipeline | A function that names a group of tasks and says what starts each one. |
 | Definition | The whole description of your product's tasks, built by one function. |
@@ -112,7 +112,7 @@ fn main() -> std::process::ExitCode {
 | Method | Says | More |
 | --- | --- | --- |
 | `pipeline(name, function)` | A pipeline, written as a function or as a closure, such as one that captures the deployment. | [Pipelines](pipelines.md), [different deployments](schedules.md#different-deployments) |
-| `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Program tasks](program-tasks.md) |
+| `pass_env([…])`, `pass_secret_env([…])` | Variables every program gets. | [Running programs](program-tasks.md) |
 | `on_event(callback)` | Called for every finished run and every event. | [Monitoring](../run/monitoring.md) |
 | `log_link(template)` | A link to your log system per run; `{run_id}` is replaced. | [Monitoring](../run/monitoring.md) |
 

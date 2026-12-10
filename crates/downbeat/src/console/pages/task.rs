@@ -7,9 +7,7 @@ mod backfill;
 mod pause;
 mod start;
 
-use crate::rpc::types::{
-    BackfillState, BackfillView, PageRequest, RunStatus, RunsQuery, ScheduleView, TaskKind, TaskView,
-};
+use crate::rpc::types::{BackfillState, BackfillView, PageRequest, RunStatus, RunsQuery, ScheduleView, TaskView};
 use chrono::Utc;
 use serde_json::Value;
 use topcoat::context::Cx;
@@ -159,13 +157,9 @@ async fn about(cx: &Cx, shown: &TaskView) -> topcoat::Result<impl View> {
     })
 }
 
-/// The line under the task's name: its kind, queue, and how its dates work.
+/// The line under the task's name: its queue, and how its dates work.
 fn subtitle(shown: &TaskView) -> String {
-    let kind = match shown.kind {
-        TaskKind::Program => "Program",
-        _ => "Function",
-    };
-    let mut words = vec![format!("{kind} task on queue {}", shown.queue)];
+    let mut words = vec![format!("On queue {}", shown.queue)];
     if shown.reads_date {
         words.push("reads its date".to_owned());
     }

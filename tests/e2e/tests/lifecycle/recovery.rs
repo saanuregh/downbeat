@@ -150,25 +150,6 @@ async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
 }
 
 #[tokio::test]
-async fn a_program_that_finishes_during_a_shutdown_is_recorded_as_finished() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
-
-    let run = client.start(finishes_when_asked_to_stop, ()).await.unwrap();
-    let running = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND function_started_at IS NOT NULL)",
-        run.run_id()
-    );
-    eventually(&database.pool, &running, Duration::from_secs(20)).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    app.stop();
-
-    let done = finished(&database.pool, run.run_id(), Duration::from_secs(5)).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-}
-
-#[tokio::test]
 async fn a_process_removes_its_own_worker_row_when_it_stops() {
     let database = Database::fresh().await;
     let app = App::start(&database);

@@ -10,7 +10,7 @@ use downbeat_e2e::*;
 use support::{App, Database, SOON, eventually, execute, finished};
 use uuid::Uuid;
 
-// 3.5 and 4.4: `not_ready` from a function, and exit 75 from a program, go back to the queue as
+// 3.5 and 4.4: `not_ready` from a function, and exit 75 from a program step, go back to the queue as
 // `not_ready` after the task's `if_not_ready_wait` (two seconds), with nothing counted.
 #[tokio::test]
 async fn a_wait_goes_back_to_the_queue_for_if_not_ready_wait() {

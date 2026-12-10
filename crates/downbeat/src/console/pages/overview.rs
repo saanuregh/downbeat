@@ -1,6 +1,6 @@
 //! The overview: what needs attention now. How much is running and queued, the tasks whose last run
-//! failed, the schedules that cannot fire, what is running (slow ones marked), the overdue tasks,
-//! and what is paused. It refreshes itself while anything is queued or running.
+//! needs attention, the schedules that cannot fire, what is running (slow ones marked), the overdue
+//! tasks, and what is paused. It refreshes itself while anything is queued or running.
 
 use std::collections::HashMap;
 
@@ -40,10 +40,8 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
     let queued_count: i64 = queues.iter().map(|queue| queue.queued).sum();
     let unfinished = running_count + queued_count > 0;
     let overdue: Vec<TaskView> = tasks.iter().filter(|task| task.overdue).cloned().collect();
-    let failing: Vec<TaskView> = tasks
-        .into_iter()
-        .filter(|task| task.last_run.as_ref().is_some_and(|run| run.status == RunStatus::Failed))
-        .collect();
+    let needing_attention: Vec<TaskView> =
+        tasks.into_iter().filter(|task| task.last_run.as_ref().is_some_and(|run| run.needs_attention)).collect();
     let task_of_schedule: HashMap<String, String> =
         schedules.iter().map(|schedule| (schedule.name.clone(), schedule.task.clone())).collect();
     let cannot_fire: Vec<ScheduleView> = schedules.into_iter().filter(|schedule| schedule.failing.is_some()).collect();
@@ -67,20 +65,20 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
                 <p class="message paused" data-test="paused-everything">(everything)</p>
             }
             <h2>"Now" live_mark(unfinished: unfinished)</h2>
-            counts(running: running_count, queued: queued_count, failing: failing.len(), paused: &paused_count)
+            counts(running: running_count, queued: queued_count, needing_attention: needing_attention.len(), paused: &paused_count)
 
-            <h2 id="failing">"Failing"</h2>
-            data_table(test: "failing", rows: failing.len(), empty: "No task's latest run failed.",
+            <h2 id="needs-attention">"Tasks whose last run needs attention"</h2>
+            data_table(test: "needs-attention", rows: needing_attention.len(), empty: "No task's last run needs attention.",
                 <tr><th>"Task"</th><th>"Last run"</th><th>"Ended"</th><th>"Why"</th></tr>
                 #[key(task.name.as_str())]
-                for task in &failing {
+                for task in &needing_attention {
                     if let Some(last) = &task.last_run {
                         <tr>
-                            <td><a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("failing-{}", path_segment(&task.name)))>(task.name.as_str())</a></td>
+                            <td><a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("needs-attention-task-{}", path_segment(&task.name))) data-test="needs-attention-task">(task.name.as_str())</a></td>
                             <td>
                                 status_badge(status: last.status)
                                 " "
-                                <a class="mono" href=(format!("/runs/{}", last.run_id)) id=(format!("failing-run-{}", last.run_id))>(reasons::short(last.run_id))</a>
+                                <a class="mono" href=(format!("/runs/{}", last.run_id)) id=(format!("needs-attention-run-{}", last.run_id))>(reasons::short(last.run_id))</a>
                             </td>
                             <td>(clock.short(last.at, now))</td>
                             <td>(last.reason.as_str())</td>
@@ -126,10 +124,16 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
     })
 }
 
-/// How much is running, queued, failing and paused, each linking to its list.
+/// How much is running, queued, needing attention and paused, each linking to its list.
 #[component]
-async fn counts(cx: &Cx, running: i64, queued: i64, failing: usize, paused: &str) -> topcoat::Result<impl View> {
-    let failing_class = if failing == 0 { "fact" } else { "fact alert" };
+async fn counts(
+    cx: &Cx,
+    running: i64,
+    queued: i64,
+    needing_attention: usize,
+    paused: &str,
+) -> topcoat::Result<impl View> {
+    let attention_class = if needing_attention == 0 { "fact" } else { "fact alert" };
     Ok(view! {
         <div class="facts">
             <div class="fact">
@@ -140,9 +144,9 @@ async fn counts(cx: &Cx, running: i64, queued: i64, failing: usize, paused: &str
                 <div class="k">"Queued"</div>
                 <div class="v"><a class="count" href="/runs?status=queued" id="queued-count" data-test="queued-count">(queued)</a></div>
             </div>
-            <div class=(failing_class)>
-                <div class="k">"Failing"</div>
-                <div class="v"><a class="count" href="#failing" id="failing-count" data-test="failing-count">(failing)</a></div>
+            <div class=(attention_class)>
+                <div class="k">"Need attention"</div>
+                <div class="v"><a class="count" href="#needs-attention" id="needs-attention-count" data-test="needs-attention-count">(needing_attention)</a></div>
             </div>
             <div class="fact">
                 <div class="k">"Paused"</div>

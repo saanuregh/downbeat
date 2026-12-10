@@ -79,8 +79,7 @@ pub const FINISHED_DIR: &str = "E2E_FINISHED_DIR";
 pub const WITHOUT_ON_EVENT: &str = "E2E_WITHOUT_ON_EVENT";
 
 /// When set, every program of the test product also gets `E2E_SHARED` and the secret
-/// `E2E_DEFINITION_SECRET`, through the definition. Off by default, so `check` still sees a
-/// program task that passes nothing.
+/// `E2E_DEFINITION_SECRET`, through the definition. Off by default.
 pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
 
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.

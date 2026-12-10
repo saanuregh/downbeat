@@ -78,8 +78,7 @@ occurrence whose rule failed ([rule 8.8](../engine/spec.md#8-schedules-and-occur
 - Every log line a function writes through `tracing` carries its `run_id` and `task`.
 - Pass secrets to programs with `pass_secret_env`, on a program or the definition: downbeat
   replaces their values with `[redacted]` in each line of every program's standard output and
-  standard error, program tasks' and steps' alike, before the line reaches the worker's log or the
-  tail stored with a failed run.
+  standard error, before the line reaches the worker's log or the tail stored with a failed run.
 
 ## Process logs
 
@@ -92,7 +91,13 @@ occurrence whose rule failed ([rule 8.8](../engine/spec.md#8-schedules-and-occur
 
 The Report screen, or the API's `report.get`, shows each task's last days in the definition's zone:
 runs and failures per day, the failure rate, the median, 90th-percentile and longest time, and
-yesterday's failed runs and runs that succeeded with warnings.
+yesterday's runs that need attention in three lists: failed, expired without `.expire_quietly()`,
+and succeeded with warnings. Each run for which `needs_attention()` was true yesterday is in one of
+them, up to the newest 50 of each kind; dry runs are in none.
+
+- A day's cell names the first of its failed runs (red), its expired runs that need attention and
+  its warned runs (both amber). Tasks with failures yesterday come first, then tasks with
+  expiries that need attention.
 
 - It counts only the runs the history still holds, so each task's `keep_runs_for` and
   `keep_chains_at_most` limit how far back its counts reach.
@@ -107,7 +112,7 @@ morning look; a row that is not an event is never delivered to `on_event`.
 | Signal | Source | `needs_attention` | Suggested action |
 | --- | --- | --- | --- |
 | A run failed | `Finished` with `status == RunStatus::Failed`, not a dry run | yes | Page for important tasks; read the reason. |
-| A run did not start in time | `Finished` with `status == RunStatus::Expired`, not a dry run and not `expired_quietly` | yes | A worker was down, busy or paused for too long, or the run was started too late for its date. Read the reason, which names the bound it missed. A task whose missed runs are routine says `.expire_quietly()` ([limits](../build/limits.md#a-run-that-does-not-start-in-time)), and so can a schedule for its own runs; an `every` schedule's runs always expire quietly. |
+| A run did not start in time | `Finished` with `status == RunStatus::Expired`, not a dry run and not `expired_quietly`; the report's expired list and the console's Overview | yes | A worker was down, busy or paused for too long, or the run was started too late for its date. Read the reason, which names the bound it missed. A task whose missed runs are routine says `.expire_quietly()` ([limits](../build/limits.md#a-run-that-does-not-start-in-time)), and so can a schedule for its own runs; an `every` schedule's runs always expire quietly. |
 | A run succeeded with warnings | `Finished` with `status == RunStatus::Succeeded` and `warnings` not empty, not a dry run and not marked by a person | yes | Its work is done and its children ran; someone should fix what it warned about. Give it an alert title of its own per task, so a task that warns on every run adds to one incident. |
 | A task is overdue | `TaskOverdue` | yes | Set `expect_success_every` on every task whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. `TaskRecovered` resolves it. |
 | Occurrences dropped | `OccurrencesDropped` | yes | No server was running; check the server deployments. |

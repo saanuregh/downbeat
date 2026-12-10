@@ -18,13 +18,6 @@ async fn checks_backup(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Passes no environment, which `check` warns about for a program that can run, not for one that is
-/// off.
-#[program]
-fn syncs_fixtures() -> Program {
-    Program::new("/bin/sync-fixtures")
-}
-
 fn never_asked(_: NaiveDate) -> bool {
     panic!("the rule of an off task's schedule is not called")
 }
@@ -32,7 +25,6 @@ fn never_asked(_: NaiveDate) -> bool {
 fn backups(pipeline: &mut Pipeline) {
     pipeline.task(backs_up).schedule(daily_at(time!("02:00")).on(never_asked)).off_if(true, PRODUCTION_ONLY);
     pipeline.task(checks_backup).needs(backs_up.done_within(1.days())).off_if(true, PRODUCTION_ONLY);
-    pipeline.task(syncs_fixtures).off_if(true, "production has no fixtures");
 }
 
 /// A deployment where both are off; both being off, the need is fine.
@@ -87,7 +79,6 @@ fn a_false_condition_leaves_the_task_on() {
     definition.pipeline("backups", |pipeline| {
         pipeline.task(backs_up).off_if(false, PRODUCTION_ONLY);
         pipeline.task(checks_backup).needs(backs_up.done_within(1.days()));
-        pipeline.task(syncs_fixtures).off_if(true, "production has no fixtures");
     });
     let checked = check(definition).unwrap();
     assert!(!checked.pipelines.contains("backs_up\n    off"), "{}", checked.pipelines);

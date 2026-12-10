@@ -107,6 +107,15 @@ impl RunView {
             ..RunView::default()
         }
     }
+
+    /// Failed, expired and not quietly, or succeeded with warnings nobody marked; never a dry run.
+    /// An unfinished run never needs attention. `Event::needs_attention` asks this for a finished
+    /// run, and `RunSummary.needs_attention` carries its answer.
+    pub fn needs_attention(&self) -> bool {
+        let warned = self.status == RunStatus::Succeeded && !self.warnings.is_empty() && self.marked_by.is_none();
+        let missed = self.status == RunStatus::Expired && !self.expired_quietly;
+        (self.status == RunStatus::Failed || missed || warned) && !self.dry_run
+    }
 }
 
 /// What only the single-run view returns.
@@ -155,6 +164,11 @@ pub struct RunSummary {
     /// When it finished; for an unfinished run, when it was created; for a scheduled start that
     /// joined another run, or found its work already done, when that was recorded.
     pub at: DateTime<Utc>,
+    /// Whether the run needs attention, by [`RunView::needs_attention`]; false for an unfinished
+    /// run and a start that made no run. Absent from servers before it was added, which read as
+    /// false.
+    #[serde(default)]
+    pub needs_attention: bool,
 }
 
 /// What starting a task did, however it was started: by a task, by code in the product, or through
@@ -177,5 +191,46 @@ impl Started {
         match self {
             Started::New(id) | Started::Joined(id) | Started::Repeated(id) => id,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(status: RunStatus, dry_run: bool) -> RunView {
+        RunView { dry_run, ..RunView::for_test("nightly", status) }
+    }
+
+    fn expired(dry_run: bool, quietly: bool) -> RunView {
+        RunView { expired_quietly: quietly, ..run(RunStatus::Expired, dry_run) }
+    }
+
+    fn warned(status: RunStatus, dry_run: bool, marked: bool) -> RunView {
+        RunView {
+            warnings: vec!["fell back to the last good copy".into()],
+            marked_by: marked.then(|| "alice".into()),
+            ..run(status, dry_run)
+        }
+    }
+
+    #[test]
+    fn only_a_failed_or_loudly_expired_run_that_was_not_a_dry_run_needs_attention() {
+        assert!(run(RunStatus::Failed, false).needs_attention());
+        assert!(!run(RunStatus::Failed, true).needs_attention());
+        assert!(!run(RunStatus::Succeeded, false).needs_attention());
+        assert!(!run(RunStatus::Skipped, false).needs_attention());
+        assert!(!run(RunStatus::Cancelled, false).needs_attention());
+        assert!(expired(false, false).needs_attention(), "a missed start alerts");
+        assert!(!expired(false, true).needs_attention(), "unless its entry or schedule expires quietly");
+        assert!(!expired(true, false).needs_attention(), "a dry run never needs attention");
+    }
+
+    #[test]
+    fn a_succeeded_run_with_warnings_needs_attention_unless_a_person_marked_it_or_it_was_a_dry_run() {
+        assert!(warned(RunStatus::Succeeded, false, false).needs_attention());
+        assert!(!warned(RunStatus::Succeeded, false, true).needs_attention());
+        assert!(!warned(RunStatus::Succeeded, true, false).needs_attention());
+        assert!(!warned(RunStatus::Skipped, false, false).needs_attention(), "only success is told about warnings");
     }
 }

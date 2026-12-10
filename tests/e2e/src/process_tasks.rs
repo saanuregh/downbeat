@@ -1,4 +1,4 @@
-//! Tasks for tests of child processes, program tasks and stopping.
+//! Tasks for tests of child processes, programs and stopping.
 
 use std::time::Duration;
 
@@ -18,15 +18,6 @@ fn touchy_text<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
     let text = String::deserialize(deserializer)?;
     assert!(text != "panic", "this output panics on purpose when it is decoded");
     Ok(text)
-}
-
-/// Writes the id of the process its function runs in to the file its input names, then takes five
-/// seconds to name its program, past its one-second timeout.
-#[program]
-pub fn names_its_program_slowly(input: Text) -> Program {
-    let _ = std::fs::write(&input.text, std::process::id().to_string());
-    std::thread::sleep(Duration::from_secs(5));
-    Program::new("/bin/true")
 }
 
 /// Returns its input's text as a `Touchy`, or fails for `fail`, so a test can mark the failed run
@@ -87,34 +78,29 @@ pub async fn function_times_out_with_a_helper(_run: Run, input: Text) -> TaskRes
 }
 
 /// Starts a helper in the background, writes its id to the file its input names, and exits 0.
-#[program]
-pub fn leaves_a_helper(input: Text) -> Program {
-    shell(r#"sleep 300 & echo $! > "$PID_FILE""#).env("PID_FILE", input.text)
+#[task]
+pub async fn leaves_a_helper(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(shell(r#"sleep 300 & echo $! > "$PID_FILE""#).env("PID_FILE", input.text)).await
 }
 
 /// Writes 40 000 bytes of `a`, then a line `the end`, to standard error, and exits 1.
-#[program]
-pub fn long_stderr() -> Program {
-    shell("head -c 40000 /dev/zero | tr '\\0' a >&2; echo >&2; echo 'the end' >&2; exit 1")
+#[task]
+pub async fn long_stderr(run: Run) -> TaskResult<()> {
+    run.run_program(shell("head -c 40000 /dev/zero | tr '\\0' a >&2; echo >&2; echo 'the end' >&2; exit 1")).await
 }
 
 /// Prints its secret and the definition's secret to standard error, the first so that the
 /// 16 KiB cut falls inside it, and fails.
-#[program]
-pub fn tells_secrets() -> Program {
-    shell(
-        "echo \"the definition's secret is $E2E_DEFINITION_SECRET\" >&2; echo \"$E2E_SECRET\" >&2; \
-         head -c 16372 /dev/zero | tr '\\0' b >&2; echo >&2; exit 1",
+#[task]
+pub async fn tells_secrets(run: Run) -> TaskResult<()> {
+    run.run_program(
+        shell(
+            "echo \"the definition's secret is $E2E_DEFINITION_SECRET\" >&2; echo \"$E2E_SECRET\" >&2; \
+             head -c 16372 /dev/zero | tr '\\0' b >&2; echo >&2; exit 1",
+        )
+        .pass_secret_env(["E2E_SECRET"]),
     )
-    .pass_secret_env(["E2E_SECRET"])
-}
-
-/// Prints the value of `E2E_SECRET`, which it passes as a secret, to standard output and standard
-/// error, and succeeds.
-#[program]
-pub fn prints_secrets() -> Program {
-    shell("echo \"program stdout has $E2E_SECRET\"; echo \"program stderr has $E2E_SECRET\" >&2")
-        .pass_secret_env(["E2E_SECRET"])
+    .await
 }
 
 /// Times out after a second, then takes two seconds to clean up, writing the file it is given: its
@@ -127,12 +113,15 @@ pub async fn cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
     Ok(())
 }
 
-/// The same as `cleans_up_slowly`, for a program task's program. Its grace is longer than the test
+/// The same as `cleans_up_slowly`, for a program step. Its grace is longer than the test
 /// product's `stop_within`, so `check` warns about it.
-#[program]
-pub fn program_cleans_up_slowly(input: Text) -> Program {
-    shell("trap 'sleep 2; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
-        .env("CLEANUP_FILE", input.text)
+#[task]
+pub async fn program_cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(
+        shell("trap 'sleep 2; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
+            .env("CLEANUP_FILE", input.text),
+    )
+    .await
 }
 
 /// Times out after a second, then takes eight seconds to clean up, writing the file it is given. Its
@@ -146,11 +135,14 @@ pub async fn cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
     Ok(())
 }
 
-/// The same as `cleans_up_for_long`, for a program task's program.
-#[program]
-pub fn program_cleans_up_for_long(input: Text) -> Program {
-    shell("trap 'sleep 8; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
-        .env("CLEANUP_FILE", input.text)
+/// The same as `cleans_up_for_long`, for a program step.
+#[task]
+pub async fn program_cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(
+        shell("trap 'sleep 8; echo cleaned up > \"$CLEANUP_FILE\"; exit 0' TERM; sleep 60 & wait")
+            .env("CLEANUP_FILE", input.text),
+    )
+    .await
 }
 
 /// The files `ticks_and_checkpoints` writes its count to and waits for.
@@ -187,21 +179,15 @@ pub async fn ticks_and_checkpoints(run: Run, input: TickFiles) -> TaskResult<()>
 
 /// Succeeds when the definition-wide variable `E2E_SHARED` reached it as `shared`, and otherwise
 /// fails, saying what it got.
-#[program]
-pub fn tells_shared() -> Program {
-    shell(r#"[ "$E2E_SHARED" = shared ] || { echo "E2E_SHARED is '$E2E_SHARED'" >&2; exit 1; }"#)
+#[task]
+pub async fn tells_shared(run: Run) -> TaskResult<()> {
+    run.run_program(shell(r#"[ "$E2E_SHARED" = shared ] || { echo "E2E_SHARED is '$E2E_SHARED'" >&2; exit 1; }"#)).await
 }
 
-/// Says it is not ready (exit 75) as soon as it is asked to stop.
-#[program]
-pub fn not_ready_when_asked_to_stop() -> Program {
-    shell("trap 'exit 75' TERM; sleep 60 & wait")
-}
-
-/// A program that sleeps for a minute as the group leader itself.
-#[program]
-pub fn sleeps_a_minute() -> Program {
-    shell("exec sleep 60")
+/// Its program step sleeps for a minute.
+#[task]
+pub async fn sleeps_a_minute(run: Run) -> TaskResult<()> {
+    run.run_program(shell("exec sleep 60")).await
 }
 
 /// An input that panics at one stage of being started, by its `stage`: `decode` when it is
@@ -248,9 +234,9 @@ pub async fn takes_fragile(_run: Run, input: Fragile) -> TaskResult<()> {
 const OVER_A_MESSAGE: usize = 5 * 1024 * 1024;
 
 /// Names a program with an argument far longer than Linux accepts, so it cannot be started.
-#[program]
-pub fn names_a_huge_program() -> Program {
-    Program::new("/bin/sh").arg("x".repeat(OVER_A_MESSAGE))
+#[task]
+pub async fn names_a_huge_program(run: Run) -> TaskResult<()> {
+    run.run_program(Program::new("/bin/sh").arg("x".repeat(OVER_A_MESSAGE))).await
 }
 
 /// Reports a progress line too large for one message, then fails with an error as large for the
@@ -285,20 +271,17 @@ pub async fn names_its_downbeat_variables(_run: Run) -> TaskResult<Text> {
 pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_its_runtime);
     pipeline.task(names_its_downbeat_variables);
-    pipeline.task(names_its_program_slowly).timeout(1.seconds());
     pipeline.task(touchy_output);
     pipeline.task(panics_when_tested).accepts(calm);
     pipeline.task(leaves_a_helper);
     pipeline.task(long_stderr);
     pipeline.task(tells_secrets);
-    pipeline.task(prints_secrets);
     pipeline.task(tells_shared);
     pipeline.task(cleans_up_slowly).timeout(1.seconds()).time_to_stop(3.seconds());
     pipeline.task(program_cleans_up_slowly).timeout(1.seconds()).time_to_stop(8.seconds());
     pipeline.task(cleans_up_for_long).timeout(1.seconds()).time_to_stop(20.seconds());
     pipeline.task(program_cleans_up_for_long).timeout(1.seconds()).time_to_stop(20.seconds());
     pipeline.task(ticks_and_checkpoints);
-    pipeline.task(not_ready_when_asked_to_stop);
     pipeline.task(sleeps_a_minute);
     pipeline.task(function_times_out_with_a_helper).timeout(1.seconds());
     pipeline.task(starts_a_mapped_link);

@@ -1,4 +1,4 @@
-//! The macros refuse a task or program whose signature the engine cannot call, at compile time, and
+//! The macros refuse a task whose signature the engine cannot call, at compile time, and
 //! call one that takes `dry_run: DryRun` with its run's dry-run flag.
 
 use downbeat::prelude::*;
@@ -13,12 +13,6 @@ fn bad_task_signatures_do_not_compile() {
 #[task]
 async fn settle(_run: Run, date: ForDate, dry_run: DryRun, account: u32) -> TaskResult<String> {
     Ok(format!("{date} {account} dry={}", dry_run.is_on()))
-}
-
-/// Exports one account, passing on whether the run is dry.
-#[program]
-fn export(dry_run: DryRun, account: u32) -> Program {
-    Program::new("export").arg(account).arg(if dry_run.is_on() { "rehearse" } else { "export" })
 }
 
 /// Only a task that implements `SupportsDryRun` gets here.
@@ -37,7 +31,6 @@ async fn a_task_takes_dry_run_after_its_date() {
     let mut definition = Definition::without_state(chrono_tz::Europe::London);
     definition.pipeline("settlements", |pipeline: &mut Pipeline| {
         pipeline.task(settle).expect_success_every(26.hours());
-        pipeline.task(export);
     });
     let checked = downbeat::testing::check(definition).unwrap();
     assert!(
@@ -45,14 +38,4 @@ async fn a_task_takes_dry_run_after_its_date() {
         "check says a task that takes `DryRun` supports dry runs, after its limits:\n{}",
         checked.pipelines
     );
-}
-
-#[test]
-fn a_program_takes_dry_run_before_its_input() {
-    let Outcome::Succeeded(dry) = export.test(&TestRun::new(supports_dry_runs(export)).dry_run(), 7) else {
-        panic!("a dry run of export")
-    };
-    assert_eq!(dry.args(), ["7", "rehearse"]);
-    let Outcome::Succeeded(real) = export.test(&TestRun::new(export), 7) else { panic!("a run of export") };
-    assert_eq!(real.args(), ["7", "export"]);
 }

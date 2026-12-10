@@ -221,8 +221,8 @@ impl<J: Task, S> TestRun<J, S> {
             .collect()
     }
 
-    /// The programs the function asked to run with [`Run::run_program`], in order, as a
-    /// program task's `.test(…)` returns them. A run already cancelled starts, so records, none.
+    /// The programs the function asked to run with [`Run::run_program`], in order. A run already
+    /// cancelled starts, so records, none.
     pub fn programs(&self) -> Vec<ProgramSpec> {
         lock(&self.records.programs).clone()
     }

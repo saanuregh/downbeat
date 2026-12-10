@@ -1,5 +1,4 @@
-//! `#[task]` and `#[program]`: a function becomes a handle that implements `downbeat::Task`. The
-//! program path's own signature and parts are in [`crate::program`].
+//! `#[task]`: a function becomes a handle that implements `downbeat::Task`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -7,33 +6,24 @@ use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
 
 use crate::arguments;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Function,
-    Program,
-}
-
 /// The parts of the function's signature the engine cares about.
-pub(crate) struct Signature {
-    /// It takes `run: Run`, which only a task function may.
-    pub(crate) takes_run: bool,
+struct Signature {
+    /// It takes `run: Run`.
+    takes_run: bool,
     /// It takes `date: ForDate`: the function reads its run's date.
-    pub(crate) reads_date: bool,
+    reads_date: bool,
     /// It takes `dry_run: DryRun`: the task supports dry runs.
-    pub(crate) dry_run: bool,
-    pub(crate) input: Option<Type>,
+    dry_run: bool,
+    input: Option<Type>,
     /// It takes `state: &S`: the definition's state, `S`.
-    pub(crate) state: Option<Type>,
-    pub(crate) output: Type,
+    state: Option<Type>,
+    output: Type,
 }
 
-pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> syn::Result<TokenStream> {
+pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let arguments = arguments::parse(attribute)?;
     let function: ItemFn = syn::parse2(item)?;
-    let signature = match kind {
-        Kind::Function => function_signature(&function)?,
-        Kind::Program => crate::program::program_signature(&function)?,
-    };
+    let signature = function_signature(&function)?;
     if !function.sig.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(&function.sig.generics, "a task function cannot be generic"));
     }
@@ -61,11 +51,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream, kind: Kind) -> s
     )]));
 
     let marker_impls = marker_impls(handle, &conditions, signature.dry_run);
-    let erased = match kind {
-        Kind::Function => function_parts(&function, &signature, &input_type, output_type),
-        Kind::Program => crate::program::program_parts(&function, &signature, &input_type),
-    };
-    let runs_with = runs_with(handle, signature.state.as_ref(), kind);
+    let erased = function_parts(&function, &signature, &input_type, output_type);
+    let runs_with = runs_with(handle, signature.state.as_ref());
     let parents = parents_impl(handle, &conditions, &output_type, &name);
 
     let documentation = format!("The `{name}` task. Refer to it by this handle in pipelines.");
@@ -170,41 +157,30 @@ fn marker_impls(handle: &syn::Ident, conditions: &[&syn::Attribute], supports_dr
     quote! { #dry_run }
 }
 
-/// Where a task's `date: ForDate` and `dry_run: DryRun` go, said wherever another place is used.
-const TASK_PLACES: Places = Places {
-    run: "a task takes `run: Run` first, by value, and only when it uses it",
-    date: "a task takes `date: ForDate` first, or right after `run: Run`, by value",
-    dry_run: "a task takes `dry_run: DryRun` right after `run: Run` and its date, each if it takes them, by value",
-};
-
-/// Where the parameters the engine gives (the date and the dry-run flag) go, for an error naming
-/// the place of one written elsewhere.
-pub(crate) struct Places {
-    pub(crate) run: &'static str,
-    pub(crate) date: &'static str,
-    pub(crate) dry_run: &'static str,
-}
+// Where a task's `run: Run`, `date: ForDate` and `dry_run: DryRun` go, said wherever another place
+// is used.
+const RUN_PLACE: &str = "a task takes `run: Run` first, by value, and only when it uses it";
+const DATE_PLACE: &str = "a task takes `date: ForDate` first, or right after `run: Run`, by value";
+const DRY_RUN_PLACE: &str =
+    "a task takes `dry_run: DryRun` right after `run: Run` and its date, each if it takes them, by value";
 
 /// `async fn name(run: Run, date: ForDate, dry_run: DryRun, input: In, state: &S) ->
 /// TaskResult<Out>`, each optional: the signature says what the function needs.
 fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
     if function.sig.asyncness.is_none() {
-        return Err(syn::Error::new_spanned(
-            function.sig.fn_token,
-            "a #[task] function is async; a #[program] function is not",
-        ));
+        return Err(syn::Error::new_spanned(function.sig.fn_token, "a #[task] function is async"));
     }
     let mut parameters = function.sig.inputs.iter().peekable();
     let takes_run = parameters.next_if(|parameter| is_by_value(parameter, "Run")).is_some();
     let reads_date = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
     let dry_run = parameters.next_if(|parameter| is_by_value(parameter, "DryRun")).is_some();
-    let (input, state) = input_and_state(parameters, &TASK_PLACES)?;
+    let (input, state) = input_and_state(parameters)?;
     let output = result_output(&function.sig.output, "TaskResult")?;
     Ok(Signature { takes_run, reads_date, dry_run, input, state, output })
 }
 
 /// A parameter of the type named `name` (`ForDate` or `DryRun`), by value.
-pub(crate) fn is_by_value(parameter: &FnArg, name: &str) -> bool {
+fn is_by_value(parameter: &FnArg, name: &str) -> bool {
     matches!(parameter, FnArg::Typed(typed) if is_named(&typed.ty, name))
 }
 
@@ -214,10 +190,7 @@ fn is_named(ty: &Type, name: &str) -> bool {
 }
 
 /// The input, by value, then the definition's state, by shared reference, each optional.
-pub(crate) fn input_and_state<'a>(
-    parameters: impl Iterator<Item = &'a FnArg>,
-    places: &Places,
-) -> syn::Result<(Option<Type>, Option<Type>)> {
+fn input_and_state<'a>(parameters: impl Iterator<Item = &'a FnArg>) -> syn::Result<(Option<Type>, Option<Type>)> {
     let mut input = None;
     let mut state: Option<Type> = None;
     for parameter in parameters {
@@ -229,13 +202,13 @@ pub(crate) fn input_and_state<'a>(
             ty => ty,
         };
         if is_named(given, "Run") {
-            return Err(syn::Error::new_spanned(&typed.ty, places.run));
+            return Err(syn::Error::new_spanned(&typed.ty, RUN_PLACE));
         }
         if is_named(given, "ForDate") {
-            return Err(syn::Error::new_spanned(&typed.ty, places.date));
+            return Err(syn::Error::new_spanned(&typed.ty, DATE_PLACE));
         }
         if is_named(given, "DryRun") {
-            return Err(syn::Error::new_spanned(&typed.ty, places.dry_run));
+            return Err(syn::Error::new_spanned(&typed.ty, DRY_RUN_PLACE));
         }
         match &*typed.ty {
             Type::Reference(reference) => {
@@ -255,7 +228,7 @@ pub(crate) fn input_and_state<'a>(
             ty => {
                 return Err(syn::Error::new_spanned(
                     ty,
-                    "a task or program takes one input, by value, before the state; a task with several parents takes them as one tuple",
+                    "a task takes one input, by value, before the state; a task with several parents takes them as one tuple",
                 ));
             }
         }
@@ -265,20 +238,10 @@ pub(crate) fn input_and_state<'a>(
 
 /// The task's `RunsWith<S>`: for every `S` when it takes no state, and for its own `S` alone when
 /// it takes `&S`. Its spec's body is `__execute`, given the definition's state when it takes it.
-fn runs_with(handle: &syn::Ident, state: Option<&Type>, kind: Kind) -> TokenStream {
+fn runs_with(handle: &syn::Ident, state: Option<&Type>) -> TokenStream {
     let lazy = |ty: TokenStream| quote!(::downbeat::__private::Arc<::downbeat::__private::LazyState<#ty>>);
-    match (kind, state) {
-        (Kind::Program, _) => {
-            let lazy = lazy(quote!(__S));
-            quote! {
-                impl<__S> ::downbeat::RunsWith<__S> for #handle {
-                    fn spec(_state: &#lazy) -> ::downbeat::__private::TaskSpec {
-                        Self::__spec()
-                    }
-                }
-            }
-        }
-        (Kind::Function, None) => {
+    match state {
+        None => {
             let lazy = lazy(quote!(__S));
             quote! {
                 impl<__S> ::downbeat::RunsWith<__S> for #handle {
@@ -288,7 +251,7 @@ fn runs_with(handle: &syn::Ident, state: Option<&Type>, kind: Kind) -> TokenStre
                 }
             }
         }
-        (Kind::Function, Some(state)) => {
+        Some(state) => {
             let lazy = lazy(quote!(#state));
             quote! {
                 impl ::downbeat::RunsWith<#state> for #handle {
@@ -336,7 +299,7 @@ fn last_segment(ty: &Type) -> Option<String> {
 }
 
 /// The function's doc comment, as an `Option<&'static str>` expression.
-pub(crate) fn description(function: &ItemFn) -> TokenStream {
+fn description(function: &ItemFn) -> TokenStream {
     crate::doc::doc_text(&function.attrs)
         .map_or_else(|| quote!(::core::option::Option::None), |text| quote!(::core::option::Option::Some(#text)))
 }

@@ -1,4 +1,4 @@
-//! The macros of downbeat: `#[task]`, `#[program]` and `#[derive(TaskData)]`.
+//! The macros of downbeat: `#[task]` and `#[derive(TaskData)]`.
 //!
 //! Each turns what a product writes into the handle and trait implementations the engine uses.
 //! The generated code refers to the `downbeat` crate by its absolute path.
@@ -6,7 +6,6 @@
 mod arguments;
 mod data;
 mod doc;
-mod program;
 mod task;
 
 use proc_macro::TokenStream;
@@ -24,22 +23,7 @@ use proc_macro::TokenStream;
 /// ```
 #[proc_macro_attribute]
 pub fn task(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    task::expand(attribute.into(), item.into(), task::Kind::Function)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
-}
-
-/// Turns a function that returns a `downbeat::Program` into a task done by that program.
-///
-/// ```ignore
-/// #[program]
-/// fn export_csv(input: Candles) -> Program { Program::new("./export").arg(input.day) }
-/// ```
-#[proc_macro_attribute]
-pub fn program(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    task::expand(attribute.into(), item.into(), task::Kind::Program)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+    task::expand(attribute.into(), item.into()).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Implements `TaskData` for a struct or enum that also derives `Serialize` and `Deserialize`.

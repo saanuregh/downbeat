@@ -87,6 +87,8 @@ async fn the_calendar_report_and_audit_render() {
     assert!(!every.texts("report-task").is_empty(), "every task is listed on asking");
     assert_eq!(every.attribute("[data-test=spans] [aria-current]", "href").as_deref(), Some("/report?all=1&days=14"));
     assert!(every.text("failed-yesterday").is_some());
+    let expired = every.text("expired-yesterday");
+    assert_eq!(expired.as_deref(), Some("No expired run from yesterday that needs attention is in the history."));
     assert_eq!(console.get("/report?days=31").await.status, 400, "the report covers at most 30 days");
 
     assert_eq!(console.page("/audit").await.text("audit").as_deref(), Some("Nothing recorded."));

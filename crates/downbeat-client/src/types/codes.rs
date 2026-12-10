@@ -312,7 +312,8 @@ words! {
     TaskKind {
         /// A Rust function, `#[task]`.
         Function => "function",
-        /// A program, `#[program]`.
+        /// A task done by a program, which older servers sent; a server sends `Function` for every
+        /// task now.
         Program => "program" | "command",
     }
 }

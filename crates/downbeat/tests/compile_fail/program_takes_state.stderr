@@ -1,5 +1,0 @@
-error: a #[program] function takes only its input; the program gets what it needs from its environment
- --> tests/compile_fail/program_takes_state.rs:6:25
-  |
-6 | fn lists_files(_state: &AppState) -> Program {
-  |                         ^^^^^^^^

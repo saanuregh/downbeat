@@ -6,19 +6,25 @@ use uuid::Uuid;
 
 use super::codes::FailedBecause;
 
-/// `report.get`: each task's recent days, and yesterday's failures and warned runs. Days are
-/// calendar days in the definition's zone.
+/// `report.get`: each task's recent days, and yesterday's runs that need attention: failures,
+/// expiries that were not quiet, and warned runs. Days are calendar days in the definition's zone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     /// The definition's zone, which the days are counted in.
     pub zone: String,
     /// Oldest first; the last is today, so far.
     pub days: Vec<NaiveDate>,
-    /// Tasks that failed yesterday first, most failures first, then the rest by name.
+    /// Tasks by yesterday's failures, most first, then by yesterday's expiries that need
+    /// attention, most first; then the rest by name. Warned runs do not move a task up.
     pub tasks: Vec<TaskReport>,
     /// Newest first, at most 50; only runs still in the history, so a failure pruning has removed
     /// since is counted in `tasks` but not listed here.
     pub failed_yesterday: Vec<FailedRun>,
+    /// Runs that expired yesterday without their entry or schedule saying `.expire_quietly()`:
+    /// newest first, at most 50, only runs still in the history. Absent from servers before it
+    /// was added, which read as empty.
+    #[serde(default)]
+    pub expired_yesterday: Vec<ExpiredRun>,
     /// Runs that succeeded yesterday with warnings, unless a person marked them so: newest first,
     /// at most 50, only runs still in the history. Each reason names the first warning.
     pub warned_yesterday: Vec<WarnedRun>,
@@ -48,6 +54,10 @@ pub struct DayReport {
     pub cancelled: i64,
     /// How many runs expired.
     pub expired: i64,
+    /// Of the expired runs, those that did not expire quietly. Absent from servers before it was
+    /// added, which read as 0.
+    #[serde(default)]
+    pub expired_needing_attention: i64,
     /// Of the succeeded runs, those with warnings, unless a person marked them so.
     pub warned: i64,
     /// Failed ÷ (succeeded + failed); absent when neither happened.
@@ -72,6 +82,21 @@ pub struct FailedRun {
     /// Why it failed, in one sentence.
     pub reason: String,
     /// When it failed.
+    pub finished_at: DateTime<Utc>,
+    /// A link to the run's logs, when the definition makes one.
+    pub log_link: Option<String>,
+}
+
+/// A run that expired yesterday and needs attention.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExpiredRun {
+    /// The run's id.
+    pub run_id: Uuid,
+    /// The run's task.
+    pub task: String,
+    /// Why it expired, in one sentence.
+    pub reason: String,
+    /// When it expired.
     pub finished_at: DateTime<Utc>,
     /// A link to the run's logs, when the definition makes one.
     pub log_link: Option<String>,

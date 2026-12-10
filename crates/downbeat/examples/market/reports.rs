@@ -65,12 +65,15 @@ pub(crate) async fn close_ledger(run: Run, date: ForDate) -> TaskResult<()> {
 
 /// Exports a trading day's closed ledger with the accounting team's program, which reports only
 /// its exit status. The date is passed as a value and reaches the program as `TASK_DATE` too.
-#[program]
-pub(crate) fn export_ledger(date: ForDate) -> Program {
-    Program::new("/bin/sh")
-        .args(["-c", r#"echo "exported the ledger of $1 as ledger-$TASK_DATE.csv""#, "export_ledger"])
-        .arg(*date)
-        .dir("/tmp")
+#[task]
+pub(crate) async fn export_ledger(run: Run, date: ForDate) -> TaskResult<()> {
+    run.run_program(
+        Program::new("/bin/sh")
+            .args(["-c", r#"echo "exported the ledger of $1 as ledger-$TASK_DATE.csv""#, "export_ledger"])
+            .arg(*date)
+            .dir("/tmp"),
+    )
+    .await
 }
 
 /// Sends the brokerage invoices, twice a month.

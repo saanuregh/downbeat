@@ -111,14 +111,6 @@ fn decide_call(
                 format!("timed out after {}", crate::units::format_duration(timeout)),
             )
         }
-        CallEnding::Panicked(message) => {
-            facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
-        }
-        CallEnding::ProgramNotStarted(error) => {
-            let reason = reasons::program_not_started(&error);
-            facts.fail_or_retry(Failure::Error, CallFailure::Error, reason, error)
-        }
-        CallEnding::ProgramFailed { code, signal, stderr_tail } => facts.program_failed(code, signal, &stderr_tail),
         CallEnding::Stopped(StopReason::CancelRequested(by)) => Decision::End(
             Ending::new(RunStatus::Cancelled, reasons::cancelled(&by))
                 .with_call(Some(facts.call(CallEnded::Cancelled))),

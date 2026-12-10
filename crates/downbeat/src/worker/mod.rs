@@ -1,7 +1,6 @@
 //! The worker: a supervisor that claims runs, keeps their leases, enforces their limits and records
 //! how they end. Each function run gets a child process of its own, which its slot starts once it
-//! has claimed the run; the worker itself calls only short product code, guarded: preparing a run
-//! and a program task's function.
+//! has claimed the run; the worker itself calls only short product code, guarded: preparing a run.
 
 mod call;
 mod child_handle;
@@ -24,7 +23,6 @@ use crate::store::claim::{self, Claimed, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::workers;
-use crate::task::{Body, ProgramFn};
 use child_handle::ChildHandle;
 use decide::{CallFacts, CallFailure, decide, unreachable};
 use lease::Lease;
@@ -225,17 +223,13 @@ async fn drive(
         }
     };
 
-    // A program task needs no child: the worker calls its function and starts its program itself. The
-    // child is started before the turn, so a child that fails to start never leaves a run that
+    // The child is started before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called.
-    let call_in = match &task.spec.body {
-        Body::Program(program) => CallIn::Worker(*program),
-        Body::Function(_) => match ChildHandle::start(&context.spawner).await {
-            Ok(child) => CallIn::Child(child),
-            Err(error) => {
-                return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
-            }
-        },
+    let mut child = match ChildHandle::start(&context.spawner).await {
+        Ok(child) => child,
+        Err(error) => {
+            return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
+        }
     };
 
     // A run that lost its turn drops its unused child here, which kills it.
@@ -244,11 +238,7 @@ async fn drive(
     }
 
     let started_at = Utc::now();
-    // A program task's program has no way to warn.
-    let (outcome, warnings) = match call_in {
-        CallIn::Worker(program) => (call::program(context, run, task, program, input, lease).await, Vec::new()),
-        CallIn::Child(mut child) => call::function(context, &mut child, run, task, input, lease).await,
-    };
+    let (outcome, warnings) = call::function(context, &mut child, run, task, input, lease).await;
     decide(context, run, task, outcome, warnings, started_at)
 }
 
@@ -263,13 +253,6 @@ async fn take_turn(context: &WorkerContext, run: &RunRow, task: &RegisteredTask)
         Ok(FunctionStart::Lost) => Err(Decision::Nothing),
         Err(error) => Err(Decision::database(error)),
     }
-}
-
-/// Where a run's call happens: a program task's function and program in the worker, a function in a
-/// child.
-enum CallIn {
-    Worker(ProgramFn),
-    Child(ChildHandle),
 }
 
 /// A run that lost the race for its turn goes back at once. Its stored reason names no holder: the

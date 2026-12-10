@@ -77,26 +77,6 @@ A task function receives a `Run`, which has none of these, so only the test read
 `RunView::for_test(task, RunStatus::Failed)` is what an `on_event` callback receives inside
 `Event::Finished`, with nil ids, as a test run has. Set any other field on the value.
 
-### Program tasks
-
-For a program task, `.test(&run, input)` (`.test(&run)` for one without input) returns
-`Outcome::Succeeded` with the `ProgramSpec` it would start. Read it through `program()`, `args()`,
-`env()`, `pass_env()`, `pass_secret_env()` and `dir()`. A program task that takes `date: ForDate`
-gets the `TestRun`'s date, given with `.date(date)`. Only the engine starts a `ProgramSpec`.
-
-As in production, the input goes through JSON, and a value passed with `.arg(…)` that begins with
-`-` is `Failed`, unless the program calls `.values_may_be_options()`.
-
-```rust
-#[test]
-fn exports_every_row() {
-    let candles = Candles { date: date!("2026-11-20"), rows: 40 };
-    let Outcome::Succeeded(program) = export_csv.test(&TestRun::new(export_csv), candles) else { panic!("refused") };
-    assert_eq!(program.program(), "./export");
-    assert_eq!(program.args(), ["40"]);
-}
-```
-
 ### Program steps
 
 A test run starts no program. Each `run.run_program(…)` ends as the next
@@ -111,7 +91,24 @@ A test run starts no program. Each `run.run_program(…)` ends as the next
 | `Outcome::Stopped(reason)` | An error, as a step the run's stop ended does; the run is asked to stop then, and stays so for every later `.test` with that `TestRun`. |
 
 A run already asked to stop does not start the step: it returns an error, read as `Stopped`, and its
-ending is kept for the next step. Read what the task asked to run with `run.programs()`.
+ending is kept for the next step. As in production, a value passed with `.arg(…)` that begins with
+`-` is refused before the step, and the run is `Failed`, unless the program calls
+`.values_may_be_options()`; a program given `.stdin(…)` twice is refused the same way. A refused
+program is not recorded. Read what the task asked to run with `run.programs()`: each `ProgramSpec`
+has `program()`, `args()`, `env()`, `pass_env()`, `pass_secret_env()`, `dir()` and `stdin()`, what
+it gets on standard input. Only the engine starts a `ProgramSpec`.
+
+```rust
+#[tokio::test]
+async fn exports_every_row() {
+    let candles = Candles { date: date!("2026-11-20"), rows: 40 };
+    let run = TestRun::new(export_csv).program_ending(Outcome::Succeeded(()));
+    assert_eq!(export_csv.test(&run, candles).await, Outcome::Succeeded(()));
+    let programs = run.programs();
+    assert_eq!(programs[0].program(), "./export");
+    assert_eq!(programs[0].args(), ["40"]);
+}
+```
 
 ## Testing schedules
 
@@ -228,7 +225,7 @@ the fix, on:
 
 - two pipelines or two schedules with the same name, or a task named in two pipelines;
 - two tasks compiled into the binary with the same name (give one another with `#[task(name = "…")]`);
-- a `#[task]` or `#[program]` compiled into the binary that no pipeline names;
+- a `#[task]` compiled into the binary that no pipeline names;
 - a link to a task no pipeline names, a parent listed twice, a cycle, or a join whose parents share
   no first task;
 - a task named as a parent in two links of one child, two links of one child where one task leads
@@ -279,10 +276,6 @@ Only `check` runs the pass: a role builds the definition without it.
 It warns, without failing, about:
 
 - each task whose own `time_to_stop` is longer than `stop_within`, which a deploy cannot give it;
-- each program task whose program gets no passed variable (its own or the definition's) and no
-  `.env(…)`, so it starts with an empty environment. `check` calls the task's function to see its
-  program, so it can only look at a program task that takes no input and is not
-  [off](schedules.md#different-deployments);
 - each schedule whose runs are for a date (from its `.for_previous_date()` or its
   `.for_latest_date()`) that its task's `dates` rule turns off on every occurrence of the
   year-ahead pass, so it never runs. It is not a problem, because a task whose dates begin later is

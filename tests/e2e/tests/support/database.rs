@@ -211,6 +211,56 @@ pub async fn finished_chain(pool: &PgPool, pipeline: &str, task: &str, minutes_a
     chain
 }
 
+/// How a run put straight into the history by [`ended_yesterday`] ended.
+#[derive(Debug, Clone, Copy, Default)]
+// Each flag is its own stored fact of the run.
+#[allow(clippy::struct_excessive_bools)]
+pub struct Ended<'a> {
+    pub task: &'a str,
+    pub status: &'a str,
+    pub warned: bool,
+    pub marked: bool,
+    pub expired_quietly: bool,
+    pub dry_run: bool,
+}
+
+impl<'a> Ended<'a> {
+    pub fn new(task: &'a str, status: &'a str) -> Self {
+        Ended { task, status, ..Ended::default() }
+    }
+}
+
+/// Puts a finished run straight into the history, in a chain of its own, as if it had ended a day
+/// ago, a second after it started; returns its id.
+pub async fn ended_yesterday(pool: &PgPool, ended: Ended<'_>) -> Uuid {
+    let run = Uuid::new_v4();
+    let reason = if ended.warned { "Succeeded with a warning: rows skipped." } else { "It ended." };
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
+                    VALUES (gen_random_uuid(), 'basics', $2, now() - interval '1 day 1 second')
+                    RETURNING chain_id, started_at)
+         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+                                           dry_run, calls, status, reason, warnings, started_at, finished_at,
+                                           marked_by, marked_at, expired_quietly, for_date)
+         SELECT $1, $2, 'default', 0, started_at, 'client', chain_id, started_at, $8, 1, $3, $4,
+                CASE WHEN $5 THEN ARRAY['rows skipped'] END, started_at, started_at + interval '1 second',
+                CASE WHEN $6 THEN 'alice' END, CASE WHEN $6 THEN now() END, $7, started_at::date
+           FROM c",
+    )
+    .bind(run)
+    .bind(ended.task)
+    .bind(ended.status)
+    .bind(reason)
+    .bind(ended.warned)
+    .bind(ended.marked)
+    .bind(ended.expired_quietly)
+    .bind(ended.dry_run)
+    .execute(pool)
+    .await
+    .unwrap();
+    run
+}
+
 /// True once no finished run waits to be delivered.
 pub const ALL_DELIVERED: &str = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)";
 

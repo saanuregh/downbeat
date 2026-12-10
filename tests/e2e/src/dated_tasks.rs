@@ -89,16 +89,6 @@ pub async fn latest_only(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
-/// A dated program task: its function and its program both see the date. It prints both, and fails
-/// when they differ.
-#[program]
-pub fn dated_program(date: ForDate) -> Program {
-    crate::shell(
-        r#"echo "$TASK_DATE $FROM_FUNCTION"; [ "$TASK_DATE" = "$FROM_FUNCTION" ] || { echo "TASK_DATE is '$TASK_DATE'" >&2; exit 1; }"#,
-    )
-    .env("FROM_FUNCTION", date)
-}
-
 /// Every date before today is valid, so today never is.
 fn before_today(date: NaiveDate) -> bool {
     date < chrono::Utc::now().date_naive()
@@ -394,7 +384,6 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(dated_target);
     pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
     pipeline.task(latest_only).latest_date_only();
-    pipeline.task(dated_program);
     pipeline
         .task(yesterday_at_most)
         .dates(before_today)

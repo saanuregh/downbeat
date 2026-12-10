@@ -154,6 +154,11 @@ start. The console's options are in [Start](../operate/actions.md#start).
   (`conflict` otherwise).
 - **`chains.cancel`** is `not_found` for a chain with no runs, and `conflict` when it was already
   cancelled.
+- **Needs attention.** `RunView::needs_attention()` in the Rust client is the alert rule for a run:
+  failed, expired without `expired_quietly`, or succeeded with warnings no person marked; never a
+  dry run or an unfinished run. `Event::needs_attention` asks it for a finished run. A
+  `RunSummary` (`TaskView.last_run`, `ChainNode.runs`, `CalendarEntry.run`) carries its answer as
+  `needs_attention`; an older server leaves it out, which reads as false.
 
 ### Pauses and overrides
 
@@ -215,12 +220,18 @@ start. The console's options are in [Start](../operate/actions.md#start).
 ### `report.get`
 
 Each task's last `days` calendar days in the definition's zone, the last being today so far, and
-yesterday's failed runs and runs that succeeded with warnings (at most 50 each, newest first).
+yesterday's runs that need attention, at most 50 of each kind, newest first: `failed_yesterday`,
+`expired_yesterday` (expired without `.expire_quietly()`) and `warned_yesterday` (succeeded with
+warnings no person marked). Dry runs are in none of them.
 
 - Tasks listed: every task in the definition, and any other task that ran in the window, so a removed
-  task's failures still show. Tasks that failed yesterday come first, most failures first, then the
-  rest by name.
+  task's failures still show. Tasks come by yesterday's failures, most first, then by yesterday's
+  expired runs that need attention, most first, then the rest by name.
 - Runs count on the day they finished. Dry runs and joined starts are not counted.
+- `DayReport.expired_needing_attention` counts the day's expired runs that did not expire quietly;
+  they are in `expired` too.
+- An older server sends neither `expired_yesterday` nor `expired_needing_attention`; they read as
+  empty and 0.
 - Every count, time and listed run comes from the runs still in the history; a run pruned since is
   neither counted nor listed.
 
@@ -255,7 +266,7 @@ A word from a closed set is an enum in Rust, written in JSON as the same text:
 | `QueuedBecause`, `SkippedBecause`, `FailedBecause` | A run's reason codes |
 | `StartedBy` | `RunView.started_by` |
 | `CallEnded` | `CallView.ended` |
-| `TaskKind` | `TaskView.kind`: `function` or `program` |
+| `TaskKind` | `TaskView.kind`: always `function`; older servers sent `program` for a task done by a program |
 | `DateState` | `RecentDate.state` |
 | `BackfillState` | `BackfillView.state`: `running`, `done`, `failed` or `cancelled` |
 | `LinkKind` | `PipelineNode.link`: `after` |
