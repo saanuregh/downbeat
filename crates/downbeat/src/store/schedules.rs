@@ -133,7 +133,8 @@ pub(crate) async fn states(
 }
 
 /// Records a scheduled request that made no run, apart from runs, so the calendar can show where
-/// the occurrence went: the run it joined, or the run that had already done its work.
+/// the occurrence went: the run it joined, the run a later occurrence took over from it, or the
+/// run that had already done its work.
 pub(crate) async fn record_no_run(
     connection: &mut PgConnection,
     schedule: &str,
@@ -160,6 +161,9 @@ pub(crate) async fn record_no_run(
 pub(crate) enum NoRunBecause {
     /// It joined that queued run of the same work.
     Joined,
+    /// Its run, still queued, was taken over by a later scheduled occurrence of the same work, and
+    /// is now that occurrence's.
+    TakenOver,
     /// `.unless_already_done()`: that run already did the same work for the date.
     AlreadyDone,
 }
@@ -168,13 +172,16 @@ impl NoRunBecause {
     fn as_str(self) -> &'static str {
         match self {
             NoRunBecause::Joined => "joined",
+            NoRunBecause::TakenOver => "taken_over",
             NoRunBecause::AlreadyDone => "already_done",
         }
     }
 
     /// Reads a stored word; `None` for one a newer build wrote, which this build does not know.
     fn from_stored(word: &str) -> Option<Self> {
-        [NoRunBecause::Joined, NoRunBecause::AlreadyDone].into_iter().find(|because| because.as_str() == word)
+        [NoRunBecause::Joined, NoRunBecause::TakenOver, NoRunBecause::AlreadyDone]
+            .into_iter()
+            .find(|because| because.as_str() == word)
     }
 }
 
@@ -185,12 +192,17 @@ pub(crate) struct NoRun {
     pub(crate) run_id: Uuid,
     pub(crate) at: DateTime<Utc>,
     pub(crate) because: NoRunBecause,
+    /// For [`NoRunBecause::TakenOver`], the schedule and due time of the occurrence the run is
+    /// now for; `None` once the run is no longer kept.
+    pub(crate) taken_by: Option<(String, DateTime<Utc>)>,
 }
 
-/// An `occurrence_without_run` row as read: schedule, due time, run, when, and why it made no run.
-type NoRunRow = (String, DateTime<Utc>, Uuid, DateTime<Utc>, String);
+/// An `occurrence_without_run` row as read: schedule, due time, run, when, why it made no run, and
+/// for a run taken over, the schedule and due time the run now has.
+type NoRunRow = (String, DateTime<Utc>, Uuid, DateTime<Utc>, String, Option<String>, Option<DateTime<Utc>>);
 
-/// The requests of each schedule due between its first and last time that made no run. A row whose
+/// The requests of each schedule due between its first and last time that made no run, each run
+/// taken over with the occurrence it is now for, read from the run wherever it is. A row whose
 /// reason this build does not know, written by a newer one during a rolling deploy, is left out,
 /// so one new word never fails the calendar: its occurrence shows without what it became.
 pub(crate) async fn no_runs_between(
@@ -200,9 +212,12 @@ pub(crate) async fn no_runs_between(
     lasts: &[DateTime<Utc>],
 ) -> sqlx::Result<Vec<NoRun>> {
     let rows: Vec<NoRunRow> = sqlx::query_as(
-        "SELECT o.schedule, o.due_at, o.run_id, o.recorded_at, o.skipped_because
+        "SELECT o.schedule, o.due_at, o.run_id, o.recorded_at, o.skipped_because,
+                COALESCE(r.schedule, h.schedule), COALESCE(r.due_at, h.due_at)
            FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
-           JOIN downbeat.occurrence_without_run o ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at",
+           JOIN downbeat.occurrence_without_run o ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at
+           LEFT JOIN downbeat.run r ON r.run_id = o.run_id AND o.skipped_because = 'taken_over'
+           LEFT JOIN downbeat.run_history h ON h.run_id = o.run_id AND o.skipped_because = 'taken_over'",
     )
     .bind(schedules)
     .bind(firsts)
@@ -211,8 +226,9 @@ pub(crate) async fn no_runs_between(
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(schedule, due_at, run_id, at, because)| {
-            Some(NoRun { schedule, due_at, run_id, at, because: NoRunBecause::from_stored(&because)? })
+        .filter_map(|(schedule, due_at, run_id, at, because, taken_by, taken_due_at)| {
+            let because = NoRunBecause::from_stored(&because)?;
+            Some(NoRun { schedule, due_at, run_id, at, because, taken_by: taken_by.zip(taken_due_at) })
         })
         .collect())
 }

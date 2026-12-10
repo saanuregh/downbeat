@@ -134,7 +134,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
 | `reaper.rs` | Taking back lost runs; ending cancelled runs, and expiring queued runs past their `expires_at` or their task's `start_within`, each quiet as `Registry::expires_quietly` says (a task missing from the build fails after the default `start_within`); pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic loops. |
-| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, with the schedule's window stored as their `run_at` and `expires_at`; for a `.unless_already_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
+| `server/fire.rs` | Registering and firing schedules; creating scheduled runs, with the schedule's window stored as their `run_at` and `expires_at`; recording in `occurrence_without_run` an occurrence that joined a queued run, one whose queued run a later occurrence took over, and, for a `.unless_already_done()` schedule, one that made no run because the same work already succeeded for the date. |
 | `server/backfill.rs` | Driving backfills. |
 | `server/delivery.rs` | Delivering finished runs and events to `on_event`. |
 | `server/watch.rs` | Overdue and recovered tasks. |
@@ -209,7 +209,7 @@ Every engine table is in schema `downbeat`, created by the migrations in
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, RPC and console, backfill |
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, whether an expired run expired quietly, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.unless_already_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
-| `occurrence_without_run` | Scheduled requests that made no run: schedule, due time, the run they joined or that had already done the work (`skipped_because`), when. Kept two days. | Firing | Calendar, pruning |
+| `occurrence_without_run` | Scheduled requests that made no run: schedule, due time, the run they joined, the run a later occurrence took over from them, or the run that had already done the work (`skipped_because`), when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Server registration and firing, override changes | Firing, task and schedule views |
 | `schedule_override` | Dated overrides. Unique per schedule and date. | RPC and console | Firing, calendar, previews |
 | `pause` | Active pauses of schedules, tasks and queues, and of everything (`kind = 'all'`). | RPC and console | Claim, firing, views, overdue check |
@@ -293,8 +293,14 @@ sequenceDiagram
    window for the run's date (`schedule::window`, no database read), and calls
    `store::runs::create`, whose one statement either creates the run and its chain or joins a
    queued one (`INSERT … ON CONFLICT` on the same work, with the chain inserted only for a created
-   run). The watermark and next due time are updated in the same transaction. A full batch is
-   followed at once by the next.
+   run). When a scheduled request joins a queued scheduled run, that statement leaves the run's
+   `due_at` as it was and returns it with the run's `schedule`, and a second `UPDATE` writes the
+   request's schedule, due time and window: the take-over. The upsert's row lock holds until the
+   transaction ends, so no claim or other firing sees the run between the two, because
+   `RETURNING old` needs Postgres 18. `create_run` then records the occurrence that made no run
+   in `occurrence_without_run`: the request's (`joined`), or the one whose run it took over
+   (`taken_over`). The watermark and next due time are updated in the same transaction. A full
+   batch is followed at once by the next.
 3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
    its fence, and reads in the same statement whether its chain was started with
    `ignore_conditions`.

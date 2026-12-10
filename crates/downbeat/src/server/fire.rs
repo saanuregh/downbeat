@@ -15,7 +15,7 @@ use crate::schedule::plan::{self, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::starting::turn_key;
 use crate::store::overrides;
-use crate::store::runs::{self, Created, NewRun, Place};
+use crate::store::runs::{self, Created, NewRun, Place, TakenFrom};
 use crate::store::schedules::NoRunBecause;
 use crate::store::{audit, history, pauses, schedules};
 use crate::task::KeyedInput;
@@ -128,9 +128,11 @@ async fn fire(
 }
 
 /// Creates the run for an occurrence, for `for_date`, applying rule 1: a request for work already
-/// queued joins it. For a `.unless_already_done()` schedule, work that has already succeeded for
-/// the date makes no run. The schedule's own window is stored on the run: its `not_before` as the
-/// run's earliest start, and its latest start as the run's expiry.
+/// queued joins it, and the occurrence is recorded as having made no run. When the queued run is
+/// another scheduled occurrence's and has not been claimed, this occurrence takes it over instead,
+/// and the earlier occurrence is the one recorded. For a `.unless_already_done()` schedule, work
+/// that has already succeeded for the date makes no run. The schedule's own window is stored on
+/// the run: its `not_before` as the run's earliest start, and its latest start as the run's expiry.
 async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
@@ -168,10 +170,16 @@ async fn create_run(
         )
     };
     let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;
-    if let Created::Joined { run_id, .. } = created {
-        schedules::record_no_run(connection, &schedule.name, occurrence.at, run_id, NoRunBecause::Joined)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    let Created::Joined { run_id, taken_from, .. } = created else { return Ok(()) };
+    // The occurrence that made no run: this one, or the earlier one whose run this one took over.
+    let ((made_no_run, due_at), because) = match taken_from {
+        // The same occurrence fired again, as builds that alternate during a deploy may do: it
+        // still has the run.
+        Some(TakenFrom { schedule: earlier, due_at }) if earlier == schedule.name && due_at == occurrence.at => {
+            return Ok(());
+        }
+        Some(TakenFrom { schedule: earlier, due_at }) => ((earlier, due_at), NoRunBecause::TakenOver),
+        None => ((schedule.name.clone(), occurrence.at), NoRunBecause::Joined),
+    };
+    schedules::record_no_run(connection, &made_no_run, due_at, run_id, because).await.map_err(|error| error.to_string())
 }

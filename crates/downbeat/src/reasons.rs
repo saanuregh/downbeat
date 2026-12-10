@@ -423,6 +423,22 @@ pub(crate) fn joined(run_id: Uuid) -> String {
     format!("Joined run {}, which was already queued for the same work.", short(run_id))
 }
 
+/// An occurrence whose queued run a later scheduled occurrence of the same work took over; `by` is
+/// that occurrence's schedule and due time, `None` once the run is no longer kept.
+pub(crate) fn taken_over(run_id: Uuid, by: Option<(&str, DateTime<Utc>)>, zone: Tz) -> String {
+    match by {
+        Some((schedule, due_at)) => format!(
+            "Taken over by {schedule}'s occurrence due at {}, which asked for the same work while run {} was still queued.",
+            clock(due_at, zone),
+            short(run_id)
+        ),
+        None => format!(
+            "Taken over by a later occurrence, which asked for the same work while run {} was still queued.",
+            short(run_id)
+        ),
+    }
+}
+
 pub(crate) fn marked_succeeded(by: &str, note: &str) -> String {
     format!("Marked as succeeded by {by}: {note}")
 }

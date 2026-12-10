@@ -349,9 +349,13 @@ and a request made with `even_if_queued`, `dry_run`, `without_children`, `ignore
 
 - A scheduled request that joins is not a run. The calendar shows its occurrence as skipped, naming
   the run it joined, for two days.
-- A run that a later request joined no longer shows under the occurrence it was created for: it
-  shows under the schedule's next occurrence when that joined it, and under no occurrence when any
-  other start, such as Run now, joined it.
+- A scheduled request for work whose run another scheduled occurrence queued, and no worker has
+  claimed yet, takes that run over: the run becomes the later occurrence's, with its due time and
+  window, and the calendar shows the earlier occurrence as skipped, naming the later one
+  ([several schedules](schedules.md#several-schedules-for-one-task)).
+- A scheduled run that another start joined, such as Run now, or a later occurrence after a
+  worker claimed it, no longer shows under the occurrence it was created for, because the join
+  keeps the later due time.
 
 **Rule 2 has no exceptions.** One setting widens it:
 

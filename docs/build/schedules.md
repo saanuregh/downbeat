@@ -53,6 +53,13 @@ pipeline
     .schedule(daily_at(time!("18:00")).named("evening_check"));
 ```
 
+When an occurrence asks for work whose run from an earlier occurrence, of this schedule or
+another, is still queued, that run becomes the later occurrence's: it takes its due time, its
+[window](#a-schedules-own-window), its quiet setting and its `.unless_already_done()`, and keeps the
+higher priority. The calendar shows the earlier occurrence as skipped, naming the later one. Once
+a worker has claimed the run, or when a person, a program or a link started it, the occurrence
+joins it as any request does ([the same work](pipelines.md#the-same-work-is-done-once)).
+
 `.schedule(…)` takes one schedule, or a list, an array or an `Option` of them, and adds each. For
 one schedule per input, such as one per account, build the list in a loop or a `map`, and name
 each after its input:
@@ -120,9 +127,10 @@ pipeline
 - Only the schedule's own occurrences look. Run now, a start by hand, a backfill and a link run as
   usual, except a start that joins the schedule's queued run: it becomes that run, which still
   looks, so it is skipped if the work was done meanwhile.
-- A run of the same work that has not begun when a later time fires is joined, as any request for
-  queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). If that run then fails,
-  that later time does not try again. So on a date whose
+- A run of the same work still queued when a later time fires becomes that time's run
+  ([several schedules](#several-schedules-for-one-task)); one already claimed is joined, as any
+  request for queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). Either
+  way the times make one run, and if it fails, neither tries again. So on a date whose
   [`not_before`](dated-tasks.md#when-a-dates-run-may-start) comes after several of the times, such
   as a late session's, those times make one run. To try
   again after a failure whenever the date becomes ready, use `retries` and `retry_after` instead.
@@ -344,7 +352,8 @@ window and alerts when it expires.
   schedule's.
 - Whether an expiry needs attention is decided by the schedule the run names. A run started by a
   person, a program, a link or a backfill names none, so only the entry's `.expire_quietly()`
-  counts for it.
+  counts for it. A queued run a later occurrence took over names that occurrence's schedule, and
+  has that schedule's window ([several schedules](#several-schedules-for-one-task)).
 - A start that joins a run waiting for its schedule's `not_before` starts it at once
   ([the same work](pipelines.md#the-same-work-is-done-once)).
 - An `every` schedule defaults to `.start_within` its interval and expires quietly, because by then

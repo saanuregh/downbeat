@@ -160,18 +160,34 @@ impl NewRun {
 }
 
 /// What creating a run did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Created {
-    New { run_id: Uuid, chain_id: Uuid },
-    Joined { run_id: Uuid, chain_id: Uuid },
+    New {
+        run_id: Uuid,
+        chain_id: Uuid,
+    },
+    /// It joined that queued run. `taken_from` is set when a scheduled request took over a
+    /// scheduled run: the occurrence the run was for until then.
+    Joined {
+        run_id: Uuid,
+        chain_id: Uuid,
+        taken_from: Option<TakenFrom>,
+    },
 }
 
 impl Created {
-    pub(crate) fn run_id(self) -> Uuid {
+    pub(crate) fn run_id(&self) -> Uuid {
         match self {
-            Created::New { run_id, .. } | Created::Joined { run_id, .. } => run_id,
+            Created::New { run_id, .. } | Created::Joined { run_id, .. } => *run_id,
         }
     }
+}
+
+/// The occurrence a scheduled run was for before a later occurrence took it over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TakenFrom {
+    pub(crate) schedule: String,
+    pub(crate) due_at: DateTime<Utc>,
 }
 
 /// Creates a run, applying rule 1 of "the same work is done once" in the same statement: a request
@@ -181,6 +197,12 @@ impl Created {
 /// with the run's `ignore_conditions`: a run that joins queued work leaves no chain behind and does
 /// not change the chain of the run it joins. The run's reference to its chain is checked
 /// at the end of the statement, when the chain row exists.
+///
+/// A scheduled request that joins a run a schedule started, while that run is still queued, takes
+/// it over instead: a second statement gives the run the request's schedule, due time, earliest
+/// start and expiry, and the answer names the occurrence the run was for. The first statement
+/// leaves that run's due time as it was, so it returns it, and its row lock holds until the
+/// transaction ends, so no other firing or claim sees the run between the two statements.
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
     let run_id = Uuid::now_v7();
     let (chain_id, parents, new_chain) = match &run.place {
@@ -190,7 +212,15 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     let queued_because = run.not_before.map(|_| QueuedBecause::ScheduledLater);
     let timeout = run.timeout_override.map(Timeout::as_interval);
 
-    let (returned_id, created, returned_chain): (Uuid, bool, Uuid) = sqlx::query_as(
+    // The take-over test, `$8` being the request's `started_by`, appears twice below because SET
+    // and RETURNING cannot share an expression; both read the same locked row.
+    let (returned_id, created, returned_chain, taken_from, earlier_due_at): (
+        Uuid,
+        bool,
+        Uuid,
+        Option<String>,
+        DateTime<Utc>,
+    ) = sqlx::query_as(
         "WITH r AS (
             INSERT INTO downbeat.run AS r (
                 run_id, task_name, queue, priority, run_at, due_at, expires_at, started_by, schedule, chain_id,
@@ -200,7 +230,9 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
                     $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
             ON CONFLICT (task_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work
             DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
-                          due_at = GREATEST(r.due_at, EXCLUDED.due_at),
+                          due_at = CASE WHEN $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
+                                             AND r.status = 'queued' THEN r.due_at
+                                        ELSE GREATEST(r.due_at, EXCLUDED.due_at) END,
                           run_at = LEAST(r.run_at, EXCLUDED.run_at),
                           queued_because = CASE WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_because
                                                 ELSE r.queued_because END,
@@ -208,11 +240,14 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
                                                ELSE r.queued_reason END,
                           expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
                                             ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
-            RETURNING r.run_id, (xmax = 0) AS created, r.chain_id),
+            RETURNING r.run_id, (xmax = 0) AS created, r.chain_id,
+                      CASE WHEN $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
+                                AND r.status = 'queued' THEN r.schedule END AS taken_from,
+                      r.due_at),
          c AS (
             INSERT INTO downbeat.chain (chain_id, pipeline, first_task, backfill_id, ignore_conditions)
             SELECT r.chain_id, $24, $2, $25, $17 FROM r WHERE r.created AND $26)
-         SELECT run_id, created, chain_id FROM r",
+         SELECT run_id, created, chain_id, taken_from, due_at FROM r",
     )
     .bind(run_id)
     .bind(&run.task)
@@ -243,11 +278,29 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     .fetch_one(&mut *connection)
     .await?;
 
-    Ok(if created {
-        Created::New { run_id: returned_id, chain_id: returned_chain }
-    } else {
-        Created::Joined { run_id: returned_id, chain_id: returned_chain }
-    })
+    if created {
+        return Ok(Created::New { run_id: returned_id, chain_id: returned_chain });
+    }
+    let Some(schedule) = taken_from else {
+        return Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain, taken_from: None });
+    };
+    sqlx::query(
+        "UPDATE downbeat.run
+            SET schedule = $2, due_at = COALESCE($3, $4, now()), run_at = COALESCE($4, now()), expires_at = $5,
+                queued_because = $6, queued_reason = $7
+          WHERE run_id = $1",
+    )
+    .bind(returned_id)
+    .bind(&run.schedule)
+    .bind(run.due_at)
+    .bind(run.not_before)
+    .bind(run.expires_at)
+    .bind(queued_because)
+    .bind(&run.queued_reason)
+    .execute(&mut *connection)
+    .await?;
+    let taken_from = TakenFrom { schedule, due_at: earlier_due_at };
+    Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain, taken_from: Some(taken_from) })
 }
 
 /// One call of a run's function, kept in the run's call log.

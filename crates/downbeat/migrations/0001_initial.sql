@@ -169,13 +169,14 @@ CREATE TABLE downbeat.run_delivery (
 );
 
 -- Scheduled requests that made no run, kept two days for the calendar: they joined a queued run
--- of the same work, or found it already done (`.unless_already_done()`). `run_id` is that run.
+-- of the same work, had their queued run taken over by a later scheduled occurrence, or found the
+-- work already done (`.unless_already_done()`). `run_id` is that run.
 CREATE TABLE downbeat.occurrence_without_run (
     schedule        text NOT NULL,
     due_at          timestamptz NOT NULL,
     run_id          uuid NOT NULL,
     recorded_at     timestamptz NOT NULL DEFAULT now(),
-    skipped_because text NOT NULL CHECK (skipped_because IN ('joined', 'already_done')),
+    skipped_because text NOT NULL CHECK (skipped_because IN ('joined', 'taken_over', 'already_done')),
     -- The calendar: what each occurrence of a schedule became.
     PRIMARY KEY (schedule, due_at)
 );

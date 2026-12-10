@@ -338,19 +338,31 @@ hashes are equal. Every run has a date (rule 1.9).
    chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
    its `expires_at` the later, or null when either is null, and its `run_at` the earlier, with
    the reason for waiting of the request that gave it, so a start that joins a run waiting for a
-   later start, such as its schedule's `not_before` (rule 8.11), ends the wait. No run and no chain is created. The calendar matches runs to occurrences by `due_at`, so the occurrence the
-   run was created for no longer shows it; this is accepted.
+   later start, such as its schedule's `not_before` (rule 8.11), ends the wait. No run and no
+   chain is created. One join differs: a scheduled request that joins a run `started_by =
+   schedule` whose `status` is still `queued`, from another schedule or its own, *takes it
+   over*. The run keeps the greater `priority` and takes the request's `schedule`, `due_at`,
+   `run_at` (with its reason for waiting) and `expires_at`, null when the request has none,
+   because the run then belongs to the later occurrence on the calendar and follows that
+   schedule's window, quiet setting and `.unless_already_done()`. It happens in the firing
+   transaction, with the run's row locked from the upsert until the transaction ends, so two
+   schedules firing at once take the run over one after the other. A run already claimed is
+   joined as above: its worker prepares it from the values it read.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person or a program,
    unless the request is *deliberate*.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
    `ignore_conditions`, `wait_until` or a timeout. Rule 1 must not cover deliberate requests,
    linked children, backfill runs or retries.
 5. A scheduled request that joins must write an `occurrence_without_run` row naming its schedule,
-   its occurrence's due time and the run it joined, and no run or history row. The calendar must show
-   that occurrence as `skipped` with the joined run's id, unless a run of the occurrence finished
-   later. Such rows must be pruned after two days. An occurrence that makes no run because its work
-   is already done (rule 8.8) writes the same row, marked `already_done`, naming the run that did
-   the work.
+   its occurrence's due time and the run it joined, marked `joined`, and no run or history row.
+   When it takes the run over, the row is written instead for the occurrence the run was for
+   until then, its `schedule` and `due_at` as the upsert returned them, marked `taken_over`, and
+   none for the request, whose occurrence now has the run; when both are the same occurrence,
+   fired twice, no row is written. The calendar must show that occurrence as `skipped` with the
+   run's id, unless a run of the occurrence finished later; a `taken_over` row's reason names the
+   schedule and due time the run has now, read from the run in the same statement. Such rows
+   must be pruned after two days. An occurrence that makes no run because its work is already
+   done (rule 8.8) writes the same row, marked `already_done`, naming the run that did the work.
 6. A person's or program's request that joins must write an audit row `start_joined`, and the
    start must answer `Started::Joined` with the joined run's id.
 
@@ -456,9 +468,10 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
     first (rule 8.8); this check covers a run created while the same work had begun, which
     same-work rule 2 makes wait for it. A request made while the same work is queued and not begun
     joins it (same-work rule 1) and makes no run, so if that run fails the occurrence is not tried
-    again. Run now, though it names the schedule, starts as `person` and is not checked; a start
-    that joins a queued scheduled run joins a run that is (same-work rule 1 keeps its
-    `started_by`).
+    again. The check reads the schedule the run names, which after a take-over (rule 5.2) is the
+    later occurrence's. Run now, though it names the schedule, starts as `person` and is not
+    checked; a start that joins a queued scheduled run joins a run that is (same-work rule 1 keeps
+    its `started_by`).
 
 ## 7. Links and chains
 

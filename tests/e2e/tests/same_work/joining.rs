@@ -3,8 +3,6 @@
 
 use crate::support;
 
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, ChainView, Done, Page, Report, RunStatus, RunView, RunsQuery, TaskView};
@@ -110,70 +108,6 @@ async fn a_plain_request_that_joins_keeps_the_higher_priority_and_the_later_due_
     assert_eq!(priority, 9, "the join kept the greater priority");
     assert!(later_due, "the join kept the later due time");
     assert_eq!(expiry, None, "a request that never expires lifts the expiry");
-}
-
-// Rule 5.2: a scheduled request with a smaller priority, an earlier due time and an earlier
-// expiry joins without lowering any of them.
-#[tokio::test]
-async fn a_scheduled_request_that_joins_lowers_neither_priority_nor_due_time_nor_expiry() {
-    let database = Database::fresh().await;
-    downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
-    let fire = || downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Ticker));
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    fire().await.unwrap();
-    let first: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE task_name = 'ticker'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    raise(&database.pool, first).await;
-
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    fire().await.unwrap();
-    let (runs, joins): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticker'),
-                (SELECT count(*) FROM downbeat.occurrence_without_run WHERE schedule = 'ticker' AND run_id = $1)",
-    )
-    .bind(first)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!((runs, joins), (1, 1), "the second occurrence joined the queued run");
-    assert_eq!(kept_values(&database.pool, first).await, (9, true, Some(true)));
-}
-
-#[tokio::test]
-async fn a_scheduled_run_that_joins_keeps_the_later_expiry() {
-    let database = Database::fresh().await;
-    database.hold("ticker").await;
-    downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
-    let fire = || downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Ticker));
-    let expiry = || async {
-        sqlx::query_as::<_, (i64, Option<DateTime<Utc>>)>(
-            "SELECT count(*), max(expires_at) FROM downbeat.run WHERE task_name = 'ticker'",
-        )
-        .fetch_one(&database.pool)
-        .await
-        .unwrap()
-    };
-
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    fire().await.unwrap();
-    let (runs, first) = expiry().await;
-    assert_eq!(runs, 1);
-    let first = first.expect("an `every` schedule's run expires");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    fire().await.unwrap();
-
-    let (runs, joined) = expiry().await;
-    assert_eq!(runs, 1, "the second occurrence joined the queued run");
-    let joined = joined.expect("both had an expiry, so the join keeps one");
-    assert!(joined > first, "the join kept {joined}, not the later expiry; the first was {first}");
-    let joins: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.occurrence_without_run WHERE schedule = 'ticker'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(joins, 1);
 }
 
 // Rule 5.2: a start that joins a run waiting for a later start ends the wait.

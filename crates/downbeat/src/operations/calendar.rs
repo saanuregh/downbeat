@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::rpc::types::{CalendarDay, CalendarEntry, DayOff, PauseKind, RunStatus, RunSummary};
 use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 
 use super::{Error, Operations};
 use crate::reasons;
@@ -54,7 +55,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
                 task: schedule.task.to_owned(),
                 at: occurrence.at,
                 paused,
-                run: became(became_runs.get(&key), became_no_run.get(&key)),
+                run: became(became_runs.get(&key), became_no_run.get(&key), registry.zone),
             });
         }
     }
@@ -131,13 +132,17 @@ async fn what_occurrences_became(
 
 /// What an occurrence became: its latest run, or the request that made no run, whichever came
 /// later.
-fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>) -> Option<RunSummary> {
+fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>, zone: Tz) -> Option<RunSummary> {
     let run = run.map(views::summary);
     let no_run = no_run.map(|no_run| RunSummary {
         run_id: no_run.run_id,
         status: RunStatus::Skipped,
         reason: match no_run.because {
             NoRunBecause::Joined => reasons::joined(no_run.run_id),
+            NoRunBecause::TakenOver => {
+                let by = no_run.taken_by.as_ref().map(|(schedule, due_at)| (schedule.as_str(), *due_at));
+                reasons::taken_over(no_run.run_id, by, zone)
+            }
             NoRunBecause::AlreadyDone => reasons::already_done(no_run.run_id),
         },
         at: no_run.at,
