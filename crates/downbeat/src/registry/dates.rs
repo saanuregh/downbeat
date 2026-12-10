@@ -36,6 +36,7 @@ impl RegisteredTask {
             not_before: bound(spec.not_before.as_ref(), date, input, zone)?,
             start_by: bound(spec.start_by.as_ref(), date, input, zone)?,
             finish_by: bound(spec.finish_by.as_ref(), date, input, zone)?,
+            start_within: None,
         })
     }
 

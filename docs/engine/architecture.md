@@ -126,12 +126,12 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: the warning about a queue no task uses, slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the task's limits (`decide`, `CallFacts`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule and window for the run's date (off, then the latest start, then `not_before`), then `accepts`, `latest_date_only`, a schedule's `.unless_already_done()`, needs and `if_changed`; and checking the date's latest start again before each later call of a run that has begun, each with the run's timeout and the task's time to stop for `finish_by`. |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule and window for the run's date (off, then the latest start, which includes the task's `start_within` after the run became due, then `not_before`), then `accepts`, `latest_date_only`, a schedule's `.unless_already_done()`, needs and `if_changed`; and checking the latest start again before each later call of a run that has begun, each with the run's timeout and the task's time to stop for `finish_by`. An expired run is quiet as `Registry::expires_quietly` says. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program task in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats carrying the latest progress, noticing when a run must stop, and storing checkpoints, fenced. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
 | `periodic.rs` | Running a loop on an interval, with a failure or panic logged and the loop run again: the server's loops and the reaper's two clocks. |
-| `reaper.rs` | Taking back lost runs; ending expired, cancelled and given-up runs (a task missing from the build gives up after the default wait); pruning, on a clock of its own. |
+| `reaper.rs` | Taking back lost runs; ending cancelled runs, and expiring queued runs past their `expires_at` or their task's `start_within`, each quiet as `Registry::expires_quietly` says (a task missing from the build fails after the default `start_within`); pruning, on a clock of its own. |
 | `server/mod.rs` | The server role's periodic loops. |
 | `server/fire.rs` | Registering and firing schedules; creating scheduled runs; for a `.unless_already_done()` schedule, making no run when the same work already succeeded for the date, and recording that in `occurrence_without_run`. |
 | `server/backfill.rs` | Driving backfills. |
@@ -159,7 +159,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/schedules.rs` | Schedules' state (watermark, next due time, times hash) and the scheduled requests that made no run (`occurrence_without_run`). |
 | `store/backfills.rs` | Backfills, for the driver and the operations. |
 | `store/workers.rs` | Workers' rows, and the windows in which a worker counts as seen: running (a minute), gone (a day). |
-| `store/sweeps.rs` | What the reaper's sweeps read: lost, expired and given-up runs. |
+| `store/sweeps.rs` | What the reaper's sweeps read: lost runs, and queued runs past their `expires_at` or their task's `start_within`. |
 | `store/pruning.rs` | Removing old history by chain, and other expired rows. |
 | `store/deliveries.rs` | Claiming and clearing the finished runs and events waiting for `on_event`. |
 | `store/audit.rs` | Audit rows and engine events; the audit list; the watch's lapse checks. |
@@ -206,7 +206,7 @@ Every engine table is in schema `downbeat`, created by the migrations in
 | --- | --- | --- | --- |
 | `chain` | One row per chain: pipeline, first task, start time, backfill id, whether its first run was started with `ignore_conditions`, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), the claim (ignores conditions?), retry previews, chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, RPC and console, backfill |
-| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.unless_already_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
+| `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, whether an expired run expired quietly, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.unless_already_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
 | `occurrence_without_run` | Scheduled requests that made no run: schedule, due time, the run they joined or that had already done the work (`skipped_because`), when. Kept two days. | Firing | Calendar, pruning |
 | `schedule_state` | Per schedule: watermark, next due time, first and last registration, times hash. | Server registration and firing, override changes | Firing, task and schedule views |
@@ -227,7 +227,7 @@ Indexes and what uses them:
 | `run_claim` on `run (queue, priority DESC, run_at, task_name) WHERE status = 'queued'` | The claim, which passes over paused and unserved tasks' runs inside the index, because the index holds the task, so a claim never reads those runs one by one |
 | `run_running` on `run (run_id) WHERE status = 'running'` | The reaper's lost leases |
 | `run_expiring` on `run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL` | The reaper's expiry |
-| `run_waiting` on `run (created_at) WHERE status = 'queued'` | The reaper's `start_within` duty; the list of unfinished runs by age |
+| `run_waiting` on `run (created_at) WHERE status = 'queued'` | The reaper's `start_within` duty, which counts from the later of `created_at` and `due_at`, so its bound on `created_at` reads only runs created longer ago than the shortest `start_within`; the list of queued runs by age |
 | `run_same_work` unique on `run (task_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
 | `run_try` unique on `run (task_name, input_hash) WHERE function_started_at IS NOT NULL` | Rule 2 across dates: one running try of a task with one input, because no other index covers tries of different dates (the function-start write fails on it; the claim and the views' turn reader look it up) |

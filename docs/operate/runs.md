@@ -18,7 +18,7 @@ what is happening or what happened, and why, such as "Skipped: input unchanged s
 | `skipped` | It did not do its work; `skipped_because` says why. |
 | `failed` | It failed for good; `failed_because` says how. |
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
-| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the task's `start_by`, or its `finish_by` less one call) had passed when a worker picked it up. The reason names the time function. |
+| `expired` | It did not start in time: its schedule's occurrence expired first, it waited in the queue past its task's `start_within` after it became due, or its latest start (the task's `start_by`, its `finish_by` less one call, or its `start_within`) had passed when a worker picked it up. The reason names the time function or `start_within`, and ends with the reason it last waited for when the server ended it. It needs attention unless the run's view says `expired_quietly`: its task's entry says `.expire_quietly()`, or an `every` schedule started it. |
 
 ```mermaid
 stateDiagram-v2
@@ -30,10 +30,10 @@ stateDiagram-v2
     running --> skipped
     running --> failed
     running --> cancelled
-    running --> expired: past its date's latest start
+    running --> expired: past its latest start
     queued --> cancelled: cancelled
-    queued --> expired: past its expiry, never called
-    queued --> failed: gave up, or no worker has its task
+    queued --> expired: past its expiry or start_within
+    queued --> failed: no worker has its task
     succeeded --> [*]
     skipped --> [*]
     failed --> [*]
@@ -91,7 +91,6 @@ by default) and on which kinds of failure it retries (`retry_on`, every kind by 
 | Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. Also a dry run of a task that does not take `DryRun`, queued before a deploy: one queued before the task stopped supporting dry runs, or a child an older build created in a dry chain. | Never |
 | Output too large (`output_too_large`) | The task's output was over 64 KiB. | Never |
 | Task failed (`task_failed`) | The task said the run failed for good. The reason is its message. In code, the function returned `fail_without_retry("…")`. | Never, whatever `retry_on` says |
-| Gave up (`gave_up`) | Still waiting in the queue when its waiting limit (`start_within`) passed, counted from when it was created and from when it was due. The reason ends with the last reason it waited for. | Never |
 | Task not in the build (`task_not_registered`) | The build of the process that checked the run does not have its task, and the run waited 24 hours (the default `start_within`) after it was created and after it was due. Usually a task that was removed or renamed. During a long rolling deploy, an old build can end a new task's runs this way too. | Never |
 
 ## Attempts, calls and interruptions

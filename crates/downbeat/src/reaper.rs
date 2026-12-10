@@ -1,7 +1,7 @@
 //! The reaper and sweeps: recovery that runs in every engine process, safe in several at once.
 //!
-//! It takes back runs whose worker stopped renewing, ends runs that expired or gave up waiting,
-//! and prunes the history on a clock of its own.
+//! It takes back runs whose worker stopped renewing, expires queued runs past their expiry or their
+//! task's `start_within`, and prunes the history on a clock of its own.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,8 +95,8 @@ pub(crate) async fn sweep_once(pool: &PgPool, registry: &Registry) -> Vec<SweepE
     sweep.note("taking back runs of lost workers", result);
     let result = expire(&mut sweep).await;
     sweep.note("expiring queued runs", result);
-    let result = give_up(&mut sweep).await;
-    sweep.note("giving up on queued runs", result);
+    let result = expire_past_start_within(&mut sweep).await;
+    sweep.note("expiring queued runs past start_within", result);
     sweep.failed
 }
 
@@ -273,16 +273,18 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
             // The query selects only rows whose expiry has passed.
             let Some(expires_at) = row.expires_at else { continue };
             let reason = reasons::expired(row.due_at, expires_at, sweep.registry.zone, row.queued_because);
-            let ending = Ending::new(RunStatus::Expired, reason);
+            let ending =
+                Ending::expired(reason, sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()));
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }
     }
     Ok(())
 }
 
-/// Queued runs still waiting past their task's `start_within`. A run of a task this build does not
-/// have waits the default `start_within`, then fails as `task_not_registered`.
-async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
+/// Queued runs not started within their task's `start_within` after they became due expire, each
+/// saying what it last waited for ([`sweeps::waited_too_long`]). A run of a task this build does
+/// not have waits the default `start_within`, then fails as `task_not_registered`.
+async fn expire_past_start_within(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
     let tasks = &sweep.registry.tasks;
     let unknown_task_limit = Limits::DEFAULT.start_within;
     let shortest = tasks.values().map(|task| task.spec.limits.start_within).fold(unknown_task_limit, Duration::min);
@@ -297,9 +299,9 @@ async fn give_up(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
             let ending = match sweep.registry.task(&row.task_name) {
-                Some(task) => Ending::failed(
-                    FailedBecause::GaveUp,
-                    reasons::gave_up(task.spec.limits.start_within, row.queued_reason.as_deref()),
+                Some(task) => Ending::expired(
+                    reasons::not_started_within(task.spec.limits.start_within, row.queued_reason.as_deref()),
+                    sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()),
                 ),
                 None => Ending::failed(FailedBecause::TaskNotRegistered, reasons::not_registered(unknown_task_limit)),
             };

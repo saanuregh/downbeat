@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
-use crate::dates::{Bound, Finishing, LatestStart};
+use crate::dates::{Bound, Finishing, LatestStart, SetBy, StartWithin};
 use crate::task::Turn;
 use crate::units::format_duration;
 
@@ -92,8 +92,8 @@ pub(crate) fn waiting_for_date(date: NaiveDate, not_before: &Bound, zone: Tz) ->
     )
 }
 
-/// A run that would start a call after its date's latest start: its `start_by`, or its `finish_by`
-/// less the call.
+/// A run that would start a call after its latest start: its date's `start_by`, its date's
+/// `finish_by` less the call, or its task's `start_within` after it became due.
 pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, zone: Tz) -> String {
     format!(
         "Expired: its latest start for {date} was {} ({}).",
@@ -102,29 +102,34 @@ pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, zone: Tz)
     )
 }
 
-/// A date's latest start as a local time: to the second when a `finish_by` sets it, since it is a
-/// deadline less a call's length.
+/// A latest start as a local time: to the minute when a `start_by` sets it, and to the second
+/// otherwise, since it is then a time plus or less a duration.
 pub(crate) fn latest_start_time(latest: &LatestStart, zone: Tz) -> String {
-    match latest.finishing {
-        None => local_time(latest.at, zone),
-        Some(_) => local_time_to_the_second(latest.at, zone),
+    match latest.set_by {
+        SetBy::StartBy(_) => local_time(latest.at, zone),
+        SetBy::FinishBy { .. } | SetBy::StartWithin(_) => local_time_to_the_second(latest.at, zone),
     }
 }
 
-/// Why a date's latest start is when it is: the time function that set it, and when it is the
-/// `finish_by`, the deadline and the call it leaves room for.
+/// Why a latest start is when it is: the time function that set it, and when it is the
+/// `finish_by`, the deadline and the call it leaves room for; or the task's `start_within` and when
+/// the run became due.
 pub(crate) fn latest_start_basis(latest: &LatestStart, zone: Tz) -> String {
-    let function = latest.function;
-    match latest.finishing {
-        None => function.to_owned(),
-        Some(Finishing { by, longest_call: Some(call) }) => format!(
+    match latest.set_by {
+        SetBy::StartBy(function) => function.to_owned(),
+        SetBy::FinishBy { function, finishing: Finishing { by, longest_call: Some(call) } } => format!(
             "{function}: a call of up to {} must finish by {}",
             format_duration(call),
             local_time_to_the_second(by, zone)
         ),
-        Some(Finishing { by, longest_call: None }) => format!(
+        SetBy::FinishBy { function, finishing: Finishing { by, longest_call: None } } => format!(
             "{function}: a call with no timeout must start by its finish_by, {}",
             local_time_to_the_second(by, zone)
+        ),
+        SetBy::StartWithin(StartWithin { from, within }) => format!(
+            "start_within: {} after it became due at {}",
+            format_duration(within),
+            local_time_to_the_second(from, zone)
         ),
     }
 }
@@ -395,12 +400,18 @@ pub(crate) fn expired(
     format!("Expired: due at {}, not started by {} ({why}).", clock(due_at, zone), clock(expires_at, zone))
 }
 
-pub(crate) fn gave_up(after: Duration, last_reason: Option<&str>) -> String {
+/// A queued run the server's sweep ended because it was not started within its task's
+/// `start_within`, `within`, after it became due, with the reason it last waited for.
+pub(crate) fn not_started_within(within: Duration, last_reason: Option<&str>) -> String {
+    let within = format_duration(within);
     match last_reason {
         Some(reason) => {
-            format!("Failed: gave up after {}; last reason: {}", format_duration(after), reason.trim_end_matches('.'))
+            format!(
+                "Expired: not started within {within} (start_within); last reason: {}.",
+                reason.trim_end_matches('.')
+            )
         }
-        None => format!("Failed: gave up after {} of waiting.", format_duration(after)),
+        None => format!("Expired: not started within {within} (start_within)."),
     }
 }
 

@@ -292,9 +292,10 @@ Conditions are checked once, before the function is first called:
 
 1. For a linked run, its link's `.when`. A false one skips the run (`link_not_taken`).
 2. The task's `dates` rule: a date it is false for skips the run (`date_off`).
-3. The task's window: a date whose latest start (its `start_by`, or its `finish_by` less one call)
-   has passed ends it as `expired`, and that is checked again before every later call; a date
-   whose `not_before` has not come sends it back to the queue until it has.
+3. The task's window: a run whose latest start (its `start_by`, its `finish_by` less one call, or
+   its `start_within` after it became due) has passed ends as `expired`, and that is checked again
+   before every later call; a date whose `not_before` has not come sends it back to the queue until
+   it has.
 4. The task's `accepts` rule. A false one skips the run (`not_accepted`).
 5. `latest_date_only`.
 6. For a run its schedule started, the schedule's

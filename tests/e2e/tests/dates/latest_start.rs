@@ -6,9 +6,10 @@
 use crate::support;
 
 use chrono::{NaiveDate, Utc};
+use downbeat::Event;
 use downbeat::measure;
 use downbeat::rpc::Request;
-use downbeat::rpc::types::{BackfillRequest, Done};
+use downbeat::rpc::types::{BackfillRequest, Done, RunView};
 use downbeat_e2e::dated_tasks::Deadline;
 use downbeat_e2e::{ScheduleGroup, definition_for};
 use serde_json::json;
@@ -47,6 +48,22 @@ async fn a_start_by_hand_past_its_latest_start_expires_and_one_before_it_runs() 
     let on_time = rpc.start("starts_by_midnight", &()).for_date(later).send().await.unwrap().run_id();
     let (status, reason) = ended(&database, on_time).await;
     assert_eq!(status, "succeeded", "{reason}");
+}
+
+#[tokio::test]
+async fn a_run_past_its_latest_start_needs_attention_unless_its_entry_expires_quietly() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+
+    let loud = rpc.start("starts_by_midnight", &()).for_date(today()).send().await.unwrap().run_id();
+    let quiet = rpc.start("starts_by_midnight_quietly", &()).for_date(today()).send().await.unwrap().run_id();
+    for (run, quietly) in [(loud, false), (quiet, true)] {
+        let (status, reason) = ended(&database, run).await;
+        assert_eq!(status, "expired", "{reason}");
+        let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+        assert_eq!(view.expired_quietly, quietly, "{}", view.task);
+        assert_eq!(Event::Finished(view).needs_attention(), !quietly);
+    }
 }
 
 #[tokio::test]

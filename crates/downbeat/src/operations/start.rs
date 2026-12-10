@@ -246,11 +246,11 @@ async fn false_conditions(
     Ok(false_now)
 }
 
-/// What the task's `dates` rule and window would do to a run for `date` prepared at `at`, as
-/// preparing it would decide: skip a date the rule is false for, wait for a `not_before` that has
-/// not come, and expire a run whose latest start (its `start_by`, or its `finish_by` less a call of
-/// the run's `timeout` and the time to stop) has passed by the time it may start. `date` is the
-/// run's date; an `input` of `None` is not known yet.
+/// What the task's `dates` rule and window would do to a run for `date` due at `at`, as preparing it
+/// would decide: skip a date the rule is false for, wait for a `not_before` that has not come, and
+/// expire a run whose latest start (its `start_by`, its `finish_by` less a call of the run's
+/// `timeout` and the time to stop, or its `start_within` after `at`) has passed by the time it may
+/// start. `date` is the run's date; an `input` of `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,
@@ -270,6 +270,7 @@ pub(crate) fn date_effects(
         }]);
     }
     let window = found.window(date, input, registry.zone).map_err(Error::RuleFailed)?;
+    let window = window.with_start_within(at, found.spec.limits.start_within);
     let mut effects = Vec::new();
     let mut starts_at = at;
     if let Some(not_before) = window.not_before

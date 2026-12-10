@@ -1,8 +1,8 @@
 # Task settings
 
 For product developers setting how a task's runs execute. It covers the settings a task's pipeline
-entry takes, their defaults, the mistakes `check` refuses, what happens when a run fails, and
-queues. Its words are defined in the [glossary](../reference/glossary.md).
+entry takes, their defaults, the mistakes `check` refuses, what happens when a run fails or does
+not start in time, and queues. Its words are defined in the [glossary](../reference/glossary.md).
 
 A task's settings are written on its pipeline entry, `pipeline.task(f)`, and nowhere else. None is
 required. A task is in exactly one pipeline, so its settings bind every start, however it was made.
@@ -33,7 +33,8 @@ pipeline
 | `.retry_after(1.minutes()..=10.minutes())` | The delay before a retry. It doubles from the first value up to the second. A single duration is a constant delay. Needs `retries`. | 30 seconds up to 10 minutes |
 | `.retry_on([Failure::Error, Failure::Timeout])` | Which failures get a retry: `Error`, `Timeout`, `Crash`. A panic never does. Needs `retries`. | Every kind: `[Failure::Error, Failure::Timeout, Failure::Crash]` |
 | `.if_not_ready_wait(5.minutes())` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
-| `.start_within(4.hours())` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
+| `.start_within(4.hours())` | A run not started this long after it became due ends `expired`. It became due at its due time, or when it was created if that is later. A start with `wait_until` is due at that time, so a run booked days ahead does not expire early. See [a run that does not start in time](#a-run-that-does-not-start-in-time). | 24 hours |
+| `.expire_quietly()` | A run of the task that ends `expired` needs no attention. | An expired run needs attention |
 | `.one_at_a_time_per("account")` | No two runs with the same value of this input field execute at once. The field is named as the input's JSON spells it. | Off |
 | `.keep_runs_for(30.days())` | How long finished runs stay in the history. For a chain, the first task's setting decides. | 30 days |
 | `.keep_chains_at_most(20)` | Also keep only the newest this many chains whose first run did not fail. | No limit |
@@ -100,6 +101,24 @@ ready, the kill grace, and a deploy's interruption, which spends no retry.
 
 How each ending of a function counts is in [how a function ends](tasks.md#how-a-function-ends);
 every failure reason is in [Runs](../operate/runs.md#how-a-run-failed-failed_because).
+
+## A run that does not start in time
+
+A run that misses its start ends `expired`, with a reason that says which bound it missed. The
+bounds are its task's `start_within` after the run became due, its date's
+[latest start](dated-tasks.md#when-a-dates-run-may-start), and its schedule's expiry
+([late and missed occurrences](schedules.md#late-and-missed-occurrences)).
+
+- The server ends a queued run past its `start_within`, whatever it waits for, even when no worker
+  is running. Its reason ends with the reason it last waited for.
+- A worker checks the same bound before each try, so a run claimed late expires instead of
+  starting. A run started with `ignore_conditions`, or in a chain started so, skips that check; the
+  server's bound still applies to it.
+- An expired run needs attention ([what to alert on](../run/monitoring.md#what-to-alert-on)), unless
+  its task's entry says `.expire_quietly()` or it was started by an `every` schedule. Use it for a
+  task whose missed runs are routine, such as one that a later run catches up.
+- Whether a run expired quietly is decided when it expires and kept with it, so a later deploy that
+  changes the setting does not change past runs.
 
 ## Queues
 

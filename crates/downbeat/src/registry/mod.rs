@@ -223,6 +223,18 @@ impl Registry {
         self.tasks.get(name)
     }
 
+    /// Whether a run of `task` that names `schedule` and ends `expired` needs no attention: its
+    /// entry says `.expire_quietly()`, or it names an `every` schedule in this build, whose run is
+    /// only worth starting within one interval, so missing it is routine. A run a deploy left
+    /// without its task or schedule is not quiet. Decided when the run expires and stored, because
+    /// products judge alerts without a registry.
+    pub(crate) fn expires_quietly(&self, task: &str, schedule: Option<&str>) -> bool {
+        let entry = self.task(task).is_some_and(|task| task.spec.limits.expire_quietly);
+        let every =
+            schedule.and_then(|name| self.schedules.get(name)).is_some_and(|schedule| schedule.expiry().is_some());
+        entry || every
+    }
+
     /// The tasks linked after `parent` that a run of it can create: none that is off, and for a dry
     /// run, only those that fit a dry chain.
     pub(crate) fn children_created(&self, parent: &str, dry_run: bool) -> impl Iterator<Item = &RegisteredTask> {

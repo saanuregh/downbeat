@@ -9,7 +9,7 @@
 use chrono::{Days, NaiveDate};
 use serde_json::Value;
 
-use crate::dates::Window;
+use crate::dates::{SetBy, Window};
 use crate::registry::{Problem, RegisteredTask, Registry};
 use crate::schedule::plan::{self, Decision};
 use crate::schedule::{CompiledSchedule, Times};
@@ -69,21 +69,25 @@ fn backwards(registry: &Registry, task: &RegisteredTask, window: &Window, date: 
     let not_before = window.not_before?;
     let latest = window.latest_start(registry.longest_call(task, None))?;
     let (name, opens) = (task.spec.name, not_before.function);
-    (latest.at <= not_before.at).then(|| match latest.finishing {
-        None => format!(
-            "on {date}, {name}'s start_by {}, {}, is not after its not_before {opens}, {}, so every run for the date would wait and then expire",
-            latest.function, latest.at, not_before.at
-        ),
-        Some(finishing) => format!(
-            "on {date}, {name}'s finish_by {}, {}, is too soon after its not_before {opens}, {}, for a call {}, so every run for the date would wait and then expire",
-            latest.function,
+    if latest.at > not_before.at {
+        return None;
+    }
+    match latest.set_by {
+        SetBy::StartBy(function) => Some(format!(
+            "on {date}, {name}'s start_by {function}, {}, is not after its not_before {opens}, {}, so every run for the date would wait and then expire",
+            latest.at, not_before.at
+        )),
+        SetBy::FinishBy { function, finishing } => Some(format!(
+            "on {date}, {name}'s finish_by {function}, {}, is too soon after its not_before {opens}, {}, for a call {}, so every run for the date would wait and then expire",
             finishing.by,
             not_before.at,
             finishing
                 .longest_call
                 .map_or_else(|| "with no timeout".to_owned(), |call| format!("of up to {}", format_duration(call)))
-        ),
-    })
+        )),
+        // A date's window carries no run's `start_within`.
+        SetBy::StartWithin(_) => None,
+    }
 }
 
 /// A task no schedule starts runs for whatever date a link, a person or a program gives it, so its

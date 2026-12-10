@@ -17,7 +17,8 @@ the [command line reference](../reference/cli.md); every setting is in the
 | Both | `<binary> server worker` | Both roles in one process. Good for development and small setups. |
 
 - Every process with a role also runs the **reaper**. It takes back runs from workers that died,
-  ends runs that expired, gave up waiting or belong to no deployed task, and prunes history. Several
+  expires runs that waited past their expiry or their task's `start_within`, fails runs that belong
+  to no deployed task, and prunes history. Several
   reapers at once are safe, so recovery never depends on one process.
 - Run any number of servers and workers against one database. There is no leader: servers share
   due schedules through row locks that skip each other's rows.

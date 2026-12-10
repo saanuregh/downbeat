@@ -22,8 +22,9 @@ definition.log_link("https://logs.example.com/search?run={run_id}");
 
 - `on_event` is called with `Event::Finished` for every finished run. It carries the same
   `RunView` the API's `runs.list` returns: the run id, task, pipeline, chain, schedule, queue,
-  status and reasons, warnings, who started it, whether it was a dry run, the input and output,
-  the attempts, the times, who marked it as succeeded, and the log link.
+  status and reasons, warnings, who started it, whether it was a dry run, whether it expired
+  quietly, the input and output, the attempts, the times, who marked it as succeeded, and the log
+  link.
 - A run a person marks as succeeded is delivered again, with the id `<run id>:marked`, so it can
   resolve an alert.
 - Starts that joined other work are not delivered; the run they joined is.
@@ -106,6 +107,7 @@ morning look; a row that is not an event is never delivered to `on_event`.
 | Signal | Source | `needs_attention` | Suggested action |
 | --- | --- | --- | --- |
 | A run failed | `Finished` with `status == RunStatus::Failed`, not a dry run | yes | Page for important tasks; read the reason. |
+| A run did not start in time | `Finished` with `status == RunStatus::Expired`, not a dry run and not `expired_quietly` | yes | A worker was down, busy or paused for too long, or the run was started too late for its date. Read the reason, which names the bound it missed. A task whose missed runs are routine says `.expire_quietly()` ([limits](../build/limits.md#a-run-that-does-not-start-in-time)); an `every` schedule's runs always expire quietly. |
 | A run succeeded with warnings | `Finished` with `status == RunStatus::Succeeded` and `warnings` not empty, not a dry run and not marked by a person | yes | Its work is done and its children ran; someone should fix what it warned about. Give it an alert title of its own per task, so a task that warns on every run adds to one incident. |
 | A task is overdue | `TaskOverdue` | yes | Set `expect_success_every` on every task whose absence matters. This catches schedules that stopped, schedule pauses left on, and chains that skip. `TaskRecovered` resolves it. |
 | Occurrences dropped | `OccurrencesDropped` | yes | No server was running; check the server deployments. |

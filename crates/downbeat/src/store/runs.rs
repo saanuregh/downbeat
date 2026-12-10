@@ -60,6 +60,13 @@ impl RunRow {
         self.calls > 0
     }
 
+    /// When the run became due: its due time, or when it was created if that is later. Its task's
+    /// `start_within` counts from here, at prepare as in the server's sweep
+    /// ([`super::sweeps::waited_too_long`]).
+    pub(crate) fn became_due(&self) -> DateTime<Utc> {
+        self.due_at.max(self.created_at)
+    }
+
     /// The timeout a person gave this run, if they gave one.
     pub(crate) fn timeout_override(&self) -> Option<Timeout> {
         self.timeout_override.as_ref().map(|interval| match u64::try_from(interval.microseconds) {

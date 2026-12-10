@@ -181,8 +181,12 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
 
 1. An unfinished run's state is `queued` or `running`. A finished run's status is one of
    `succeeded`, `skipped`, `failed`, `cancelled`, `expired`. A run is `expired` when it did not
-   start in time: a call of it was not started before its `expires_at` (rule 9.7), or before its
-   date's latest start (rule 6.9).
+   start in time: a call of it was not started before its `expires_at` (rule 9.7), within its
+   task's `start_within` after it became due (rule 4.5), or before its latest start (rule 6.9).
+   An expired run stores `expired_quietly`, shown on `RunView`, decided once when it expires: true
+   when its task's entry says `.expire_quietly()` or its `schedule` names an `every` schedule in
+   the build that ends it, because no other stored fact says whether an expiry should alert,
+   products judge alerts without a registry, and a deploy can remove the setting later.
 2. The API must present both as one `status`: `queued`, `running`, or the finished status.
 3. `started_by` is one of `schedule`, `link`, `person`, `client`, `backfill`, `task`. Through the
    RPC, a key's holder starts runs as `client`; in the console, a person starts them as `person`.
@@ -193,7 +197,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    `not_latest_date`, `date_off`, `link_not_taken` or `already_done`. A
    failed run must have one `failed_because`: `error`, `panic`, `crash`,
    `timeout`, `exit_code`, `signal`, `bad_input`,
-   `output_too_large`, `task_failed`, `gave_up` or `task_not_registered`.
+   `output_too_large`, `task_failed` or `task_not_registered`.
 5. A queued run must report one `queued_because`, decided in this order when it is read:
    1. `paused`, when an active pause covers everything, its task or its queue;
    2. `waiting_turn`, when another run with `calls > 0` holds its turn key, or another run of its
@@ -298,13 +302,13 @@ Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `if_not_ready_wait`,
    with nothing counted.
 5. A queued run whose `created_at` and `due_at` are both more than its task's `start_within` ago
-   must end as `failed`
-   (`gave_up`), whatever it is waiting for, with a reason that ends with its last stored queued
-   reason (without that reason's final full stop), if it has one. A scheduled run is due at its
-   occurrence, a start with `wait_until` at that time, and any other run when it is created.
-   `start_within` bounds how long any run waits in the queue and fails it; a date's latest start,
-   by its task's `start_by` and `finish_by` (rule 6.9), bounds when its runs may start, by the
-   clock, and expires them.
+   must end as `expired`, whatever it is waiting for, with the reason "Expired: not started within
+   <d> (start_within)." or, when it has a stored queued reason, "…; last reason: <reason>.". It
+   counts from the later of the two, because a run created after its due time, such as an
+   occurrence fired late after downtime, must still get its whole `start_within`. A scheduled run
+   is due at its occurrence, a start with `wait_until` at that time, and any other run when it is
+   created. The server's sweep applies it to every queued run, `ignore_conditions` or not, so a run
+   ends even when no worker runs; a worker also applies it as part of the latest start (rule 6.9b).
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
    `not_ready` or `backing_off`.
 
@@ -411,15 +415,17 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    - a. A date the `dates` rule is false for must end the run as `skipped` (`date_off`), with the
       reason "Skipped: <date> is not one of <rule>.", because a bool rule has no text of its own
       and its name says which dates it holds. The time functions are not called for it.
-   - b. Then a date whose latest start is before now must end the run as `expired`, with the
-      reason "Expired: its latest start for <date> was <time> (<function>).", naming the time
-      function that set it. The latest start is the earlier of the `start_by` and the `finish_by`
-      less one call: the run's timeout (its own, else the task's) and the task's time to stop, or
-      nothing for a run with no timeout, because a call may start only while its whole timeout
-      still fits before the deadline. On a tie, the `start_by`. A latest start from `finish_by`
-      adds the sum to the reason: "(<function>: a call of up to <d> must finish by <deadline>)". A
-      latest start not after the `not_before` leaves the date no time to start: its runs expire,
-      and `check` reports it (rule 1.14).
+   - b. Then a run whose latest start is before now must end as `expired`, with the reason
+      "Expired: its latest start for <date> was <time> (<function>).", naming the time function
+      that set it. The latest start is the earliest of the `start_by`, the `finish_by` less one
+      call (the run's timeout, its own, else the task's, and the task's time to stop, or nothing
+      for a run with no timeout, because a call may start only while its whole timeout still fits
+      before the deadline), and the task's `start_within` after the run became due (rule 4.5), so
+      a run claimed past it does not start. On a tie, the first in that order. A latest start from
+      `finish_by` adds the sum to the reason: "(<function>: a call of up to <d> must finish by
+      <deadline>)"; one from `start_within` reads "(start_within: <d> after it became due at
+      <time>)". A date's latest start not after its `not_before` leaves the date no time to start:
+      its runs expire, and `check` reports it (rule 1.14).
    - c. Then a date whose `not_before` is still to come must send the run back to the queue as
       `scheduled_later` until that time, with nothing counted and no turn held, with the reason
       "Waiting until <time>, the earliest <date>'s run may start (<function>).", because waiting
@@ -427,8 +433,9 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    - d. The latest start is checked again before every later call of the run (another attempt, a
       wait after `not_ready`, a run taken back from a lost worker or a shutdown), with its stored
       input, because no call of a run for a date may start after it. A run that skips the `dates`
-      rule under rule 6.1 skips this check too. A call already running is never stopped for it. It
-      sets no `expires_at`, so a run past it ends only when a worker claims it.
+      rule under rule 6.1 skips this check too; the server's `start_within` sweep (rule 4.5) still
+      applies to it. A call already running is never stopped for it. It sets no `expires_at`, so a
+      run past a `start_by` or `finish_by` ends only when a worker claims it.
    - e. A date rule or time function is called directly, not under the run's timeout, because it
       is quick, synchronous code (rule 1.10). One that fails, here or for a `done_on_same_date()`
       need, is a failed call (`error`), tried again under the task's `retry_on` and `retries`.
@@ -733,10 +740,11 @@ sequenceDiagram
 
 6. The reaper must also end: queued runs past
    `expires_at` (`expired`), whether or not their function has been called; queued runs past
-   `start_within` (`gave_up`); and queued runs of a task the sweeping process's build does not
-   have, past the default `start_within` of 24 hours (`task_not_registered`), because no process
-   knows such a task's own limit. A run is past a limit once both its creation and its due time
-   are that long ago. Every duty runs on every sweep, and a run that cannot be handled is logged
+   `start_within` (`expired`, rule 4.5); and queued runs of a task the sweeping process's build
+   does not have, past the default `start_within` of 24 hours (`failed`, `task_not_registered`),
+   because no process knows such a task's own limit. A run is past a limit once both its creation
+   and its due time are that long ago. Each expired run records whether it expired quietly (rule
+   2.1). Every duty runs on every sweep, and a run that cannot be handled is logged
    and passed over, so a failing run holds up neither the other runs of its batch nor the other
    duties. Each duty walks its runs in `run_id` order, batch after batch while a batch comes back
    full, so runs that keep failing never fill every batch and hide the runs after them. Pruning (section 13) runs beside
@@ -887,8 +895,9 @@ are not rewritten by delivery.
    Ten seconds keeps a batch of 20 inside the five minutes its rows are pushed ahead.
 9. A finished run is delivered as `Event::Finished(RunView)`, the list view `runs.list`
    returns, without `detail`.
-10. `Event::needs_attention` must be true for a finished run that is not a dry run and failed, or
-    succeeded with warnings and was not marked as succeeded by a person,
+10. `Event::needs_attention` must be true for a finished run that is not a dry run and failed,
+    expired without `expired_quietly` (rule 2.1), because a run that missed its start did no
+    work, or succeeded with warnings and was not marked as succeeded by a person,
     and for `TaskOverdue`, `OccurrencesDropped`, `ScheduleFailed`, `WorkerLost` and
     `DatabaseUnreachable`; false for every other event. `Event::summary` must be one plain
     sentence naming the task, schedule or worker; for a finished run it ends with the run's reason.

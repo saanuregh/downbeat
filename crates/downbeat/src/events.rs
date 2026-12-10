@@ -85,15 +85,16 @@ pub enum Event {
 }
 
 impl Event {
-    /// Whether someone should be told now: a run that was not a dry run and failed, or succeeded
-    /// with warnings without a person marking it so; an overdue task, a schedule that cannot fire or
-    /// dropped occurrences, a lost worker, or an unreachable database. The guide's "What to alert
-    /// on" table describes this rule.
+    /// Whether someone should be told now: a run that was not a dry run and failed, expired without
+    /// its entry or schedule saying `.expire_quietly()`, or succeeded with warnings without a person
+    /// marking it so; an overdue task, a schedule that cannot fire or dropped occurrences, a lost
+    /// worker, or an unreachable database. The guide's "What to alert on" table describes this rule.
     pub fn needs_attention(&self) -> bool {
         match self {
             Event::Finished(run) => {
                 let warned = run.status == RunStatus::Succeeded && !run.warnings.is_empty() && run.marked_by.is_none();
-                (run.status == RunStatus::Failed || warned) && !run.dry_run
+                let missed = run.status == RunStatus::Expired && !run.expired_quietly;
+                (run.status == RunStatus::Failed || missed || warned) && !run.dry_run
             }
             Event::WorkerLost { .. }
             | Event::TaskOverdue { .. }
@@ -192,12 +193,22 @@ mod tests {
         Event::Finished(run)
     }
 
+    fn expired(dry_run: bool, quietly: bool) -> Event {
+        let Event::Finished(mut view) = run(RunStatus::Expired, dry_run) else { unreachable!() };
+        view.expired_quietly = quietly;
+        Event::Finished(view)
+    }
+
     #[test]
-    fn only_a_failed_run_that_was_not_a_dry_run_needs_attention() {
+    fn only_a_failed_or_loudly_expired_run_that_was_not_a_dry_run_needs_attention() {
         assert!(run(RunStatus::Failed, false).needs_attention());
         assert!(!run(RunStatus::Failed, true).needs_attention());
         assert!(!run(RunStatus::Succeeded, false).needs_attention());
         assert!(!run(RunStatus::Skipped, false).needs_attention());
+        assert!(!run(RunStatus::Cancelled, false).needs_attention());
+        assert!(expired(false, false).needs_attention(), "a missed start alerts");
+        assert!(!expired(false, true).needs_attention(), "unless its entry or schedule expires quietly");
+        assert!(!expired(true, false).needs_attention(), "a dry run never needs attention");
     }
 
     fn warned(status: RunStatus, dry_run: bool, marked: bool) -> Event {

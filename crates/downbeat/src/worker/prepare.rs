@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
-use crate::dates::{CallAt, LatestStart};
+use crate::dates::{CallAt, LatestStart, Window};
 use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -25,7 +25,6 @@ use crate::store::ending::Ending;
 use crate::store::history;
 use crate::store::runs::RunRow;
 use crate::task::Failure;
-use chrono::NaiveDate;
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
 /// `chain_ignores_conditions` says the run's chain was started with `ignore_conditions`.
@@ -138,9 +137,10 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
 }
 
 /// The task's `dates` rule and window about the run's date, which every start obeys, each function
-/// called once: a date the rule is false for is skipped, a date whose latest start has passed
-/// expires, and a date whose `not_before` has not come waits, spending nothing. A function that
-/// fails, such as one that panics, is a failed call, tried again as an error is.
+/// called once: a date the rule is false for is skipped, a run whose latest start (with its
+/// `start_within`) has passed expires, and a date whose `not_before` has not come waits, spending
+/// nothing. A function that fails, such as one that panics, is a failed call, tried again as an
+/// error is.
 #[allow(clippy::result_large_err)]
 fn check_date(
     context: &WorkerContext,
@@ -156,9 +156,10 @@ fn check_date(
         return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))));
     }
     let window = task.window(date, Some(input), registry.zone).map_err(failed)?;
+    let window = window.with_start_within(run.became_due(), task.spec.limits.start_within);
     let now = chrono::Utc::now();
     match window.call_at(now, registry.longest_call(task, run.timeout_override())) {
-        CallAt::PastLatestStart(latest) => Err(expired(context, date, &latest)),
+        CallAt::PastLatestStart(latest) => Err(expired(context, run, &latest)),
         CallAt::NotReadyUntil(not_before) => Err(Decision::Requeue(Requeue {
             delay: (not_before.at - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
@@ -170,15 +171,18 @@ fn check_date(
     }
 }
 
-/// The end of a run whose date's latest start, `latest`, has passed.
-fn expired(context: &WorkerContext, date: NaiveDate, latest: &LatestStart) -> Decision {
-    Decision::End(Ending::new(RunStatus::Expired, reasons::past_latest_start(date, latest, context.registry.zone)))
+/// The end of a run whose latest start, `latest`, has passed.
+fn expired(context: &WorkerContext, run: &RunRow, latest: &LatestStart) -> Decision {
+    let registry = &context.registry;
+    let reason = reasons::past_latest_start(run.for_date, latest, registry.zone);
+    Decision::End(Ending::expired(reason, registry.expires_quietly(&run.task_name, run.schedule.as_deref())))
 }
 
-/// Checks the latest start (the entry's `start_by`, or its `finish_by` less the call's timeout and
-/// time to stop) again before another call of a run that has begun, which is not prepared again,
-/// because no call of a run for a date may start after that time. Skipped when the run or its chain
-/// ignores conditions, as preparing skips the window.
+/// Checks the latest start (the entry's `start_by`, its `finish_by` less the call's timeout and
+/// time to stop, or its `start_within` after the run became due) again before another call of a
+/// run that has begun, which is not prepared again, because no call of a run may start after that
+/// time. Skipped when the run or its chain ignores conditions, as preparing skips the window; the
+/// server's sweep still ends such a run once it has waited in the queue past its `start_within`.
 #[allow(clippy::result_large_err)] // As for `prepare`.
 pub(crate) fn check_latest_start_again(
     context: &WorkerContext,
@@ -187,16 +191,20 @@ pub(crate) fn check_latest_start_again(
     task: &RegisteredTask,
     input: &Value,
 ) -> Result<(), Decision> {
-    let spec = &task.spec;
-    if spec.start_by.is_none() && spec.finish_by.is_none() || run.ignore_conditions || chain_ignores_conditions {
+    if run.ignore_conditions || chain_ignores_conditions {
         return Ok(());
     }
-    let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
-    let date = run.for_date;
-    let window =
-        task.window(date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))?;
+    let spec = &task.spec;
+    // Without a `start_by` or `finish_by`, no time function needs calling.
+    let window = if spec.start_by.is_none() && spec.finish_by.is_none() {
+        Window::default()
+    } else {
+        let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
+        task.window(run.for_date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))?
+    };
+    let window = window.with_start_within(run.became_due(), spec.limits.start_within);
     match window.latest_start(context.registry.longest_call(task, run.timeout_override())) {
-        Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, date, &latest)),
+        Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, run, &latest)),
         _ => Ok(()),
     }
 }

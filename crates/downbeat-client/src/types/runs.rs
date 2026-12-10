@@ -9,6 +9,8 @@ use super::codes::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBe
 
 /// One run, queued, running or finished.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+// Each flag is its own fact on the wire.
+#[allow(clippy::struct_excessive_bools)]
 pub struct RunView {
     /// The run's id.
     pub run_id: Uuid,
@@ -81,6 +83,10 @@ pub struct RunView {
     pub note: Option<String>,
     /// The date the run is for.
     pub for_date: NaiveDate,
+    /// Set on an expired run whose task's entry or schedule says `.expire_quietly()`: it needs no
+    /// attention. Absent from servers before it was added, which read as false.
+    #[serde(default)]
+    pub expired_quietly: bool,
     /// Only in the detail view.
     /// Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]

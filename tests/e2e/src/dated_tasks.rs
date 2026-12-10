@@ -241,6 +241,13 @@ pub async fn starts_by_midnight(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
+/// As `starts_by_midnight`, with an entry whose expired runs need no attention.
+#[task]
+pub async fn starts_by_midnight_quietly(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
 /// Follows `starts_by_midnight` with the same `start_by` function.
 #[task]
 pub async fn follows_by_midnight(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
@@ -351,6 +358,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .task(starts_by_midnight)
         .start_by(by_its_midnight)
         .schedule(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
+    pipeline.task(starts_by_midnight_quietly).start_by(by_its_midnight).expire_quietly();
     pipeline.task(follows_by_midnight).start_by(by_its_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).start_by(by_its_own_midnight).after(starts_by_midnight);
     pipeline.task(deadline_in_input).start_by(by_the_input).retries(1).retry_after(1.seconds());

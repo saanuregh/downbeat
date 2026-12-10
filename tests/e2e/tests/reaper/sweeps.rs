@@ -6,9 +6,12 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::InAppClient;
+use downbeat::rpc::Request;
+use downbeat::rpc::types::RunView;
+use downbeat::{Event, InAppClient};
 use downbeat_e2e::*;
 use sqlx::PgPool;
+use support::rpc::{input, local_rpc, local_rpc_without_worker};
 use support::{
     App, Backlog, Database, SOON, eventually, finished, queued_echo, queued_two_hours_ago, seed_backlog, sql,
     start_first_runs, worker_serving,
@@ -43,19 +46,20 @@ async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
 }
 
 #[tokio::test]
-async fn a_run_queued_past_start_within_fails_with_its_last_reason() {
+async fn a_run_queued_past_start_within_expires_with_its_last_reason_and_needs_attention() {
     let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let rpc = local_rpc(&database).await;
 
     let missing = Text { text: format!("/nonexistent/downbeat-{}", Uuid::new_v4()) };
-    let run = client.start(waits_for_file, missing).await.unwrap().run_id();
+    let run = rpc.start_task_with("waits_for_file", input(&missing)).await.run_id();
     eventually(
         &database.pool,
         &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'not_ready')"),
         SOON,
     )
     .await;
+    // Held, so the sweep ends it rather than a worker's check before its next try.
+    database.hold("waits_for_file").await;
     sql(
         &database,
         "UPDATE downbeat.run SET created_at = now() - interval '25 hours', due_at = now() - interval '25 hours'
@@ -65,37 +69,73 @@ async fn a_run_queued_past_start_within_fails_with_its_last_reason() {
     .await;
 
     let done = finished(&database.pool, run, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("gave_up")));
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("expired", None), "{}", done.reason);
+    assert!(done.reason.contains("within 1d (start_within)"), "the reason names the setting: {}", done.reason);
     assert!(done.reason.contains("is not there yet"), "the reason ends with why it was waiting: {}", done.reason);
+    let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+    assert!(!view.expired_quietly);
+    assert!(Event::Finished(view).needs_attention(), "a missed start alerts");
 }
 
 #[tokio::test]
-async fn a_start_due_later_than_start_within_waits_until_due() {
+async fn a_run_of_an_entry_that_expires_quietly_expires_past_start_within_with_no_attention() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
+
+    let later = downbeat::date!("2099-01-01");
+    let run = rpc.start("starts_by_midnight_quietly", &()).for_date(later).send().await.unwrap().run_id();
+    sql(
+        &database,
+        "UPDATE downbeat.run SET created_at = now() - interval '25 hours', due_at = now() - interval '25 hours'
+          WHERE run_id = $1",
+        run,
+    )
+    .await;
+
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "expired", "{}", done.reason);
+    let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+    assert!(view.expired_quietly, "its entry says .expire_quietly()");
+    assert!(!Event::Finished(view).needs_attention());
+}
+
+// A run waits its full `start_within` from the later of when it was created and when it was due.
+#[tokio::test]
+async fn start_within_counts_from_the_later_of_when_a_run_was_created_and_when_it_was_due() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let later = chrono::Utc::now() + chrono::TimeDelta::hours(25);
-    let run =
+    let booked_ahead =
         client.start(echo, Text { text: "the day after tomorrow".into() }).wait_until(later).await.unwrap().run_id();
-    sql(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", run).await;
+    sql(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", booked_ahead)
+        .await;
+    let made_late = queued_echo(&client, "due long before it was made").await;
+    sql(&database, "UPDATE downbeat.run SET due_at = now() - interval '25 hours' WHERE run_id = $1", made_late).await;
 
     let engine = downbeat::measure::Engine::new(definition()).unwrap();
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
 
     let (state, due_at): (String, chrono::DateTime<chrono::Utc>) =
         sqlx::query_as("SELECT status, due_at FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
+            .bind(booked_ahead)
             .fetch_optional(&database.pool)
             .await
             .unwrap()
-            .expect("a run not yet due is not given up");
+            .expect("a run not yet due has not expired");
     assert_eq!(state, "queued");
     assert_eq!(due_at.timestamp_micros(), later.timestamp_micros(), "it is due when it may start");
+    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
+        .bind(made_late)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(waiting, "a run made after its due time waits start_within from when it was made");
 }
 
-// 9.6: a queued run of a task this build does not have is given up once it has waited the default
+// 9.6: a queued run of a task this build does not have fails once it has waited the default
 // `start_within` past its due time, not before.
 #[tokio::test]
-async fn a_run_of_a_task_this_build_does_not_have_is_given_up_after_the_default_wait() {
+async fn a_run_of_a_task_this_build_does_not_have_fails_after_the_default_wait() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let recent = queued_echo(&client, "queued two hours ago").await;
@@ -318,7 +358,7 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let stuck = client.start(echo, Text { text: "stuck".into() }).await.unwrap().run_id();
     let expired = client.start(echo, Text { text: "expired".into() }).await.unwrap().run_id();
-    let gave_up = client.start(echo, Text { text: "gave up".into() }).await.unwrap().run_id();
+    let waited_too_long = client.start(echo, Text { text: "waited too long".into() }).await.unwrap().run_id();
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = ANY($1)")
         .bind([stuck, expired])
         .execute(pool)
@@ -326,7 +366,7 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
         .unwrap();
     // Past the default `start_within` of a day: the step after expiry ends it.
     sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 days', due_at = now() - interval '2 days' WHERE run_id = $1")
-        .bind(gave_up)
+        .bind(waited_too_long)
         .execute(pool)
         .await
         .unwrap();
@@ -348,7 +388,7 @@ async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
     // A server alone runs the reaper and claims nothing.
     let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
     assert_eq!(finished(pool, expired, SOON).await.status, "expired");
-    assert_eq!(finished(pool, gave_up, SOON).await.status, "failed");
+    assert_eq!(finished(pool, waited_too_long, SOON).await.status, "expired");
     let left: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
         .bind(stuck)
         .fetch_one(pool)

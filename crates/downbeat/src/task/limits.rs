@@ -30,8 +30,11 @@ pub(crate) struct Limits {
     pub retry_on: Option<FailureSet>,
     /// How often a waiting run is looked at again.
     pub if_not_ready_wait: Duration,
-    /// A run still waiting this long after it was created fails.
+    /// A run not started this long after it was due, or after it was created when that is later,
+    /// ends `expired`.
     pub start_within: Duration,
+    /// A run that ends `expired` needs no attention.
+    pub expire_quietly: bool,
     /// What a run takes turns on: the same work, or with `one_at_a_time_per = field` that field's value.
     pub turn: Turn,
     /// How long finished runs stay in the history.
@@ -54,6 +57,7 @@ impl Limits {
         retry_on: None,
         if_not_ready_wait: Duration::from_mins(1),
         start_within: Duration::from_hours(24),
+        expire_quietly: false,
         turn: Turn::SameWork,
         keep_runs_for: Duration::from_hours(30 * 24),
         keep_chains_at_most: None,
@@ -120,7 +124,7 @@ impl Limits {
             ));
         }
         // A zero timeout ends every call at once, a zero if_not_ready_wait requeues a waiting run without a
-        // pause, a zero start_within fails every queued run at once, a zero time_to_stop kills a call as
+        // pause, a zero start_within expires every queued run at once, a zero time_to_stop kills a call as
         // soon as it is asked to stop, a zero keep prunes every run as it ends, and a zero expected
         // success reports the task overdue all the time.
         let zero = [
@@ -196,6 +200,9 @@ impl Limits {
         }
         if self.start_within != default.start_within {
             lines.push(format!("start within {}", format_duration(self.start_within)));
+        }
+        if self.expire_quietly {
+            lines.push("expires quietly".to_owned());
         }
         lines.extend(self.turn.describe());
         if self.keep_runs_for != default.keep_runs_for {
@@ -367,5 +374,7 @@ mod tests {
         assert!(Limits::DEFAULT.describe().is_empty());
         let heavy = Limits { queue: super::Queue::named("heavy"), timeout: Duration::from_hours(2), ..Limits::DEFAULT };
         assert_eq!(heavy.describe(), vec!["queue heavy", "timeout 2h"]);
+        let quiet = Limits { start_within: Duration::from_hours(6), expire_quietly: true, ..Limits::DEFAULT };
+        assert_eq!(quiet.describe(), vec!["start within 6h", "expires quietly"]);
     }
 }

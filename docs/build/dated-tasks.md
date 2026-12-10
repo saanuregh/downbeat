@@ -90,9 +90,11 @@ named function of the run's date, `fn(NaiveDate) -> T`, or of the date and the i
 
 - When a run is prepared, after the `dates` rule, each time function is called once for the run's
   date and read in this order:
-  1. A date whose latest start has passed ends the run as `expired`, with the reason "Expired: its
-     latest start for <date> was <time> (<function>)." The latest start is the earlier of
-     `start_by` and `finish_by` less one try (see below).
+  1. A run whose latest start has passed ends as `expired`, with the reason "Expired: its
+     latest start for <date> was <time> (<function>)." The latest start is the earliest of
+     `start_by`, `finish_by` less one try (see below), and the task's
+     [`start_within`](limits.md#a-run-that-does-not-start-in-time) after the run became due, whose
+     reason reads "(start_within: <duration> after it became due at <time>)".
   2. A date whose `not_before` has not come sends the run back to the queue as `scheduled_later`
      until then, spending nothing and holding no turn, with the reason "Waiting until <time>, the
      earliest <date>'s run may start (<function>)."
@@ -113,6 +115,8 @@ named function of the run's date, `fn(NaiveDate) -> T`, or of the date and the i
   may have passed too: the run then expires. Name the date to run another one.
 - `start_by` holds for every start of a date. A schedule's
   [expiry](schedules.md#late-and-missed-occurrences) holds for one occurrence.
+- An expired run needs attention unless the entry says `.expire_quietly()`
+  ([a run that does not start in time](limits.md#a-run-that-does-not-start-in-time)).
 - A time function is a named function, like the `dates` rule, and a closure is a
   [`check` problem](testing.md#check). It must not block either. One that panics is a failed call,
   tried again under `retry_on`.
@@ -124,7 +128,8 @@ named function of the run's date, `fn(NaiveDate) -> T`, or of the date and the i
 - Only a start with `ignore_conditions` runs it anyway. Every later run of the chain it starts
   skips its own task's `dates` rule and time functions too, but still checks its other
   [conditions](pipelines.md#the-order-conditions-are-checked-in). A retry stays in its chain, so it
-  skips them when the chain does.
+  skips them when the chain does. The server still expires such a run once it has waited in the
+  queue past its `start_within`.
 
 ```rust
 /// The exchange's holidays, loaded once, on first use.

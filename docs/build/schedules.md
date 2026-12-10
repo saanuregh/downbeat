@@ -318,12 +318,13 @@ How long an occurrence stays worth running is built in:
   and so does one still waiting then for another attempt or a wait after `not_ready`. A call already running is
   never stopped for its expiry.
 
-An expiry and the task's [`start_within`](limits.md) both end a run that waits too long, for
-different reasons. The expiry belongs to the schedule and says a late occurrence is worthless: its
-run ends as `expired`, which is not a failure, and `Event::needs_attention` does not flag it.
-`start_within` belongs to the task and covers every run however it was started: a run still
-queued that long after it was created and due fails as `gave_up`, and is flagged. A scheduled run
-ends at whichever it reaches first.
+An expiry and the task's [`start_within`](limits.md#a-run-that-does-not-start-in-time) both end a
+run that waits too long as `expired`, for different reasons. The expiry belongs to the schedule and
+says a late occurrence is worthless, so an `every` schedule's run expires quietly:
+`Event::needs_attention` does not flag it. `start_within` belongs to the task and covers every run
+however it was started: a run not started that long after it became due expires, and is flagged
+unless the task's entry says `.expire_quietly()`. A scheduled run ends at whichever it reaches
+first.
 
 A task's `.start_by(…)` and `.finish_by(…)` may also end a run as `expired`, for every start of a
 date; see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start).

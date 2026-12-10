@@ -26,6 +26,8 @@ pub(crate) struct Ending {
     pub(crate) call: Option<Call>,
     /// The ending is a failed call of the function, which counts toward its attempts.
     pub(crate) failed_call: bool,
+    /// An `expired` ending that needs no attention ([`Registry::expires_quietly`]).
+    pub(crate) expired_quietly: bool,
 }
 
 impl Ending {
@@ -41,6 +43,7 @@ impl Ending {
             warnings: None,
             call: None,
             failed_call: false,
+            expired_quietly: false,
         }
     }
 
@@ -50,6 +53,11 @@ impl Ending {
 
     pub(crate) fn failed(because: FailedBecause, reason: impl Into<String>) -> Self {
         Ending { failed_because: Some(because), ..Ending::new(RunStatus::Failed, reason) }
+    }
+
+    /// A run that did not start in time; `quietly` when it needs no attention.
+    pub(crate) fn expired(reason: impl Into<String>, quietly: bool) -> Self {
+        Ending { expired_quietly: quietly, ..Ending::new(RunStatus::Expired, reason) }
     }
 
     #[must_use]
@@ -96,6 +104,7 @@ pub(crate) struct HistoryRow {
     pub(crate) marked_by: Option<String>,
     pub(crate) marked_at: Option<DateTime<Utc>>,
     pub(crate) note: Option<String>,
+    pub(crate) expired_quietly: bool,
 }
 
 /// A chain, read under its lock.
@@ -171,11 +180,11 @@ async fn move_to_history(
                     run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
                     input_hash, turn_key, dry_run, without_children, calls, failures, interruptions,
                     call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
-                    stderr_tail, warnings, started_at, for_date)
+                    stderr_tail, warnings, started_at, for_date, expired_quietly)
                 SELECT run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
                        input_hash, turn_key, dry_run, without_children, calls, failures + $3, interruptions,
                        CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
-                       actor, created_at, $5, $6, $7, $8, $9, $10, $11, $12, started_at, for_date
+                       actor, created_at, $5, $6, $7, $8, $9, $10, $11, $12, started_at, for_date, $14
                   FROM gone
                 RETURNING *),
               waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)
@@ -194,6 +203,7 @@ async fn move_to_history(
     .bind(&ending.stderr_tail)
     .bind(&ending.warnings)
     .bind(delivered)
+    .bind(ending.expired_quietly)
     .fetch_optional(executor)
     .await
 }

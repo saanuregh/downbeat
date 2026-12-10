@@ -81,7 +81,9 @@ CREATE INDEX run_claim ON downbeat.run (queue, priority DESC, run_at, task_name)
 CREATE INDEX run_running ON downbeat.run (run_id) WHERE status = 'running';
 -- queued runs that can expire;
 CREATE INDEX run_expiring ON downbeat.run (expires_at) WHERE status = 'queued' AND expires_at IS NOT NULL;
--- queued runs by how long they have waited (giving up; the list of unfinished runs by age).
+-- queued runs by when they were created: the `start_within` sweep, which counts from the later of
+-- `created_at` and `due_at` and so reads only runs created longer ago than the shortest
+-- `start_within`; the list of queued runs by age.
 CREATE INDEX run_waiting ON downbeat.run (created_at) WHERE status = 'queued';
 -- Rule 1: the same work (task, date, input hash) has at most one covered run that has not begun.
 CREATE UNIQUE INDEX run_same_work ON downbeat.run (task_name, for_date, input_hash)
@@ -136,7 +138,11 @@ CREATE TABLE downbeat.run_history (
     -- delivered.
     marked_by        text,
     marked_at        timestamptz,
-    note             text
+    note             text,
+    -- An expired run whose task's entry or schedule said `.expire_quietly()` when it expired: it
+    -- needs no attention. Stored because no other fact says whether an expiry should alert,
+    -- products judge alerts without a registry, and a deploy can remove the setting later.
+    expired_quietly  boolean NOT NULL DEFAULT false
 );
 
 -- A task's runs; "last success" for needs and expect_success_every.

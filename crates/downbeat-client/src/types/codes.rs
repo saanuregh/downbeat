@@ -265,8 +265,6 @@ words! {
         OutputTooLarge => "output_too_large",
         /// The function returned `fail_without_retry(…)`: never tried again.
         TaskFailed => "task_failed",
-        /// Still queued `start_within` after it was created and due.
-        GaveUp => "gave_up",
         /// The task is not in the build, and the run waited the default `start_within`.
         TaskNotRegistered => "task_not_registered",
     }

@@ -56,6 +56,7 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
         marked_at: row.marked_at,
         note: row.note,
         for_date: row.for_date,
+        expired_quietly: row.expired_quietly,
         detail,
     }
 }
@@ -113,6 +114,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
             marked_at: None,
             note: None,
             for_date: row.for_date,
+            expired_quietly: false,
             detail: None,
             warnings: Vec::new(),
         });

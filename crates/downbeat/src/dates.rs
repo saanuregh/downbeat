@@ -54,32 +54,43 @@ pub(crate) struct Bound {
 }
 
 /// A run's window for its date: what the entry's `not_before`, `start_by` and `finish_by` gave for
-/// it, each `None` without the setting or when its function set no bound for the date.
+/// it, each `None` without the setting or when its function set no bound for the date, and the
+/// run's own `start_within`, `None` until [`Window::with_start_within`] adds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Window {
     pub(crate) not_before: Option<Bound>,
     pub(crate) start_by: Option<Bound>,
     pub(crate) finish_by: Option<Bound>,
+    pub(crate) start_within: Option<StartWithin>,
 }
 
 impl Window {
-    /// The latest time a call of a run for the date may start, if it has one: the earlier of its
-    /// `start_by` and its `finish_by` less `longest_call`, the call's timeout and time to stop
-    /// (`None` for a call with no timeout, which must start by the `finish_by` itself). On a tie,
-    /// the `start_by`.
+    /// The window of a run that became due at `from`, with its task's `start_within`, `within`.
+    #[must_use]
+    pub(crate) fn with_start_within(self, from: DateTime<Utc>, within: Duration) -> Window {
+        Window { start_within: Some(StartWithin { from, within }), ..self }
+    }
+
+    /// The latest time a call of a run for the date may start, if it has one: the earliest of its
+    /// `start_by`, its `finish_by` less `longest_call`, the call's timeout and time to stop (`None`
+    /// for a call with no timeout, which must start by the `finish_by` itself), and its
+    /// `start_within` after it became due. On a tie, the first of them in that order.
     pub(crate) fn latest_start(&self, longest_call: Option<Duration>) -> Option<LatestStart> {
-        let start_by =
-            self.start_by.map(|bound| LatestStart { at: bound.at, function: bound.function, finishing: None });
+        let start_by = self.start_by.map(|bound| LatestStart { at: bound.at, set_by: SetBy::StartBy(bound.function) });
         let finishing = self.finish_by.map(|bound| {
             let room =
                 longest_call.map_or(TimeDelta::zero(), |call| TimeDelta::from_std(call).unwrap_or(TimeDelta::MAX));
             let at = bound.at.checked_sub_signed(room).unwrap_or(DateTime::<Utc>::MIN_UTC);
-            LatestStart { at, function: bound.function, finishing: Some(Finishing { by: bound.at, longest_call }) }
+            let finishing = Finishing { by: bound.at, longest_call };
+            LatestStart { at, set_by: SetBy::FinishBy { function: bound.function, finishing } }
         });
-        match (start_by, finishing) {
-            (Some(start_by), Some(finishing)) => Some(if finishing.at < start_by.at { finishing } else { start_by }),
-            (start_by, finishing) => start_by.or(finishing),
-        }
+        let start_within = self.start_within.map(|start_within| {
+            let within = TimeDelta::from_std(start_within.within).unwrap_or(TimeDelta::MAX);
+            let at = start_within.from.checked_add_signed(within).unwrap_or(DateTime::<Utc>::MAX_UTC);
+            LatestStart { at, set_by: SetBy::StartWithin(start_within) }
+        });
+        // `min_by_key` keeps the first of equal keys.
+        [start_by, finishing, start_within].into_iter().flatten().min_by_key(|latest| latest.at)
     }
 
     /// What the window allows a call of a run at `now`, in the order a run acts on it (spec 6.9): a
@@ -96,14 +107,30 @@ impl Window {
     }
 }
 
-/// The latest time a call of a run for a date may start, the time function that set it, and how.
+/// The latest time a call of a run for a date may start, and what set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LatestStart {
     pub(crate) at: DateTime<Utc>,
-    /// The name of the `start_by` or `finish_by` function that set it.
-    pub(crate) function: &'static str,
-    /// Set when the date's `finish_by` gives it, rather than its `start_by`.
-    pub(crate) finishing: Option<Finishing>,
+    pub(crate) set_by: SetBy,
+}
+
+/// What set a latest start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetBy {
+    /// The date's `start_by`, from the function of this name.
+    StartBy(&'static str),
+    /// The date's `finish_by`, from the function of this name, less a call.
+    FinishBy { function: &'static str, finishing: Finishing },
+    /// The task's `start_within`, after the run became due.
+    StartWithin(StartWithin),
+}
+
+/// A run's `start_within`: from when it became due, the later of its due time and when it was
+/// created, as the server's sweep counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StartWithin {
+    pub(crate) from: DateTime<Utc>,
+    pub(crate) within: Duration,
 }
 
 /// A latest start from a date's `finish_by`: the deadline, and the longest a call may last (its
@@ -244,12 +271,13 @@ mod tests {
             not_before: Some(bound(opens, "opens")),
             start_by: Some(bound(closes, "closes")),
             finish_by: None,
+            start_within: None,
         };
         let before = opens - TimeDelta::seconds(1);
         assert_eq!(window.call_at(before, None), CallAt::NotReadyUntil(bound(opens, "opens")));
         assert_eq!(window.call_at(opens, None), CallAt::Go);
         let late = window.call_at(closes + TimeDelta::seconds(1), None);
-        assert_eq!(late, CallAt::PastLatestStart(LatestStart { at: closes, function: "closes", finishing: None }));
+        assert_eq!(late, CallAt::PastLatestStart(LatestStart { at: closes, set_by: SetBy::StartBy("closes") }));
         let backwards = Window { start_by: Some(bound(opens - TimeDelta::hours(1), "closes")), ..window };
         assert!(matches!(backwards.call_at(before, None), CallAt::PastLatestStart(_)), "the latest start comes first");
         assert_eq!(Window::default().call_at(before, None), CallAt::Go);
@@ -259,26 +287,47 @@ mod tests {
     fn finish_by_less_the_longest_call_is_the_latest_start_unless_start_by_is_earlier() {
         let by = utc("2030-01-07T18:00:00Z");
         let call = Some(Duration::from_secs(600));
-        let finishing = |longest_call| Some(Finishing { by, longest_call });
+        let finishing =
+            |longest_call| SetBy::FinishBy { function: "deadline", finishing: Finishing { by, longest_call } };
 
         let window = Window { finish_by: Some(bound(by, "deadline")), ..Window::default() };
         let latest = window.latest_start(call).unwrap();
-        assert_eq!((latest.at, latest.function), (utc("2030-01-07T17:50:00Z"), "deadline"));
-        assert_eq!(latest.finishing, finishing(call));
+        assert_eq!((latest.at, latest.set_by), (utc("2030-01-07T17:50:00Z"), finishing(call)));
         let latest = window.latest_start(None).unwrap();
-        assert_eq!((latest.at, latest.finishing), (by, finishing(None)), "no timeout: the deadline itself");
+        assert_eq!((latest.at, latest.set_by), (by, finishing(None)), "no timeout: the deadline itself");
 
         let earlier = Window { start_by: Some(bound(utc("2030-01-07T17:00:00Z"), "start")), ..window.clone() };
         let latest = earlier.latest_start(call).unwrap();
-        assert_eq!((latest.at, latest.function, latest.finishing), (utc("2030-01-07T17:00:00Z"), "start", None));
+        assert_eq!((latest.at, latest.set_by), (utc("2030-01-07T17:00:00Z"), SetBy::StartBy("start")));
         let tie = Window { start_by: Some(bound(utc("2030-01-07T17:50:00Z"), "start")), ..window.clone() };
-        assert_eq!(tie.latest_start(call).unwrap().finishing, None, "on a tie, the start_by");
+        assert_eq!(tie.latest_start(call).unwrap().set_by, SetBy::StartBy("start"), "on a tie, the start_by");
 
         assert_eq!(
             window.call_at(utc("2030-01-07T17:50:01Z"), call),
             CallAt::PastLatestStart(window.latest_start(call).unwrap())
         );
         assert_eq!(window.call_at(utc("2030-01-07T17:50:01Z"), None), CallAt::Go);
+    }
+
+    #[test]
+    fn start_within_after_the_run_became_due_is_the_latest_start_when_it_is_the_earliest() {
+        let due = utc("2030-01-07T09:00:00Z");
+        let within = Duration::from_hours(6);
+        let start_within = SetBy::StartWithin(StartWithin { from: due, within });
+        let alone = Window::default().with_start_within(due, within);
+        assert_eq!(
+            alone.latest_start(None),
+            Some(LatestStart { at: utc("2030-01-07T15:00:00Z"), set_by: start_within })
+        );
+        assert_eq!(alone.call_at(utc("2030-01-07T15:00:00Z"), None), CallAt::Go);
+        assert!(matches!(alone.call_at(utc("2030-01-07T15:00:01Z"), None), CallAt::PastLatestStart(_)));
+
+        let start_by = Window { start_by: Some(bound(utc("2030-01-07T12:00:00Z"), "noon")), ..alone.clone() };
+        assert_eq!(start_by.latest_start(None).unwrap().set_by, SetBy::StartBy("noon"), "the earlier start_by");
+        let tie = Window { start_by: Some(bound(utc("2030-01-07T15:00:00Z"), "three")), ..alone.clone() };
+        assert_eq!(tie.latest_start(None).unwrap().set_by, SetBy::StartBy("three"), "on a tie, the start_by");
+        let later = Window { start_by: Some(bound(utc("2030-01-07T18:00:00Z"), "six")), ..alone };
+        assert_eq!(later.latest_start(None).unwrap().set_by, start_within, "the earlier start_within");
     }
 
     #[test]

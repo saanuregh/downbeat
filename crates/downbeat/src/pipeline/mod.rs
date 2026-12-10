@@ -194,9 +194,17 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// A run still waiting this long after it was created fails. Default: 24 hours.
+    /// A run not started this long after it was due ends `expired`; a run created after its due
+    /// time counts from when it was created. Default: 24 hours.
     pub fn start_within(self, after: Duration) -> Self {
         self.entry.task.limits.start_within = after;
+        self
+    }
+
+    /// A run of the task that ends `expired`, past its `start_within`, `start_by` or `finish_by`, or
+    /// its schedule's expiry, needs no attention. Default: an expired run needs attention.
+    pub fn expire_quietly(self) -> Self {
+        self.entry.task.limits.expire_quietly = true;
         self
     }
 

@@ -31,6 +31,7 @@ pub(crate) struct QueuedRow {
     pub(crate) task_name: String,
     pub(crate) chain_id: Uuid,
     pub(crate) fence: i64,
+    pub(crate) schedule: Option<String>,
     pub(crate) due_at: DateTime<Utc>,
     pub(crate) expires_at: Option<DateTime<Utc>>,
     pub(crate) queued_reason: Option<String>,
@@ -70,7 +71,7 @@ pub(crate) async fn expired(
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(concat!(
-        "SELECT run_id, task_name, chain_id, fence, due_at, expires_at, queued_reason,
+        "SELECT run_id, task_name, chain_id, fence, schedule, due_at, expires_at, queued_reason,
                     CASE WHEN (queued_because IS NULL OR queued_because IN ('no_free_worker', 'scheduled_later'))
                               AND EXISTS (SELECT 1 FROM downbeat.pause p
                                            WHERE ((p.kind = 'task' AND p.name = r.task_name)
@@ -89,10 +90,12 @@ pub(crate) async fn expired(
     .await
 }
 
-/// Up to `limit` queued runs after `after`, each created and due longer ago than its task's limit:
-/// `limits` for `tasks` (in the same order), `unknown_task_limit` for a task not in `tasks`. `shortest`, the least
-/// of all the limits, bounds the read of the `run_waiting` index, so one statement serves every
-/// limit.
+/// Up to `limit` queued runs after `after`, each created and due longer ago than its task's
+/// `start_within`: `limits` for `tasks` (in the same order), `unknown_task_limit` for a task not in
+/// `tasks`. A run counts from the later of the two, so one created after its due time, such as a
+/// schedule's occurrence fired late after downtime, still gets its whole `start_within`. `shortest`,
+/// the least of all the limits, bounds the read of the `run_waiting` index on `created_at`, so one
+/// statement serves every limit.
 pub(crate) async fn waited_too_long(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[&str],
@@ -103,7 +106,7 @@ pub(crate) async fn waited_too_long(
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(
-        "SELECT r.run_id, r.task_name, r.chain_id, r.fence, r.due_at, r.expires_at, r.queued_reason,
+        "SELECT r.run_id, r.task_name, r.chain_id, r.fence, r.schedule, r.due_at, r.expires_at, r.queued_reason,
                 r.queued_because
            FROM downbeat.run r
            LEFT JOIN unnest($1::text[], $2::interval[]) AS l(task_name, waited) ON l.task_name = r.task_name
