@@ -30,7 +30,9 @@ use crate::task::{KeyedInput, Task};
 ///
 /// It keeps a clock, which every chain it started reads, and a record of every success a test
 /// gave, which every later run's conditions ask about: `latest_date_only`,
-/// `.unless_already_done()`, needs and a link's `.when_changed()`.
+/// `.unless_already_done()`, needs and a link's `.when_changed()`. A run is decided with the
+/// successes recorded by the time it is decided at, so one decided at the end of its wait does not
+/// see a success the test gave after that time.
 #[derive(Debug, Clone)]
 pub struct ChainTest {
     shared: Arc<Mutex<Shared>>,
@@ -200,8 +202,8 @@ pub(super) struct Success {
     pub(super) finished_at: DateTime<Utc>,
 }
 
-/// The record of successes answering the conditions' questions at `now`, as the database's
-/// queries answer them (`store/history.rs`).
+/// The record of successes answering the conditions' questions at `now`, from the successes that
+/// had finished by then, as the database's queries answer them (`store/history.rs`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Record<'a> {
     successes: &'a [Success],
@@ -209,8 +211,10 @@ pub(super) struct Record<'a> {
 }
 
 impl Record<'_> {
+    /// The task's successes that had finished by `now`: a run decided at a time the clock has
+    /// passed, at the end of its wait, must not see a success recorded after that time.
     fn of_task<'b>(&'b self, task: &'b str) -> impl Iterator<Item = &'b Success> {
-        self.successes.iter().filter(move |success| success.task == task)
+        self.successes.iter().filter(move |success| success.task == task && success.finished_at <= self.now)
     }
 
     /// The latest of these successes; of two that finished at once, the one recorded later.

@@ -2,7 +2,8 @@
 //! functions over the year from today, and reports a rule or time function that panics, a schedule
 //! input its task does not accept, a date whose `start_by` is not after its `not_before`, and a date
 //! whose `finish_by` leaves less than one call of the task after its `not_before`, whether the entry
-//! or the schedule sets them, and a daily time past the latest start on every date it fires. A task no
+//! or the schedule sets them, and a daily time past the latest start, or whose run's `start_within`
+//! ends before its `not_before`, on every date it fires. A task no
 //! schedule starts has its `dates` rule and time functions called for each day of the year too,
 //! leaving out those that read the input, which only a schedule knows. Building a definition, as
 //! every role does, never runs the pass.
@@ -139,6 +140,7 @@ fn troubles(pipeline: &mut Pipeline) {
 fn definition() -> Definition {
     let mut definition = Definition::without_state(chrono_tz::Europe::London);
     definition.pipeline("troubles", troubles);
+    definition.pipeline("early", early_schedules);
     definition
 }
 
@@ -262,4 +264,70 @@ fn the_year_pass_reports_a_schedule_s_start_by_not_after_its_not_before() {
     let line = problems.iter().find(|problem| problem.starts_with("backwards_by_schedule: "));
     let line = line.unwrap_or_else(|| panic!("{problems:#?}"));
     assert!(line.contains("start_by closes_at_five_pm") && line.contains("not_before opens_at_six_pm"), "{line}");
+}
+
+/// 16:00 on the date, a local time.
+fn four_pm_local(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("16:00"))
+}
+
+#[task]
+async fn expires_while_it_waits(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn waits_within_a_day(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// 16:00, but 09:30 on Sundays, which the year pass reaches within a week.
+fn four_pm_but_early_on_sundays(date: NaiveDate) -> chrono::NaiveDateTime {
+    let early = chrono::Datelike::weekday(&date) == Weekday::Sun;
+    date.and_time(if early { time!("09:30") } else { time!("16:00") })
+}
+
+#[task]
+async fn starts_in_time_on_sundays(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn polls_before_the_open(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn early_schedules(pipeline: &mut Pipeline) {
+    pipeline
+        .task(expires_while_it_waits)
+        .not_before(four_pm_local)
+        .start_within(1.hours())
+        .schedule(daily_at(time!("09:00")));
+    pipeline.task(waits_within_a_day).not_before(four_pm_local).schedule(daily_at(time!("09:00")));
+    pipeline
+        .task(starts_in_time_on_sundays)
+        .not_before(four_pm_but_early_on_sundays)
+        .start_within(1.hours())
+        .schedule(daily_at(time!("09:00")));
+    // Its runs before the not_before wait and expire quietly after one interval; the later ones run.
+    pipeline.task(polls_before_the_open).not_before(four_pm_local).schedule(every(5.minutes()));
+}
+
+#[test]
+fn the_year_pass_reports_a_daily_time_whose_run_expires_while_it_waits_on_every_date() {
+    let problems = problems();
+    let lines: Vec<&String> =
+        problems.iter().filter(|problem| problem.starts_with("expires_while_it_waits: ")).collect();
+    assert_eq!(lines.len(), 1, "{problems:#?}");
+    let line = lines[0];
+    assert!(
+        line.contains("its time 09:00")
+            && line.contains("not_before four_pm_local")
+            && line.contains("start_within 1h")
+            && line.contains("on every date it fires"),
+        "{line}"
+    );
+    for fine in ["waits_within_a_day", "starts_in_time_on_sundays", "polls_before_the_open"] {
+        assert!(!problems.iter().any(|problem| problem.starts_with(fine)), "{fine}: {problems:#?}");
+    }
 }

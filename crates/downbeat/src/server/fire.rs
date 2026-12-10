@@ -129,8 +129,8 @@ async fn fire(
 
 /// Creates the run for an occurrence, for `for_date`, applying rule 1: a request for work already
 /// queued joins it, and the occurrence is recorded as having made no run. When the queued run is
-/// another scheduled occurrence's and has not been claimed, this occurrence takes it over instead,
-/// and the earlier occurrence is the one recorded. For a `.unless_already_done()` schedule, work
+/// another scheduled occurrence's, due no later than this one, and has not been claimed, this
+/// occurrence takes it over instead, and the earlier occurrence is the one recorded. For a `.unless_already_done()` schedule, work
 /// that has already succeeded for the date makes no run. The schedule's own window is stored on
 /// the run: its `not_before` as the run's earliest start, and its latest start as the run's expiry.
 async fn create_run(

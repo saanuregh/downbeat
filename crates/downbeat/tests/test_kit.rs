@@ -1,10 +1,11 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
 //! schedules each deployment's definition has, a lookup error that names an unknown schedule, and
-//! a test run: its settings as a task function reads them, and what the function did.
+//! a test run: its settings as a task function reads them, and what the function did; and a chain
+//! test's record, as a run decided at a past time reads it.
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
 use downbeat::prelude::*;
-use downbeat::testing::{Firing, ScheduleLookup, Schedules, TestRun};
+use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun};
 use serde_json::json;
 
 #[task]
@@ -110,11 +111,44 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
 fn definition_for(deployment: Deployment) -> Definition {
     let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
     definition.pipeline("brokers", move |pipeline| brokers(pipeline, deployment));
+    definition.pipeline("late_day", late_day);
     definition
 }
 
 fn monday() -> NaiveDate {
     downbeat::date!("2026-11-23")
+}
+
+#[task]
+async fn upstream(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Needs `upstream` done on its date, and may start at 16:00.
+#[task]
+async fn after_four(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn four_pm(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("16:00"))
+}
+
+fn late_day(pipeline: &mut Pipeline) {
+    pipeline.task(upstream);
+    pipeline.task(after_four).not_before(four_pm).needs(upstream.done_on_same_date());
+}
+
+#[test]
+fn a_chain_test_decides_a_waiting_run_with_only_the_successes_before_the_time_it_waited_for() {
+    let test = ChainTest::of(definition_for(Deployment::Production)).unwrap();
+    test.clock_at(monday().and_time(time!("09:00")));
+    let waits = test.start(after_four, monday());
+    test.clock_at(monday().and_time(time!("17:00")));
+    test.start(upstream, monday()).succeeds(upstream, &());
+
+    assert_eq!(waits.ready(), Vec::<&str>::new(), "at 16:00, upstream had not succeeded");
+    assert_eq!(waits.why_not(after_four).as_deref(), Some("Skipped: upstream has not succeeded for 2026-11-23."));
 }
 
 #[test]

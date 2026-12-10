@@ -88,7 +88,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `task_usage.rs` | `tasks`: the task list and how to run one task, from the console's reading of an input shape and `describe.rs`'s phrases; the refusals for a wrong or missing task name, with the closest name. |
 | `task_on_date.rs` | `tasks <task> --date`: one task for one run date, each time function's name beside its time. |
 | `day.rs` | `day <date>`: a date's timeline, from the test kit's planning of a day (`testing/schedules.rs`). |
-| `year_ahead.rs` | `check`'s year-ahead pass: each schedule's occurrences from today decided through its `.on` rule and its task's `dates` rule, with the entry's window narrowed by the schedule's for each run's date, and each unscheduled task's `dates` rule called for each day of the year, for panics, rejected inputs, a window that leaves no time, a daily time past its latest start on every date, and an always-off picked date. Called by `check` and `testing::check` only, never by `Registry::build`, because every process builds the registry. |
+| `year_ahead.rs` | `check`'s year-ahead pass: each schedule's occurrences from today decided through its `.on` rule and its task's `dates` rule, with the entry's window narrowed by the schedule's for each run's date, and each unscheduled task's `dates` rule called for each day of the year, for panics, rejected inputs, a window that leaves no time, a daily time past its latest start on every date, a daily time whose `start_within` ends before its `not_before` on every date, and an always-off picked date. Called by `check` and `testing::check` only, never by `Registry::build`, because every process builds the registry. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins) or in `schedule/compile.rs`, which it calls. |
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
 | `registry/dates.rs` | What a task's `dates` rule (every date without one) and time functions (no bound without them) say about a date: its valid dates, its `Window`, the default date, and the date of a start. |
@@ -296,9 +296,10 @@ sequenceDiagram
    window for the run's date (`schedule::window`, no database read), and calls
    `store::runs::create`, whose one statement either creates the run and its chain or joins a
    queued one (`INSERT … ON CONFLICT` on the same work, with the chain inserted only for a created
-   run). When a scheduled request joins a queued scheduled run, that statement leaves the run's
-   `due_at` as it was and returns it with the run's `schedule`, and a second `UPDATE` writes the
-   request's schedule, due time and window: the take-over. The upsert's row lock holds until the
+   run). When a scheduled request due no earlier than a queued scheduled run joins it, that statement
+   leaves the run's `due_at` as it was and returns it with the run's `schedule`, and a second
+   `UPDATE` writes the request's schedule, due time and expiry, and its earliest start only while
+   the run's is still to come: the take-over. The upsert's row lock holds until the
    transaction ends, so no claim or other firing sees the run between the two, because
    `RETURNING old` needs Postgres 18. `create_run` then records the occurrence that made no run
    in `occurrence_without_run`: the request's (`joined`), or the one whose run it took over

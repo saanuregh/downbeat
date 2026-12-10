@@ -207,8 +207,10 @@ assert!(reason.starts_with("Skipped: what fetch_prices handed over is unchanged"
 
 The rules a chain test keeps:
 
-- A success is recorded in the `ChainTest`, so a later chain's `latest_date_only`,
-  `.unless_already_done()`, needs and `.when_changed()` see it.
+- A success is recorded in the `ChainTest` at the clock's time, so a later chain's
+  `latest_date_only`, `.unless_already_done()`, needs and `.when_changed()` see it. A run decided
+  at an earlier time, such as at the end of a wait the clock has passed, sees only the successes
+  recorded by then.
 - A run is decided when it is created. A run that waits is decided again at the time it waits for,
   once `.clock_at` passes it, as a worker prepares a run as soon as it may.
 - Ending a run that is not ready panics, with its state.
@@ -264,7 +266,13 @@ task, on:
   window is the entry's narrowed by the schedule's, and the problem names the schedule;
 - a `daily_at` time that is past its runs' latest start (the earlier `start_by`, or `finish_by`
   less one try, of the entry and the schedule) on every date it fires, so it can never start a
-  run. The problem names the time and the time function.
+  run. The problem names the time and the time function;
+- a `daily_at` time whose run's `start_within` (the shorter of the schedule's and the entry's)
+  ends before its `not_before` (the later of the entry's and the schedule's) on every date it
+  fires, such as `daily_at(time!("09:00"))` on an entry with a 16:00 `not_before` and
+  `.start_within(1.hours())`, so the server expires every run while it waits. The problem names
+  the time, the `not_before` function, the `start_within` and one such date. An `every` schedule
+  is left out: its runs before the `not_before` expire quietly by design.
 
 Only `check` runs the pass: a role builds the definition without it.
 

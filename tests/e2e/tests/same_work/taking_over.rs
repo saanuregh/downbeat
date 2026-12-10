@@ -67,7 +67,7 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     fire().await.unwrap();
     let (first, ..) = the_ticker_run(&database.pool).await;
     sqlx::query(
-        "UPDATE downbeat.run SET priority = 9, due_at = now() + interval '1 hour', expires_at = now() + interval '2 hours'
+        "UPDATE downbeat.run SET priority = 9, due_at = now() - interval '1 hour', expires_at = now() + interval '2 hours'
           WHERE run_id = $1",
     )
     .bind(first)
@@ -79,7 +79,8 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     fire().await.unwrap();
     let (run, priority, due_at, expires_at) = the_ticker_run(&database.pool).await;
     assert_eq!((run, priority), (first, 9), "the second occurrence took over the queued run, keeping its priority");
-    assert!(due_at <= Utc::now(), "the run is due at the second occurrence, not an hour ahead: {due_at}");
+    let second = Utc::now() - chrono::TimeDelta::minutes(1);
+    assert!(due_at > second, "the run is due at the second occurrence, not an hour before: {due_at}");
     assert_eq!(expires_at, Some(due_at + chrono::TimeDelta::seconds(1)), "and expires one interval after it");
 }
 
@@ -272,6 +273,87 @@ async fn a_scheduled_occurrence_that_joins_a_claimed_run_merges_into_it() {
     );
     let joined = ("starts_by_the_evening_quietly".to_owned(), midnight, run, "joined".to_owned());
     assert_eq!(no_runs(pool).await, vec![joined]);
+}
+
+// Rule 5.2: only a later occurrence takes a run over. An earlier one, as when catching up after
+// downtime fires it after a later occurrence's run is queued, joins the run as any request does.
+#[tokio::test]
+async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    measure::register_schedules(pool, firing()).await.unwrap();
+    let (midnight, _) = today_s_window();
+    fire_today(pool, "starts_by_the_evening").await;
+    let (run, ..) = the_window_run(pool).await;
+    // As if the run were for an occurrence of 11:00, later than the one that joins it.
+    let later = midnight + chrono::TimeDelta::hours(11);
+    sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
+        .bind(run)
+        .bind(later)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    fire_today(pool, "starts_by_the_evening_quietly").await;
+    let (joined, schedule, due_at, ..) = the_window_run(pool).await;
+    assert_eq!(
+        (joined, schedule.as_deref(), due_at),
+        (run, Some("starts_by_the_evening"), later),
+        "the run keeps its schedule and its later due time"
+    );
+    let joined = ("starts_by_the_evening_quietly".to_owned(), midnight, run, "joined".to_owned());
+    assert_eq!(no_runs(pool).await, vec![joined]);
+}
+
+/// The run's earliest start.
+async fn run_at(pool: &PgPool, run: Uuid) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT run_at FROM downbeat.run WHERE run_id = $1").bind(run).fetch_one(pool).await.unwrap()
+}
+
+// Rule 5.2: a take-over does not make a run that may already start wait again. A person's start
+// joined a run waiting for its schedule's `not_before` and ended the wait; a later occurrence that
+// takes the run over gives it its schedule, due time and expiry, but not its start.
+#[tokio::test]
+async fn a_take_over_keeps_the_start_a_person_s_join_brought_forward() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    measure::register_schedules(pool, firing()).await.unwrap();
+    let (midnight, end_of_the_day) = today_s_window();
+    fire_today(pool, "waits_for_the_evening").await;
+    let (run, _, _, waits, _) = the_window_run(pool).await;
+    assert!(waits, "the run waits for the evening");
+    let client = InAppClient::connect(firing, &database.url).await.unwrap();
+    let started = client
+        .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
+        .for_date(midnight.date_naive())
+        .await
+        .unwrap()
+        .run_id();
+    assert_eq!(started, run, "the person's start joined the scheduled run");
+    let (.., waits, _) = the_window_run(pool).await;
+    assert!(!waits, "and ended its wait");
+    let started_at = run_at(pool, run).await;
+    // The join made the run due when the person started it; as if that were before the later
+    // occurrence was due.
+    sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
+        .bind(run)
+        .bind(midnight)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    fire_today(pool, "starts_by_the_evening").await;
+    let (taken, schedule, due_at, waits, expires_at) = the_window_run(pool).await;
+    assert_eq!(
+        (taken, schedule.as_deref(), due_at, expires_at),
+        (run, Some("starts_by_the_evening"), midnight, Some(end_of_the_day)),
+        "the later occurrence took the run over"
+    );
+    assert!(!waits, "it still may start now");
+    let now_at = run_at(pool, run).await;
+    assert!(now_at <= started_at, "its start is not later than the person's: {now_at}, was {started_at}");
+    let earlier = ("waits_for_the_evening".to_owned(), midnight, run, "taken_over".to_owned());
+    assert_eq!(no_runs(pool).await, vec![earlier]);
 }
 
 /// Waits until this many statements of this test's database wait for a lock.

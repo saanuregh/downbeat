@@ -172,7 +172,13 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     with a scheduled run's window the entry's narrowed by its schedule's (rule 8.11); and on a
     `daily_at` time that is after its run's latest start, from the `start_by` and `finish_by` of
     the entry and the schedule, on every date it fires in the window, because it can never start a
-    run, naming the time and the function. The schedule's own time functions are called as its
+    run, naming the time and the function; and on a `daily_at` time whose due time plus its
+    `start_within` (the shorter of the schedule's and the entry's) is not after its run's
+    `not_before` (the later of the entry's and the schedule's) on every date it fires in the
+    window, because the sweep expires a queued run past its `start_within` whatever it waits for
+    (rule 4.5), naming the time, the `not_before` function, the `start_within` and one such date.
+    An `every` schedule is left out, because its runs before the `not_before` are meant to expire
+    quietly while the later ones run. The schedule's own time functions are called as its
     task's are. They must warn, not fail, about a
     schedule whose runs' date (from its `.for_previous_date()` or `.for_latest_date()`) its task's
     `dates` rule turns off on every occurrence of the window, because a task whose dates begin later
@@ -340,11 +346,16 @@ hashes are equal. Every run has a date (rule 1.9).
    the reason for waiting of the request that gave it, so a start that joins a run waiting for a
    later start, such as its schedule's `not_before` (rule 8.11), ends the wait. No run and no
    chain is created. One join differs: a scheduled request that joins a run `started_by =
-   schedule` whose `status` is still `queued`, from another schedule or its own, *takes it
-   over*. The run keeps the greater `priority` and takes the request's `schedule`, `due_at`,
-   `run_at` (with its reason for waiting) and `expires_at`, null when the request has none,
+   schedule` whose `status` is still `queued`, from another schedule or its own, and whose
+   `due_at` is not earlier than the run's, *takes it over*. The run keeps the greater `priority`
+   and takes the request's `schedule`, `due_at` and `expires_at`, null when the request has none,
    because the run then belongs to the later occurrence on the calendar and follows that
-   schedule's window, quiet setting and `.unless_already_done()`. It happens in the firing
+   schedule's window, quiet setting and `.unless_already_done()`. A request due earlier than the
+   run joins it as above, because catching up after downtime may fire an earlier occurrence after
+   a later one, and the run must not move back to it. The run takes the request's `run_at`, with
+   its reason for waiting, only while its own `run_at` is still to come, decided on the locked
+   row; a run that may already start keeps its `run_at` and reason, because a take-over must not undo
+   a person's start that joined the run and ended its wait. It happens in the firing
    transaction, with the run's row locked from the upsert until the transaction ends, so two
    schedules firing at once take the run over one after the other. A run already claimed is
    joined as above: its worker prepares it from the values it read.
@@ -360,7 +371,9 @@ hashes are equal. Every run has a date (rule 1.9).
    none for the request, whose occurrence now has the run; when both are the same occurrence,
    fired twice, no row is written. The calendar must show that occurrence as `skipped` with the
    run's id, unless a run of the occurrence finished later; a `taken_over` row's reason names the
-   schedule and due time the run has now, read from the run in the same statement. Such rows
+   schedule and due time the run has now, read from the run in the same statement. Once a person's
+   start that joined the run has moved its `due_at` later, a `taken_over` row names a due time
+   that is no occurrence, so the calendar does not show it. Such rows
    must be pruned after two days. An occurrence that makes no run because its work is already
    done (rule 8.8) writes the same row, marked `already_done`, naming the run that did the work.
 6. A person's or program's request that joins must write an audit row `start_joined`, and the

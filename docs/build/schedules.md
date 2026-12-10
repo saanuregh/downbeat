@@ -56,9 +56,11 @@ pipeline
 When an occurrence asks for work whose run from an earlier occurrence, of this schedule or
 another, is still queued, that run becomes the later occurrence's: it takes its due time, its
 [window](#a-schedules-own-window), its quiet setting and its `.unless_already_done()`, and keeps the
-higher priority. The calendar shows the earlier occurrence as skipped, naming the later one. Once
-a worker has claimed the run, or when a person, a program or a link started it, the occurrence
-joins it as any request does ([the same work](pipelines.md#the-same-work-is-done-once)).
+higher priority. A run that may already start, such as one a person's start joined, keeps its
+start, so it does not wait again. The calendar shows the earlier occurrence as skipped, naming the
+later one. Once a worker has claimed the run, when a person, a program or a link started it, or
+when the asking occurrence is due earlier than the run, as when catching up after downtime, the
+occurrence joins it as any request does ([the same work](pipelines.md#the-same-work-is-done-once)).
 
 `.schedule(…)` takes one schedule, or a list, an array or an `Option` of them, and adds each. For
 one schedule per input, such as one per account, build the list in a loop or a `map`, and name
@@ -364,8 +366,9 @@ window and alerts when it expires.
   a panicking `.on` rule does. The other schedules fire as usual.
 - `check` refuses a time function that is not a named function, a setting given twice (`.on`
   too), a latest start not after the `not_before` (entry and schedule together) on a date it
-  samples, and a daily time that is past the latest start on every sampled date it fires, since
-  it can never start a run. The tools print each schedule's window, an `every` schedule's
+  samples, a daily time that is past the latest start on every sampled date it fires, since
+  it can never start a run, and a daily time whose `start_within` ends before its `not_before` on
+  every sampled date it fires, since the server expires a run that waits that long. The tools print each schedule's window, an `every` schedule's
   defaults included.
 - Changing a schedule's window does not start it again from now, because its times did not change.
 - `<binary> day <YYYY-MM-DD>` prints a date's timeline: each occurrence with its run's window, or

@@ -110,7 +110,9 @@ named function of the run's date, `fn(NaiveDate) -> T`, or of the date and the i
   <deadline>)." No time is set aside for retries before the first try.
 - A date whose latest start is not after its `not_before` leaves no time, so its runs would wait
   and then expire. `check` reports it as a [problem](testing.md#check) for the dates it samples, as
-  it does a `finish_by` too soon after the `not_before` for one try.
+  it does a `finish_by` too soon after the `not_before` for one try, and a `daily_at` time whose
+  run's `start_within` ends before the `not_before` on every date it fires, such as 09:00 with a
+  16:00 `not_before` and `.start_within(1.hours())`. An `every` schedule is not checked for it.
 - A start without a date is for the latest date whose `not_before` has passed, whose latest start
   may have passed too: the run then expires. Name the date to run another one.
 - The entry's settings hold for every start of a date. A schedule may narrow them for the runs it

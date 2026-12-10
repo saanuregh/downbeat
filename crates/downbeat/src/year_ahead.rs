@@ -2,14 +2,16 @@
 //! `dates` rule and time functions, called for each occurrence from today, and the `dates` rule and
 //! time functions of each task no schedule starts, called for each day of the year, so a rule or
 //! time function that panics on some date, a schedule input its task rejects, a date whose latest
-//! start is not after its `not_before`, or a daily time that is past the latest start on every date
-//! shows before a deploy rather than at fire time.
+//! start is not after its `not_before`, or a daily time that is past the latest start, or whose run
+//! expires while it waits for the `not_before`, on every date shows before a deploy rather than at
+//! fire time.
 //! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
 //! child builds the definition and must start quickly.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use chrono::{Days, NaiveDate, NaiveTime};
+use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use crate::dates::{Bound, LatestStart, SetBy, Window};
@@ -156,8 +158,9 @@ fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut F
 
 /// Decides each occurrence in the window, stopping at the schedule's first failure. For each date a
 /// run is for, its window, the entry's narrowed by the schedule's, is checked as
-/// [`window_problem`] checks the entry's; and a daily time past that window's latest start on every
-/// date it fires is reported, because it can never start a run.
+/// [`window_problem`] checks the entry's; a daily time past that window's latest start on every
+/// date it fires is reported, because it can never start a run, and so is a daily time whose run
+/// expires while it waits for the window's `not_before` on every date it fires.
 fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: NaiveDate, found: &mut Found) {
     let Some(task) = registry.task(schedule.task) else { return };
     let days = match schedule.times {
@@ -191,7 +194,8 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
                         }
                     }
                     if let Some((_, window)) = &window_of {
-                        times.saw(schedule, &occurrence, window.latest_start(longest_call));
+                        let waiting = expires_while_waiting(task, schedule, &occurrence, chosen, window);
+                        times.saw(schedule, &occurrence, window.latest_start(longest_call), waiting);
                     }
                 }
                 Ok(Decision::DateOff { date: chosen, rule, .. }) if chosen != occurrence.date => {
@@ -202,7 +206,7 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
             }
         }
     }
-    for message in times.never_in_time(today, last) {
+    for message in times.never_in_time(today, last).into_iter().chain(times.always_expire(today, last)) {
         problem(found, schedule, message);
     }
     // Only a warning: a task whose dates have not begun yet, such as a market that opens next
@@ -249,8 +253,39 @@ fn run_window(
     }
 }
 
-/// For each of a `daily_at` schedule's times, whether it fired in the pass and whether it was past
-/// its run's latest start every time it did.
+/// A run that expires before it may start: due at its occurrence, for `date`, it expires at
+/// `expires`, `within` after it is due, which is not after its `not_before`.
+#[derive(Clone, Copy)]
+struct ExpiresWaiting {
+    date: NaiveDate,
+    expires: DateTime<Utc>,
+    within: Duration,
+    not_before: Bound,
+}
+
+/// Whether the run `occurrence` makes for `date`, whose window is `window`, expires before it may
+/// start: the server's sweep expires a queued run once it has waited its `start_within` past its
+/// due time, whatever it waits for, and the schedule's own `start_within` expires it sooner when
+/// shorter.
+fn expires_while_waiting(
+    task: &RegisteredTask,
+    schedule: &CompiledSchedule,
+    occurrence: &Occurrence,
+    date: NaiveDate,
+    window: &Window,
+) -> Option<ExpiresWaiting> {
+    let not_before = window.not_before?;
+    let entry_s = task.spec.limits.start_within;
+    let within = schedule.window.start_within.map_or(entry_s, |own| own.min(entry_s));
+    let expires = TimeDelta::from_std(within)
+        .ok()
+        .and_then(|within| occurrence.at.checked_add_signed(within))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    (expires <= not_before.at).then_some(ExpiresWaiting { date, expires, within, not_before })
+}
+
+/// For each of a `daily_at` schedule's times, whether it fired in the pass, whether it was past its
+/// run's latest start every time it did, and whether its run expired while it waited every time.
 #[derive(Default)]
 struct DailyTimes(BTreeMap<NaiveTime, TimeSeen>);
 
@@ -258,21 +293,38 @@ struct TimeSeen {
     always_late: bool,
     /// What set the latest start the last time it was late.
     set_by: Option<SetBy>,
+    always_expires: bool,
+    /// The first time its run expired while it waited.
+    expired: Option<ExpiresWaiting>,
 }
 
 impl DailyTimes {
-    /// Notes an occurrence that runs, whose run's latest start is `latest`, under each of the
-    /// schedule's times that fires at it (two can, where a clock change moves one onto another).
-    fn saw(&mut self, schedule: &CompiledSchedule, occurrence: &Occurrence, latest: Option<LatestStart>) {
+    /// Notes an occurrence that runs, whose run's latest start is `latest` and which `waiting` says
+    /// expires while it waits, under each of the schedule's times that fires at it (two can, where
+    /// a clock change moves one onto another).
+    fn saw(
+        &mut self,
+        schedule: &CompiledSchedule,
+        occurrence: &Occurrence,
+        latest: Option<LatestStart>,
+        waiting: Option<ExpiresWaiting>,
+    ) {
         let Times::DailyAt(times) = &schedule.times else { return };
         let late = latest.filter(|latest| occurrence.at > latest.at);
         for time in times {
             if resolve(schedule.zone, occurrence.date.and_time(*time)) != occurrence.at {
                 continue;
             }
-            let seen = self.0.entry(*time).or_insert(TimeSeen { always_late: true, set_by: None });
+            let seen = self.0.entry(*time).or_insert(TimeSeen {
+                always_late: true,
+                set_by: None,
+                always_expires: true,
+                expired: None,
+            });
             seen.always_late &= late.is_some();
             seen.set_by = late.map(|latest| latest.set_by).or(seen.set_by);
+            seen.always_expires &= waiting.is_some();
+            seen.expired = seen.expired.or(waiting);
         }
     }
 
@@ -291,5 +343,23 @@ impl DailyTimes {
             )
         })
         .collect()
+    }
+
+    /// A problem for each time whose run expired while it waited every time it fired from `today`
+    /// to `last`.
+    fn always_expire(&self, today: NaiveDate, last: NaiveDate) -> Vec<String> {
+        let expiring = self.0.iter().filter(|(_, seen)| seen.always_expires);
+        expiring
+            .filter_map(|(time, seen)| Some((time, seen.expired?)))
+            .map(|(time, ExpiresWaiting { date, expires, within, not_before })| {
+                format!(
+                    "its time {} makes a run that expires, start_within {} after it is due, before its not_before {} on every date it fires from {today} to {last}, so it can never start a run (on {date} it expires at {expires} and the not_before is {}); move it later or give it a longer start_within",
+                    time.format("%H:%M"),
+                    format_duration(within),
+                    not_before.function,
+                    not_before.at
+                )
+            })
+            .collect()
     }
 }
