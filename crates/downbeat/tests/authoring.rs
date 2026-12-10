@@ -92,8 +92,8 @@ fn eod_ohlc(input: OhlcInput) -> Program {
         .pass_env(["DATABASE_URL"])
 }
 
-fn nse_dates(date: NaiveDate) -> DateIs {
-    if date.format("%a").to_string() == "Sun" { DateIs::off("weekend") } else { DateIs::open() }
+fn nse_dates(date: NaiveDate) -> bool {
+    date.format("%a").to_string() != "Sun"
 }
 
 fn has_files(archive: &Archive) -> bool {
@@ -166,6 +166,60 @@ async fn broker_dates(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
+#[task]
+async fn archive_nse_quotes(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+#[task]
+async fn confirm_nse_quote_archive(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn nse_trading_days(date: NaiveDate) -> bool {
+    use chrono::Datelike as _;
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
+/// A local time in the definition's zone.
+fn an_hour_after_nse_close(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("16:30"))
+}
+
+/// An instant; `None` on a date the exchange has no close, which sets no bound.
+fn nse_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
+    nse_trading_days(date).then(|| date.and_time(time!("10:00")).and_utc())
+}
+
+/// An instant: 18:30 in Kolkata.
+fn shared_archive_deadline(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(time!("13:00")).and_utc()
+}
+
+fn archives(pipeline: &mut Pipeline<Market>) {
+    pipeline
+        .task(archive_nse_quotes)
+        .queue(HEAVY)
+        .timeout(10.minutes())
+        .retries(1)
+        .retry_after(60.minutes())
+        .if_not_ready_wait(60.minutes())
+        .dates(nse_trading_days)
+        .not_before(an_hour_after_nse_close)
+        .start_within(6.hours())
+        .schedule(daily_at(time!("17:00")).unless_already_done());
+    pipeline
+        .task(confirm_nse_quote_archive)
+        .timeout(2.minutes())
+        .if_not_ready_wait(5.minutes())
+        .dates(nse_trading_days)
+        .not_before(nse_close)
+        .start_by(shared_archive_deadline)
+        .finish_by(shared_archive_deadline)
+        .after(archive_nse_quotes);
+}
+
 fn definition() -> Definition<Market> {
     definition_refreshing_at(time!("07:33"))
 }
@@ -177,6 +231,7 @@ fn definition_refreshing_at(refresh_at: chrono::NaiveTime) -> Definition<Market>
     });
     definition.pipeline("end_of_day", end_of_day);
     definition.pipeline("pre_market", move |pipeline| pre_market(pipeline, refresh_at));
+    definition.pipeline("archives", archives);
     // A callback that cannot fail returns nothing; one that can returns a `Result`.
     definition.on_event(|delivery: downbeat::EventDelivery| async move {
         let _ = delivery.event;
@@ -187,6 +242,16 @@ fn definition_refreshing_at(refresh_at: chrono::NaiveTime) -> Definition<Market>
 #[test]
 fn the_definition_is_described_without_problems() {
     downbeat::testing::check(definition()).unwrap();
+}
+
+#[test]
+fn an_entry_names_its_dates_rule_and_its_time_functions() {
+    let printed = downbeat::testing::check(definition()).unwrap().pipelines;
+    let archive = "    for dates by nse_trading_days\n    not before an_hour_after_nse_close\n";
+    assert!(printed.contains(archive), "{printed}");
+    let confirm =
+        "    not before nse_close\n    start by shared_archive_deadline\n    finish by shared_archive_deadline\n";
+    assert!(printed.contains(confirm), "{printed}");
 }
 
 #[test]

@@ -50,7 +50,7 @@ arguments and reads the [every-role](environment.md#every-role) and
 
 Builds the definition as a real start would, prints
 every pipeline, and exits with failure when the definition has problems, including those of its
-year-ahead pass over every schedule's rule and every `dates` rule. Warnings go to standard
+year-ahead pass over every schedule's rule and every `dates` rule and time function. Warnings go to standard
 error and do not fail it. It needs no database. What it reports is in [Testing](../build/testing.md#check).
 
 ## `schedules`
@@ -84,7 +84,7 @@ Lists the tasks, or shows how to run one. It needs no database and builds no sta
   - the task's pipeline and whole doc comment;
   - its input: for a struct, each field with whether it is required, its type in words, every
     value an enum field takes, and the field's doc comment;
-  - what starts it and its conditions, as `check` prints them;
+  - what starts it and its conditions, its `dates` rule and time functions, as `check` prints them;
   - that each run is for a date, and whether it takes a dry run;
   - commands to paste: `run-once`, then `start` with and without `--preview`.
 - The commands' example input holds only the required fields: an enum field's first value, an
@@ -130,16 +130,16 @@ limits, no database. It prints the `Outcome`, and exits with failure when the ou
 | `--input <json>` | The input, as JSON. Default `null`. |
 | `--for-date <YYYY-MM-DD>` | The [date](../build/dated-tasks.md) the run is for. Default: the task's latest date. |
 | `--dry-run` | A dry run. Refused for a task whose function does not take `dry_run: DryRun`. |
-| `--ignore-conditions` | Call the function even when the task's `dates` or `accepts` rule would stop it. |
+| `--ignore-conditions` | Call the function even when the task's `dates` rule, a time function or its `accepts` rule would stop it. |
 
 - A task that is [off in this deployment](../build/schedules.md#different-deployments) is
   refused, with or without `--ignore-conditions`.
 
 - Before the call it asks the task's own rules, as a worker does before a run's first call, and
   prints the outcome instead of calling when one stops it:
-  - the [`dates` rule](../build/dated-tasks.md) about the run's date:
+  - the [`dates` rule and time functions](../build/dated-tasks.md) about the run's date:
     an off date prints `Skipped`, a date past its latest start prints `Failed` with
-    "Expired: …", and a date whose ready time is still to come prints `NotReady` with that time,
+    "Expired: …", and a date whose `not_before` is still to come prints `NotReady` with that time,
     without waiting;
   - then the [`accepts` rule](../build/tasks.md) about the input: a rejected input prints `Skipped`.
 - A rule that panics prints `Failed`. The rules that read the run history do not apply, because
@@ -166,7 +166,7 @@ export DOWNBEAT_SERVER_URL=https://downbeat.internal DOWNBEAT_API_KEY=<a key fro
 
 The first command prints what the start would do and changes nothing; the second starts it.
 `run-once` is different: it calls the function in the terminal's process, with no history and no
-limits, after only the task's `dates` and `accepts` rules.
+limits, after only the task's `dates` rule, its time functions and its `accepts` rule.
 
 | Argument | Meaning |
 | --- | --- |

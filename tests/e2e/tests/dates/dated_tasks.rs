@@ -347,15 +347,15 @@ fn run_once_takes_a_date_for_a_task_whose_function_does_not_read_it() {
     assert!(!ok && printed.contains("--date"), "the date is --for-date, as for start: {printed}");
 }
 
-// Spec 1.9f: run-once obeys the task's own rules, `dates` and then `accepts`, as a worker does
-// before a run's first call, unless told to ignore conditions; it does not wait for a date's ready
-// time.
+// Spec 1.9f: run-once obeys the task's own rules, `dates`, its window and then `accepts`, as a
+// worker does before a run's first call, unless told to ignore conditions; it does not wait for a
+// date's `not_before`.
 #[test]
 fn run_once_obeys_the_task_rules_unless_told_to_ignore_them() {
     let even = ["run-once", "dated_child", "--input", r#"{"text":"a"}"#, "--for-date", "2030-01-04"];
     let (ok, printed) = e2e_app(&even);
     assert!(ok, "a date off skips, as a skipped run does: {printed}");
-    assert!(printed.contains("Skipped: 2030-01-04 is not one of this task's dates (even days are off)."), "{printed}");
+    assert!(printed.contains("Skipped: 2030-01-04 is not one of odd_days."), "{printed}");
     assert!(!printed.contains("a then 2030-01-04"), "the function was called: {printed}");
     let (ok, printed) = e2e_app(&[&even[..], &["--ignore-conditions"]].concat());
     assert!(ok && printed.contains("a then 2030-01-04"), "{printed}");
@@ -379,5 +379,5 @@ fn run_once_obeys_the_task_rules_unless_told_to_ignore_them() {
     let (ok, printed) =
         e2e_app(&["run-once", "today_off_accepts_panics", "--input", r#"{"text":"a"}"#, "--for-date", &today]);
     assert!(ok, "the date decides before the input is judged: {printed}");
-    assert!(printed.contains("(today is off)"), "{printed}");
+    assert!(printed.contains(&format!("Skipped: {today} is not one of today_off.")), "{printed}");
 }

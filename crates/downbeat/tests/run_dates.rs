@@ -1,19 +1,18 @@
 //! A schedule picks its run's date from the task's own `dates` rule with `.for_previous_date()` or
 //! `.for_latest_date()`, and `check` refuses a picker on a task without a `dates` rule.
 
-use downbeat::dates::is_open;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 #[allow(clippy::needless_pass_by_value, reason = "a dates rule takes the date by value")]
-fn weekdays(date: NaiveDate) -> DateIs {
+fn weekdays(date: NaiveDate) -> bool {
     use chrono::Datelike as _;
-    DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 /// The day before was a weekday, so each weekday runs once, the morning after.
 fn after_a_weekday(date: NaiveDate) -> bool {
-    date.pred_opt().is_some_and(|day_before| is_open(weekdays, day_before))
+    date.pred_opt().is_some_and(weekdays)
 }
 
 #[task]

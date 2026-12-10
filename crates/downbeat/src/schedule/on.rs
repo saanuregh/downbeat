@@ -27,6 +27,6 @@ impl OnRule {
     pub(crate) fn off_reason(&self, schedule: &str, date: NaiveDate) -> Result<Option<String>, String> {
         let what = format!("the .on rule {} of schedule {schedule}", self.name);
         let runs = crate::guard::caught(&what, || (self.test)(date))?;
-        Ok((!runs).then(|| crate::reasons::not_on(date, self.name)))
+        Ok((!runs).then(|| crate::reasons::not_one_of(date, self.name)))
     }
 }

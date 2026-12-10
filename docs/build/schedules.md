@@ -88,7 +88,9 @@ A list of clock times often stands in for something else. Say what you mean:
 | "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
 | "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).unless_already_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
-| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at(time!("17:15"))`, and `.retries(1).retry_after(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
+| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at(time!("17:15"))`, and `.retries(1).retry_after(1.hours())` on the task; a [`.finish_by(…)`](dated-tasks.md#when-a-dates-run-may-start) on the task bounds the retry |
+| "Not before the market closes" | `.not_before(market_close)` on the task, a [time function](dated-tasks.md#when-a-dates-run-may-start), not a later time on the schedule |
+| "Worthless once the market opens" | `.start_by(market_open)` on the task |
 
 ## Trying until the work is done
 
@@ -117,8 +119,9 @@ pipeline
   looks, so it is skipped if the work was done meanwhile.
 - A run of the same work that has not begun when a later time fires is joined, as any request for
   queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). If that run then fails,
-  that later time does not try again. So on a date whose [`from`](dated-tasks.md#a-tasks-dates)
-  comes after several of the times, such as a late session's, those times make one run. To try
+  that later time does not try again. So on a date whose
+  [`not_before`](dated-tasks.md#when-a-dates-run-may-start) comes after several of the times, such
+  as a late session's, those times make one run. To try
   again after a failure whenever the date becomes ready, use `retries` and `retry_after` instead.
 - Adding `.unless_already_done()` to a schedule does not start it again from now, because its times did not
   change.
@@ -159,7 +162,7 @@ How an occurrence is decided, in order:
 2. the schedule's `.on` rule is false for its date: no run;
 3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the date
    [`.for_previous_date()` or `.for_latest_date()`](#picking-the-runs-date) picks, or the
-   occurrence's date): a date it turns off has no run;
+   occurrence's date): a date it is false for has no run;
 4. with [`.unless_already_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
    date: no run.
 
@@ -201,9 +204,9 @@ pipeline
   mornings all pick Friday. Add [`.unless_already_done()`](#trying-until-the-work-is-done) so the date runs
   once, or an `.on` rule that is true only on the mornings after one of the task's dates, as
   below.
-- A date counts when the dates rule does not turn it off, whatever its `from` and `until`. The
+- A date counts when the dates rule is true for it, whatever the task's time functions give. The
   rule is asked with the schedule's input. The search looks back at most 31 days; when none is
-  found, the nearest candidate is asked, and the rule turns it off with its own reason.
+  found, the nearest candidate is asked, and the rule turns it off, naming itself.
 - The task must have a dates rule, and a schedule picks its runs' date once; `check` refuses a
   picker without a dates rule, and two pickers on one schedule.
 - `check`, `schedules` and the console show it after the schedule's times, as in `for the task's
@@ -212,7 +215,7 @@ pipeline
 ```rust
 /// The day before was a trading day.
 fn after_a_trading_day(date: NaiveDate) -> bool {
-    date.pred_opt().is_some_and(|day_before| downbeat::dates::is_open(trading_days, day_before))
+    date.pred_opt().is_some_and(trading_days)
 }
 
 fn mornings(pipeline: &mut Pipeline) {
@@ -237,8 +240,8 @@ Two ways can keep a schedule from running somewhere; use each for its own kind o
 
 ### Helpers
 
-For an `.on` rule that asks a task's `dates` rule about a date (`is_open`, `latest_open_before`),
-and for `date!` and `time::at`, see [helpers for dates](dated-tasks.md#helpers-for-dates).
+An `.on` rule asks a task's `dates` rule about a date by calling it, as above. For
+`latest_open_before`, `date!` and `time::at`, see [helpers for dates](dated-tasks.md#helpers-for-dates).
 
 ## Zones and clock changes
 
@@ -263,8 +266,8 @@ Two layers handle days that differ from the usual:
 
 Put the calendar on the task with `.dates(rule)` on its pipeline entry. It is the one rule every start obeys (a
 schedule, a person, a program, Run now, a backfill, a link, a retry), and the task's schedules do not
-fire on a date it turns off. It returns `DateIs` (`DateIs::open()` or `DateIs::off(reason)`), may
-take the task's input, such as a market, and works whether or not the function reads its date; see
+fire on a date it is false for. It returns `bool`, may take the task's input, such as a market,
+and works whether or not the function reads its date; see
 [a task's dates](dated-tasks.md#a-tasks-dates). A schedule's [rule](#deciding-each-occurrence) limits only
 that schedule.
 
@@ -322,8 +325,8 @@ run ends as `expired`, which is not a failure, and `Event::needs_attention` does
 queued that long after it was created and due fails as `gave_up`, and is flagged. A scheduled run
 ends at whichever it reaches first.
 
-A task's `dates` rule may also end a run as `expired`, with `.until(at)` or `.finish_by(at)`,
-for every start of a date; see [a task's dates](dated-tasks.md#a-tasks-dates).
+A task's `.start_by(…)` and `.finish_by(…)` may also end a run as `expired`, for every start of a
+date; see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start).
 
 ## Pausing
 

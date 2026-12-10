@@ -45,7 +45,7 @@ pub use run::{MAX_VALUE_BYTES, Run};
 pub(crate) use run::{RunLink, decode, storable_text, without_nul};
 pub(crate) use warnings::Warnings;
 
-use crate::schedule::DatesRule;
+use crate::schedule::{DatesRule, TimeFn};
 use crate::state::LazyState;
 
 /// Every `#[task]` and `#[program]` in the binary registers its name here, so `check` can name a
@@ -114,9 +114,15 @@ pub struct TaskSpec {
     /// `latest_date_only`: a run for an older date than the latest is skipped, and it is never
     /// backfilled.
     pub(crate) latest_date_only: bool,
-    /// `dates = rule`: which dates the task has, and when each date's runs may start and by when;
-    /// every date, at any time, without it.
+    /// `.dates(rule)`: which dates the task has; every date without it.
     pub(crate) dates: Option<DatesRule>,
+    /// `.not_before(function)`: a run for a date waits until the time it gives; no wait without it.
+    pub(crate) not_before: Option<TimeFn>,
+    /// `.start_by(function)`: no try of a run for a date starts after the time it gives.
+    pub(crate) start_by: Option<TimeFn>,
+    /// `.finish_by(function)`: a try of a run for a date starts only while its timeout and time to
+    /// stop still fit before the time it gives.
+    pub(crate) finish_by: Option<TimeFn>,
     /// `accepts = rule`: whether the task accepts a run's input; every input without it.
     pub(crate) accepts: Option<AcceptsRule>,
     /// `if_changed`: a run whose input is the one the task last succeeded on is skipped.
@@ -241,6 +247,9 @@ impl TaskSpec {
             reads_date: false,
             latest_date_only: false,
             dates: None,
+            not_before: None,
+            start_by: None,
+            finish_by: None,
             accepts: None,
             if_changed: false,
             supports_dry_run: false,

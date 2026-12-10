@@ -2,10 +2,10 @@
 
 use downbeat::chrono::{TimeZone, Utc};
 use downbeat::testing::{ScheduleLookup, Schedules, TestRun};
-use downbeat::{DateIs, Outcome, time};
+use downbeat::{Outcome, time};
 
 use super::date;
-use crate::reports::{day_report, poll_feed, sessions_after_close};
+use crate::reports::{day_report, market_close, poll_feed};
 use crate::{Candles, Deployment, Prices, definition_for};
 
 fn production() -> Schedules {
@@ -15,8 +15,8 @@ fn production() -> Schedules {
 #[test]
 fn a_session_is_ready_at_the_close() {
     let monday = date(2026, 11, 23);
-    assert_eq!(sessions_after_close(monday), DateIs::open().from(monday.and_time(time!("15:30"))));
-    assert_eq!(sessions_after_close(date(2026, 11, 22)), DateIs::off("weekend"), "a Sunday has no session");
+    assert_eq!(market_close(monday), monday.and_time(time!("15:30")));
+    assert!(crate::trading_days(monday) && !crate::trading_days(date(2026, 11, 22)), "a Sunday has no session");
 }
 
 #[tokio::test]

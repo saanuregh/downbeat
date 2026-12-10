@@ -47,7 +47,7 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
         let first = last.checked_sub_days(Days::new(RECENT_DATES - 1)).unwrap_or(last);
         let mut dates = Vec::new();
         for date in first.iter_days().take_while(|date| *date <= last) {
-            dates.push((date, task.has_date(date, None, ops.registry.zone)?));
+            dates.push((date, task.has_date(date, None)?));
         }
         Ok::<_, String>(dates)
     };

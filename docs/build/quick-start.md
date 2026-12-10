@@ -156,7 +156,7 @@ cargo run -- server worker
 Open <http://127.0.0.1:7400> to see the runs. See [Console screens](../operate/screens.md).
 
 To call one task's function in the foreground, with no supervisor, history or limits, after its
-`dates` and `accepts` rules:
+`dates` rule, time functions and `accepts` rule:
 
 ```sh
 cargo run -- run-once nightly_report --for-date 2026-11-19

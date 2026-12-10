@@ -189,8 +189,7 @@ async fn a_start_preview_says_when_the_date_is_not_one_of_the_tasks_dates() {
 
     let even: Preview = rpc.call(start("2030-01-08")).await;
     assert!(
-        even.effects.iter().any(|effect| effect
-            == "2030-01-08 is not one of dated_child's dates; the run would be skipped (even days are off)."),
+        even.effects.iter().any(|effect| effect == "2030-01-08 is not one of odd_days; the run would be skipped."),
         "{:?}",
         even.effects
     );

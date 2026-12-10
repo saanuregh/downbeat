@@ -104,16 +104,14 @@ async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> TaskResult<()
     Ok(())
 }
 
-/// The dates a broker settles: trading days, and for South only Mondays, Wednesdays and
-/// Fridays, each ready once the broker has closed its books.
+/// The dates a broker settles: trading days, and for South only Mondays, Wednesdays and Fridays.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> DateIs {
+pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> bool {
     let settles = match broker {
         Broker::North => true,
         Broker::South => matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri),
     };
-    let is = if settles { trading_days(date) } else { DateIs::off("South settles on Mondays, Wednesdays and Fridays") };
-    is.from(books_closed(date, broker))
+    settles && trading_days(date)
 }
 
 /// When a broker's books for a date are closed, in the definition's zone: 16:30 for North, 17:30
@@ -168,12 +166,15 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
         }))
         .needs(refresh_token.done_within(18.hours()));
     pipeline.task(send_statement);
-    // Each broker's dates and ready time depend on the broker, so the rules take the input. At
+    // Each broker's dates and ready time depend on the broker, so the dates rule and the not_before
+    // function take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30.
     let brokers = [(Broker::North, "north"), (Broker::South, "south")];
-    pipeline.task(settle_trades).dates(settlement_days).schedule(brokers.map(|(broker, name)| {
-        daily_at([time!("17:00"), time!("20:00")]).with_input(broker).named(format!("settle_trades_{name}"))
-    }));
+    pipeline.task(settle_trades).dates(settlement_days).not_before(books_closed).schedule(brokers.map(
+        |(broker, name)| {
+            daily_at([time!("17:00"), time!("20:00")]).with_input(broker).named(format!("settle_trades_{name}"))
+        },
+    ));
     pipeline.task(expire_tokens).dates(trading_days).schedule(
         brokers
             .map(|(broker, name)| daily_at(time!("15:45")).with_input(broker).named(format!("expire_tokens_{name}"))),

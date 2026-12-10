@@ -7,8 +7,8 @@ use chrono::{DateTime, Datelike as _, TimeZone, Utc};
 use downbeat::prelude::*;
 use downbeat::testing::{Firing, Schedules};
 
-fn weekdays_only(date: NaiveDate) -> DateIs {
-    DateIs::open_if(date.weekday().number_from_monday() <= 5, "the weekend")
+fn weekdays_only(date: NaiveDate) -> bool {
+    date.weekday().number_from_monday() <= 5
 }
 
 #[task]
@@ -29,8 +29,8 @@ async fn opening(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-fn open_from_2026_11_29(date: NaiveDate) -> DateIs {
-    DateIs::open_if(date >= downbeat::date!("2026-11-29"), "not open yet")
+fn open_from_2026_11_29(date: NaiveDate) -> bool {
+    date >= downbeat::date!("2026-11-29")
 }
 
 /// The mornings after a session: Tuesday to Saturday.

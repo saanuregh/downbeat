@@ -17,13 +17,13 @@ const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
 /// More schedules than one poll handles.
 pub const CROWD: usize = 55;
 
-fn panics_on_purpose(_date: NaiveDate) -> DateIs {
+fn panics_on_purpose(_date: NaiveDate) -> bool {
     panic!("the dates rule panics on purpose")
 }
 
 /// Every date is off, so a schedule of a task with this rule never fires.
-pub fn never_a_date(_date: NaiveDate) -> DateIs {
-    DateIs::off("this schedule never fires")
+pub fn never_a_date(_date: NaiveDate) -> bool {
+    false
 }
 
 /// Started by the schedules here that fire.
@@ -85,8 +85,8 @@ pub async fn fails_on_its_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate>
 }
 
 /// A date is valid on the 31st only, so a backfill over a range has few dates.
-pub fn only_the_31st(date: NaiveDate) -> DateIs {
-    if chrono::Datelike::day(&date) == 31 { DateIs::open() } else { DateIs::off("only the 31st") }
+pub fn only_the_31st(date: NaiveDate) -> bool {
+    chrono::Datelike::day(&date) == 31
 }
 
 pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {

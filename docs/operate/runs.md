@@ -18,7 +18,7 @@ what is happening or what happened, and why, such as "Skipped: input unchanged s
 | `skipped` | It did not do its work; `skipped_because` says why. |
 | `failed` | It failed for good; `failed_because` says how. |
 | `cancelled` | Someone cancelled it, or its chain or backfill. |
-| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the `until` of the task's `dates` rule, or its `finish_by` less one call) had passed when a worker picked it up. The reason says which. |
+| `expired` | It did not start in time: its schedule's occurrence expired first, or its date's latest start (the task's `start_by`, or its `finish_by` less one call) had passed when a worker picked it up. The reason names the time function. |
 
 ```mermaid
 stateDiagram-v2
@@ -55,7 +55,7 @@ reaper takes it back. The reaper is the part of every downbeat process that take
 | Paused (`paused`) | Its task or queue is paused, or everything is. The reason says by whom, until when, and why. | Resume when ready. |
 | Not ready yet (`not_ready`) | The task said what it needs is not there yet, and it will check again later. In code, the function returned `not_ready`, or the program exited with status 75. The reason gives its message and the next check. | **Check now** checks again at once. |
 | Waiting to try again (`backing_off`) | An attempt failed, and the next one waits for a pause the developer set (`retry_after`). The reason gives the error and when the next attempt is. | **Check now** runs it at once. |
-| Not due yet (`scheduled_later`) | Started to wait until a later time (`wait_until`), or the earliest start for its date has not come yet (the `from` of the task's `dates` rule). The reason says until when. | Nothing; or start it again with **Ignore conditions** to run it now. |
+| Not due yet (`scheduled_later`) | Started to wait until a later time (`wait_until`), or the earliest start for its date has not come yet (the task's `not_before`). The reason says until when, and names the time function. | Nothing; or start it again with **Ignore conditions** to run it now. |
 
 Paused, waiting its turn and no free slot are worked out when you read the run. The others were
 stored when the run was queued.
@@ -71,7 +71,7 @@ A skipped run did not do its work. Nothing that follows it in the chain runs.
 | Need not met (`need_not_met`) | The task needs another task to have succeeded first, and it had not. A dry run of it does not count. The reason names the needed task. |
 | Input unchanged (`input_unchanged`) | The task runs only when its input changed (`if_changed`), and the input is the same as at the task's last success. It compares with the last success for the same date. A dry run's success does not count. |
 | Not the latest date (`not_latest_date`) | The task runs only for its newest date (`latest_date_only`), and it already succeeded for a newer date than this run's, not as a dry run. |
-| Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule turns it off, and the reason gives the rule's. |
+| Date off (`date_off`) | The run's date is not one of the task's dates: the task's `dates` rule is false for it, and the reason names the rule, as in "Skipped: 2030-12-25 is not one of trading_days." |
 | Already done (`already_done`) | The run came from a schedule whose times are tries at one piece of work (`.unless_already_done()`), and that work had already succeeded for its date, with the same input, by the run the reason names. When the work is already done as the schedule fires, the occurrence makes no run at all, and the calendar shows it skipped with the same reason. |
 | Link not taken (`link_not_taken`) | The run came after other runs in its chain (its parents), and the developer made that step happen only sometimes (a `.when` rule on the link). For what the parents handed over, the answer was no. The reason names the parents and the rule. A start by hand is never skipped this way. |
 

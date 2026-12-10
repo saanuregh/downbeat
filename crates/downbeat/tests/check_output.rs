@@ -5,8 +5,8 @@
 use chrono::Datelike as _;
 use downbeat::prelude::*;
 
-fn weekdays_only(date: NaiveDate) -> DateIs {
-    DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
+fn weekdays_only(date: NaiveDate) -> bool {
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 #[task]
@@ -21,8 +21,8 @@ async fn after_weekdays(_run: Run) -> TaskResult<()> {
 }
 
 /// A market that has not opened yet: none of its dates is in the year ahead.
-fn not_open_yet(_date: NaiveDate) -> DateIs {
-    DateIs::off("the market has not opened")
+fn not_open_yet(_date: NaiveDate) -> bool {
+    false
 }
 
 fn definition(with_rule: bool) -> Definition {

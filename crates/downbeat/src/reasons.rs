@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
-use crate::dates::{Finishing, LatestStart};
+use crate::dates::{Bound, Finishing, LatestStart};
 use crate::task::Turn;
 use crate::units::format_duration;
 
@@ -66,13 +66,14 @@ pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
     format!("Skipped: only the latest date runs; {date} is older than {newer}, which has run.")
 }
 
-/// An occurrence on `date`, a date its schedule's `.on` rule, `rule`, is false for.
-pub(crate) fn not_on(date: NaiveDate, rule: &str) -> String {
+/// A date that `rule`, a schedule's `.on` rule or a task's `dates` rule, is false for.
+pub(crate) fn not_one_of(date: NaiveDate, rule: &str) -> String {
     format!("{date} is not one of {rule}")
 }
 
-pub(crate) fn date_off(date: NaiveDate, reason: &str) -> String {
-    format!("Skipped: {date} is not one of this task's dates ({reason}).")
+/// A run for `date`, a date the task's `dates` rule, `rule`, is false for.
+pub(crate) fn date_off(date: NaiveDate, rule: &str) -> String {
+    format!("Skipped: {}.", not_one_of(date, rule))
 }
 
 /// Why Run now on schedule `schedule` is refused: its rule skips an occurrence now, for `reason`.
@@ -82,23 +83,27 @@ pub(crate) fn run_now_skipped(schedule: &str, reason: &str, task: &str) -> Strin
     )
 }
 
-/// A run that waits for its date's `from`. `rule` is the task's `dates` rule.
-pub(crate) fn waiting_for_date(date: NaiveDate, from: DateTime<Utc>, rule: &str, zone: Tz) -> String {
-    format!("Waiting until {}, the earliest {date}'s run may start ({rule}).", local_time(from, zone))
-}
-
-/// A run that would start a call after its date's latest start: its `until`, or its `finish_by` less
-/// the call. `rule` is the task's `dates` rule.
-pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, rule: &str, zone: Tz) -> String {
+/// A run that waits for its date's `not_before`, the time its function gave.
+pub(crate) fn waiting_for_date(date: NaiveDate, not_before: &Bound, zone: Tz) -> String {
     format!(
-        "Expired: its latest start for {date} was {} ({}).",
-        latest_start_time(latest, zone),
-        latest_start_basis(latest, rule, zone)
+        "Waiting until {}, the earliest {date}'s run may start ({}).",
+        local_time(not_before.at, zone),
+        not_before.function
     )
 }
 
-/// A date's latest start as a local time: to the second when the rule's `finish_by` sets it, since
-/// it is a deadline less a call's length.
+/// A run that would start a call after its date's latest start: its `start_by`, or its `finish_by`
+/// less the call.
+pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, zone: Tz) -> String {
+    format!(
+        "Expired: its latest start for {date} was {} ({}).",
+        latest_start_time(latest, zone),
+        latest_start_basis(latest, zone)
+    )
+}
+
+/// A date's latest start as a local time: to the second when a `finish_by` sets it, since it is a
+/// deadline less a call's length.
 pub(crate) fn latest_start_time(latest: &LatestStart, zone: Tz) -> String {
     match latest.finishing {
         None => local_time(latest.at, zone),
@@ -106,18 +111,19 @@ pub(crate) fn latest_start_time(latest: &LatestStart, zone: Tz) -> String {
     }
 }
 
-/// Why a date's latest start is when it is: the rule, and when its `finish_by` sets it, the deadline
-/// and the call it leaves room for.
-pub(crate) fn latest_start_basis(latest: &LatestStart, rule: &str, zone: Tz) -> String {
+/// Why a date's latest start is when it is: the time function that set it, and when it is the
+/// `finish_by`, the deadline and the call it leaves room for.
+pub(crate) fn latest_start_basis(latest: &LatestStart, zone: Tz) -> String {
+    let function = latest.function;
     match latest.finishing {
-        None => rule.to_owned(),
+        None => function.to_owned(),
         Some(Finishing { by, longest_call: Some(call) }) => format!(
-            "{rule}: a call of up to {} must finish by {}",
+            "{function}: a call of up to {} must finish by {}",
             format_duration(call),
             local_time_to_the_second(by, zone)
         ),
         Some(Finishing { by, longest_call: None }) => format!(
-            "{rule}: a call with no timeout must start by its finish_by, {}",
+            "{function}: a call with no timeout must start by its finish_by, {}",
             local_time_to_the_second(by, zone)
         ),
     }
@@ -228,8 +234,6 @@ pub(crate) fn bad_input(error: &str) -> String {
     format!("Failed: the input does not fit the task: {}.", first_line(error))
 }
 
-/// A run of a dated task with no date, queued before its task became dated, which fails as
-/// `bad_input`: the date it was meant for is unknown.
 /// A dry run of a task whose function does not take `DryRun`, which fails as `bad_input`.
 pub(crate) fn cannot_dry_run(task: &str) -> String {
     format!("Failed: {task} does not take `DryRun`, so it cannot do a dry run.")

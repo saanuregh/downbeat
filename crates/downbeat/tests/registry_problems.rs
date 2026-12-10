@@ -255,9 +255,9 @@ async fn dated_report(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-fn weekdays(date: NaiveDate) -> DateIs {
+fn weekdays(date: NaiveDate) -> bool {
     use chrono::Datelike as _;
-    DateIs::open_if(!matches!(date.weekday(), Weekday::Sat | Weekday::Sun), "the weekend")
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 fn two_date_pickers(pipeline: &mut Pipeline) {
@@ -304,6 +304,36 @@ fn a_schedule_s_on_rule_written_as_a_closure_is_reported() {
     assert_reported(&problems, "plain: its .on rule is a closure; write it as a named function");
     let problems = problems_of(&[("p", on_by_function)]);
     assert!(!problems.iter().any(|problem| problem.starts_with("plain")), "a named rule is fine: {problems:#?}");
+}
+
+fn at_six_pm(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("18:00"))
+}
+
+fn not_before_by_closure(pipeline: &mut Pipeline) {
+    pipeline.task(dated_report).not_before(|date: NaiveDate| date.and_time(time!("18:00")));
+}
+
+fn start_by_and_finish_by_by_closure(pipeline: &mut Pipeline) {
+    pipeline
+        .task(dated_report)
+        .start_by(|date: NaiveDate| date.and_time(time!("20:00")))
+        .finish_by(|date: NaiveDate| date.and_time(time!("21:00")));
+}
+
+fn window_by_functions(pipeline: &mut Pipeline) {
+    pipeline.task(dated_report).not_before(at_six_pm);
+}
+
+#[test]
+fn a_time_function_written_as_a_closure_is_reported() {
+    let problems = problems_of(&[("p", not_before_by_closure)]);
+    assert_reported(&problems, "dated_report: its not_before function is a closure; write it as a named function");
+    let problems = problems_of(&[("p", start_by_and_finish_by_by_closure)]);
+    assert_reported(&problems, "dated_report: its start_by function is a closure; write it as a named function");
+    assert_reported(&problems, "dated_report: its finish_by function is a closure; write it as a named function");
+    let problems = problems_of(&[("p", window_by_functions)]);
+    assert!(!problems.iter().any(|problem| problem.starts_with("dated_report")), "a named one is fine: {problems:#?}");
 }
 
 #[task]

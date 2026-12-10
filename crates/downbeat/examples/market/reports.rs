@@ -1,17 +1,17 @@
 //! The reports a trading day leads to, and the office's routine tasks around it.
 //!
-//! It shows joins and `.map` on links, a `dates` rule with a ready time (`from`), a task that only
+//! It shows joins and `.map` on links, a `dates` rule with a `not_before` time, a task that only
 //! cares about the newest date, a task run twice for one date, and the other forms a schedule can
 //! take: in another zone, on days of the month, in production only, slower in dev.
 
-use downbeat::chrono::{Datelike as _, Timelike};
+use downbeat::chrono::{Datelike as _, NaiveDateTime, Timelike};
 use downbeat::prelude::*;
 
 use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
 
-/// The trading days, each ready once the market closes, at 15:30 in the definition's zone.
-pub(crate) fn sessions_after_close(date: NaiveDate) -> DateIs {
-    trading_days(date).from(date.and_time(time!("15:30")))
+/// When the market closes on a date, 15:30, a local time in the definition's zone.
+pub(crate) fn market_close(date: NaiveDate) -> NaiveDateTime {
+    date.and_time(time!("15:30"))
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed.
@@ -106,7 +106,7 @@ fn invoice_days(date: NaiveDate) -> bool {
 }
 
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
-    pipeline.task(day_report).dates(sessions_after_close).after((fetch_prices, build_candles));
+    pipeline.task(day_report).dates(trading_days).not_before(market_close).after((fetch_prices, build_candles));
     pipeline.task(day_digest).dates(trading_days).after((fetch_prices, build_candles).map(|(prices, _)| prices.count));
     pipeline.task(refresh_cache).latest_date_only().after(build_candles);
     pipeline

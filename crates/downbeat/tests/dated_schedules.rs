@@ -3,13 +3,12 @@
 //! dates; a dates rule that takes the input is asked with the input each schedule gives.
 
 use chrono::Datelike;
-use downbeat::dates::is_open;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// Monday to Friday are a session's dates; the weekend is not.
-fn weekdays_only(date: NaiveDate) -> DateIs {
-    if date.weekday().number_from_monday() > 5 { DateIs::off("the weekend") } else { DateIs::open() }
+fn weekdays_only(date: NaiveDate) -> bool {
+    date.weekday().number_from_monday() <= 5
 }
 
 #[task]
@@ -20,7 +19,7 @@ async fn session_summary(_run: Run, date: ForDate) -> TaskResult<()> {
 
 /// The day before was a session, so each session runs once, the morning after.
 fn after_a_session(date: NaiveDate) -> bool {
-    is_open(weekdays_only, date.pred_opt().unwrap())
+    weekdays_only(date.pred_opt().unwrap())
 }
 
 fn sessions(pipeline: &mut Pipeline) {
@@ -87,8 +86,8 @@ async fn session_clear(_run: Run) -> TaskResult<()> {
 }
 
 /// A market's sessions: the closed market has none, any other the weekdays.
-fn market_days(date: NaiveDate, market: &String) -> DateIs {
-    if market == "closed" { DateIs::off("the market is closed") } else { weekdays_only(date) }
+fn market_days(date: NaiveDate, market: &String) -> bool {
+    market != "closed" && weekdays_only(date)
 }
 
 /// Dated, for one market's session, by the market's own dates.

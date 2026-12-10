@@ -12,11 +12,8 @@ use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// The summary's dates: the weekdays.
-fn session_dates(date: NaiveDate) -> DateIs {
-    match date.weekday() {
-        Weekday::Sat | Weekday::Sun => DateIs::off("the weekend"),
-        _ => DateIs::open(),
-    }
+fn session_dates(date: NaiveDate) -> bool {
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 #[task]

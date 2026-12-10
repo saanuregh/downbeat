@@ -195,12 +195,12 @@ the 366 days, because a link, a person or a program can start it for any date; a
 the task's input is left out, because no input is known yet. It fails, naming the schedule or that
 task, on:
 
-- an `.on` rule or `dates` rule that panics, with the date;
+- an `.on` rule, `dates` rule or time function that panics, with the date;
 - a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
   skipped;
-- a `dates` rule that gives a run's date an `until` before its `from`, or a `finish_by` that leaves
-  less than one call of the task (its timeout and time to stop) after its `from`, so every run for
-  the date would wait and then expire.
+- a date whose `start_by` is not after its `not_before`, or whose `finish_by` leaves less than one
+  call of the task (its timeout and time to stop) after its `not_before`, so every run for the date
+  would wait and then expire. The problem names both time functions.
 
 Only `check` runs the pass: a role builds the definition without it.
 

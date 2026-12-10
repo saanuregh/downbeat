@@ -277,13 +277,16 @@ fn register(
     if let Some(problem) = one_at_a_time_per_problem(&entry.task) {
         problems.add(task_name, problem);
     }
-    let rules = [
-        ("dates", entry.task.dates.as_ref().map(|rule| rule.name)),
-        ("accepts", entry.task.accepts.as_ref().map(|rule| rule.name)),
+    let functions = [
+        ("dates rule", entry.task.dates.as_ref().map(|rule| rule.name)),
+        ("accepts rule", entry.task.accepts.as_ref().map(|rule| rule.name)),
+        ("not_before function", entry.task.not_before.as_ref().map(|function| function.name)),
+        ("start_by function", entry.task.start_by.as_ref().map(|function| function.name)),
+        ("finish_by function", entry.task.finish_by.as_ref().map(|function| function.name)),
     ];
-    for (which, name) in rules {
+    for (which, name) in functions {
         if let Some(is) = name.and_then(unnamed) {
-            problems.add(task_name, format!("its {which} rule is {is}; write it as a named function"));
+            problems.add(task_name, format!("its {which} is {is}; write it as a named function"));
         }
     }
     let mut names = Vec::new();

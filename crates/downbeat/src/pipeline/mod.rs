@@ -1,7 +1,7 @@
 //! Pipelines: how, when and where each task runs, after what, and on what conditions, written as
 //! one function per flow that reads from top to bottom. A task is named in exactly one pipeline, so
-//! the settings on its entry (its limits, its `dates` and `accepts` rules, `if_changed`) bind every
-//! start, whoever makes it.
+//! the settings on its entry (its limits, its `dates` and `accepts` rules, its time functions,
+//! `if_changed`) bind every start, whoever makes it.
 
 mod link;
 mod need;
@@ -10,7 +10,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::schedule::{DateRule, Schedule, ScheduleSpec};
+use crate::schedule::{DateRule, Schedule, ScheduleSpec, TimeFunction};
 use crate::state::LazyState;
 use crate::task::{Backoff, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
 
@@ -226,10 +226,35 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// Which dates the task has, and when each date's runs may start and by when: a named
-    /// function of the date, or of the date and the input. Every start obeys it.
+    /// Which dates the task has: a named function of the date, or of the date and the input, true
+    /// for the task's dates. A run for a date it is false for is skipped. Every start obeys it.
+    /// Default: every date.
     pub fn dates<R: DateRule<J::Input, M>, M>(self, rule: R) -> Self {
-        self.entry.task.dates = Some(crate::schedule::erase(rule, rule_name::<R>()));
+        self.entry.task.dates = Some(crate::schedule::erase_rule(rule, rule_name::<R>()));
+        self
+    }
+
+    /// A run for a date waits until the time this named function gives for the date, spending
+    /// nothing. A default date passes over a date whose time has not come. Default: no wait.
+    pub fn not_before<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
+        self.entry.task.not_before =
+            Some(crate::schedule::erase_time(function, "not_before function", rule_name::<F>()));
+        self
+    }
+
+    /// No try of a run for a date starts after the time this named function gives for the date: a
+    /// run that would ends `expired`. Default: none.
+    pub fn start_by<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
+        self.entry.task.start_by = Some(crate::schedule::erase_time(function, "start_by function", rule_name::<F>()));
+        self
+    }
+
+    /// Every try of a run for a date must be able to end by the time this named function gives for
+    /// the date: a try starts only while its timeout and time to stop still fit before it, and a
+    /// run that would start one later ends `expired`. A try with no timeout must start by the time
+    /// itself. With `start_by` too, the earlier latest start holds. Default: none.
+    pub fn finish_by<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
+        self.entry.task.finish_by = Some(crate::schedule::erase_time(function, "finish_by function", rule_name::<F>()));
         self
     }
 

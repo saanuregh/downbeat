@@ -79,7 +79,7 @@ pub(crate) async fn start_schedule(
     }
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, schedule.zone);
-    let chosen = match plan::ask(&ops.registry, schedule, found, &occurrence).map_err(Error::RuleFailed)? {
+    let chosen = match plan::ask(schedule, found, &occurrence).map_err(Error::RuleFailed)? {
         plan::Decision::Run { for_date } => for_date,
         no_run => {
             let reason = no_run.no_run_reason().unwrap_or_default();
@@ -92,13 +92,11 @@ pub(crate) async fn start_schedule(
     let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => date,
-        None if found.has_date(chosen, Some(&input), ops.registry.zone).map_err(Error::RuleFailed)? => chosen,
+        None if found.has_date(chosen, Some(&input)).map_err(Error::RuleFailed)? => chosen,
         None => {
             let latest = ops.registry.default_date(found, Some(&input), now).map_err(Error::RuleFailed)?;
-            effects.push(format!(
-                "{chosen} is not one of {}'s dates; the run is for {latest}, its latest.",
-                found.spec.name
-            ));
+            let rule = found.spec.dates.as_ref().map_or("its dates rule", |rule| rule.name);
+            effects.push(format!("{}; the run is for {latest}, its latest.", reasons::not_one_of(chosen, rule)));
             latest
         }
     };
@@ -248,11 +246,11 @@ async fn false_conditions(
     Ok(false_now)
 }
 
-/// What the task's `dates` rule would do to a run for `date` prepared at `at`, as preparing it
-/// would decide: skip a date it turns off, wait for a date whose `from` has not come, and expire a
-/// run whose latest start (its `until`, or its `finish_by` less a call of the run's `timeout` and
-/// the time to stop) has passed by the time it may start. `date` is the run's date; an `input` of
-/// `None` is not known yet.
+/// What the task's `dates` rule and window would do to a run for `date` prepared at `at`, as
+/// preparing it would decide: skip a date the rule is false for, wait for a `not_before` that has
+/// not come, and expire a run whose latest start (its `start_by`, or its `finish_by` less a call of
+/// the run's `timeout` and the time to stop) has passed by the time it may start. `date` is the
+/// run's date; an `input` of `None` is not known yet.
 pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,
@@ -262,34 +260,33 @@ pub(crate) fn date_effects(
     timeout: Option<runs::Timeout>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>, Error> {
-    let Some(rule) = &found.spec.dates else { return Ok(Vec::new()) };
-    let Some(is) = found.date_is(date, input, registry.zone).map_err(Error::RuleFailed)? else { return Ok(Vec::new()) };
-    let (name, rule) = (found.spec.name, rule.name);
     let anyway = "it would run anyway, as conditions are ignored";
-    if let Some(reason) = is.off_reason() {
+    if let Some(rule) = found.date_off_by(date, input).map_err(Error::RuleFailed)? {
+        let off = reasons::not_one_of(date, rule);
         return Ok(vec![if ignore_conditions {
-            format!("{date} is not one of {name}'s dates; {anyway}.")
+            format!("{off}; {anyway}.")
         } else {
-            format!("{date} is not one of {name}'s dates; the run would be skipped ({reason}).")
+            format!("{off}; the run would be skipped.")
         }]);
     }
+    let window = found.window(date, input, registry.zone).map_err(Error::RuleFailed)?;
     let mut effects = Vec::new();
     let mut starts_at = at;
-    if let Some(ready) = is.ready_at()
-        && ready > at
+    if let Some(not_before) = window.not_before
+        && not_before.at > at
     {
-        let until = reasons::local_time(ready, registry.zone);
+        let (until, function) = (reasons::local_time(not_before.at, registry.zone), not_before.function);
         effects.push(if ignore_conditions {
-            format!("{date}'s run may not start before {until} ({rule}); {anyway}.")
+            format!("{date}'s run may not start before {until} ({function}); {anyway}.")
         } else {
-            starts_at = ready;
-            format!("{date}'s run may not start yet; it would wait until {until} ({rule}).")
+            starts_at = not_before.at;
+            format!("{date}'s run may not start yet; it would wait until {until} ({function}).")
         });
     }
-    if let Some(latest) = is.latest_start(registry.longest_call(found, timeout))
+    if let Some(latest) = window.latest_start(registry.longest_call(found, timeout))
         && starts_at > latest.at
     {
-        let basis = reasons::latest_start_basis(&latest, rule, registry.zone);
+        let basis = reasons::latest_start_basis(&latest, registry.zone);
         let latest = reasons::latest_start_time(&latest, registry.zone);
         effects.push(if ignore_conditions {
             format!("{date}'s latest start was {latest} ({basis}); {anyway}.")

@@ -1,16 +1,18 @@
-//! `check`'s year-ahead pass: every schedule's `.on` rule and its task's `dates` rule, called for
-//! each occurrence from today, and the `dates` rule of each task no schedule starts, called for each
-//! day of the year, so a rule that panics on some date, a schedule input its task rejects, or a date
-//! that closes before it opens shows before a deploy rather than at fire time.
+//! `check`'s year-ahead pass: every schedule's `.on` rule and its task's `dates` rule and time
+//! functions, called for each occurrence from today, and the `dates` rule and time functions of each
+//! task no schedule starts, called for each day of the year, so a rule or time function that panics
+//! on some date, a schedule input its task rejects, or a date whose latest start is not after its
+//! `not_before` shows before a deploy rather than at fire time.
 //! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
 //! child builds the definition and must start quickly.
 
 use chrono::{Days, NaiveDate};
+use serde_json::Value;
 
-use crate::dates::ResolvedDate;
+use crate::dates::Window;
 use crate::registry::{Problem, RegisteredTask, Registry};
 use crate::schedule::plan::{self, Decision};
-use crate::schedule::{CompiledSchedule, DatesRule, Times};
+use crate::schedule::{CompiledSchedule, Times};
 use crate::units::format_duration;
 
 /// How many days a `daily_at` schedule is looked at, from today: a year, and a leap day.
@@ -44,36 +46,39 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
     found
 }
 
-/// Whether the task's `dates` rule gives `date` a latest start before its `from`, so every run for
-/// the date would wait for the `from` and then expire.
-fn closes_before_it_opens(registry: &Registry, schedule: &CompiledSchedule, date: NaiveDate) -> Option<String> {
-    let task = registry.task(schedule.task)?;
-    let rule = task.spec.dates.as_ref()?;
-    let is = rule.call(date, Some(&schedule.input), registry.zone).ok()?;
-    backwards(registry, task, rule, &is, date)
-}
-
-/// The problem with `is`, what `task`'s `dates` rule said about `date`, when its latest start is
-/// before its `from`: its `until`, or its `finish_by` less a call of the task's own timeout and
-/// time to stop.
-fn backwards(
+/// The problem with `task`'s window on `date`, a date it has, for this input (`None` when it is not
+/// known, which leaves out the time functions that read it): a time function that fails, or a
+/// latest start that is not after the `not_before`, so every run for the date would wait for the
+/// `not_before` and then expire.
+fn window_problem(
     registry: &Registry,
     task: &RegisteredTask,
-    rule: &DatesRule,
-    is: &ResolvedDate,
     date: NaiveDate,
+    input: Option<&Value>,
 ) -> Option<String> {
-    let from = is.ready_at()?;
-    let latest = is.latest_start(registry.longest_call(task, None))?;
-    let (name, rule) = (task.spec.name, rule.name);
-    (latest.at < from).then(|| match latest.finishing {
+    match task.window(date, input, registry.zone) {
+        Ok(window) => backwards(registry, task, &window, date),
+        Err(error) => Some(format!("on {date}, {error}")),
+    }
+}
+
+/// The problem with `window`, `task`'s window on `date`, when its latest start is not after its
+/// `not_before`: its `start_by`, or its `finish_by` less a call of the task's own timeout and time
+/// to stop.
+fn backwards(registry: &Registry, task: &RegisteredTask, window: &Window, date: NaiveDate) -> Option<String> {
+    let not_before = window.not_before?;
+    let latest = window.latest_start(registry.longest_call(task, None))?;
+    let (name, opens) = (task.spec.name, not_before.function);
+    (latest.at <= not_before.at).then(|| match latest.finishing {
         None => format!(
-            "on {date}, {name}'s dates rule {rule} gives an until, {}, before its from, {from}, so every run for the date would wait and then expire",
-            latest.at
+            "on {date}, {name}'s start_by {}, {}, is not after its not_before {opens}, {}, so every run for the date would wait and then expire",
+            latest.function, latest.at, not_before.at
         ),
         Some(finishing) => format!(
-            "on {date}, {name}'s dates rule {rule} gives a finish_by, {}, too soon after its from, {from}, for a call {}, so every run for the date would wait and then expire",
+            "on {date}, {name}'s finish_by {}, {}, is too soon after its not_before {opens}, {}, for a call {}, so every run for the date would wait and then expire",
+            latest.function,
             finishing.by,
+            not_before.at,
             finishing
                 .longest_call
                 .map_or_else(|| "with no timeout".to_owned(), |call| format!("of up to {}", format_duration(call)))
@@ -82,21 +87,27 @@ fn backwards(
 }
 
 /// A task no schedule starts runs for whatever date a link, a person or a program gives it, so its
-/// `dates` rule is called for each day of the year. A rule that reads the input is left out,
-/// because only a schedule's input is known before a run exists.
+/// `dates` rule and time functions are called for each day of the year. A task whose `dates` rule
+/// reads the input is left out, and so is a time function that reads it, because only a
+/// schedule's input is known before a run exists.
 fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
     let last = today.checked_add_days(Days::new(DAILY_DAYS - 1)).unwrap_or(NaiveDate::MAX);
     for (name, task) in &registry.tasks {
-        let Some(rule) = task.spec.dates.as_ref().filter(|rule| !rule.uses_input) else { continue };
-        if !task.schedules.is_empty() || task.off().is_some() {
+        let spec = &task.spec;
+        let has_window = spec.not_before.is_some() || spec.start_by.is_some() || spec.finish_by.is_some();
+        let rule_reads_input = spec.dates.as_ref().is_some_and(|rule| rule.uses_input);
+        if !task.schedules.is_empty() || task.off().is_some() || rule_reads_input {
             continue;
         }
-        let first = today.iter_days().take_while(|date| *date <= last).find_map(|date| {
-            match rule.call(date, None, registry.zone) {
-                Ok(is) => backwards(registry, task, rule, &is, date),
+        if spec.dates.is_none() && !has_window {
+            continue;
+        }
+        let first =
+            today.iter_days().take_while(|date| *date <= last).find_map(|date| match task.has_date(date, None) {
+                Ok(true) => window_problem(registry, task, date, None),
+                Ok(false) => None,
                 Err(error) => Some(format!("on {date}, {error}")),
-            }
-        });
+            });
         if let Some(message) = first {
             found.problems.push(Problem { subject: (*name).to_owned(), message });
         }
@@ -155,7 +166,10 @@ fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Na
                     runs = true;
                     if window_checked != Some(chosen) {
                         window_checked = Some(chosen);
-                        if let Some(message) = closes_before_it_opens(registry, schedule, chosen) {
+                        let task = registry.task(schedule.task);
+                        if let Some(message) =
+                            task.and_then(|task| window_problem(registry, task, chosen, Some(&schedule.input)))
+                        {
                             return problem(found, schedule, message);
                         }
                     }

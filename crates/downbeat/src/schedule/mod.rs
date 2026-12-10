@@ -16,8 +16,8 @@ use serde_json::Value;
 use crate::task::TaskData;
 
 pub(crate) use on::OnRule;
-pub use rule::DateRule;
-pub(crate) use rule::{DatesRule, erase};
+pub use rule::{DateRule, TimeFunction, WindowTime};
+pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time};
 pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 
 /// Fire every day at one wall-clock time, `daily_at(time!("07:33"))`, or at each of a list,

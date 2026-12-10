@@ -6,8 +6,8 @@ use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// Monday to Friday are a session's dates; the weekend is not.
-fn weekdays_only(date: NaiveDate) -> DateIs {
-    if date.weekday().number_from_monday() > 5 { DateIs::off("the weekend") } else { DateIs::open() }
+fn weekdays_only(date: NaiveDate) -> bool {
+    date.weekday().number_from_monday() <= 5
 }
 
 #[task]

@@ -1,7 +1,7 @@
-//! The latest start of a date's runs, its `dates` rule's `until`: every call of a run for a date
-//! past its latest start ends the run `expired`, however it was started (a schedule, by hand, a
-//! retry, an automatic retry, a backfill), unless conditions are ignored for the run or for the
-//! chain it belongs to.
+//! The latest start of a date's runs, its entry's `start_by`: every call of a run for a date past
+//! its latest start ends the run `expired`, however it was started (a schedule, by hand, a retry,
+//! an automatic retry, a backfill), unless conditions are ignored for the run or for the chain it
+//! belongs to.
 
 use crate::support;
 
@@ -93,7 +93,7 @@ async fn ignore_conditions_runs_it_and_every_follower_past_its_own_latest_start(
     assert_eq!(follower.status, "succeeded", "{}", follower.reason);
     assert_eq!(follower.output, Some(json!(today())));
     let own_rule = finished_task(&database.pool, "follows_by_own_midnight", SOON).await;
-    assert_eq!(own_rule.status, "succeeded", "a rule of its own is ignored too: {}", own_rule.reason);
+    assert_eq!(own_rule.status, "succeeded", "a start_by of its own is ignored too: {}", own_rule.reason);
 }
 
 #[tokio::test]

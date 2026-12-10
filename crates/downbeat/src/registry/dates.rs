@@ -1,36 +1,58 @@
-//! A task's dates, all by its one `dates` rule (every date, at any time, without one): which dates
-//! it has, when a date's run may start and by when, and which date a run is for when nobody names
-//! one (the default date).
+//! A task's dates and window, by its `dates` rule (every date without one) and its time functions
+//! (no bound without them): which dates it has, when a date's run may start and by when, and which
+//! date a run is for when nobody names one (the default date).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 
-use crate::dates::ResolvedDate;
 use crate::dates::latest_on_or_before;
+use crate::dates::{Bound, Window};
 use crate::registry::{RegisteredTask, Registry};
+use crate::schedule::TimeFn;
 
 impl RegisteredTask {
-    /// What the task's `dates` rule says about a date, with its local times read in `zone`, the
-    /// definition's. `None` without a rule, and when the rule takes the input and `input` is
-    /// `None`, not known yet: such a date counts as the task's, ready at any time, until the run is
-    /// prepared.
-    pub(crate) fn date_is(
-        &self,
-        date: NaiveDate,
-        input: Option<&Value>,
-        zone: Tz,
-    ) -> Result<Option<ResolvedDate>, String> {
+    /// The name of the task's `dates` rule when it is false for `date`; `None` when the date is one
+    /// of the task's. A rule that takes the input counts the date as the task's when `input` is
+    /// `None`, not known yet, until the run is prepared.
+    pub(crate) fn date_off_by(&self, date: NaiveDate, input: Option<&Value>) -> Result<Option<&'static str>, String> {
         match self.spec.dates.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
-            Some(rule) => rule.call(date, input, zone).map(Some),
+            Some(rule) => Ok((!rule.call(date, input)?).then_some(rule.name)),
             None => Ok(None),
         }
     }
 
-    /// Whether a date is one of the task's: its `dates` rule, if it has one, does not turn it off.
-    /// A rule that cannot say yet counts as on, as [`RegisteredTask::date_is`].
-    pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<bool, String> {
-        Ok(self.date_is(date, input, zone)?.is_none_or(|is| is.off_reason().is_none()))
+    /// Whether a date is one of the task's, as [`RegisteredTask::date_off_by`] says.
+    pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<bool, String> {
+        Ok(self.date_off_by(date, input)?.is_none())
+    }
+
+    /// A run's window for `date`: what each of the task's time functions gives for it, read in
+    /// `zone`, the definition's. A function that takes the input sets no bound when `input` is
+    /// `None`, not known yet, until the run is prepared.
+    pub(crate) fn window(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Window, String> {
+        let spec = &self.spec;
+        Ok(Window {
+            not_before: bound(spec.not_before.as_ref(), date, input, zone)?,
+            start_by: bound(spec.start_by.as_ref(), date, input, zone)?,
+            finish_by: bound(spec.finish_by.as_ref(), date, input, zone)?,
+        })
+    }
+
+    /// Whether a run for `date` could start at `now`: the date is one of the task's, and its
+    /// `not_before`, if any, is not after `now`. Its latest start is not asked.
+    fn ready_by(&self, date: NaiveDate, input: Option<&Value>, zone: Tz, now: DateTime<Utc>) -> Result<bool, String> {
+        Ok(self.has_date(date, input)?
+            && bound(self.spec.not_before.as_ref(), date, input, zone)?.is_none_or(|not_before| not_before.at <= now))
+    }
+}
+
+/// What `function`, if the task has it, gives for `date`; `None` too for one that takes the input
+/// when `input` is not known.
+fn bound(function: Option<&TimeFn>, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Option<Bound>, String> {
+    match function.filter(|function| !function.uses_input || input.is_some()) {
+        Some(function) => function.bound(date, input, zone),
+        None => Ok(None),
     }
 }
 
@@ -41,13 +63,13 @@ impl Registry {
     pub(crate) fn needed_date_off(&self, needed: &str, date: NaiveDate) -> Result<bool, String> {
         match self.task(needed) {
             Some(task) if task.off().is_some() => Ok(true),
-            Some(task) => Ok(!task.has_date(date, None, self.zone)?),
+            Some(task) => Ok(!task.has_date(date, None)?),
             None => Ok(false),
         }
     }
 
     /// The date a run that names none is for: the latest of the task's dates on or before today, in
-    /// the definition's zone, whose `from` is not after `now`.
+    /// the definition's zone, whose `not_before` is not after `now`.
     pub(crate) fn default_date(
         &self,
         task: &RegisteredTask,
@@ -55,7 +77,7 @@ impl Registry {
         now: DateTime<Utc>,
     ) -> Result<NaiveDate, String> {
         let today = now.with_timezone(&self.zone).date_naive();
-        latest_ready_date(today, now, |date| task.date_is(date, input, self.zone))
+        latest_ready_date(today, |date| task.ready_by(date, input, self.zone, now))
     }
 
     /// The date a start of this task with this input is for: the date asked for, or the default
@@ -74,22 +96,18 @@ impl Registry {
     }
 }
 
-/// The latest date on or before `from` that `date_is` says is open, with a `from` (if any) not
-/// after `now`; `None` from `date_is` counts as open at any time. `from` itself when none of them
-/// is, looking back [`LOOK_BACK_DAYS`](crate::dates::LOOK_BACK_DAYS) days.
+/// The latest date on or before `from` that is `ready`; `from` itself when none of them is,
+/// looking back [`LOOK_BACK_DAYS`](crate::dates::LOOK_BACK_DAYS) days.
 fn latest_ready_date(
     from: NaiveDate,
-    now: DateTime<Utc>,
-    mut date_is: impl FnMut(NaiveDate) -> Result<Option<ResolvedDate>, String>,
+    ready: impl FnMut(NaiveDate) -> Result<bool, String>,
 ) -> Result<NaiveDate, String> {
-    let found = latest_on_or_before(from, |date| Ok::<_, String>(date_is(date)?.is_none_or(|is| is.is_ready_by(now))))?;
-    Ok(found.unwrap_or(from))
+    Ok(latest_on_or_before(from, ready)?.unwrap_or(from))
 }
 
 #[cfg(test)]
 mod tests {
     use super::latest_ready_date;
-    use crate::dates::DateIs;
     use chrono::{DateTime, Datelike as _, NaiveDate, Utc, Weekday};
 
     fn date(text: &str) -> NaiveDate {
@@ -101,15 +119,11 @@ mod tests {
         day.and_hms_opt(18, 0, 0).map(|at| at.and_utc())
     }
 
-    fn latest_ready(from: &str, now: &str, ready_at: impl Fn(NaiveDate) -> Option<DateTime<Utc>>) -> NaiveDate {
+    fn latest_ready(from: &str, now: &str, not_before: impl Fn(NaiveDate) -> Option<DateTime<Utc>>) -> NaiveDate {
         let now = DateTime::parse_from_rfc3339(now).unwrap().to_utc();
         let weekdays = |day: NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
-        let date_is = |day: NaiveDate| {
-            let open = ready_at(day).map_or_else(DateIs::open, |ready| DateIs::open().from(ready));
-            let is = if weekdays(day) { open } else { DateIs::off("weekend") };
-            Ok(Some(is.resolve(chrono_tz::UTC)))
-        };
-        latest_ready_date(date(from), now, date_is).unwrap()
+        let ready = |day: NaiveDate| Ok(weekdays(day) && not_before(day).is_none_or(|at| at <= now));
+        latest_ready_date(date(from), ready).unwrap()
     }
 
     #[test]

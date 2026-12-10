@@ -46,11 +46,8 @@ pub async fn backfilled_early_day(_run: Run, date: ForDate) -> TaskResult<NaiveD
     Ok(*date)
 }
 
-fn the_first_and_the_third(date: NaiveDate) -> DateIs {
-    match chrono::Datelike::day(&date) {
-        1 | 3 => DateIs::open(),
-        _ => DateIs::off("only the 1st and the 3rd"),
-    }
+fn the_first_and_the_third(date: NaiveDate) -> bool {
+    matches!(chrono::Datelike::day(&date), 1 | 3)
 }
 
 /// One of two writers whose success rolls up what was written.
@@ -100,7 +97,7 @@ pub async fn needs_switched_off(_run: Run, _date: ForDate) -> TaskResult<()> {
 }
 
 /// `switched_off`'s dates rule, never asked because the task is off.
-fn never_asked_for_dates(_date: chrono::NaiveDate) -> DateIs {
+fn never_asked_for_dates(_date: chrono::NaiveDate) -> bool {
     panic!("the dates rule of a task that is off is not called")
 }
 

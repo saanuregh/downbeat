@@ -1,9 +1,10 @@
 //! Preparing a run, before its function is first called: for a linked run, test its link's `.when`
 //! rule; build its input and test it with the task's `accepts` rule in the worker, store the
-//! input, check the task's `dates` rule about the run's date, and check `.unless_already_done()`, needs and
-//! `if_changed` against history. A run that has begun its work is never prepared again; only its
-//! latest start is checked again before each later call. A run started with `ignore_conditions`
-//! checks none of it; a later run of the chain it started checks all but the `dates` rule.
+//! input, check the task's `dates` rule and window about the run's date, and check
+//! `.unless_already_done()`, needs and `if_changed` against history. A run that has begun its work
+//! is never prepared again; only its latest start is checked again before each later call. A run
+//! started with `ignore_conditions` checks none of it; a later run of the chain it started checks
+//! all but the `dates` rule and the window.
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use serde_json::Value;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{CallFailure, Decision, WorkerContext};
-use crate::dates::{CallAt, LatestStart, ResolvedDate};
+use crate::dates::{CallAt, LatestStart};
 use crate::evaluate::{self, Evaluated, HandedOver, NotAccepted, NotEvaluated};
 use crate::pipeline::NeedTest;
 use crate::reasons;
@@ -136,10 +137,10 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
     Ok(HandedOver { tasks, outputs })
 }
 
-/// The task's `dates` rule about the run's date, which every start obeys, called once: a date it
-/// turns off is skipped, a date whose latest start has passed expires, and a date whose `from` has not
-/// come waits, spending no attempt. A rule that fails, such as one that panics, is a failed call,
-/// tried again as an error is.
+/// The task's `dates` rule and window about the run's date, which every start obeys, each function
+/// called once: a date the rule is false for is skipped, a date whose latest start has passed
+/// expires, and a date whose `not_before` has not come waits, spending nothing. A function that
+/// fails, such as one that panics, is a failed call, tried again as an error is.
 #[allow(clippy::result_large_err)]
 fn check_date(
     context: &WorkerContext,
@@ -148,23 +149,20 @@ fn check_date(
     input: &Value,
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
-    let Some(rule) = &task.spec.dates else { return Ok(()) };
     let registry = &context.registry;
     let date = run.for_date;
-    let Some(is) = task.date_is(date, Some(input), registry.zone).map_err(|error| facts.date_rule_failed(&error))?
-    else {
-        return Ok(());
-    };
+    let failed = |error: String| facts.date_rule_failed(&error);
+    if let Some(rule) = task.date_off_by(date, Some(input)).map_err(failed)? {
+        return Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))));
+    }
+    let window = task.window(date, Some(input), registry.zone).map_err(failed)?;
     let now = chrono::Utc::now();
-    match is.call_at(now, registry.longest_call(task, run.timeout_override())) {
-        CallAt::Off(reason) => {
-            Err(Decision::End(Ending::skipped(SkippedBecause::DateOff, reasons::date_off(date, reason))))
-        }
-        CallAt::PastLatestStart(latest) => Err(expired(context, rule.name, date, &latest)),
-        CallAt::NotReadyUntil(ready) => Err(Decision::Requeue(Requeue {
-            delay: (ready - now).to_std().unwrap_or_default(),
+    match window.call_at(now, registry.longest_call(task, run.timeout_override())) {
+        CallAt::PastLatestStart(latest) => Err(expired(context, date, &latest)),
+        CallAt::NotReadyUntil(not_before) => Err(Decision::Requeue(Requeue {
+            delay: (not_before.at - now).to_std().unwrap_or_default(),
             because: QueuedBecause::ScheduledLater,
-            reason: reasons::waiting_for_date(date, ready, rule.name, registry.zone),
+            reason: reasons::waiting_for_date(date, &not_before, registry.zone),
             counts: Counts::Neither,
             call: None,
         })),
@@ -172,35 +170,15 @@ fn check_date(
     }
 }
 
-/// A run whose date's latest start (its `dates` rule's `until`, or its `finish_by` less the call's
-/// timeout and time to stop) has passed expires before its call starts. Checked before every call,
-/// retries of a run that has begun included, because no call of a run for a date may start after
-/// that time.
-#[allow(clippy::result_large_err)]
-fn past_latest_start(
-    context: &WorkerContext,
-    rule: &str,
-    date: NaiveDate,
-    is: &ResolvedDate,
-    longest_call: Option<std::time::Duration>,
-) -> Result<(), Decision> {
-    match is.latest_start(longest_call) {
-        Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, rule, date, &latest)),
-        _ => Ok(()),
-    }
-}
-
 /// The end of a run whose date's latest start, `latest`, has passed.
-fn expired(context: &WorkerContext, rule: &str, date: NaiveDate, latest: &LatestStart) -> Decision {
-    Decision::End(Ending::new(
-        RunStatus::Expired,
-        reasons::past_latest_start(date, latest, rule, context.registry.zone),
-    ))
+fn expired(context: &WorkerContext, date: NaiveDate, latest: &LatestStart) -> Decision {
+    Decision::End(Ending::new(RunStatus::Expired, reasons::past_latest_start(date, latest, context.registry.zone)))
 }
 
-/// Checks the latest start again before another call of a run that has begun, which is not
-/// prepared again. Skipped when the run or its chain ignores conditions, as preparing skips the
-/// `dates` rule.
+/// Checks the latest start (the entry's `start_by`, or its `finish_by` less the call's timeout and
+/// time to stop) again before another call of a run that has begun, which is not prepared again,
+/// because no call of a run for a date may start after that time. Skipped when the run or its chain
+/// ignores conditions, as preparing skips the window.
 #[allow(clippy::result_large_err)] // As for `prepare`.
 pub(crate) fn check_latest_start_again(
     context: &WorkerContext,
@@ -209,18 +187,17 @@ pub(crate) fn check_latest_start_again(
     task: &RegisteredTask,
     input: &Value,
 ) -> Result<(), Decision> {
-    let Some(rule) = &task.spec.dates else { return Ok(()) };
-    if run.ignore_conditions || chain_ignores_conditions {
+    let spec = &task.spec;
+    if spec.start_by.is_none() && spec.finish_by.is_none() || run.ignore_conditions || chain_ignores_conditions {
         return Ok(());
     }
     let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
     let date = run.for_date;
-    match task.date_is(date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))? {
-        Some(is) => {
-            let longest_call = context.registry.longest_call(task, run.timeout_override());
-            past_latest_start(context, rule.name, date, &is, longest_call)
-        }
-        None => Ok(()),
+    let window =
+        task.window(date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))?;
+    match window.latest_start(context.registry.longest_call(task, run.timeout_override())) {
+        Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, date, &latest)),
+        _ => Ok(()),
     }
 }
 

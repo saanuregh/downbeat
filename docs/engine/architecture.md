@@ -77,9 +77,9 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `definition.rs` | `Definition<S>` (zone, how to build the state `S`, pipelines, callbacks) and `Settings` (timings), with the shutdown-fit check. |
 | `cli.rs` | The product binary's command line; the unknown-variable check; reading the roles' settings; starting roles; signal handling; the `start`, `health` and `keygen` commands; resolving a command's task name. |
 | `env.rs` | The name of every `DOWNBEAT_*` environment variable downbeat reads or sets, how a setting is read from one, and the refusal of any other. |
-| `guard.rs` | Calls into product code outside a child process (schedules' rules, dates rules, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
+| `guard.rs` | Calls into product code outside a child process (schedules' rules, dates rules and time functions, callbacks, evaluating a run, a program task's function), with a panic turned into an error that costs only that call. |
 | `evaluate.rs` | Building a run's input (the link's `.when` rule and adapter, the input type), keying it, and testing it with the task's `accepts` rule, guarded; used by the worker and by a start preview. |
-| `dates.rs` | The public `DateIs` (opaque: `open`, `off`, `open_if`, `.from`, `.until`, `.finish_by`) and `At`, the instant or local date-time they take; the crate's `ResolvedDate`, a rule's answer with its times read in the definition's zone, the only form the engine reads them in, and `LatestStart`, a date's latest start for a call of a given length (its `until`, or its `finish_by` less the call); the helpers `dates::is_open` and `dates::latest_open_before`, the 31-day look-back they share with `registry/dates.rs`, and `date!` with the `const fn` that parses its literal. |
+| `dates.rs` | `At`, the instant or local date-time a time function gives; `Window`, a run's `not_before`, `start_by` and `finish_by` for its date read in the definition's zone, the only form the engine reads them in, and `LatestStart`, a date's latest start for a call of a given length (its `start_by`, or its `finish_by` less the call), each naming the time function that set it; the public helper `dates::latest_open_before`, the 31-day look-back it shares with `registry/dates.rs`, and `date!` with the `const fn` that parses its literal. |
 | `time.rs` | The public `time::at`: a local time on a date as an instant, by `schedule/times.rs`'s clock-change rule; and `time!`, a `NaiveTime` checked when the code is built, as `dates.rs` has `date!`. |
 | `testing/` | The test kit: `TestRun<J, S>` (`test_run.rs`), the run a task's `.test(…)` takes, made for the task `J` (`new`, with `.date(d)` for the run's date) and holding its state `S`, and the record of what the function did; `check`, which returns the pipelines and warnings `check` prints or fails with one `Problems` error (`mod.rs`); `test_call` and `test_program` (`test_call.rs`), which the generated `.test(…)` calls so a test applies production's JSON, size and argument checks; `Schedules` (`schedules.rs`), a definition's schedules on any date or instant, with no database, and `TaskSchedules`, one task's. |
 | `measure.rs` | Hidden entry points that run one engine step (claim, prune, deliver, fire, sweep, watch) for the measurements and tests; built only with the `measure` cargo feature, which `tests/e2e` turns on, so a product cannot reach them. |
@@ -88,7 +88,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `year_ahead.rs` | `check`'s year-ahead pass: each schedule's occurrences from today decided through its `.on` rule and its task's `dates` rule, and each unscheduled task's `dates` rule called for each day of the year, for panics, rejected inputs and an always-off picked date. Called by `check` and `testing::check` only, never by `Registry::build`, because every process builds the registry. |
 | `registry/mod.rs` | Running the pipeline functions and checking the result: the `Registry` every process uses. Every `check` problem is found here, in `registry/checks.rs` (links, needs, cycles, joins) or in `schedule/compile.rs`, which it calls. |
 | `registry/checks.rs` | The checks of the whole definition once every pipeline is read: links, needs, cycles and joins; returns each task's children. |
-| `registry/dates.rs` | What a task's one `dates` rule says about a date (every date, at any time, without one): its valid dates, when a date is ready (`from`), its latest start (`until`, or `finish_by` less one call), the default date, the previous valid date, and the date of a start. |
+| `registry/dates.rs` | What a task's `dates` rule (every date without one) and time functions (no bound without them) say about a date: its valid dates, its `Window`, the default date, and the date of a start. |
 | `describe.rs` | Tasks and schedules in words, for `check` and the views. |
 | `task/mod.rs` | The `Task` trait, with its date kind `Task::Date`; `SupportsDryRun`, which `#[task]` and `#[program]` implement for a function that takes `dry_run: DryRun` and a typed start's `.dry_run()` requires; `RunsWith<S>`, which `#[task]` implements for the state a task takes and `Pipeline<S>::task` requires; and `TaskSpec`, a task with its types erased (its body holds the definition's lazy state when it takes it, so the registry is not generic), including the settings its pipeline entry gives (limits, `dates`, `accepts`, `if_changed`, `latest_date_only`); input normalising and hashing, and reading a `one_at_a_time_per` field from the input's JSON. |
 | `task/dry_run.rs` | `DryRun`, the dry-run flag a task's function may take, and the helpers the macros' generated code calls to give it. |
@@ -107,7 +107,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `schedule/mod.rs` | `daily_at` and the times it takes (`IntoTimes`), `every`, the schedule builder `Schedule<I>` (its input `.with_input(value)`, `.named`, `.on`, the date pickers `.for_previous_date()` and `.for_latest_date()`, `.unless_already_done()`) and `Occurrence`. |
 | `schedule/on.rs` | A schedule's `.on` rule with its type erased, named by its function, and the reason a date it is false for gives. |
 | `schedule/compile.rs` | A schedule ready to fire: its name, and its times checked. |
-| `schedule/rule.rs` | A task's `dates` rule as the product writes it: the public `DateRule` trait that takes it with or without the task's input, and the type-erased `DatesRule`, given by the pipeline entry's `.dates(…)` and compared by its function for linked tasks. |
+| `schedule/rule.rs` | A task's `dates` rule and time functions as the product writes them: the public `DateRule` and `TimeFunction` traits that take them with or without the task's input, `WindowTime`, the sealed set of times a time function may return, and the type-erased `DateFunction` behind `DatesRule` and `TimeFn`, given by the pipeline entry's `.dates(…)`, `.not_before(…)`, `.start_by(…)` and `.finish_by(…)`. |
 | `schedule/times.rs` | Turning a schedule and a date into occurrences; zone resolution. Pure. |
 | `schedule/plan.rs` | A date's plan and deciding one occurrence ([spec, rules 8.1-8.2](spec.md#8-schedules-and-occurrences)); occurrences between two instants; the next runs through the rules (`next_runs`); the catch-up walk over missed occurrences and the dropped ones; the times hash and an occurrence's expiry. No database: the caller reads the overrides. Every caller decides an occurrence through `plan::decide`. |
 | `state.rs` | `LazyState<S>`: the definition's state, built at most once per process, on the first call of a task that takes it. |
@@ -126,7 +126,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `child_process/protocol.rs` | The messages between a worker and its child process, and their framing. |
 | `worker/mod.rs` | The worker role: the warning about a queue no task uses, slots, claiming, driving a run (`drive`), recording how a call ended (`record`), shutdown. |
 | `worker/decide.rs` | Deciding how a call ended against the task's limits (`decide`, `CallFacts`): an ending or a re-queue. |
-| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule for the run's date (off, then the latest start, then `from`), then `accepts`, `latest_date_only`, a schedule's `.unless_already_done()`, needs and `if_changed`; and checking the date's latest start again before each later call of a run that has begun, each with the run's timeout and the task's time to stop for `finish_by`. |
+| `worker/prepare.rs` | Preparing a run: running `evaluate` on a blocking thread, storing the input, checking the task's `dates` rule and window for the run's date (off, then the latest start, then `not_before`), then `accepts`, `latest_date_only`, a schedule's `.unless_already_done()`, needs and `if_changed`; and checking the date's latest start again before each later call of a run that has begun, each with the run's timeout and the task's time to stop for `finish_by`. |
 | `worker/call.rs` | Calling a function in its child process (`function`), or a program task in the worker (`program`), under its timeout, lease and shutdown; product code on blocking threads (`in_worker`). |
 | `worker/lease.rs` | Heartbeats carrying the latest progress, noticing when a run must stop, and storing checkpoints, fenced. |
 | `worker/child_handle.rs` | The worker's handle on a child process: starting it and waiting for its `Ready`. |
@@ -299,11 +299,12 @@ sequenceDiagram
 4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which, for a
    linked run, tests its link's `.when` (skipped as `link_not_taken`), then builds the
    input, hash, turn value, `accepts` result and need hashes. The worker stores them
-   (`claim::prepared`) when they differ from the row's, checks the task's `dates` rule for the
-   run's date (skipped as `date_off`, ended as `expired` past its latest start, or back to the queue as
-   `scheduled_later` before its `from`), then `accepts` (skipped as `not_accepted`), and checks
-   needs and `if_changed` against `run_history`. A run started with `ignore_conditions` checks
-   none of these; a later run of its chain skips only the `dates` rule. A run that has begun is
+   (`claim::prepared`) when they differ from the row's, checks the task's `dates` rule and window
+   for the run's date (skipped as `date_off`, ended as `expired` past its latest start, or back to
+   the queue as `scheduled_later` before its `not_before`), then `accepts` (skipped as
+   `not_accepted`), and checks needs and `if_changed` against `run_history`. A run started with
+   `ignore_conditions` checks none of these; a later run of its chain skips only the `dates` rule
+   and the window. A run that has begun is
    not prepared again; only its date's latest start is checked before its next call.
 5. **Start.** For a function run, the slot starts a child process (`ChildHandle::start`) and
    waits for its `Ready`; a child that cannot start re-queues the run uncounted. Then
@@ -398,7 +399,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
 - **Isolation.** Task functions run in child processes, one per run, so a crash, a kernel's memory kill or
   a hang costs only that run, and nothing a function leaves behind reaches the next. Shorter
   product code runs guarded in the worker (conditions, adapters, the input type, program task
-  functions) or in the server (schedules' rules, dates rules,
+  functions) or in the server (schedules' rules, dates rules and time functions,
   callbacks): a panic costs that call, but a hang holds a thread and an abort stops the process.
   Children never write to the engine's tables.
 - **Callbacks.** Waiting rows are pushed five minutes ahead and committed before the callback

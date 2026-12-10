@@ -38,7 +38,8 @@ definition.pipeline("market_hours", market_hours);
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |
 | A test of the input | `.accepts(rule)`, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
 | An input that changed | `.if_changed()` |
-| The task's own dates, when each is ready, and its latest start | `.dates(rule)`; see [a task's dates](dated-tasks.md#a-tasks-dates) |
+| The task's own dates | `.dates(rule)`; see [a task's dates](dated-tasks.md#a-tasks-dates) |
+| When each date is ready, and its latest start | `.not_before(f)`, `.start_by(f)`, `.finish_by(f)`; see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start) |
 | Nothing, in this deployment | `.off_if(condition, reason)`; see [different deployments](schedules.md#different-deployments) |
 
 ## Links: data flows from parent to child
@@ -290,20 +291,22 @@ produced something new".
 Conditions are checked once, before the function is first called:
 
 1. For a linked run, its link's `.when`. A false one skips the run (`link_not_taken`).
-2. The task's `dates` rule: an off date skips the run (`date_off`); a date whose latest start (its
-   `until`, or its `finish_by` less one call) has passed ends it as `expired`, and that is checked again before every later call; a date whose `from`
-   has not come sends it back to the queue until it has.
-3. The task's `accepts` rule. A false one skips the run (`not_accepted`).
-4. `latest_date_only`.
-5. For a run its schedule started, the schedule's
+2. The task's `dates` rule: a date it is false for skips the run (`date_off`).
+3. The task's window: a date whose latest start (its `start_by`, or its `finish_by` less one call)
+   has passed ends it as `expired`, and that is checked again before every later call; a date
+   whose `not_before` has not come sends it back to the queue until it has.
+4. The task's `accepts` rule. A false one skips the run (`not_accepted`).
+5. `latest_date_only`.
+6. For a run its schedule started, the schedule's
    [`.unless_already_done()`](schedules.md#trying-until-the-work-is-done): the same work already succeeded
    for the date skips the run (`already_done`).
-6. Needs, in the order written.
-7. `if_changed`.
+7. Needs, in the order written.
+8. `if_changed`.
 
 - This order holds whatever order the pipeline writes them in.
 - A run started with `ignore_conditions` skips all of them. Every later run of its chain skips
-  its own task's [`dates` rule](dated-tasks.md) and checks the rest, so a pipeline forced on a
+  its own task's [`dates` rule and time functions](dated-tasks.md) and checks the rest, so a
+  pipeline forced on a
   date its calendar turns off, or past its latest start, runs to the end unless another condition
   stops a task.
 - Once the function has been called, the conditions are never checked again for that run, so a

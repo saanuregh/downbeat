@@ -38,7 +38,8 @@ pipeline
 | `.keep_runs_for(30.days())` | How long finished runs stay in the history. For a chain, the first task's setting decides. | 30 days |
 | `.keep_chains_at_most(20)` | Also keep only the newest this many chains whose first run did not fail. | No limit |
 | `.expect_success_every(26.hours())` | Tell `on_event` once when the task has not succeeded for this long. Not while it, its queue or everything is paused. Dry runs do not count as successes. | Off |
-| `.dates(trading_days)` | Which dates the task has, when each date's run may start, and by when: see [a task's dates](dated-tasks.md#a-tasks-dates). | Every date, at any time |
+| `.dates(trading_days)` | Which dates the task has: see [a task's dates](dated-tasks.md#a-tasks-dates). | Every date |
+| `.not_before(market_close)`, `.start_by(market_open)`, `.finish_by(nightly_cleanup)` | When a date's run may start, and by when: see [when a date's run may start](dated-tasks.md#when-a-dates-run-may-start). | Any time |
 | `.accepts(is_nse_or_bse)` | Which inputs the task accepts: see [accepting an input](tasks.md#accepting-an-input). | Every input |
 | `.latest_date_only()` | Skip a run for a date older than one the task has succeeded for: see [dates](dated-tasks.md#which-date-a-run-is-for). | Off |
 | `.if_changed()` | Skip a run whose input is the one the task last succeeded on: see [only when something changed](pipelines.md#only-when-something-changed). | Off |

@@ -193,7 +193,7 @@ fn print_outcome(outcome: &Outcome<Value>) -> ExitCode {
 }
 
 /// What stops `run-once` before its call, as preparing a run stops it before its first call (spec
-/// 6.3 and 6.9): the task's `dates` rule about the run's date, then its `accepts` rule. A date not ready yet is reported, not waited for,
+/// 6.3 and 6.9): the task's `dates` rule and window about the run's date, then its `accepts` rule. A date not ready yet is reported, not waited for,
 /// because a person at a terminal can run it again. `None` lets the call go ahead.
 fn stopped_by_task_rules(
     registry: &Registry,
@@ -202,21 +202,24 @@ fn stopped_by_task_rules(
     input: &Value,
 ) -> Option<Outcome<Value>> {
     let now = chrono::Utc::now();
-    if let Some(rule) = &task.spec.dates {
-        let is = match rule.call(date, Some(input), registry.zone) {
-            Ok(is) => is,
-            Err(error) => return Some(Outcome::Failed(reasons::date_rule_failed(&error))),
-        };
-        match is.call_at(now, registry.longest_call(task, None)) {
-            CallAt::Off(reason) => return Some(Outcome::Skipped(reasons::date_off(date, reason))),
-            CallAt::PastLatestStart(latest) => {
-                return Some(Outcome::Failed(reasons::past_latest_start(date, &latest, rule.name, registry.zone)));
-            }
-            CallAt::NotReadyUntil(ready) => {
-                return Some(Outcome::NotReady(reasons::waiting_for_date(date, ready, rule.name, registry.zone)));
-            }
-            CallAt::Go => {}
+    let rule_failed = |error: String| Some(Outcome::Failed(reasons::date_rule_failed(&error)));
+    match task.date_off_by(date, Some(input)) {
+        Err(error) => return rule_failed(error),
+        Ok(Some(rule)) => return Some(Outcome::Skipped(reasons::date_off(date, rule))),
+        Ok(None) => {}
+    }
+    let window = match task.window(date, Some(input), registry.zone) {
+        Ok(window) => window,
+        Err(error) => return rule_failed(error),
+    };
+    match window.call_at(now, registry.longest_call(task, None)) {
+        CallAt::PastLatestStart(latest) => {
+            return Some(Outcome::Failed(reasons::past_latest_start(date, &latest, registry.zone)));
         }
+        CallAt::NotReadyUntil(not_before) => {
+            return Some(Outcome::NotReady(reasons::waiting_for_date(date, &not_before, registry.zone)));
+        }
+        CallAt::Go => {}
     }
     let rule = task.spec.accepts.as_ref()?;
     match crate::evaluate::accepts(task, input) {

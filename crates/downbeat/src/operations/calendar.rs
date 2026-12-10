@@ -82,10 +82,9 @@ fn day_of(
     let (day_plan, source) = plan::plan_for(registry, schedule, overrides, date)?;
     if let DayPlan::Off(reason) = &day_plan {
         let by = match &source {
-            PlanSource::TaskDates(rule) => format!(" (rule {rule})"),
-            PlanSource::Override => " (dated override)".to_owned(),
-            // The `.on` rule's reason names the rule.
-            PlanSource::ScheduleRule | PlanSource::Normal => String::new(),
+            PlanSource::Override => " (dated override)",
+            // The reason of the `.on` rule and of the task's `dates` rule names the rule.
+            PlanSource::ScheduleRule | PlanSource::TaskDates | PlanSource::Normal => "",
         };
         return Ok(Day::Off(format!("{reason}{by}")));
     }

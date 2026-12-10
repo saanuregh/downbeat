@@ -1,5 +1,6 @@
-//! A date's `finish_by`: each call of a run for the date must be able to end by it, so its latest
-//! start is the deadline less the call's timeout and time to stop, checked before every call.
+//! An entry's `finish_by`: each call of a run for a date must be able to end by the time its
+//! function gives, so its latest start is that time less the call's timeout and time to stop,
+//! checked before every call.
 
 use crate::support;
 
@@ -14,7 +15,7 @@ fn in_seconds(seconds: i64) -> chrono::DateTime<Utc> {
 }
 
 fn finish_by(at: chrono::DateTime<Utc>) -> FinishBy {
-    FinishBy { at, until: None, first_call_ms: 0 }
+    FinishBy { at, start_by: None, first_call_ms: 0 }
 }
 
 #[tokio::test]
@@ -84,15 +85,15 @@ async fn a_run_with_no_timeout_must_start_by_the_deadline_itself() {
 }
 
 #[tokio::test]
-async fn the_earlier_of_until_and_finish_by_wins() {
+async fn the_earlier_of_start_by_and_finish_by_wins() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let finish = FinishBy { until: Some(in_seconds(-1)), ..finish_by(in_seconds(60)) };
+    let finish = FinishBy { start_by: Some(in_seconds(-1)), ..finish_by(in_seconds(60)) };
     let run = rpc.start("finishes_by_input", &finish).send().await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
-    assert!(done.reason.ends_with(" (finish_by_the_input)."), "its until, with the plain reason: {}", done.reason);
+    assert!(done.reason.ends_with(" (start_by_the_input)."), "its start_by names its function: {}", done.reason);
 }
 
 #[tokio::test]

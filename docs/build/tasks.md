@@ -303,7 +303,7 @@ fn app_definition() -> Definition<AppState> {
   of it, and runs never share a pool. A part that is slow to build or not needed by every task
   stays lazy inside your type, as `connect_lazy` above connects on first use.
 - Size pools small, because a worker has one busy child per slot.
-- Date rules take no state: see [a task's dates](dated-tasks.md#a-tasks-dates).
+- Date rules and time functions take no state: see [a task's dates](dated-tasks.md#a-tasks-dates).
 - A child inherits the worker's environment, except `DOWNBEAT_COOKIE_KEY`,
   `DOWNBEAT_OIDC_CLIENT_SECRET` and `DOWNBEAT_API_KEY`, so a builder can read credentials from it.
 - Start anything that needs the async runtime (a connection, a background tokio task) in a builder, not

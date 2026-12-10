@@ -1,9 +1,9 @@
-//! A task's `dates` rule, which every start obeys: a run for a date it turns off is skipped
-//! (whether or not its function reads the date, and by the input when the rule takes it), a run
-//! for a date whose `from` has
-//! not come waits, one whose `until` has passed expires, the default date is the latest ready one,
-//! and `ignore_conditions` runs it anyway, with every later run of its chain past its own
-//! `dates` rule (decisions 152 to 154).
+//! A task's `dates` rule and its time functions, which every start obeys: a run for a date the rule
+//! is false for is skipped (whether or not its function reads the date, and by the input when the
+//! rule takes it), a run before its `not_before` waits, one past its `start_by` expires, a time
+//! function returning `None` sets no bound, the default date is the latest ready one, and
+//! `ignore_conditions` runs it anyway, with every later run of its chain past its own `dates` rule
+//! (decisions 152 to 154).
 
 use crate::support;
 
@@ -44,10 +44,10 @@ async fn a_start_for_a_date_the_task_does_not_have_is_skipped_unless_conditions_
     let even = rpc.start("odd_root", &()).for_date(date("2030-01-08")).send().await.unwrap().run_id();
     let (status, because, reason) = ended(&database, even).await;
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
-    assert_eq!(reason, "Skipped: 2030-01-08 is not one of this task's dates (even days are off).");
+    assert_eq!(reason, "Skipped: 2030-01-08 is not one of odd_days.");
 
     let preview = rpc.retry_preview(even).await.unwrap();
-    let expected = "2030-01-08 is not one of odd_root's dates; the run would be skipped (even days are off).";
+    let expected = "2030-01-08 is not one of odd_days; the run would be skipped.";
     assert!(preview.effects.iter().any(|effect| effect == expected), "{:?}", preview.effects);
     let retried = rpc.retry(even).await.unwrap();
     let (status, because, _) = ended(&database, retried).await;
@@ -77,11 +77,10 @@ async fn a_task_whose_function_takes_no_date_obeys_its_dates_for_the_date_its_ru
     let run = rpc.start("undated_today_off", &()).for_date(today()).send().await.unwrap().run_id();
     let (status, because, reason) = ended(&database, run).await;
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
-    assert_eq!(reason, format!("Skipped: {} is not one of this task's dates (today is off).", today()));
+    assert_eq!(reason, format!("Skipped: {} is not one of today_off.", today()));
 
     let preview = rpc.start("undated_today_off", &()).for_date(today()).preview().await.unwrap();
-    let expected =
-        format!("{} is not one of undated_today_off's dates; the run would be skipped (today is off).", today());
+    let expected = format!("{} is not one of today_off; the run would be skipped.", today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
 
     // Without a date, the run is for the latest date its rule allows, yesterday.
@@ -97,8 +96,7 @@ async fn a_schedule_run_now_preview_leaves_a_date_the_task_does_not_have_to_the_
 
     let preview = rpc.start_schedule("undated_today_off").preview().await.unwrap();
     let yesterday = today().pred_opt().unwrap();
-    let expected =
-        format!("{} is not one of undated_today_off's dates; the run is for {yesterday}, its latest.", today());
+    let expected = format!("{} is not one of today_off; the run is for {yesterday}, its latest.", today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
     assert!(
         !preview.effects.iter().any(|effect| effect.starts_with("Today is off for this schedule")),
@@ -156,7 +154,7 @@ async fn a_rule_that_takes_the_input_skips_one_input_and_runs_another_on_the_sam
 
     let (status, because, reason) = ended(&database, closed).await;
     assert_eq!((status.as_str(), because.as_deref()), ("skipped", Some("date_off")), "{reason}");
-    assert_eq!(reason, "Skipped: 2030-01-08 is not one of this task's dates (the market is closed).");
+    assert_eq!(reason, "Skipped: 2030-01-08 is not one of market_open.");
     let done = finished(&database.pool, open, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(json!({ "text": "open on 2030-01-08" })));
@@ -200,42 +198,62 @@ async fn a_run_for_a_date_not_ready_waits_without_spending_an_attempt_unless_con
     assert_eq!(status, "succeeded", "{reason}");
 }
 
-/// Waits until the run waits for its date's `from`, with no call made.
-async fn waits_for_its_from(database: &Database, run: Uuid) {
+/// Waits until the run waits for its `not_before`, with nothing counted and no call made.
+async fn waits_for_its_not_before(database: &Database, run: Uuid) {
     let query = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'scheduled_later'
-           AND calls = 0 AND queued_reason LIKE 'Waiting until %')"
+           AND calls = 0 AND failures = 0 AND queued_reason LIKE 'Waiting until %')"
     );
     eventually(&database.pool, &query, SOON).await;
 }
 
 #[tokio::test]
-async fn one_dates_rule_makes_a_run_wait_until_its_from_and_expire_once_its_until_has_passed() {
+async fn a_run_waits_until_its_not_before_and_expires_once_its_start_by_has_passed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let now = Utc::now();
     let seconds = chrono::TimeDelta::seconds;
-
-    let window = Window { from: now + seconds(5), until: now + seconds(120) };
+    let window = Window { not_before: Some(now + seconds(5)), start_by: Some(now + seconds(120)) };
     let runs = rpc.start("waits_then_expires", &window).send().await.unwrap().run_id();
-    let too_late = Window { from: now + seconds(5), until: now + seconds(3) };
+    let too_late = Window { start_by: Some(now + seconds(3)), ..window.clone() };
     let expires = rpc.start("waits_then_expires", &too_late).send().await.unwrap().run_id();
     // The run that expires may already have ended by now, so only the one that runs is watched waiting.
-    waits_for_its_from(&database, runs).await;
+    waits_for_its_not_before(&database, runs).await;
+    let reason = rpc.run(runs).await.reason;
+    assert!(reason.ends_with(&format!(", the earliest {}'s run may start (window_opens).", today())), "{reason}");
 
     let done = finished(&database.pool, runs, SOON).await;
-    assert_eq!(done.status, "succeeded", "it ran once its from had come: {}", done.reason);
+    assert_eq!(done.status, "succeeded", "it ran once its not_before had come: {}", done.reason);
+    assert_eq!((done.calls, done.failures), (1, 0), "the wait counted nothing: {}", done.reason);
+    let not_before = window.not_before.unwrap();
     let started: DateTime<Utc> = sqlx::query_scalar("SELECT started_at FROM downbeat.run_history WHERE run_id = $1")
         .bind(runs)
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert!(started >= window.from, "it started at {started}, before its from {}", window.from);
+    assert!(started >= not_before, "it started at {started}, before its not_before {not_before}");
 
     let done = finished(&database.pool, expires, SOON).await;
     assert_eq!((done.status.as_str(), done.calls), ("expired", 0), "{}", done.reason);
     let prefix = format!("Expired: its latest start for {} was ", today());
-    assert!(done.reason.starts_with(&prefix) && done.reason.ends_with(" (in_the_window)."), "{}", done.reason);
+    assert!(done.reason.starts_with(&prefix) && done.reason.ends_with(" (window_closes)."), "{}", done.reason);
+}
+
+#[tokio::test]
+async fn a_time_function_that_returns_none_sets_no_bound() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let past = Utc::now() - chrono::TimeDelta::seconds(60);
+
+    let unbounded = Window { not_before: None, start_by: None };
+    let runs = rpc.start("waits_then_expires", &unbounded).send().await.unwrap().run_id();
+    let done = finished(&database.pool, runs, SOON).await;
+    assert_eq!(done.status, "succeeded", "neither function set a bound: {}", done.reason);
+
+    let closed = Window { not_before: None, start_by: Some(past) };
+    let expires = rpc.start("waits_then_expires", &closed).send().await.unwrap().run_id();
+    let done = finished(&database.pool, expires, SOON).await;
+    assert_eq!(done.status, "expired", "the same functions with a bound do bind: {}", done.reason);
 }
 
 #[tokio::test]
@@ -274,15 +292,15 @@ async fn a_start_preview_says_a_date_off_would_be_skipped_or_run_when_conditions
     let even = date("2030-01-08");
 
     let skipped = rpc.start("odd_root", &()).for_date(even).preview().await.unwrap();
-    let expected = "2030-01-08 is not one of odd_root's dates; the run would be skipped (even days are off).";
+    let expected = "2030-01-08 is not one of odd_days; the run would be skipped.";
     assert!(skipped.effects.iter().any(|effect| effect == expected), "{:?}", skipped.effects);
 
     let forced = rpc.start("odd_root", &()).for_date(even).ignore_conditions().preview().await.unwrap();
-    let expected = "2030-01-08 is not one of odd_root's dates; it would run anyway, as conditions are ignored.";
+    let expected = "2030-01-08 is not one of odd_days; it would run anyway, as conditions are ignored.";
     assert!(forced.effects.iter().any(|effect| effect == expected), "{:?}", forced.effects);
 
     let closed = rpc.start("market_dated", &market("closed")).for_date(even).preview().await.unwrap();
-    let expected = "2030-01-08 is not one of market_dated's dates; the run would be skipped (the market is closed).";
+    let expected = "2030-01-08 is not one of market_open; the run would be skipped.";
     assert!(closed.effects.iter().any(|effect| effect == expected), "{:?}", closed.effects);
 }
 

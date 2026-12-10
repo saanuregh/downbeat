@@ -90,14 +90,9 @@ async fn housekeeping(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-pub(crate) fn trading_days(date: NaiveDate) -> DateIs {
-    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-        DateIs::off("weekend")
-    } else if exchange::HOLIDAYS.contains(&date) {
-        DateIs::off("exchange holiday")
-    } else {
-        DateIs::open()
-    }
+/// The exchange's trading days: weekdays that are not exchange holidays.
+pub(crate) fn trading_days(date: NaiveDate) -> bool {
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) && !exchange::HOLIDAYS.contains(&date)
 }
 
 /// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.

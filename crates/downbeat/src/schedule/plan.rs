@@ -27,8 +27,8 @@ pub(crate) enum PlanSource {
     Normal,
     /// The schedule's `.on` rule, whose reason names it.
     ScheduleRule,
-    /// The task's `dates` rule, which every start obeys.
-    TaskDates(String),
+    /// The task's `dates` rule, which every start obeys; the reason names it.
+    TaskDates,
     Override,
 }
 
@@ -55,10 +55,9 @@ pub(crate) fn plan_for(
         return Ok((DayPlan::Off(reason), PlanSource::ScheduleRule));
     }
     if schedule.date_picker.is_none()
-        && let Some(rule) = &task.spec.dates
-        && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
+        && let Some(rule) = task.date_off_by(date, Some(&schedule.input))?
     {
-        return Ok((DayPlan::Off(reason.to_owned()), PlanSource::TaskDates(rule.name.to_owned())));
+        return Ok((DayPlan::Off(crate::reasons::not_one_of(date, rule)), PlanSource::TaskDates));
     }
     Ok((DayPlan::Normal, PlanSource::Normal))
 }
@@ -70,9 +69,9 @@ pub(crate) enum Decision {
     Run { for_date: NaiveDate },
     /// No run: the schedule's `.on` rule is false for the occurrence's date; why, in words.
     Skipped(String),
-    /// No run: the task's dates rule, named `rule`, turns `date`, the date the run would be for,
-    /// off for `reason`.
-    DateOff { date: NaiveDate, rule: &'static str, reason: String },
+    /// No run: the task's dates rule, named `rule`, is false for `date`, the date the run would be
+    /// for.
+    DateOff { date: NaiveDate, rule: &'static str },
     /// No run: the task is off in this deployment; why, in words. The schedule's rule is not called.
     TaskOff(String),
 }
@@ -88,7 +87,7 @@ impl Decision {
         match self {
             Decision::Run { .. } => None,
             Decision::Skipped(reason) | Decision::TaskOff(reason) => Some(reason.clone()),
-            Decision::DateOff { date, rule, reason } => Some(format!("{date} is off: {reason} (rule {rule})")),
+            Decision::DateOff { date, rule } => Some(crate::reasons::not_one_of(*date, rule)),
         }
     }
 }
@@ -99,7 +98,6 @@ impl Decision {
 /// ask this way; each then decides what a date its task does not have means. An error is a rule
 /// that failed or panicked.
 pub(crate) fn ask(
-    registry: &Registry,
     schedule: &CompiledSchedule,
     task: &RegisteredTask,
     occurrence: &Occurrence,
@@ -110,9 +108,7 @@ pub(crate) fn ask(
         return Ok(Decision::Skipped(reason));
     }
     let date = match schedule.date_picker {
-        Some(picker) => {
-            picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input), registry.zone))?
-        }
+        Some(picker) => picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input)))?,
         None => occurrence.date,
     };
     Ok(Decision::Run { for_date: date })
@@ -129,14 +125,12 @@ pub(crate) fn decide(
     if let Some(reason) = task.off() {
         return Ok(Decision::TaskOff(crate::reasons::off(task.spec.name, reason)));
     }
-    let date = match ask(registry, schedule, task, occurrence)? {
+    let date = match ask(schedule, task, occurrence)? {
         Decision::Run { for_date } => for_date,
         no_run => return Ok(no_run),
     };
-    if let Some(rule) = &task.spec.dates
-        && let Some(reason) = rule.call(date, Some(&schedule.input), registry.zone)?.off_reason()
-    {
-        return Ok(Decision::DateOff { date, rule: rule.name, reason: reason.to_owned() });
+    if let Some(rule) = task.date_off_by(date, Some(&schedule.input))? {
+        return Ok(Decision::DateOff { date, rule });
     }
     Ok(Decision::Run { for_date: date })
 }

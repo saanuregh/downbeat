@@ -265,9 +265,9 @@ fn monday_to_friday(date: NaiveDate) -> bool {
     !matches!(chrono::Datelike::weekday(&date), Weekday::Sat | Weekday::Sun)
 }
 
-fn weekdays(date: NaiveDate) -> DateIs {
+fn weekdays(date: NaiveDate) -> bool {
     use chrono::Datelike as _;
-    if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) { DateIs::off("the weekend") } else { DateIs::open() }
+    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 /// A dated task, backfilled by date; its dates and its schedule's days are the weekdays.

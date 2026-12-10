@@ -1,17 +1,18 @@
-//! `check`'s year-ahead pass calls every schedule's `.on` rule and every `dates` rule over the year
-//! from today, and reports a rule that panics, a schedule input its task does not accept, a date whose `from` is after its `until`, and a date whose
-//! `finish_by` leaves less than one call of the task after its `from`. A task no schedule
-//! starts has its `dates` rule called for each day of the year too, unless the rule reads the
-//! input, which only a schedule knows. Building a definition, as every role does, never runs the
-//! pass.
+//! `check`'s year-ahead pass calls every schedule's `.on` rule and every task's `dates` rule and time
+//! functions over the year from today, and reports a rule or time function that panics, a schedule
+//! input its task does not accept, a date whose `start_by` is not after its `not_before`, and a date
+//! whose `finish_by` leaves less than one call of the task after its `not_before`. A task no
+//! schedule starts has its `dates` rule and time functions called for each day of the year too,
+//! leaving out those that read the input, which only a schedule knows. Building a definition, as
+//! every role does, never runs the pass.
 
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// Panics on Sundays, which the year pass reaches within a week.
-fn panics_on_sundays(date: NaiveDate) -> DateIs {
+fn panics_on_sundays(date: NaiveDate) -> bool {
     assert!(chrono::Datelike::weekday(&date) != Weekday::Sun, "no dates rule on Sundays");
-    DateIs::open()
+    true
 }
 
 /// Panics on Saturdays, which the year pass reaches within a week.
@@ -20,16 +21,25 @@ fn panics_on_saturdays(date: NaiveDate) -> bool {
     true
 }
 
-/// Every date opens at 18:00 and closes at 17:00, before it opens.
-fn closes_before_it_opens(date: NaiveDate) -> DateIs {
-    let at = |hour| date.and_hms_opt(hour, 0, 0).unwrap_or_default().and_utc();
-    DateIs::open().from(at(18)).until(at(17))
+/// Every date opens at 18:00.
+fn opens_at_six_pm(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(time!("18:00")).and_utc()
 }
 
-/// Opens at 09:00 and closes at 17:00.
-fn office_hours(date: NaiveDate) -> DateIs {
-    let at = |hour| date.and_hms_opt(hour, 0, 0).unwrap_or_default().and_utc();
-    DateIs::open().from(at(9)).until(at(17))
+/// Every date closes at 17:00, before `opens_at_six_pm`.
+fn closes_at_five_pm(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(time!("17:00")).and_utc()
+}
+
+/// Opens at 09:00.
+fn opens_at_nine(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(time!("09:00")).and_utc()
+}
+
+/// Panics on Sundays, which the year pass reaches within a week.
+fn opens_at_nine_but_not_on_sundays(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    assert!(chrono::Datelike::weekday(&date) != Weekday::Sun, "no time on Sundays");
+    opens_at_nine(date)
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // An accepts rule takes the input by reference.
@@ -57,6 +67,11 @@ async fn window_forwards(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+#[task]
+async fn time_panics(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 /// Follows `window_forwards`, with no schedule of its own.
 #[task]
 async fn follower_dates_panic(_run: Run) -> TaskResult<()> {
@@ -77,7 +92,7 @@ async fn by_hand_with_input(_run: Run, amount: i32) -> TaskResult<()> {
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // A dates rule takes the input by reference.
-fn panics_on_its_input(_date: NaiveDate, _amount: &i32) -> DateIs {
+fn panics_on_its_input(_date: NaiveDate, _amount: &i32) -> bool {
     panic!("the pass cannot know the input")
 }
 
@@ -90,18 +105,27 @@ async fn takes_an_amount(_run: Run, amount: i32) -> TaskResult<()> {
 fn troubles(pipeline: &mut Pipeline) {
     pipeline.task(rule_panics).schedule(daily_at(time!("09:00")).on(panics_on_saturdays));
     pipeline.task(dates_panic).dates(panics_on_sundays).schedule(daily_at(time!("09:00")));
-    pipeline.task(window_backwards).dates(closes_before_it_opens).schedule(daily_at(time!("09:00")));
-    pipeline.task(window_forwards).dates(office_hours).schedule(daily_at(time!("09:00")));
+    pipeline
+        .task(window_backwards)
+        .not_before(opens_at_six_pm)
+        .start_by(closes_at_five_pm)
+        .schedule(daily_at(time!("09:00")));
+    pipeline
+        .task(window_forwards)
+        .not_before(opens_at_nine)
+        .start_by(closes_at_five_pm)
+        .schedule(daily_at(time!("09:00")));
+    pipeline.task(time_panics).not_before(opens_at_nine_but_not_on_sundays).schedule(daily_at(time!("09:00")));
     pipeline
         .task(takes_an_amount)
         .accepts(positive)
         .schedule(daily_at(time!("09:00")).with_input(-5))
         .schedule(daily_at(time!("09:00")).with_input(5).named("a_good_amount"));
     pipeline.task(follower_dates_panic).dates(panics_on_sundays).after(window_forwards);
-    pipeline.task(by_hand_backwards).dates(closes_before_it_opens);
+    pipeline.task(by_hand_backwards).not_before(opens_at_six_pm).start_by(closes_at_five_pm);
     pipeline.task(by_hand_with_input).dates(panics_on_its_input);
-    pipeline.task(needs_an_hour).dates(half_an_hour).timeout(1.hours());
-    pipeline.task(needs_ten_minutes).dates(half_an_hour).timeout(10.minutes());
+    pipeline.task(needs_an_hour).not_before(six_pm_local).finish_by(half_past_six_local).timeout(1.hours());
+    pipeline.task(needs_ten_minutes).not_before(six_pm_local).finish_by(half_past_six_local).timeout(10.minutes());
 }
 
 fn definition() -> Definition {
@@ -136,17 +160,25 @@ fn the_year_pass_reports_a_schedule_input_the_task_does_not_accept() {
 }
 
 #[test]
-fn the_year_pass_reports_a_date_that_closes_before_it_opens() {
+fn the_year_pass_reports_a_date_whose_start_by_is_not_after_its_not_before() {
     let problems = problems();
-    assert!(has(&problems, "window_backwards: ", "closes_before_it_opens"), "{problems:#?}");
+    let line = problems.iter().find(|problem| problem.starts_with("window_backwards: ")).expect("{problems:#?}");
+    assert!(line.contains("start_by closes_at_five_pm") && line.contains("not_before opens_at_six_pm"), "{line}");
     assert!(!problems.iter().any(|problem| problem.starts_with("window_forwards")), "{problems:#?}");
+}
+
+#[test]
+fn the_year_pass_reports_a_time_function_that_panics_with_the_date() {
+    let problems = problems();
+    assert!(has(&problems, "time_panics: ", "no time on Sundays"), "{problems:#?}");
+    assert!(has(&problems, "time_panics: ", "opens_at_nine_but_not_on_sundays"), "{problems:#?}");
 }
 
 #[test]
 fn the_year_pass_calls_the_dates_rule_of_a_task_no_schedule_starts() {
     let problems = problems();
     assert!(has(&problems, "follower_dates_panic: ", "no dates rule on Sundays"), "{problems:#?}");
-    assert!(has(&problems, "by_hand_backwards: ", "closes_before_it_opens"), "{problems:#?}");
+    assert!(has(&problems, "by_hand_backwards: ", "closes_at_five_pm"), "{problems:#?}");
     assert!(!problems.iter().any(|problem| problem.starts_with("by_hand_with_input")), "{problems:#?}");
 }
 
@@ -156,9 +188,14 @@ fn building_the_definition_never_runs_the_year_pass() {
     assert!(schedules.names().contains(&"rule_panics".to_owned()));
 }
 
-/// Every date opens at 18:00 and must be done by 18:30.
-fn half_an_hour(date: NaiveDate) -> DateIs {
-    DateIs::open().from(date.and_time(time!("18:00"))).finish_by(date.and_time(time!("18:30")))
+/// 18:00 on the date, a local time in the definition's zone.
+fn six_pm_local(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("18:00"))
+}
+
+/// 18:30 on the date, a local time: half an hour after `six_pm_local`.
+fn half_past_six_local(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("18:30"))
 }
 
 #[task]
@@ -172,11 +209,10 @@ async fn needs_ten_minutes(_run: Run) -> TaskResult<()> {
 }
 
 #[test]
-fn the_year_pass_reports_a_finish_by_too_soon_after_the_from_for_one_call() {
+fn the_year_pass_reports_a_finish_by_too_soon_after_the_not_before_for_one_call() {
     let problems = problems();
-    let part = "dates rule half_an_hour gives a finish_by, ";
-    assert!(has(&problems, "needs_an_hour: ", part), "{problems:#?}");
-    assert!(has(&problems, "needs_an_hour: ", ", too soon after its from, "), "{problems:#?}");
+    assert!(has(&problems, "needs_an_hour: ", "'s finish_by half_past_six_local, "), "{problems:#?}");
+    assert!(has(&problems, "needs_an_hour: ", " is too soon after its not_before six_pm_local, "), "{problems:#?}");
     assert!(has(&problems, "needs_an_hour: ", ", for a call of up to 1h10s, so every run"), "{problems:#?}");
     assert!(!problems.iter().any(|problem| problem.starts_with("needs_ten_minutes")), "ten minutes and the grace fit");
 }

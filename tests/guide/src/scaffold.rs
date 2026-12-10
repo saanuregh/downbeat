@@ -3,6 +3,7 @@
 
 #![allow(dead_code, unused_imports, clippy::all, clippy::pedantic)]
 
+pub use downbeat::chrono::{DateTime, NaiveDateTime, Utc};
 pub use downbeat::prelude::*;
 pub use downbeat::{Event, EventDelivery, RunView, Started};
 pub use serde::{Deserialize, Serialize};
@@ -78,8 +79,8 @@ pub fn secret_prefix() -> String {
     "secret".to_owned()
 }
 
-pub fn trading_days(_date: NaiveDate) -> DateIs {
-    DateIs::open()
+pub fn trading_days(_date: NaiveDate) -> bool {
+    true
 }
 
 pub fn definition() -> Definition<Market> {

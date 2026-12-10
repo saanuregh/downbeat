@@ -169,7 +169,8 @@ words! {
         /// Someone cancelled it, or its chain or backfill.
         Cancelled => "cancelled",
         /// It did not start in time: its occurrence expired before it started, or its date's
-        /// latest start (its `dates` rule's `until`) passed before a call of it.
+        /// latest start (its task's `start_by`, or its `finish_by` less one call) passed before a
+        /// call of it.
         Expired => "expired",
     }
 }
@@ -205,7 +206,7 @@ words! {
         NotReady => "not_ready",
         /// A call failed, and the next attempt waits for its `retry_after`.
         BackingOff => "backing_off",
-        /// Its `wait_until` time, or its date's `from` by its `dates` rule, has not come yet.
+        /// Its `wait_until` time, or its date's `not_before` by its task, has not come yet.
         ScheduledLater => "scheduled_later",
     }
 }

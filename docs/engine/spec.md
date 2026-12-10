@@ -102,41 +102,41 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
    - b. The default date is the latest date on or before today in the definition's zone that is
       valid and ready, looking back at most 31 days (today when none is). It does not look at the
       latest start, so it may be a date whose runs then expire (rule 6.9).
-   - c. A task's one `dates` rule says all three facts of a date: it is valid unless the rule
-      returns `DateIs::off(reason)`; it is ready when the rule sets no `from`, or a `from` not
-      after now; its latest start is the rule's `until` or its `finish_by` less one call (rule
-      6.9b), if it sets either. Without a rule, every date is valid and ready and has no latest
-      start.
+   - c. A task's `dates` rule says whether a date is valid: it is unless the rule returns false.
+      Its time functions say the rest: a date is ready when the task has no `not_before`, or its
+      `not_before` for the date is not after now; its latest start is the earlier of its
+      `start_by` and its `finish_by` less one call (rule 6.9b), if it has either. Without a rule,
+      every date is valid; without time functions, every date is ready and has no latest start.
    - d. A task's dates rule is only its own `dates` rule: a task linked with `.after` does not take
       its parent's, because a rule a task does not name is hard to see; a linked task with the
       same dates names the same rule.
    - e. `run-once` calls the function for the date given or the default date, after the task's
-      `dates` rule and then its `accepts` rule,
+      `dates` rule, its time functions and then its `accepts` rule,
       acted on as rules 6.3 and 6.9 say, with the same reasons: an off date or a rejected input
-      prints `Skipped`, a passed latest start or a failed rule prints `Failed`, and a ready time
+      prints `Skipped`, a passed latest start or a failed rule prints `Failed`, and a `not_before`
       still to come prints `NotReady` without waiting for it, because a person at a terminal can
-      run it again. With `--ignore-conditions` neither rule is asked. The rules that read history
+      run it again. With `--ignore-conditions` none of them is asked. The rules that read history
       (needs, `if_changed`, `latest_date_only`, `.unless_already_done()`) do not apply, because `run-once`
       has no database.
    - f. Any task may name a date: a start's `.for_date`, a backfill, `latest_date_only`, a
       `done_on_same_date()` need on it or from it, a schedule's date picker (on a task with a
       `dates` rule, rule 8.2) and `TestRun::date`. Whether a function reads the date is kept on
       the task only to show it.
-10. A task's `dates` rule, returning `DateIs`, is a named function of the date, `fn(NaiveDate)`,
-    or of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule
-    reads no state, so planning a schedule never builds the definition's state. A task's `accepts`
-    rule is a named function of the input, `fn(&Input) -> bool`. Building the registry must refuse
-    a rule that is a closure, a function pointer, a reference or a box, because each rule is shown
-    by its function's name. `DateIs` is opaque: `DateIs::open()`,
-    `DateIs::off(reason)` and `DateIs::open_if(condition, reason)`, then `.from(at)`,
-    `.until(at)` and `.finish_by(at)`, which do nothing to an off date. Each `at` is an instant or
-    a local date-time; the engine reads a local one in the definition's zone, by the clock-change rule of a
-    schedule's times, where it calls the rule, so no reader of a rule's times sees an unread
-    local time. A task whose function does not read its date may have a `dates` rule too; it
-    judges the run's date as for any task. Where a rule that takes the input is asked without it
-    (the console's recent dates, another task's
-    `done_on_same_date()` need), every date is valid and ready and has no latest start. A rule
-    that panics, or whose input does not decode, fails naming the rule.
+10. A task's `dates` rule is a named function of the date returning `bool`, `fn(NaiveDate)`, or
+    of the date and the task's input, `fn(NaiveDate, &Input)`, called synchronously; a rule reads
+    no state, so planning a schedule never builds the definition's state. Its time functions,
+    `not_before`, `start_by` and `finish_by`, are named functions of the same two shapes returning
+    a local date-time, an instant, or an `Option` of either, where `None` sets no bound for the
+    date. A task's `accepts` rule is a named function of the input, `fn(&Input) -> bool`. Building
+    the registry must refuse a rule or time function that is a closure, a function pointer, a
+    reference or a box, because the reasons are built from its function's name. The engine reads a
+    local time in the definition's zone, by the clock-change rule of a schedule's times, where it
+    calls the function, so no reader of a window sees an unread local time. A task whose function
+    does not read its date may have a `dates` rule and time functions too; they judge the run's
+    date as for any task. Where a rule or time function that takes the input is asked without it
+    (the console's recent dates, another task's `done_on_same_date()` need), every date is valid
+    and the function sets no bound. A rule or time function that panics, or whose input does not
+    decode, fails naming the function.
 11. Every command of the product binary must refuse to start when the environment holds a
     variable whose name starts with `DOWNBEAT_` and is not one downbeat reads (`env.rs`), naming
     each, because a misspelt setting would otherwise be ignored. Every setting of a process comes
@@ -160,13 +160,15 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 14. `check` and `testing::check` alone, after building, must run the year-ahead pass: from today in
     the definition's zone, every occurrence of each schedule for 366 days (`daily_at`) or 7 days
     (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
-    `.on` rule and its task's `dates` rule. A task that is off (rule 1.2j) is left out: it never runs. The `dates` rule of each task no schedule starts is called for
-    each of the 366 days, unless it reads the task's input, because a link, a person or a program
-    may start that task for any date and only a schedule's input is known before a run exists.
-    They must fail on a rule that panics or fails, naming the schedule (or that task) and the date;
-    on a schedule input its task's `accepts` rule rejects; and on a date of a run that its task's
-    `dates` rule gives a latest start before its `from` (rule 6.9b), counting `finish_by` less one
-    call of the task's own timeout and time to stop. They must warn, not fail, about a
+    `.on` rule, its task's `dates` rule and, on each date a run is for, its task's time functions.
+    A task that is off (rule 1.2j) is left out: it never runs. The `dates` rule and time functions
+    of each task no schedule starts are called for each of the 366 days, leaving out a task whose
+    `dates` rule reads the input and each time function that reads it, because a link, a person or
+    a program may start that task for any date and only a schedule's input is known before a run
+    exists. They must fail on a rule or time function that panics or fails, naming the schedule
+    (or that task) and the date; on a schedule input its task's `accepts` rule rejects; and on a
+    date of a run whose latest start is not after its `not_before` (rule 6.9b), counting
+    `finish_by` less one call of the task's own timeout and time to stop, naming both functions. They must warn, not fail, about a
     schedule whose runs' date (from its `.for_previous_date()` or `.for_latest_date()`) its task's
     `dates` rule turns off on every occurrence of the window, because a task whose dates begin later
     is right to have none. Building the registry must never run the pass,
@@ -301,8 +303,8 @@ Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
    reason (without that reason's final full stop), if it has one. A scheduled run is due at its
    occurrence, a start with `wait_until` at that time, and any other run when it is created.
    `start_within` bounds how long any run waits in the queue and fails it; a date's latest start,
-   by its task's `dates` rule (rule 6.9), bounds when its runs may start, by the clock, and expires
-   them.
+   by its task's `start_by` and `finish_by` (rule 6.9), bounds when its runs may start, by the
+   clock, and expires them.
 6. "Check now" must make a queued run due at once only when its stored `queued_because` is
    `not_ready` or `backing_off`.
 
@@ -362,7 +364,7 @@ hashes are equal. Every run has a date (rule 1.9).
    (`function_started_at` set) at once, whatever its date (a unique index), because an `every`
    task's try begun before midnight would otherwise overlap the next date's. It is held only
    while a try runs, not through a wait, so a run waiting after `not_ready`, between retries or for
-   its `from` holds up no other date. It applies to exactly the runs the turn key does, and to
+   its `not_before` holds up no other date. It applies to exactly the runs the turn key does, and to
    every try, a retry of a begun run included. A run whose function start breaks either index
    goes back to the queue as `waiting_turn` with nothing counted; the claim passes over a run
    that either index would refuse, so a blocked run is not claimed again and again.
@@ -376,15 +378,15 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
    skipped entirely when the run was started with `ignore_conditions`. Every later run of the chain
-   that run started skips the task's `dates` rule (rule 6.9: off date, latest start and ready time)
-   and checks every other condition ([section 7](#7-links-and-chains), child creation, says why).
-   A linked run's link `.when` ([section 7](#7-links-and-chains), child input) and the task's
-   `dates` rule (rule 1.9) count as conditions here; of what the `dates` rule says, only the latest start is also checked
-   before each later call of a run that has begun.
+   that run started skips the task's `dates` rule and time functions (rule 6.9: off date, latest
+   start and `not_before`) and checks every other condition ([section 7](#7-links-and-chains),
+   child creation, says why). A linked run's link `.when` ([section 7](#7-links-and-chains), child
+   input), the task's `dates` rule and its time functions (rule 1.9) count as conditions here; of
+   them, only the latest start is also checked before each later call of a run that has begun.
 2. With `ignore_conditions`, the worker must not call the task's `accepts` rule, so one that
    fails cannot fail the run.
-3. Order: for a linked run, its link's `.when`; then the task's `dates` rule (rule 1.9:
-   off, then the latest start, then the ready time); then its `accepts` rule; then
+3. Order: for a linked run, its link's `.when`; then the task's `dates` rule and time functions
+   (rule 6.9: off, then the latest start, then the `not_before`); then its `accepts` rule; then
    `latest_date_only` (rule 6.8); then a schedule's `.unless_already_done()` (rule 6.10); then needs in the
    order written; then `if_changed`. The first that
    stops the run decides. An `accepts` rule that panics or fails stops the run in its own place, so
@@ -396,7 +398,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    needed task has a `succeeded` row that finished less than `d` ago, in a chain that no backfill
    started. A `done_on_same_date()` need is met when the needed task has a
    `succeeded` row for this run's date, or when the needed task's dates rule takes no input and
-   turns this run's date off, because the needed task has no run to wait for there. A dry run's
+   is false for this run's date, because the needed task has no run to wait for there. A dry run's
    `succeeded` row meets neither, because a dry run does none of the work.
 6. An unmet need must skip the run (`need_not_met`), with a reason naming the needed task.
 7. `if_changed` applies only to runs started by `schedule` or `link`. It must skip the run
@@ -404,26 +406,31 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
    date, has the same input hash. With `one_at_a_time_per`, only succeeded rows with the same turn key count.
 8. A run of a `latest_date_only` task must be skipped (`not_latest_date`) when the task has a
    `succeeded` run, not a dry run, for a newer date.
-9. Whatever started a run, its date is checked against
-   the task's `dates` rule, called once with the run's prepared input:
-   - a. A date it turns off must end the run as `skipped` (`date_off`), with the rule's reason.
+9. Whatever started a run, its date is checked against the task's `dates` rule and then its time
+   functions, each called once for the run's date with the run's prepared input:
+   - a. A date the `dates` rule is false for must end the run as `skipped` (`date_off`), with the
+      reason "Skipped: <date> is not one of <rule>.", because a bool rule has no text of its own
+      and its name says which dates it holds. The time functions are not called for it.
    - b. Then a date whose latest start is before now must end the run as `expired`, with the
-      reason "Expired: its latest start for <date> was <time> (<rule>)." The latest start is the
-      earlier of the rule's `until` and its `finish_by` less one call: the run's timeout (its own,
-      else the task's) and the task's time to stop, or nothing for a run with no timeout, because a
-      call may start only while its whole timeout still fits before the deadline. On a tie, the
-      `until`. A latest start from `finish_by` adds the sum to the reason: "(<rule>: a call of up
-      to <d> must finish by <deadline>)". A latest start not after the `from` leaves the date no
-      time to start: its runs expire, and `check` reports it (rule 1.14).
-   - c. Then a date whose `from` is still to come must send the run back to the queue as
-      `scheduled_later` until that time, with nothing counted.
+      reason "Expired: its latest start for <date> was <time> (<function>).", naming the time
+      function that set it. The latest start is the earlier of the `start_by` and the `finish_by`
+      less one call: the run's timeout (its own, else the task's) and the task's time to stop, or
+      nothing for a run with no timeout, because a call may start only while its whole timeout
+      still fits before the deadline. On a tie, the `start_by`. A latest start from `finish_by`
+      adds the sum to the reason: "(<function>: a call of up to <d> must finish by <deadline>)". A
+      latest start not after the `not_before` leaves the date no time to start: its runs expire,
+      and `check` reports it (rule 1.14).
+   - c. Then a date whose `not_before` is still to come must send the run back to the queue as
+      `scheduled_later` until that time, with nothing counted and no turn held, with the reason
+      "Waiting until <time>, the earliest <date>'s run may start (<function>).", because waiting
+      for a date is not a failure of the work.
    - d. The latest start is checked again before every later call of the run (another attempt, a
-      wait after `not_ready`, a run taken back from a lost worker or a shutdown), with its stored input, because
-      no call of a run for a date may start after it. A run that skips the `dates` rule under
-      rule 6.1 skips this check too. A call already running is never stopped for it. It sets no
-      `expires_at`, so a run past it ends only when a worker claims it.
-   - e. A date rule is called directly, not under the run's timeout, because it is quick,
-      synchronous code (rule 1.10). A date rule that fails, here or for a `done_on_same_date()`
+      wait after `not_ready`, a run taken back from a lost worker or a shutdown), with its stored
+      input, because no call of a run for a date may start after it. A run that skips the `dates`
+      rule under rule 6.1 skips this check too. A call already running is never stopped for it. It
+      sets no `expires_at`, so a run past it ends only when a worker claims it.
+   - e. A date rule or time function is called directly, not under the run's timeout, because it
+      is quick, synchronous code (rule 1.10). One that fails, here or for a `done_on_same_date()`
       need, is a failed call (`error`), tried again under the task's `retry_on` and `retries`.
    - f. The input is built and the `accepts` rule is called in one step before the date is checked,
       but the rule's answer is acted on only in its place in rule 6.3's order, so a false or
@@ -548,8 +555,9 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
    (`off`); else, for a schedule of a task that is not off (rule 1.2j), `Off` when the schedule's
    `.on` rule is false for the date; else, for a schedule with no date picker of a task with a
-   dates rule, `Off` when the task's dates rule, asked with the schedule's input,
-   turns the date off, because the run would only be skipped; else the normal times. A schedule
+   dates rule, `Off` when the task's dates rule, asked with the schedule's input, is false for
+   the date, with the reason "<date> is not one of <rule>", because the run would only be
+   skipped; else the normal times. A schedule
    with a date picker is not planned by its task's dates, because its runs are for another date.
    The `.on` rule plans dates because it reads only the date, so `next_due_at` skips the dates it
    is false for.
@@ -558,7 +566,8 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    this order: the schedule's `.on` rule, a named function of the occurrence's local date, where
    false means no run with the reason "<date> is not one of <rule>"; then the task's dates rule,
    asked with the schedule's input, on the date the run would be for (the date the schedule's
-   picker gives, else the occurrence's date), where an off date means no run. Building the
+   picker gives, else the occurrence's date), where an off date means no run with the reason
+   "<date> is not one of <rule>". Building the
    registry must refuse an `.on` rule that is not a named function, because the reason names it.
    The date pickers are `.for_previous_date()`, the latest of the task's dates before the
    occurrence's, and `.for_latest_date()`, the latest on or before it; they pick from the task's
@@ -610,7 +619,7 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
     schedules fire.
 11. A scheduled run has `due_at` = the occurrence, and `expires_at` = occurrence + expiry, where
     expiry is one interval for `every`, or none for `daily_at`. The expiry belongs to one occurrence
-    of one schedule; a date's latest start, by its task's `dates` rule
+    of one schedule; a date's latest start, by its task's `start_by` and `finish_by`
     (rule 6.9), holds for every run of the date, however started, because a deadline of the work's own date must not depend on
     which start made the run.
 12. A watermark must never move backwards.

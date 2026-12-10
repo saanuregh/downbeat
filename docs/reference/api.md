@@ -101,10 +101,10 @@ For example:
   `idempotency_key` was used before.
 - `for_date` names the date the run is for; default the task's latest date that is ready. Every
   run has a date, and `RunView.for_date` is never null.
-- Whatever date is asked for, the run is created. When the task's `dates` rule turns its date off,
-  it ends `skipped` with `date_off`. When the rule's `from` for the date has not come, it waits as
-  `scheduled_later`. When the date's latest start (the rule's `until`, or its `finish_by` less
-  the run's timeout and the task's time to stop) has passed by the time it may start, it ends
+- Whatever date is asked for, the run is created. When the task's `dates` rule is false for its
+  date, it ends `skipped` with `date_off`. When the task's `not_before` for the date has not come,
+  it waits as `scheduled_later`. When the date's latest start (the task's `start_by`, or its
+  `finish_by` less the run's timeout and the task's time to stop) has passed by the time it may start, it ends
   `expired`. When the task's `accepts` rule does not accept the input, it ends `skipped` with
   `not_accepted`. `ignore_conditions` runs it anyway. A preview says each.
 - `StartRequest`'s options are described in [start options](#start-options).
