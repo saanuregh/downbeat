@@ -128,8 +128,10 @@ pub(crate) struct Pipes {
 }
 
 impl Process {
-    /// Starts the thread that waits for the process. When the system refuses that thread, the
-    /// process is killed with its group and reaped, so none runs unwatched, and the error returns.
+    /// Starts the thread that waits for the process. When a process that leads its own group
+    /// exits, the thread kills the rest of the group before it reaps the leader, so nothing the
+    /// process left behind outlives it. When the system refuses that thread, the process is killed
+    /// with its group and reaped, so none runs unwatched, and the error returns.
     fn watch(mut child: Child, group: Group) -> io::Result<Process> {
         let pid = i32::try_from(child.id()).expect("a process id fits in i32");
         let child_pipes = Pipes { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take() };
@@ -137,6 +139,13 @@ impl Process {
         let (sender, exit) = oneshot::channel();
         let flag = Arc::clone(&exited);
         let started = std::thread::Builder::new().name(format!("downbeat-wait-{pid}")).spawn(move || {
+            if group == Group::Own && wait_without_reaping(pid).is_ok() {
+                // SAFETY: killpg only sends a signal. The leader has exited but is not reaped, so
+                // it still holds its id, and the group id cannot have been given to another group.
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
             let status = child.wait();
             flag.store(true, Ordering::SeqCst);
             let _ = sender.send(status);
@@ -188,6 +197,26 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+/// Waits until the process exits and leaves it unreaped, so its id stays its own.
+fn wait_without_reaping(pid: i32) -> io::Result<()> {
+    let id = libc::id_t::try_from(pid).expect("a process id is positive");
+    loop {
+        // SAFETY: waitid writes only into `info`, a zeroed siginfo_t, which is a plain C struct;
+        // WNOWAIT leaves the process to be reaped by `Child::wait`.
+        let result = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, id, &raw mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 

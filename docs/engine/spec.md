@@ -845,11 +845,12 @@ Modules: `process.rs`, `worker/child_handle.rs`, `worker/call.rs`, `child_proces
    the worker can no longer read the child's messages (it exited, or sent one over 4 MiB), a child
    that has not exited within a second is killed, so the slot never waits on it.
 4. Every call of a function must get a child no earlier call used, and the child's process group
-   must be killed when the call ends, however it ended. A slot starts a function run's child only
-   after the run is prepared, and waits for it to report ready before it takes the run's turn, so
-   an idle slot has no child, a run that ends while it is prepared never starts one, and a child
-   that cannot start re-queues the run without counting it. A run that then waits for its turn
-   kills its unused child.
+   must be killed when the call ends, however it ended. A child that exits by itself has its group
+   killed before it is reaped, because a reaped leader's id, and so its group's, may be reused. A
+   slot starts a function run's child only after the run is prepared, and waits for it to report
+   ready before it takes the run's turn, so an idle slot has no child, a run that ends while it is
+   prepared never starts one, and a child that cannot start re-queues the run without counting
+   it. A run that then waits for its turn kills its unused child.
 5. The timeout clock starts when the call starts. The timeout is the run's override when a person
    set one (`0` meaning none), else the task's `timeout`.
 6. The worker must not limit a run's memory itself. A child or program the kernel kills for

@@ -209,6 +209,31 @@ async fn a_child_that_exits_by_itself_fails_the_run_as_a_crash() {
     assert_eq!(done.calls, 1);
 }
 
+// 10.4: a child that dies by itself takes what its run started with it.
+#[tokio::test]
+async fn a_child_that_dies_by_itself_takes_its_helper_with_it() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::start(&database);
+    let pid_file = app.finished_dir.join("helper.pid");
+
+    let run = client
+        .start(leaves_a_helper_then_aborts, Text { text: pid_file.display().to_string() })
+        .await
+        .unwrap()
+        .run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    let helper: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let _reaper = Reaper(vec![helper]);
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);
+
+    let deadline = tokio::time::Instant::now() + SOON;
+    while running(helper) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!running(helper), "the helper {helper} outlived its crashed child");
+}
+
 /// Kills the processes it holds when dropped, so a failing test leaves none running.
 struct Reaper(Vec<u32>);
 

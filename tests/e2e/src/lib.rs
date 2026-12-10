@@ -155,6 +155,14 @@ pub async fn aborts_retried_on_errors_only(_run: Run) -> TaskResult<()> {
     abort_without_a_dump()
 }
 
+/// Starts a helper in the background with a program step, writes its id to the file its input
+/// names, then crashes as `aborts` does.
+#[task]
+pub async fn leaves_a_helper_then_aborts(run: Run, input: Text) -> TaskResult<()> {
+    run.run_program(shell(r#"sleep 300 & echo $! > "$PID_FILE""#).env("PID_FILE", input.text)).await?;
+    abort_without_a_dump()
+}
+
 fn abort_without_a_dump() -> ! {
     // SAFETY: `prctl(PR_SET_DUMPABLE, 0)` changes only this process's own dump flag.
     #[allow(unsafe_code)]
@@ -508,6 +516,7 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(aborts);
     pipeline.task(aborts_with_a_retry).retries(1).retry_after(1.seconds());
     pipeline.task(aborts_retried_on_errors_only).retries(1).retry_after(1.seconds()).retry_on([Failure::Error]);
+    pipeline.task(leaves_a_helper_then_aborts);
     pipeline.task(sleeps).timeout(2.seconds());
     pipeline
         .task(counts)
