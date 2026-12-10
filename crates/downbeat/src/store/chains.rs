@@ -22,12 +22,22 @@ pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> 
     sqlx::query_as("SELECT * FROM downbeat.chain WHERE chain_id = $1").bind(chain_id).fetch_optional(executor).await
 }
 
-/// Whether a chain was cancelled.
-pub(crate) async fn cancelled(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT cancelled_at IS NOT NULL FROM downbeat.chain WHERE chain_id = $1")
-        .bind(chain_id)
-        .fetch_one(executor)
-        .await
+/// Whether a chain was cancelled, and whether its first run was started with `ignore_conditions`.
+#[derive(sqlx::FromRow)]
+pub(crate) struct ChainFlags {
+    pub(crate) cancelled: bool,
+    pub(crate) ignores_conditions: bool,
+}
+
+/// A chain's [`ChainFlags`].
+pub(crate) async fn flags(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<ChainFlags> {
+    sqlx::query_as(
+        "SELECT cancelled_at IS NOT NULL AS cancelled, ignore_conditions AS ignores_conditions
+           FROM downbeat.chain WHERE chain_id = $1",
+    )
+    .bind(chain_id)
+    .fetch_one(executor)
+    .await
 }
 
 /// The newest `per_pipeline` chains of each of these pipelines, by pipeline and then newest first.

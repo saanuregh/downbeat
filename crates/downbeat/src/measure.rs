@@ -22,7 +22,7 @@ pub async fn claim(
 ) -> sqlx::Result<Option<(Uuid, i64)>> {
     Ok(claim::claim(executor, queue, "measure", Duration::from_secs(180), tasks)
         .await?
-        .map(|run| (run.run_id, run.fence)))
+        .map(|claimed| (claimed.run.run_id, claimed.run.fence)))
 }
 
 /// Engine steps with the registry built once, as a running process holds it, so a measurement

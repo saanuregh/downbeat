@@ -302,9 +302,10 @@ Conditions are checked once, before the function is first called:
 7. `if_changed`.
 
 - This order holds whatever order the pipeline writes them in.
-- A run started with `ignore_conditions` skips all of them. Its linked children check their own
-  conditions, except a `dates` rule they name as it does, so a pipeline forced on a date its
-  calendar turns off runs to the end.
+- A run started with `ignore_conditions` skips all of them. Every later run of its chain skips
+  its own task's [`dates` rule](dated-tasks.md) and checks the rest, so a pipeline forced on a
+  date its calendar turns off, or past its latest start, runs to the end unless another condition
+  stops a task.
 - Once the function has been called, the conditions are never checked again for that run, so a
   run that has begun is never skipped halfway through.
 

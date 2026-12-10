@@ -5,12 +5,21 @@ use std::time::Duration;
 
 use crate::rpc::types::QueuedBecause;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::interval;
 use super::pauses::pause_active;
 use super::runs::{Call, RunRow};
+
+/// A claimed run, with whether its chain's first run was started with `ignore_conditions`, read
+/// in the claim's statement so preparing the run needs no other read.
+#[derive(Debug, FromRow)]
+pub(crate) struct Claimed {
+    #[sqlx(flatten)]
+    pub(crate) run: RunRow,
+    pub(crate) chain_ignores_conditions: bool,
+}
 
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.
 ///
@@ -26,7 +35,7 @@ pub(crate) async fn claim(
     worker: &str,
     lease: Duration,
     tasks: &[String],
-) -> sqlx::Result<Option<RunRow>> {
+) -> sqlx::Result<Option<Claimed>> {
     sqlx::query_as(concat!(
         "UPDATE downbeat.run r
             SET status = 'running', fence = fence + 1, lease_owner = $2, lease_expires_at = now() + $3,
@@ -55,7 +64,8 @@ pub(crate) async fn claim(
                              AND y.function_started_at IS NOT NULL AND y.run_id <> c.run_id))
                  ORDER BY c.priority DESC, c.run_at
                  LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING r.*"
+        RETURNING r.*, (SELECT ch.ignore_conditions FROM downbeat.chain ch WHERE ch.chain_id = r.chain_id)
+                       AS chain_ignores_conditions"
     ))
     .bind(queue)
     .bind(worker)

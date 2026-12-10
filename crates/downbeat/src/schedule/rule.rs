@@ -2,7 +2,6 @@
 //! task's input too. [`DateRule`] accepts both shapes, and [`DatesRule`] is either with its types
 //! erased.
 
-use std::any::TypeId;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
@@ -65,7 +64,7 @@ where
     R: Fn(NaiveDate) -> DateIs + Copy + Send + Sync + 'static,
 {
     fn erase(self, name: &'static str) -> sealed::Erased {
-        sealed::Erased(DatesRule::new::<R>(name, false, Arc::new(move |date, _input| Ok(self(date)))))
+        sealed::Erased(DatesRule::new(name, false, Arc::new(move |date, _input| Ok(self(date)))))
     }
 }
 
@@ -82,7 +81,7 @@ where
                 decode(input).map_err(|error| format!("the input does not fit dates rule {name}: {error}"))?;
             Ok(self(date, &input))
         });
-        sealed::Erased(DatesRule::new::<R>(name, true, call))
+        sealed::Erased(DatesRule::new(name, true, call))
     }
 }
 
@@ -97,22 +96,15 @@ type RuleCall = Arc<dyn Fn(NaiveDate, Option<Value>) -> Result<DateIs, String> +
 #[derive(Clone)]
 pub(crate) struct DatesRule {
     pub(crate) name: &'static str,
-    /// The rule function's type, which tells two rules with one name apart.
-    function: TypeId,
     /// Whether it takes the task's input, which is not known everywhere a date is looked at.
     pub(crate) uses_input: bool,
     call: RuleCall,
 }
 
 impl DatesRule {
-    /// The rule function `R`, called through `call`.
-    fn new<R: 'static>(name: &'static str, uses_input: bool, call: RuleCall) -> DatesRule {
-        DatesRule { name, function: TypeId::of::<R>(), uses_input, call }
-    }
-
-    /// Whether both are the same function.
-    pub(crate) fn is_same_rule(&self, other: &DatesRule) -> bool {
-        self.function == other.function
+    /// The rule function, called through `call`.
+    fn new(name: &'static str, uses_input: bool, call: RuleCall) -> DatesRule {
+        DatesRule { name, uses_input, call }
     }
 
     /// What the rule says about a date for this input, with its local times read in `zone`, the

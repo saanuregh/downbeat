@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::store::claim::{self, Counts, FunctionStart, Held, Requeue};
+use crate::store::claim::{self, Claimed, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::workers;
@@ -163,7 +163,7 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     let settings = &context.registry.settings;
     while !context.shutdown.stop_claiming.is_cancelled() {
         match claim::claim(&context.pool, &queue, &context.id, settings.lease, &context.tasks).await {
-            Ok(Some(run)) => execute(&context, run).await,
+            Ok(Some(claimed)) => execute(&context, claimed).await,
             Ok(None) => {
                 tokio::select! {
                     () = tokio::time::sleep(settings.poll) => {}
@@ -179,7 +179,8 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 }
 
 /// Executes one claimed run and records how its turn ended.
-async fn execute(context: &WorkerContext, run: RunRow) {
+async fn execute(context: &WorkerContext, claimed: Claimed) {
+    let Claimed { run, chain_ignores_conditions } = claimed;
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
@@ -193,7 +194,7 @@ async fn execute(context: &WorkerContext, run: RunRow) {
         Some(task) if !task.can_run(run.dry_run) => {
             Decision::End(Ending::failed(FailedBecause::BadInput, reasons::cannot_dry_run(task.spec.name)))
         }
-        Some(task) => drive(context, &run, task, &mut lease).await,
+        Some(task) => drive(context, &run, chain_ignores_conditions, task, &mut lease).await,
         None => Decision::child_failed("this worker's build does not have the task"),
     };
     drop(lease);
@@ -202,16 +203,23 @@ async fn execute(context: &WorkerContext, run: RunRow) {
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
 /// function is called in a new child, started once the run is prepared, so a run that a condition
-/// stops never starts one; the child is killed when the call ends.
-async fn drive(context: &WorkerContext, run: &RunRow, task: &RegisteredTask, lease: &mut Lease) -> Decision {
+/// stops never starts one; the child is killed when the call ends. `chain_ignores_conditions`
+/// says the run's chain was started with `ignore_conditions`.
+async fn drive(
+    context: &WorkerContext,
+    run: &RunRow,
+    chain_ignores_conditions: bool,
+    task: &RegisteredTask,
+    lease: &mut Lease,
+) -> Decision {
     let input = if run.has_begun() {
         let input = run.input.clone().unwrap_or(serde_json::Value::Null);
-        if let Err(decision) = prepare::check_latest_start_again(context, run, task, &input) {
+        if let Err(decision) = prepare::check_latest_start_again(context, run, chain_ignores_conditions, task, &input) {
             return decision;
         }
         input
     } else {
-        match prepare::prepare(context, run, task, lease).await {
+        match prepare::prepare(context, run, chain_ignores_conditions, task, lease).await {
             Ok(input) => input,
             Err(decision) => return decision,
         }

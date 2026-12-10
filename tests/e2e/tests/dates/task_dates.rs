@@ -2,7 +2,8 @@
 //! (whether or not its function reads the date, and by the input when the rule takes it), a run
 //! for a date whose `from` has
 //! not come waits, one whose `until` has passed expires, the default date is the latest ready one,
-//! and `ignore_conditions` runs it anyway (decisions 152 to 154).
+//! and `ignore_conditions` runs it anyway, with every later run of its chain past its own
+//! `dates` rule (decisions 152 to 154).
 
 use crate::support;
 
@@ -107,15 +108,41 @@ async fn a_schedule_run_now_preview_leaves_a_date_the_task_does_not_have_to_the_
 }
 
 #[tokio::test]
-async fn a_chain_started_with_ignore_conditions_runs_followers_that_share_its_dates() {
+async fn a_chain_started_with_ignore_conditions_runs_every_follower_on_an_off_date_but_checks_its_other_conditions() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
     let root = rpc.start("odd_root", &()).for_date(date("2030-01-08")).ignore_conditions().send().await.unwrap();
+    assert_eq!(finished(&database.pool, root.run_id(), SOON).await.status, "succeeded");
     let last = support::finished_task(&database.pool, "odd_last", SOON).await;
     assert_eq!(last.status, "succeeded", "{}", last.reason);
     assert_eq!(last.output, Some(json!("2030-01-08")));
-    assert_eq!(finished(&database.pool, root.run_id(), SOON).await.status, "succeeded");
+    let own_rule = support::finished_task(&database.pool, "odd_by_its_own_rule", SOON).await;
+    assert_eq!(own_rule.status, "succeeded", "a rule of its own is ignored too: {}", own_rule.reason);
+    let needing = support::finished_task(&database.pool, "odd_needs_dated_target", SOON).await;
+    assert_eq!(
+        (needing.status.as_str(), needing.skipped_because.as_deref()),
+        ("skipped", Some("need_not_met")),
+        "only its date is ignored for a follower: {}",
+        needing.reason
+    );
+}
+
+#[tokio::test]
+async fn a_follower_checks_the_dates_rule_it_shares_with_its_parent() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+
+    let root = rpc.start("closes_the_market", &market("nse")).for_date(today()).send().await.unwrap();
+    let (status, _, reason) = ended(&database, root.run_id()).await;
+    assert_eq!(status, "succeeded", "{reason}");
+    let follower = support::finished_task(&database.pool, "after_the_market_closes", SOON).await;
+    assert_eq!(
+        (follower.status.as_str(), follower.skipped_because.as_deref()),
+        ("skipped", Some("date_off")),
+        "the rule turns its own input's date off: {}",
+        follower.reason
+    );
 }
 
 #[tokio::test]

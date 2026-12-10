@@ -170,8 +170,9 @@ impl Created {
 /// Creates a run, applying rule 1 of "the same work is done once" in the same statement: a request
 /// that joins queued work starts it no later than the request would have started, with that
 /// request's reason for waiting, so a start that joins a delayed run ends its delay. A run
-/// that begins a new chain creates the chain in that statement too, only when the run is created:
-/// a run that joins queued work leaves no chain behind. The run's reference to its chain is checked
+/// that begins a new chain creates the chain in that statement too, only when the run is created,
+/// with the run's `ignore_conditions`: a run that joins queued work leaves no chain behind and does
+/// not change the chain of the run it joins. The run's reference to its chain is checked
 /// at the end of the statement, when the chain row exists.
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
     let run_id = Uuid::now_v7();
@@ -202,8 +203,8 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
                                             ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
             RETURNING r.run_id, (xmax = 0) AS created, r.chain_id),
          c AS (
-            INSERT INTO downbeat.chain (chain_id, pipeline, first_task, backfill_id)
-            SELECT r.chain_id, $24, $2, $25 FROM r WHERE r.created AND $26)
+            INSERT INTO downbeat.chain (chain_id, pipeline, first_task, backfill_id, ignore_conditions)
+            SELECT r.chain_id, $24, $2, $25, $17 FROM r WHERE r.created AND $26)
          SELECT run_id, created, chain_id FROM r",
     )
     .bind(run_id)

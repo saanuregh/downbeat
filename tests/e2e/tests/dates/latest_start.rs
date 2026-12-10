@@ -1,7 +1,7 @@
 //! The latest start of a date's runs, its `dates` rule's `until`: every call of a run for a date
 //! past its latest start ends the run `expired`, however it was started (a schedule, by hand, a
-//! retry, an automatic retry, a backfill), unless conditions are ignored or a follower shares the
-//! rule with its parent.
+//! retry, an automatic retry, a backfill), unless conditions are ignored for the run or for the
+//! chain it belongs to.
 
 use crate::support;
 
@@ -82,7 +82,7 @@ async fn a_schedule_run_now_preview_says_a_run_past_its_latest_start_would_expir
 }
 
 #[tokio::test]
-async fn ignore_conditions_runs_it_anyway_and_only_a_follower_that_shares_the_rule_runs_too() {
+async fn ignore_conditions_runs_it_and_every_follower_past_its_own_latest_start() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
@@ -90,32 +90,42 @@ async fn ignore_conditions_runs_it_anyway_and_only_a_follower_that_shares_the_ru
     let (status, reason) = ended(&database, root.run_id()).await;
     assert_eq!(status, "succeeded", "{reason}");
     let follower = finished_task(&database.pool, "follows_by_midnight", SOON).await;
-    assert_eq!(follower.status, "succeeded", "its parent settled the date by the same rule: {}", follower.reason);
+    assert_eq!(follower.status, "succeeded", "{}", follower.reason);
     assert_eq!(follower.output, Some(json!(today())));
     let own_rule = finished_task(&database.pool, "follows_by_own_midnight", SOON).await;
-    assert_eq!(own_rule.status, "expired", "a rule of its own is checked: {}", own_rule.reason);
-    assert_eq!(
-        own_rule.reason,
-        format!("Expired: its latest start for {0} was {0} 00:00 (by_its_own_midnight).", today())
-    );
+    assert_eq!(own_rule.status, "succeeded", "a rule of its own is ignored too: {}", own_rule.reason);
 }
 
 #[tokio::test]
-async fn a_retry_after_the_latest_start_expires() {
+async fn a_retry_after_the_latest_start_expires_unless_its_chain_ignores_conditions() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
+    let late = rpc.start("starts_by_midnight", &()).for_date(today()).send().await.unwrap().run_id();
+    let (status, reason) = ended(&database, late).await;
+    assert_eq!(status, "expired", "{reason}");
+    let preview = rpc.retry_preview(late).await.unwrap();
+    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", today());
+    assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
+    let retried = rpc.retry(late).await.unwrap();
+    let (status, reason) = ended(&database, retried).await;
+    assert_eq!(status, "expired", "{reason}");
+    assert_eq!(reason, past_midnight(today()));
+
+    // A retry stays in its chain, which was started with `ignore_conditions`.
     let forced = rpc.start("starts_by_midnight", &()).for_date(today()).ignore_conditions().send().await.unwrap();
     let (status, reason) = ended(&database, forced.run_id()).await;
     assert_eq!(status, "succeeded", "{reason}");
-
     let preview = rpc.retry_preview(forced.run_id()).await.unwrap();
-    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", today());
+    let expected = format!(
+        "{}'s latest start was {} 00:00 (by_its_midnight); it would run anyway, as conditions are ignored.",
+        today(),
+        today()
+    );
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
     let retried = rpc.retry(forced.run_id()).await.unwrap();
     let (status, reason) = ended(&database, retried).await;
-    assert_eq!(status, "expired", "the retry does not ignore conditions: {reason}");
-    assert_eq!(reason, past_midnight(today()));
+    assert_eq!(status, "succeeded", "{reason}");
 }
 
 #[tokio::test]

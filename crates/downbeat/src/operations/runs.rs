@@ -211,13 +211,15 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     super::refuse_off(found)?;
     starting::refuse_dry_run(found, row.dry_run).map_err(|error| Error::BadInput(error.to_string()))?;
     if mode == Mode::Preview {
-        if chains::cancelled(&ops.pool, row.chain_id).await? {
+        let chain = chains::flags(&ops.pool, row.chain_id).await?;
+        if chain.cancelled {
             return Err(chain_cancelled());
         }
-        // The new run is for the same date, and obeys the task's date rules as any start.
+        // The new run is for the same date, and obeys the task's date rules as any start, unless
+        // its chain was started with `ignore_conditions`.
         let now = chrono::Utc::now();
-        let mut effects =
-            super::start::date_effects(&ops.registry, found, row.input.as_ref(), row.for_date, false, None, now)?;
+        let (input, ignore) = (row.input.as_ref(), chain.ignores_conditions);
+        let mut effects = super::start::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
         effects.insert(
             0,
             format!(

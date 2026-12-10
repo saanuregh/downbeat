@@ -375,9 +375,11 @@ hashes are equal. Every run has a date (rule 1.9).
 Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.rs`.
 
 1. Conditions must be evaluated only while the run has not begun (`calls = 0`), and must be
-   skipped entirely when the run was started with `ignore_conditions`. A linked run's link
-   `.when` ([section 7](#7-links-and-chains), child input) and the task's `dates` rule (rule 1.9)
-   count as conditions here; of what the `dates` rule says, only the latest start is also checked
+   skipped entirely when the run was started with `ignore_conditions`. Every later run of the chain
+   that run started skips the task's `dates` rule (rule 6.9: off date, latest start and ready time)
+   and checks every other condition ([section 7](#7-links-and-chains), child creation, says why).
+   A linked run's link `.when` ([section 7](#7-links-and-chains), child input) and the task's
+   `dates` rule (rule 1.9) count as conditions here; of what the `dates` rule says, only the latest start is also checked
    before each later call of a run that has begun.
 2. With `ignore_conditions`, the worker must not call the task's `accepts` rule, so one that
    fails cannot fail the run.
@@ -417,20 +419,13 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
       `scheduled_later` until that time, with nothing counted.
    - d. The latest start is checked again before every later call of the run (another attempt, a
       wait after `not_ready`, a run taken back from a lost worker or a shutdown), with its stored input, because
-      no call of a run for a date may start after it, except a linked run that shares the rule as
-      sub-rule e says. A call already running is never stopped for it. It sets no `expires_at`, so
-      a run past it ends only when a worker claims it.
-   - e. A linked run must not check its task's `dates` rule at all when one of its parents names the
-      same function, since the parent's run settled the date by it, so a chain started with
-      `ignore_conditions` runs on past it. For a task with several links, that holds only when
-      each link has a parent that names it, because which link created a run is not known before
-      each call. A linked task that names a rule of its own checks all of it, because the one rule
-      is compared, not its parts; so its `finish_by` is checked against its own timeout only
-      when it names a rule of its own.
-   - f. A date rule is called directly, not under the run's timeout, because it is quick,
+      no call of a run for a date may start after it. A run that skips the `dates` rule under
+      rule 6.1 skips this check too. A call already running is never stopped for it. It sets no
+      `expires_at`, so a run past it ends only when a worker claims it.
+   - e. A date rule is called directly, not under the run's timeout, because it is quick,
       synchronous code (rule 1.10). A date rule that fails, here or for a `done_on_same_date()`
       need, is a failed call (`error`), tried again under the task's `retry_on` and `retries`.
-   - g. The input is built and the `accepts` rule is called in one step before the date is checked,
+   - f. The input is built and the `accepts` rule is called in one step before the date is checked,
       but the rule's answer is acted on only in its place in rule 6.3's order, so a false or
       failing `accepts` on an off date still ends the run as `date_off`.
 10. A run started by `schedule`, whose schedule in the worker's build has `.unless_already_done()`, must be
@@ -493,7 +488,12 @@ No product code runs at creation: `.when` and `.map` run when the child is prepa
 
 A created child must: belong to the chain; record its parents' run ids; take its priority and
 queue from its own limits; inherit `dry_run`; not inherit `ignore_conditions`; be
-`started_by = link`; and never join other work. (A run started `without_children` has no
+`started_by = link`; and never join other work. A chain whose first run was started with
+`ignore_conditions` stores it (`chain.ignore_conditions`), and the claim returns it with each run
+of the chain, so every later run of that chain, a retry in it included, skips its `dates` rule
+and checks its other conditions (rule 6.1), because a person forcing work on a date wants the
+chain to finish that date, while each task's other conditions still guard what it does. A run that
+joins queued work does not change the joined run's chain. (A run started `without_children` has no
 children, so that flag never reaches one.) Every run in a chain is a dry run or none is, so a dry
 run creates only the children whose task takes `DryRun`, because another task cannot be told it is
 a dry run.
@@ -986,7 +986,8 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    `pauses.remove`, `overrides.remove` and `backfills.cancel` take no `preview`, because each does
    one fixed thing a preview could only restate. `false_conditions` is filled only for a start with `ignore_conditions`. A
    start's and a retry's preview must say when the run's date is not one of the task's dates, and that the run would then be skipped with the
-   rule's reason, or run anyway with `ignore_conditions`; or else when the date is not ready, and
+   rule's reason, or run anyway with `ignore_conditions` (for a retry, when its chain was started
+   with it, rule 6.1); or else when the date is not ready, and
    until when the run would wait. A schedule run now's preview must not also call that date off
    for the schedule.
 10. Every real change must write an audit row naming the actor: an API key's name, or a person's

@@ -92,13 +92,13 @@ for it may start, and by when. Without a rule, every date is, at any time.
   passed too: the run then expires. Name the date to run another one.
 - `until` holds for every start of a date. A schedule's
   [expiry](schedules.md#late-and-missed-occurrences) holds for one occurrence.
-- Only a start with `ignore_conditions` runs it anyway.
-- A linked run whose task names the same rule as its parent's does not check it at all, because
-  its parent's run settled the date by it, or ran past it with `ignore_conditions`, which then
-  carries the whole chain. A task with several links skips it only when each link has a parent
-  that names the rule, because which link created the run is not known before each call. A
-  linked task that names a rule of its own checks all of it, even when it gives the same times.
-  So a follower that must finish by the deadline with its own timeout names a rule of its own.
+- Only a start with `ignore_conditions` runs it anyway. Every later run of the chain it starts
+  skips its own task's rule too (off dates, `from`, `until` and `finish_by`), but still checks its
+  other [conditions](pipelines.md#the-order-conditions-are-checked-in). A retry stays in its chain,
+  so it skips the rule when the chain does.
+- A linked run checks its own task's rule for the chain's date, with its own timeout for
+  `finish_by`, even when its parent names the same rule: the parent may have run late, or for an
+  input the rule judges differently.
 - The rule is a named function, because its name is shown wherever it has an effect. A closure,
   a function pointer, a reference or a box is a [`check` problem](testing.md#check).
 - A rule that panics, such as one whose calendar did not load, is a failed call, tried again under

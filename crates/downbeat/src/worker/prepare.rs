@@ -2,7 +2,8 @@
 //! rule; build its input and test it with the task's `accepts` rule in the worker, store the
 //! input, check the task's `dates` rule about the run's date, and check `.unless_already_done()`, needs and
 //! `if_changed` against history. A run that has begun its work is never prepared again; only its
-//! latest start is checked again before each later call.
+//! latest start is checked again before each later call. A run started with `ignore_conditions`
+//! checks none of it; a later run of the chain it started checks all but the `dates` rule.
 
 use std::sync::Arc;
 
@@ -26,10 +27,12 @@ use crate::task::Failure;
 use chrono::NaiveDate;
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
+/// `chain_ignores_conditions` says the run's chain was started with `ignore_conditions`.
 #[allow(clippy::result_large_err)] // Once per run; boxing the decision would only add noise.
 pub(crate) async fn prepare(
     context: &WorkerContext,
     run: &RunRow,
+    chain_ignores_conditions: bool,
     task: &RegisteredTask,
     lease: &mut Lease,
 ) -> Result<Value, Decision> {
@@ -75,7 +78,9 @@ pub(crate) async fn prepare(
         }
     }
     if !run.ignore_conditions {
-        check_date(context, run, task, &prepared.input, &facts)?;
+        if !chain_ignores_conditions {
+            check_date(context, run, task, &prepared.input, &facts)?;
+        }
         check_conditions(context, run, task, &prepared, &turn, &facts).await?;
     }
     Ok(prepared.input)
@@ -134,9 +139,7 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
 /// The task's `dates` rule about the run's date, which every start obeys, called once: a date it
 /// turns off is skipped, a date whose latest start has passed expires, and a date whose `from` has not
 /// come waits, spending no attempt. A rule that fails, such as one that panics, is a failed call,
-/// tried again as an error is. A linked run does not check a rule it shares with a parent, which a
-/// follower has only by naming the same function: the parent's run settled the date by it, or ran
-/// past it with `ignore_conditions`, which then carries the whole chain past it.
+/// tried again as an error is.
 #[allow(clippy::result_large_err)]
 fn check_date(
     context: &WorkerContext,
@@ -146,9 +149,6 @@ fn check_date(
     facts: &super::CallFacts<'_>,
 ) -> Result<(), Decision> {
     let Some(rule) = &task.spec.dates else { return Ok(()) };
-    if shares_dates_rule(context, run, task) {
-        return Ok(());
-    }
     let registry = &context.registry;
     let date = run.for_date;
     let Some(is) = task.date_is(date, Some(input), registry.zone).map_err(|error| facts.date_rule_failed(&error))?
@@ -170,21 +170,6 @@ fn check_date(
         })),
         CallAt::Go => Ok(()),
     }
-}
-
-/// Whether a run its link started shares its task's `dates` rule with one of its parents. Which
-/// link created the run is not known before each call, so for a task with several links the rule
-/// counts as shared only when each link has a parent that names it.
-fn shares_dates_rule(context: &WorkerContext, run: &RunRow, task: &RegisteredTask) -> bool {
-    let (false, StartedBy::Link, Some(rule)) = (task.links.is_empty(), run.started_by, &task.spec.dates) else {
-        return false;
-    };
-    task.links.iter().all(|link| {
-        link.parents
-            .iter()
-            .filter_map(|name| context.registry.task(name))
-            .any(|parent| parent.spec.dates.as_ref().is_some_and(|theirs| rule.is_same_rule(theirs)))
-    })
 }
 
 /// A run whose date's latest start (its `dates` rule's `until`, or its `finish_by` less the call's
@@ -214,17 +199,18 @@ fn expired(context: &WorkerContext, rule: &str, date: NaiveDate, latest: &Latest
 }
 
 /// Checks the latest start again before another call of a run that has begun, which is not
-/// prepared again. Skipped under `ignore_conditions`, as preparing is, and for a linked run that
-/// shares its rule with a parent, as [`check_date`] says.
+/// prepared again. Skipped when the run or its chain ignores conditions, as preparing skips the
+/// `dates` rule.
 #[allow(clippy::result_large_err)] // As for `prepare`.
 pub(crate) fn check_latest_start_again(
     context: &WorkerContext,
     run: &RunRow,
+    chain_ignores_conditions: bool,
     task: &RegisteredTask,
     input: &Value,
 ) -> Result<(), Decision> {
     let Some(rule) = &task.spec.dates else { return Ok(()) };
-    if run.ignore_conditions || shares_dates_rule(context, run, task) {
+    if run.ignore_conditions || chain_ignores_conditions {
         return Ok(());
     }
     let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());

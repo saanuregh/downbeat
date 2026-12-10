@@ -128,6 +128,24 @@ pub async fn odd_last(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
     Ok(*date)
 }
 
+/// The same dates as `odd_days`, by another rule.
+fn odd_days_by_another_rule(date: NaiveDate) -> DateIs {
+    odd_days(date)
+}
+
+/// Follows `odd_root` with a `dates` rule of its own that turns off the same dates.
+#[task]
+pub async fn odd_by_its_own_rule(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+    Ok(*date)
+}
+
+/// Follows `odd_root`, names the same `dates` rule, and needs `dated_target` for the same date.
+#[task]
+pub async fn odd_needs_dated_target(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
 /// Follows `odd_root` with no `dates` rule, so it has every date, the root's days off included.
 #[task]
 pub async fn every_date_follower(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
@@ -166,6 +184,20 @@ fn market_open(_date: NaiveDate, market: &Text) -> DateIs {
 #[task]
 pub async fn market_dated(_run: Run, date: ForDate, market: Text) -> TaskResult<Text> {
     Ok(Text { text: format!("{} on {date}", market.text) })
+}
+
+/// Dated by its market, and hands over the market named `closed`.
+#[task]
+pub async fn closes_the_market(_run: Run, date: ForDate, market: Text) -> TaskResult<Text> {
+    let _ = (date, market);
+    Ok(Text { text: "closed".into() })
+}
+
+/// Follows `closes_the_market` and names the same `dates` rule, which turns its input's dates off.
+#[task]
+pub async fn after_the_market_closes(_run: Run, date: ForDate, market: Text) -> TaskResult<Text> {
+    let _ = date;
+    Ok(market)
 }
 
 /// A date is ready a century after it, so no run waits it out.
@@ -312,6 +344,8 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .schedule(schedules.when_in(RULES, daily_at(time!("03:00")).named("undated_today_off")));
     pipeline.task(today_off_accepts_panics).dates(today_off).accepts(panics_when_asked);
     pipeline.task(market_dated).dates(market_open);
+    pipeline.task(closes_the_market).dates(market_open);
+    pipeline.task(after_the_market_closes).dates(market_open).after(closes_the_market);
     pipeline.task(never_ready).dates(ready_in_a_century);
     pipeline.task(ready_when_ended).dates(ready_after_its_day);
     pipeline
@@ -340,6 +374,8 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(odd_root).dates(odd_days);
     pipeline.task(odd_follower).dates(odd_days).after(odd_root);
     pipeline.task(odd_last).dates(odd_days).after(odd_follower);
+    pipeline.task(odd_by_its_own_rule).dates(odd_days_by_another_rule).after(odd_root);
+    pipeline.task(odd_needs_dated_target).dates(odd_days).needs(dated_target.done_on_same_date()).after(odd_root);
     pipeline.task(every_date_follower).after(odd_root);
     pipeline.task(dated_if_changed).if_changed().after(dated_parent);
     pipeline.task(undated_parent);

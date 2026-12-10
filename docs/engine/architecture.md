@@ -204,7 +204,7 @@ Every engine table is in schema `downbeat`, created by the migrations in
 
 | Table | Holds | Written by | Read by |
 | --- | --- | --- | --- |
-| `chain` | One row per chain: pipeline, first task, start time, backfill id, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), chain and pipeline views, pruning |
+| `chain` | One row per chain: pipeline, first task, start time, backfill id, whether its first run was started with `ignore_conditions`, cancellation. | `store::runs::create`, `store::cancel` | Ending routine (cancelled?), the claim (ignores conditions?), retry previews, chain and pipeline views, pruning |
 | `run` | Unfinished runs (`queued`, `running`) with their lease, fence, counters, keys, progress, checkpoint, call log. | Every start, the worker, the reaper | Claim, reaper, sweeps, RPC and console, backfill |
 | `run_history` | Finished runs with status, reasons, output, error chain, stderr tail, warnings, and who marked a run as succeeded and when. | The ending routine, mark as succeeded | Needs, `if_changed`, `.unless_already_done()` (in the worker and in firing), children's input, RPC and console, callbacks, pruning |
 | `run_delivery` | The finished runs waiting for `on_event`, and when each is next due. | The ending routine and mark as succeeded, when there is an `on_event` | Callback delivery, which deletes a row once delivered; pruning |
@@ -294,15 +294,17 @@ sequenceDiagram
    run). The watermark and next due time are updated in the same transaction. A full batch is
    followed at once by the next.
 3. **Claim.** A worker slot's `store::claim::claim` takes the most urgent claimable run, raising
-   its fence.
+   its fence, and reads in the same statement whether its chain was started with
+   `ignore_conditions`.
 4. **Prepare.** `worker::prepare` runs `evaluate::evaluate` on a blocking thread, which, for a
    linked run, tests its link's `.when` (skipped as `link_not_taken`), then builds the
    input, hash, turn value, `accepts` result and need hashes. The worker stores them
    (`claim::prepared`) when they differ from the row's, checks the task's `dates` rule for the
    run's date (skipped as `date_off`, ended as `expired` past its latest start, or back to the queue as
    `scheduled_later` before its `from`), then `accepts` (skipped as `not_accepted`), and checks
-   needs and `if_changed` against `run_history`. A run that has begun is not prepared again; only
-   its date's latest start is checked before its next call.
+   needs and `if_changed` against `run_history`. A run started with `ignore_conditions` checks
+   none of these; a later run of its chain skips only the `dates` rule. A run that has begun is
+   not prepared again; only its date's latest start is checked before its next call.
 5. **Start.** For a function run, the slot starts a child process (`ChildHandle::start`) and
    waits for its `Ready`; a child that cannot start re-queues the run uncounted. Then
    `claim::function_started` raises `calls` and sets `function_started_at`, which takes the turn

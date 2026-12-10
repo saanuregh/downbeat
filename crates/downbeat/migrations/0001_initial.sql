@@ -7,6 +7,9 @@ CREATE TABLE downbeat.chain (
     first_task    text NOT NULL,
     started_at   timestamptz NOT NULL DEFAULT now(),
     backfill_id  bigint,
+    -- The chain's first run was started with `ignore_conditions`, so every later run of the chain
+    -- skips its `dates` rule; no other stored fact carries a forced start past the first run.
+    ignore_conditions boolean NOT NULL DEFAULT false,
     cancelled_at timestamptz,
     cancelled_by text
 );
