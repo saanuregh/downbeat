@@ -124,6 +124,9 @@ named function of the run's date, `fn(NaiveDate) -> T`, or of the date and the i
   tried again under `retry_on`.
 - A time function that takes the input sets no bound where the input is not known yet; the run is
   still checked when it is prepared.
+- `<binary> tasks <task> --date <YYYY-MM-DD>` prints whether a date is one of the task's and the
+  time each function gives for it, beside the function's name
+  ([command line](../reference/cli.md#a-task-on-a-date)).
 - A linked run checks its own task's settings for the chain's date, with its own timeout for
   `finish_by`, whatever its parent's: the parent may have run late, or for an input its functions
   judge differently.

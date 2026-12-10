@@ -1,6 +1,6 @@
 //! The product binary's command line: start roles, check the definition, preview its schedules,
-//! list the tasks and show how to run one, run one task, start one through a server, health, and a
-//! new RPC key.
+//! list the tasks and show how to run one or what it does on a date, print a date's timeline, run
+//! one task, start one through a server, health, and a new RPC key.
 
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
@@ -52,9 +52,24 @@ enum Command {
         next: usize,
     },
     /// List the tasks, or show how to run one: its input, what starts it, and commands to paste.
+    /// With --date, show what it does for that run date instead: whether the date is one of its
+    /// dates, its window with each time function's name, what starts it and what it then starts.
     Tasks {
         /// The task to show; leave it out to list every task.
         task: Option<String>,
+        /// The run date to show the task for (YYYY-MM-DD).
+        #[arg(long, requires = "task")]
+        date: Option<chrono::NaiveDate>,
+        /// The run's input, as JSON, for a dates rule or time function that reads it.
+        #[arg(long, requires = "date")]
+        input: Option<String>,
+    },
+    /// Print a date's timeline from the definition alone: every schedule's occurrences on that
+    /// local date in time order, the run each makes and when it may start, or why it makes none.
+    /// Dated overrides and pauses, which are in the database, are not applied.
+    Day {
+        /// The local date, in the definition's zone (YYYY-MM-DD).
+        date: chrono::NaiveDate,
     },
     /// Call one task's function in this process: no supervisor, no history and no limits.
     #[command(after_help = SETTINGS)]
@@ -245,17 +260,30 @@ async fn dispatch<S>(
     match command {
         Command::Check => Ok(crate::check::run(definition())),
         Command::Schedules { next } => crate::check::schedules(definition(), next),
-        Command::Tasks { task } => {
+        Command::Tasks { task, date, input } => {
             let registry = Registry::build_or_explain(definition())?;
             let text = match task {
                 None => crate::task_usage::list(&registry, binary),
                 Some(name) => match task_named(&registry, Some(&name), binary) {
-                    Ok(task) => crate::task_usage::usage(&registry, task, binary),
+                    Ok(task) => match date {
+                        None => crate::task_usage::usage(&registry, task, binary),
+                        Some(date) => {
+                            let input = input.as_deref().map(|text| read_input(task, text)).transpose()?;
+                            crate::task_on_date::describe(&registry, task, date, input.as_ref())
+                        }
+                    },
                     Err(code) => return Ok(code),
                 },
             };
             print!("{text}");
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Day { date } => {
+            let registry = Registry::build_or_explain(definition())?;
+            let (text, answered) = crate::day::timeline(&registry, date);
+            print!("{text}");
+            eprintln!("Dated overrides and pauses are in the database and are not applied here.");
+            Ok(if answered { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Command::RunOnce { task, input, for_date: date, dry_run, ignore_conditions } => {
             let registry = Registry::build_or_explain(definition())?;
@@ -286,6 +314,13 @@ async fn dispatch<S>(
             serve(definition, queues, Some(Listen::read()?)).await
         }
     }
+}
+
+/// `--input` for `task`: JSON its input type reads, as `run-once` reads it.
+fn read_input(task: &RegisteredTask, text: &str) -> Result<serde_json::Value, ProcessError> {
+    let input = serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?;
+    Ok((task.spec.input_ops.normalize)(input, true)
+        .map_err(|error| crate::Error::input(format!("the input does not fit {}: {error}", task.spec.name)))?)
 }
 
 /// The task `name` names, or the refusal, printed once without a log line because it is a usage

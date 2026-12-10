@@ -368,6 +368,8 @@ window and alerts when it expires.
   it can never start a run. The tools print each schedule's window, an `every` schedule's
   defaults included.
 - Changing a schedule's window does not start it again from now, because its times did not change.
+- `<binary> day <YYYY-MM-DD>` prints a date's timeline: each occurrence with its run's window, or
+  why it makes no run ([command line](../reference/cli.md#day)).
 
 ## Late and missed occurrences
 

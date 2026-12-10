@@ -296,6 +296,9 @@ assert_eq!(checked.warnings, Vec::<String>::new());
 ```
 
 The [authoring tests](../../crates/downbeat/tests/authoring.rs) show these in use.
+`downbeat::testing::task_on_date` and `downbeat::testing::day` return what
+[`tasks <task> --date` and `day`](../reference/cli.md#a-task-on-a-date) print, so a test can pin
+them.
 
 ## Checking each deployment
 

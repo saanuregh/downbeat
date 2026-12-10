@@ -3,7 +3,6 @@
 //! next. Every run is decided by the worker's own conditions (`crate::conditions`), asked about a
 //! record of the successes the test gave, so the answers are the engine's.
 
-use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -138,7 +137,7 @@ impl ChainTest {
         let _ = task;
         let shared = lock(&self.shared);
         shared.task(J::NAME);
-        let mut reached = shared.reachable_from(J::NAME);
+        let mut reached = shared.registry.reachable_from(J::NAME);
         reached.remove(0);
         reached
     }
@@ -168,20 +167,6 @@ impl Shared {
     pub(super) fn new_id(&mut self) -> Uuid {
         self.last_id += 1;
         Uuid::from_u128(self.last_id)
-    }
-
-    /// `task` and every task reachable from it through links, nearest first, each once.
-    pub(super) fn reachable_from(&self, task: &'static str) -> Vec<&'static str> {
-        let mut order = Vec::new();
-        let mut queue = VecDeque::from([task]);
-        while let Some(task) = queue.pop_front() {
-            if order.contains(&task) {
-                continue;
-            }
-            queue.extend(self.registry.children.get(task).into_iter().flatten().copied());
-            order.push(task);
-        }
-        order
     }
 
     /// Records a success at the clock's time.

@@ -1,5 +1,5 @@
 //! The test kit: run a task function with a [`TestRun`] and read what it did, check a definition
-//! with [`check`], ask a definition's [`Schedules`] about any date or instant, and play out its
+//! with [`check`], read what [`task_on_date`] and [`day`] print, ask a definition's [`Schedules`] about any date or instant, and play out its
 //! chains with a [`ChainTest`], with no database and no waiting. The clock is whatever the test
 //! passes in.
 //!
@@ -11,7 +11,7 @@
 //! ```
 
 mod chain_test;
-mod schedules;
+pub(crate) mod schedules;
 pub(crate) mod test_call;
 mod test_chain;
 mod test_run;
@@ -68,4 +68,42 @@ pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
     let warnings = crate::check::look_ahead(&registry).map_err(|problems| Problems::of_build(&problems))?;
     Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
+}
+
+/// What `tasks <task> --date <date>` prints for a definition: whether the date is one of the
+/// task's, its window with each time function's name, what starts it and what it then starts.
+/// `input` is the run's input as JSON, as `--input` gives it.
+///
+/// # Errors
+///
+/// The problems `check` would report.
+///
+/// # Panics
+///
+/// When no pipeline names `task`, or `input` does not fit its input type.
+pub fn task_on_date<S>(
+    definition: Definition<S>,
+    task: &str,
+    date: chrono::NaiveDate,
+    input: Option<serde_json::Value>,
+) -> Result<String, Problems> {
+    let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
+    let found = registry.task(task).unwrap_or_else(|| panic!("{task} is named in no pipeline of this definition"));
+    let input = input.map(|input| {
+        (found.spec.input_ops.normalize)(input, true)
+            .unwrap_or_else(|error| panic!("the input does not fit {task}: {error}"))
+    });
+    Ok(crate::task_on_date::describe(&registry, found, date, input.as_ref()))
+}
+
+/// What `day <date>` prints for a definition: every schedule's occurrences on that local date in
+/// time order, the run each makes and when it may start, or why it makes none. A rule or time
+/// function that fails prints its error in its schedule's place.
+///
+/// # Errors
+///
+/// The problems `check` would report.
+pub fn day<S>(definition: Definition<S>, date: chrono::NaiveDate) -> Result<String, Problems> {
+    let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
+    Ok(crate::day::timeline(&registry, date).0)
 }

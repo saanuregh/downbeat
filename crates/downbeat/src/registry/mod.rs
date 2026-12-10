@@ -90,6 +90,9 @@ pub(crate) struct Registry {
     pub(crate) children: HashMap<&'static str, Vec<&'static str>>,
     /// Each pipeline's tasks, in the order its function names them.
     pub(crate) pipelines: BTreeMap<String, Vec<&'static str>>,
+    /// The pipelines' names in the order the definition adds them, so what prints the whole
+    /// definition reads as it is written.
+    pipeline_order: Vec<String>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -137,6 +140,7 @@ impl Registry {
 
         let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
         let mut pipelines = BTreeMap::new();
+        let mut pipeline_order = Vec::new();
         let mut schedules = BTreeMap::new();
         for (name, describe) in &definition.pipelines {
             let mut pipeline = Pipeline::new(name, &definition.state);
@@ -161,7 +165,9 @@ impl Registry {
                 let registered = register(entry, name, zone, &mut schedules, &mut problems);
                 tasks.insert(task_name, registered);
             }
-            pipelines.insert(name.clone(), names);
+            if pipelines.insert(name.clone(), names).is_none() {
+                pipeline_order.push(name.clone());
+            }
         }
 
         let mut compiled_names = std::collections::HashSet::new();
@@ -195,6 +201,7 @@ impl Registry {
             schedules,
             children,
             pipelines,
+            pipeline_order,
             on_event: definition.on_event,
             log_link: definition.log_link,
             program_env: definition.program_env,
@@ -221,6 +228,32 @@ impl Registry {
 
     pub(crate) fn task(&self, name: &str) -> Option<&RegisteredTask> {
         self.tasks.get(name)
+    }
+
+    /// Each pipeline with its tasks, both in the order written.
+    pub(crate) fn pipelines_as_written(&self) -> impl Iterator<Item = (&str, &[&'static str])> {
+        self.pipeline_order
+            .iter()
+            .filter_map(|name| self.pipelines.get(name).map(|tasks| (name.as_str(), tasks.as_slice())))
+    }
+
+    /// Every task, in the order written.
+    pub(crate) fn tasks_as_written(&self) -> impl Iterator<Item = &RegisteredTask> {
+        self.pipelines_as_written().flat_map(|(_, tasks)| tasks.iter()).filter_map(|name| self.task(name))
+    }
+
+    /// `task` and every task reachable from it through links, nearest first, each once.
+    pub(crate) fn reachable_from(&self, task: &'static str) -> Vec<&'static str> {
+        let mut order = Vec::new();
+        let mut queue = std::collections::VecDeque::from([task]);
+        while let Some(task) = queue.pop_front() {
+            if order.contains(&task) {
+                continue;
+            }
+            queue.extend(self.children.get(task).into_iter().flatten().copied());
+            order.push(task);
+        }
+        order
     }
 
     /// Whether a run of `task` that names `schedule` and ends `expired` needs no attention: its

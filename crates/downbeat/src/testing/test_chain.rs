@@ -233,7 +233,7 @@ impl Runs {
         if task == self.first_task {
             return self.no_run.clone();
         }
-        let reachable = shared.reachable_from(self.first_task);
+        let reachable = shared.registry.reachable_from(self.first_task);
         assert!(
             reachable.contains(&task),
             "{task} cannot be reached from {}, which this chain began with",

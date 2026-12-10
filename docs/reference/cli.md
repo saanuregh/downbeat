@@ -17,7 +17,8 @@ through `downbeat::run` ([`crates/downbeat/src/cli.rs`](../../crates/downbeat/sr
 <binary> worker
 <binary> check
 <binary> schedules [--next <N>]
-<binary> tasks [<task>]
+<binary> tasks [<task> [--date <YYYY-MM-DD> [--input <json>]]]
+<binary> day <YYYY-MM-DD>
 <binary> run-once <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--dry-run] [--ignore-conditions]
 <binary> start <task> [--input <json>] [--for-date <YYYY-MM-DD>] [--ignore-conditions] [--preview]
 <binary> migrate
@@ -49,7 +50,7 @@ arguments and reads the [every-role](environment.md#every-role) and
 ## `check`
 
 Builds the definition as a real start would, prints
-every pipeline, and exits with failure when the definition has problems, including those of its
+every pipeline with its tasks, in the order the definition writes them, and exits with failure when the definition has problems, including those of its
 year-ahead pass over every schedule's rule and time functions and every `dates` rule and time function. Each
 schedule's line ends with its [own window](../build/schedules.md#a-schedules-own-window), such as `start by
 shared_archive_deadline, expires quietly`, and an `every` schedule's with its defaults, `start within 15m, expires
@@ -80,9 +81,10 @@ summarise_day: starts summarise_day, Asia/Kolkata daily at 18:00, on weekdays
 
 ## `tasks`
 
-Lists the tasks, or shows how to run one. It needs no database and builds no state.
+Lists the tasks, shows how to run one, or shows what one does for a run date. It needs no database
+and builds no state.
 
-- `tasks` prints each pipeline's tasks, sorted, one line each: the name, tags (`input <type>`,
+- `tasks` prints each pipeline's tasks, in the order written, one line each: the name, tags (`input <type>`,
   `reads date`, `dry run`, `program`, `off`), and the first sentence of the task's doc comment.
 - `tasks <task>` prints:
   - the task's pipeline and whole doc comment;
@@ -116,12 +118,91 @@ Start it through the server; --preview changes nothing:
   my-product start request_report --input '{"broker":"North"}'
 ```
 
+### A task on a date
+
+`tasks <task> --date <YYYY-MM-DD>` prints what the task does for a run for that date, so you can
+read an entry's rules without tracing its functions:
+
+- whether the date is one of the task's dates: `<date> is one of <rule>`, or `<date> is not one of
+  <rule>`, the words a skipped run shows;
+- its window in the definition's zone, each time function's name beside the time it gives:
+  `not before 15:30 (market_close)`, `start by 2026-11-24 09:00 (next_morning)` (a time on
+  another day shows its date), `finish by 19:05 (f); a try must start by 18:34:50` (the deadline
+  less one try, its timeout and time to stop), `start within 1d of when the run is due`, then `an
+  expired run alerts` or `expires quietly`;
+- what starts it: each schedule as `check` prints it, then its input, whether its `.on` rule holds
+  for the date, and its own time functions resolved for the date; each link as `check` prints it;
+- what it then starts: each follower with its link's words, then `further downstream:` and every
+  task further along its chains;
+- how a try runs, as `check` prints its limits.
+
+A `dates` rule or time function that reads the task's input needs one: give it with
+`--input '<json>'`, as `run-once` takes it. Without it the line names the function and says
+`depends on the input; pass --input`. A function that panics prints its error in its line, and the
+rest is still printed.
+
+```text
+$ market tasks day_report --date 2026-11-23
+day_report on 2026-11-23, in pipeline reports
+  2026-11-23 is one of trading_days
+
+Window, in Asia/Kolkata:
+  not before 15:30 (market_close)
+  start by 2026-11-24 09:00 (next_morning)
+  start within 1d of when the run is due
+  an expired run alerts
+
+Started by:
+  after fetch_prices and build_candles
+
+Then starts:
+  nothing
+
+Each try:
+  each try up to 5m; no retry; at most 5m of work
+```
+
 ### A wrong or missing task name
 
 `tasks`, `run-once` and `start` refuse a name the definition lacks and suggest the closest one:
 `there is no task named reprot; did you mean report?`, then where to list every task. They exit 1.
 `run-once` or `start` with no task name lists every task's name and exits 2, as a usage mistake
 does.
+
+## `day`
+
+Prints a date's timeline from the definition alone: every occurrence of every schedule on that
+local date, in the definition's zone, in time order. It needs no database, so dated overrides and
+pauses are not applied; a note on standard error says so.
+
+- Each line has the time, the schedule's name, the task, the date the run is for, and when the run
+  may start: from the latest of the occurrence and both `not_before`s (the entry's and the
+  schedule's) until the earliest latest start of the two windows, the entry's `start_within`
+  counted from the occurrence. A time on another day shows its date.
+- An occurrence that makes no run says why, in the engine's words, such as `2026-11-21 is not one
+  of trading_days`.
+- Under an occurrence that makes a run, an indented `then` line lists every task its chain can
+  reach.
+- An `every` schedule is one line: its interval, how many runs, and its first and last occurrence
+  of the day.
+- A schedule whose rule or time function panics prints `cannot say:` and the error in its place,
+  and `day` then exits with failure.
+
+```text
+$ market day 2026-11-23
+2026-11-23 in Asia/Kolkata
+00:00  poll_feed: poll_feed every 1m, 1440 runs from 00:00 to 23:59
+02:00  housekeeping: housekeeping for 2026-11-23, may start 02:00 until 2026-11-24 02:00
+06:00  monthly_invoices: monthly_invoices makes no run: 2026-11-23 is not one of invoice_days
+07:30  summarise_day_next_morning: summarise_day for 2026-11-20, may start 07:30 until 2026-11-24 07:30
+       then publish_summary
+09:15  fetch_prices: fetch_prices for 2026-11-23, may start 09:15 until 09:45
+       then build_candles, day_digest, day_report, export_csv, refresh_cache
+17:00  settle_trades_south: settle_trades for 2026-11-23, may start 17:30 until 2026-11-24 17:00
+```
+
+Some lines are left out above. In a test, `downbeat::testing::day(definition, date)` and
+`downbeat::testing::task_on_date(definition, task, date, input)` return what these commands print.
 
 ## `run-once`
 

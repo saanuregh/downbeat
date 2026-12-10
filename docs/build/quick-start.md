@@ -163,7 +163,9 @@ cargo run -- run-once nightly_report --for-date 2026-11-19
 ```
 
 `cargo run -- tasks` lists every task, and `cargo run -- tasks nightly_report` shows its input
-and commands to paste.
+and commands to paste. `cargo run -- tasks nightly_report --date 2026-11-19` shows what it does for
+that date, and `cargo run -- day 2026-11-19` the date's timeline; see the
+[command line reference](../reference/cli.md#a-task-on-a-date).
 
 ## Next
 

@@ -10,6 +10,7 @@ use downbeat::{Outcome, time};
 mod accounts;
 mod batch;
 mod chains;
+mod commands;
 mod reports;
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {

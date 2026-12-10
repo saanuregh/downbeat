@@ -51,14 +51,7 @@ impl Schedules {
     ) -> Result<Vec<Firing>, ScheduleLookup> {
         let mut firings = Vec::new();
         for compiled in schedules {
-            for occurrence in self.planned(compiled, date)? {
-                let decision = plan::decide(&self.registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?;
-                let (for_date, skipped) = match decision {
-                    Decision::Run { for_date } => (Some(for_date), None),
-                    no_run => (None, no_run.no_run_reason()),
-                };
-                firings.push(Firing::of(&self.registry, compiled, occurrence, for_date, skipped)?);
-            }
+            firings.extend(firings_on(&self.registry, compiled, date, Kept::RuleSkips)?);
         }
         sort(&mut firings);
         Ok(firings)
@@ -72,7 +65,7 @@ impl Schedules {
 
     fn runs_on(&self, compiled: &CompiledSchedule, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
         let mut runs = Vec::new();
-        for occurrence in self.planned(compiled, date)? {
+        for occurrence in planned(&self.registry, compiled, date, Kept::RuleSkips)? {
             if plan::decide(&self.registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?.runs() {
                 runs.push(occurrence);
             }
@@ -106,15 +99,6 @@ impl Schedules {
     pub fn of_task<J: Task>(&self, task: J) -> TaskSchedules<'_> {
         let _ = task;
         TaskSchedules { schedules: self, task: J::NAME }
-    }
-
-    /// The schedule's occurrences on a date, planned as the engine plans them, except that a date
-    /// its `.on` rule is false for keeps them, so [`Schedules::day`] shows why each has no run.
-    /// None on a date its task's dates rule turns off, for a schedule that picks no date.
-    fn planned(&self, compiled: &CompiledSchedule, date: NaiveDate) -> Result<Vec<Occurrence>, ScheduleLookup> {
-        let (day, source) = plan::plan_for(&self.registry, compiled, &[], date).map_err(ScheduleLookup::Failed)?;
-        let day = if source == PlanSource::ScheduleRule { DayPlan::Normal } else { day };
-        Ok(compiled.occurrences_on(date, &day))
     }
 
     /// The schedule's first occurrence after an instant.
@@ -198,6 +182,52 @@ impl TaskSchedules<'_> {
         firings.truncate(n);
         Ok(firings)
     }
+}
+
+/// Which occurrences a date the engine plans no run on keeps, so each shows why it has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// Those of a date the schedule's `.on` rule is false for, as [`Schedules::day`] lists them.
+    RuleSkips,
+    /// Those of a date its task's dates rule turns off too, as the `day` command lists them.
+    EveryOff,
+}
+
+/// Every occurrence of `compiled` on a local date, as [`Schedules::day`] decides each one, keeping
+/// those `kept` says. Dated overrides live in the database and are not applied.
+pub(crate) fn firings_on(
+    registry: &Registry,
+    compiled: &CompiledSchedule,
+    date: NaiveDate,
+    kept: Kept,
+) -> Result<Vec<Firing>, ScheduleLookup> {
+    let mut firings = Vec::new();
+    for occurrence in planned(registry, compiled, date, kept)? {
+        let decision = plan::decide(registry, compiled, &occurrence).map_err(ScheduleLookup::Failed)?;
+        let (for_date, skipped) = match decision {
+            Decision::Run { for_date } => (Some(for_date), None),
+            no_run => (None, no_run.no_run_reason()),
+        };
+        firings.push(Firing::of(registry, compiled, occurrence, for_date, skipped)?);
+    }
+    Ok(firings)
+}
+
+/// The schedule's occurrences on a date, planned as the engine plans them, except that a date the
+/// engine plans none on keeps them as `kept` says. Without [`Kept::EveryOff`], none on a date its
+/// task's dates rule turns off, for a schedule that picks no date.
+fn planned(
+    registry: &Registry,
+    compiled: &CompiledSchedule,
+    date: NaiveDate,
+    kept: Kept,
+) -> Result<Vec<Occurrence>, ScheduleLookup> {
+    let (day, source) = plan::plan_for(registry, compiled, &[], date).map_err(ScheduleLookup::Failed)?;
+    let keep = match kept {
+        Kept::RuleSkips => source == PlanSource::ScheduleRule,
+        Kept::EveryOff => matches!(source, PlanSource::ScheduleRule | PlanSource::TaskDates),
+    };
+    Ok(compiled.occurrences_on(date, if keep { &DayPlan::Normal } else { &day }))
 }
 
 fn sort(firings: &mut [Firing]) {

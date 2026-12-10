@@ -44,7 +44,7 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
 
 /// A link in words: `after a and b when rule, when changed, mapped by function`, or `with input`
 /// and the input's JSON in place of `mapped by`.
-fn link(link: &LinkSpec) -> String {
+pub(crate) fn link(link: &LinkSpec) -> String {
     let mut text = format!("after {}", link.parents.join(" and "));
     if let Some(when) = &link.when {
         write!(text, " when {}", when.name).ok();
@@ -109,13 +109,11 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
     lines
 }
 
-/// Every pipeline with its tasks, sorted, as `check` prints it.
+/// Every pipeline with its tasks, in the order written, as `check` prints it.
 pub(crate) fn pipelines(registry: &Registry) -> String {
     let mut text = String::new();
-    for (pipeline, tasks) in &registry.pipelines {
+    for (pipeline, tasks) in registry.pipelines_as_written() {
         writeln!(text, "{pipeline}").ok();
-        let mut tasks = tasks.clone();
-        tasks.sort_unstable();
         for name in tasks {
             let Some(task) = registry.task(name) else { continue };
             let kind = if task.spec.is_program() { " (program)" } else { "" };

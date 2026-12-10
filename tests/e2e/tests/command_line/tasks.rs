@@ -1,5 +1,5 @@
-//! `tasks`: the list of tasks and how to run one, and the refusals that point to it when `run-once`
-//! or `start` names a task the definition lacks or none at all.
+//! `tasks`: the list of tasks, how to run one and what it does on a date, `day`, and the refusals
+//! that point to `tasks` when `run-once` or `start` names a task the definition lacks or none at all.
 
 use std::process::{Command, Stdio};
 
@@ -123,4 +123,20 @@ fn a_missing_task_name_lists_the_tasks() {
         assert!(error.contains("reads_a_market"), "{error}");
         assert!(error.contains("Run `e2e-app tasks <name>` to see how to run one."), "{error}");
     }
+}
+
+#[test]
+fn tasks_with_a_date_and_day_read_their_arguments() {
+    let (ok, printed) = support::e2e_app(&["tasks", "backfilled_day", "--date", "2030-01-07"]);
+    assert!(ok, "{printed}");
+    assert!(printed.starts_with("backfilled_day on 2030-01-07, in pipeline "), "{printed}");
+    assert!(printed.contains("\nWindow, in "), "{printed}");
+
+    let (code, error) = exit_and_error(&["tasks", "backfilled_day", "--input", "1"]);
+    assert_eq!(code, Some(2), "--input needs --date: {error}");
+
+    let (ok, printed) = support::e2e_app(&["day", "2030-01-07"]);
+    assert!(ok, "{printed}");
+    assert!(printed.starts_with("2030-01-07 in "), "{printed}");
+    assert!(printed.contains("Dated overrides and pauses are in the database"), "{printed}");
 }

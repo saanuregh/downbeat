@@ -13,15 +13,14 @@ const CLOSE_ENOUGH: f64 = 0.7;
 /// How wide a line of task names may grow before it wraps.
 const LINE_WIDTH: usize = 100;
 
-/// `tasks`: every pipeline's tasks, sorted, one line each: name, tags and the doc's first sentence.
+/// `tasks`: every pipeline's tasks, in the order written, one line each: name, tags and the doc's
+/// first sentence.
 pub(crate) fn list(registry: &Registry, binary: &str) -> String {
     let name_width = registry.tasks.keys().map(|name| name.len()).max().unwrap_or_default();
     let tag_width = registry.tasks.values().map(|task| tags(task).len()).max().unwrap_or_default();
     let mut text = String::new();
-    for (pipeline, names) in &registry.pipelines {
+    for (pipeline, names) in registry.pipelines_as_written() {
         writeln!(text, "{pipeline}").ok();
-        let mut names = names.clone();
-        names.sort_unstable();
         for task in names.iter().filter_map(|name| registry.task(name)) {
             let summary = task.spec.description.map_or_else(String::new, first_sentence);
             let line = format!("  {:name_width$}  {:tag_width$}  {summary}", task.spec.name, tags(task));
@@ -80,11 +79,12 @@ pub(crate) fn unknown_task(registry: &Registry, name: &str, binary: &str) -> Str
     format!("there is no task named {name}{guess}\nRun `{binary} tasks` to list every task.")
 }
 
-/// The refusal when `run-once` or `start` names no task: every task's name, wrapped.
+/// The refusal when `run-once` or `start` names no task: every task's name, in the order written,
+/// wrapped.
 pub(crate) fn no_task_named(registry: &Registry, binary: &str) -> String {
     let mut text = "say which task to run. The tasks are:\n".to_owned();
     let mut line = String::new();
-    for name in registry.tasks.keys() {
+    for name in registry.tasks_as_written().map(|task| task.spec.name) {
         if !line.is_empty() && line.len() + 2 + name.len() > LINE_WIDTH {
             writeln!(text, "{}", line.trim_end()).ok();
             line.clear();
