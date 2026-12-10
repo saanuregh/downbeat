@@ -19,7 +19,7 @@ pipeline
     .task(rebuild_history)
     .queue(HEAVY)
     .timeout(3.hours())
-    .attempts(3)
+    .retries(2)
     .retry_after(1.minutes()..=10.minutes());
 ```
 
@@ -29,9 +29,9 @@ pipeline
 | `.priority(10)` | Higher is claimed first within a queue (an `i16`). | `0` |
 | `.timeout(2.hours())` | The function is asked to stop, then killed, after this long. The clock starts when the function is called. Preparing the run (building its input, testing its conditions) has a timeout of the same length. | 5 minutes |
 | `.time_to_stop(10.minutes())` | How long the function or program has to stop once asked, before it is killed. At a worker's shutdown it gets at most the definition's `time_to_stop`, so a deploy fits in `stop_within`; `check` warns when it is longer than `stop_within`. | The definition's `time_to_stop` |
-| `.attempts(3)` | How many failed calls a run may have before it fails for good (a `u16`). | 1 |
-| `.retry_after(1.minutes()..=10.minutes())` | The delay before the next attempt. It doubles from the first value up to the second. A single duration is a constant delay. | 30 seconds up to 10 minutes |
-| `.retry_on([Failure::Error, Failure::Timeout])` | Which failures get another attempt: `Error`, `Timeout`, `Crash`. A panic never does. | `[Failure::Error]` |
+| `.retries(2)` | How many more tries a run gets after a failed one, before it fails for good (a `u16`). | 0 |
+| `.retry_after(1.minutes()..=10.minutes())` | The delay before a retry. It doubles from the first value up to the second. A single duration is a constant delay. Needs `retries`. | 30 seconds up to 10 minutes |
+| `.retry_on([Failure::Error, Failure::Timeout])` | Which failures get a retry: `Error`, `Timeout`, `Crash`. A panic never does. Needs `retries`. | Every kind: `[Failure::Error, Failure::Timeout, Failure::Crash]` |
 | `.if_not_ready_wait(5.minutes())` | How soon a waiting run is looked at again after `not_ready`. | 1 minute |
 | `.start_within(4.hours())` | A run still queued this long after it was created, and after it was due, fails as `gave_up`. A start with `wait_until` is due at that time, so a run booked days ahead does not give up early. | 24 hours |
 | `.one_at_a_time_per("account")` | No two runs with the same value of this input field execute at once. The field is named as the input's JSON spells it. | Off |
@@ -64,12 +64,11 @@ pipeline
 A setting that cannot work is a [`check` problem](testing.md#check), so the worker refuses to start
 and a test of the definition fails:
 
-- `.attempts(0)`;
 - a zero duration, such as `0.seconds()`, for `timeout`, `time_to_stop`, `if_not_ready_wait`,
   `start_within`, `keep_runs_for` or `expect_success_every`;
 - `.keep_chains_at_most(0)`;
-- `retry_on` or `retry_after` with one attempt (`attempts` left out, or `1`), because they do nothing
-  then;
+- `retry_on` or `retry_after` without `retries` (left out, or `0`), even when set to the default,
+  because they do nothing then;
 - a `retry_after` whose first delay is above its maximum, such as `2.hours()..=10.minutes()`;
 - `if_changed` or `accepts` on a task with no input, because there is nothing to compare or test;
 - a `one_at_a_time_per` field that is not one of the input's fields. A hand-written `TaskData` lists its
@@ -80,13 +79,15 @@ and a test of the definition fails:
 
 ## When a run fails
 
-A run gets another attempt only when its task allows one. With the default of one attempt, a
-failed run fails for good.
+A run gets a retry only when its task allows one. With the default of no retries, a failed run
+fails for good.
 
-- `attempts` counts failed calls. A wait (`not_ready`) or an interruption by a deploy is not one.
-- `retry_on` says which failures get another attempt: an error by default, a timeout or a crash
-  only when listed. A panic, `fail_without_retry("…")`, a bad input or an output that is too large never does.
-- Between attempts the run waits in the queue as `backing_off`, for a delay that doubles from the
+- `retries` counts failed tries. A wait (`not_ready`) or an interruption by a deploy is not one.
+- `retry_on` says which failures get a retry: every kind (an error, a timeout, a crash) by
+  default; list the kinds to narrow it, such as `.retry_on([Failure::Error])` for work that must
+  not run again after a crash. A panic, `fail_without_retry("…")`, a bad input or an output that is
+  too large never does.
+- Between tries the run waits in the queue as `backing_off`, for a delay that doubles from the
   `retry_after`'s first value up to its maximum.
 - A run that fails for good starts no child, and its schedules fire as usual. To be told, write an
   `on_event` callback ([Monitoring](../run/monitoring.md)). A person can retry the step or restart
@@ -94,9 +95,9 @@ failed run fails for good.
 
 `check`, the API's task view and the console's task page start a task's settings with the longest
 a run can work: every try up to its timeout, plus the waits between tries. With `.timeout(75.minutes())`
-and `.attempts(2)` it reads "each try up to 1h15m; up to 2 tries on error, 30s apart; at most
-2h30m30s of work". It leaves out time spent queued, waiting for a turn or until ready, the kill
-grace, and a deploy's interruption, which spends no attempt.
+and `.retries(1)` it reads "each try up to 1h15m; up to 2 tries on error, timeout, crash, 30s
+apart; at most 2h30m30s of work". It leaves out time spent queued, waiting for a turn or until
+ready, the kill grace, and a deploy's interruption, which spends no retry.
 
 How each ending of a function counts is in [how a function ends](tasks.md#how-a-function-ends);
 every failure reason is in [Runs](../operate/runs.md#how-a-run-failed-failed_because).

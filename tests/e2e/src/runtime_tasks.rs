@@ -78,13 +78,13 @@ pub fn exits_with_three() -> Program {
     shell("exit 3")
 }
 
-/// Panics, though every retryable kind is listed and attempts remain.
+/// Panics, though every retryable kind is listed and retries remain.
 #[task]
 pub async fn panics_with_attempts(_run: Run) -> TaskResult<()> {
     panic!("this task panics on purpose");
 }
 
-/// Returns more than 64 KiB, though every retryable kind is listed and attempts remain.
+/// Returns more than 64 KiB, though every retryable kind is listed and retries remain.
 #[task]
 pub async fn too_big_with_attempts(_run: Run) -> TaskResult<String> {
     Ok("x".repeat(70 * 1024))
@@ -96,7 +96,7 @@ pub async fn bad_input_with_attempts(_run: Run, input: Number) -> TaskResult<Num
     Ok(input)
 }
 
-/// Always fails, and waits a minute before its second attempt.
+/// Always fails, and waits a minute before its retry.
 #[task]
 pub async fn fails_then_waits_a_minute(_run: Run) -> TaskResult<()> {
     Err(TaskError::msg("fails on purpose"))
@@ -286,7 +286,7 @@ pub async fn checkpoints_then_fails(run: Run) -> TaskResult<Text> {
     Err(TaskError::msg("fails on purpose after saving a checkpoint"))
 }
 
-/// Fails with `fail_without_retry`, though attempts remain and `retry_on` lists every retryable kind.
+/// Fails with `fail_without_retry`, though retries remain and `retry_on` lists every retryable kind.
 #[task]
 pub async fn fails_for_good(_run: Run) -> TaskResult<()> {
     fail_without_retry("the account is closed")
@@ -360,24 +360,24 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         }),
     ));
     pipeline.task(checkpoints_too_much);
-    pipeline.task(kills_itself).attempts(2).retry_after(1.seconds());
-    pipeline.task(exits_with_three).attempts(2).retry_after(1.seconds());
-    pipeline.task(panics_with_attempts).attempts(3).retry_after(1.seconds()).retry_on([
+    pipeline.task(kills_itself).retries(1).retry_after(1.seconds());
+    pipeline.task(exits_with_three).retries(1).retry_after(1.seconds());
+    pipeline.task(panics_with_attempts).retries(2).retry_after(1.seconds()).retry_on([
         Failure::Error,
         Failure::Timeout,
         Failure::Crash,
     ]);
-    pipeline.task(too_big_with_attempts).attempts(3).retry_after(1.seconds()).retry_on([
+    pipeline.task(too_big_with_attempts).retries(2).retry_after(1.seconds()).retry_on([
         Failure::Error,
         Failure::Timeout,
         Failure::Crash,
     ]);
-    pipeline.task(bad_input_with_attempts).attempts(3).retry_after(1.seconds()).retry_on([
+    pipeline.task(bad_input_with_attempts).retries(2).retry_after(1.seconds()).retry_on([
         Failure::Error,
         Failure::Timeout,
         Failure::Crash,
     ]);
-    pipeline.task(fails_then_waits_a_minute).attempts(2).retry_after(1.minutes());
+    pipeline.task(fails_then_waits_a_minute).retries(1).retry_after(1.minutes());
     pipeline.task(on_an_unserved_queue).queue(NOBODY_SERVES);
     pipeline.task(waits_its_turn_for_file).one_at_a_time_per("lane").if_not_ready_wait(1.seconds());
     pipeline.task(needed_first);
@@ -400,7 +400,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         .accepts(counts_lane_conditions)
         .one_at_a_time_per("lane")
         .after(relays.map(|relayed: Text| InLane { lane: "slow".into(), text: relayed.text }));
-    pipeline.task(doubles_its_wait).attempts(3).retry_after(1.seconds()..=8.seconds());
+    pipeline.task(doubles_its_wait).retries(2).retry_after(1.seconds()..=8.seconds());
     pipeline.task(reports_progress);
     pipeline
         .task(ticks_unless_unchanged)
@@ -409,17 +409,17 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline
         .task(naps_on_the_quick_queue)
         .queue(crate::QUICK)
-        .attempts(2)
+        .retries(1)
         .retry_after(1.seconds())
         .retry_on([Failure::Error, Failure::Crash]);
     pipeline.task(exits_by_itself);
     pipeline.task(not_ready_for_two_seconds).if_not_ready_wait(2.seconds());
     pipeline.task(exits_not_ready_for_two_seconds).if_not_ready_wait(2.seconds());
-    pipeline.task(program_is_missing).attempts(2).retry_after(1.seconds());
+    pipeline.task(program_is_missing).retries(1).retry_after(1.seconds());
     pipeline.task(checkpoints_then_marks);
     pipeline.task(checkpoints_marks_then_waits);
-    pipeline.task(checkpoints_then_fails).attempts(2).retry_after(1.seconds());
-    pipeline.task(fails_for_good).attempts(3).retry_after(1.seconds()).retry_on([
+    pipeline.task(checkpoints_then_fails).retries(1).retry_after(1.seconds());
+    pipeline.task(fails_for_good).retries(2).retry_after(1.seconds()).retry_on([
         Failure::Error,
         Failure::Timeout,
         Failure::Crash,

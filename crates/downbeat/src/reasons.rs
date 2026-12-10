@@ -148,7 +148,7 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     }
 }
 
-pub(crate) fn another_attempt(attempt: u32, attempts: u16, error: &str, next: DateTime<Utc>, zone: Tz) -> String {
+pub(crate) fn another_attempt(attempt: u32, attempts: u32, error: &str, next: DateTime<Utc>, zone: Tz) -> String {
     format!(
         "Attempt {attempt} of {attempts} failed ({}); attempt {} at {}.",
         first_line(error),
@@ -157,7 +157,7 @@ pub(crate) fn another_attempt(attempt: u32, attempts: u16, error: &str, next: Da
     )
 }
 
-pub(crate) fn failed(error: &str, attempt: u32, attempts: u16) -> String {
+pub(crate) fn failed(error: &str, attempt: u32, attempts: u32) -> String {
     if attempts > 1 {
         format!("Failed on attempt {attempt} of {attempts}: {}.", first_line(error))
     } else {
@@ -179,7 +179,7 @@ pub(crate) fn code_panicked(message: &str) -> String {
     format!("Failed: {}.", first_line(message))
 }
 
-pub(crate) fn timed_out(after: Duration, attempt: u32, attempts: u16) -> String {
+pub(crate) fn timed_out(after: Duration, attempt: u32, attempts: u32) -> String {
     format!("Failed: timed out after {} on attempt {attempt} of {attempts}.", format_duration(after))
 }
 

@@ -16,7 +16,7 @@ const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
 pub(crate) struct RunInfo {
     pub(crate) run_id: Uuid,
     pub(crate) task: String,
-    pub(crate) attempt: u32,
+    pub(crate) retries_so_far: u32,
     pub(crate) due_at: chrono::DateTime<chrono::Utc>,
     pub(crate) for_date: Option<chrono::NaiveDate>,
     pub(crate) dry_run: bool,

@@ -84,12 +84,12 @@ A list of clock times often stands in for something else. Say what you mean:
 
 | What is meant | Write |
 | --- | --- |
-| "Run once; if it fails, try again" | `daily_at([time!("07:33")])`, and `attempts = 3` on the task |
+| "Run once; if it fails, try again" | `daily_at([time!("07:33")])`, and `.retries(2)` on the task |
 | "It may not be ready yet; wait for it" | `daily_at([time!("17:15")])`, and the task returns `not_ready("…")` until it is |
 | "The source may change again; keep checking" | `every(30.minutes())`; the task returns `skip` when there is nothing yet; `if_changed` on what follows |
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
 | "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).unless_already_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
-| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at([time!("17:15")])`, and `.attempts(2).retry_after(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
+| "Try again an hour after a failure, whenever the date becomes ready" | `daily_at([time!("17:15")])`, and `.retries(1).retry_after(1.hours())` on the task; a `finish_by` in its `dates` rule bounds the retry |
 
 ## Trying until the work is done
 
@@ -120,7 +120,7 @@ pipeline
   queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). If that run then fails,
   that later time does not try again. So on a date whose [`from`](dated-tasks.md#a-tasks-dates)
   comes after several of the times, such as a late session's, those times make one run. To try
-  again after a failure whenever the date becomes ready, use `attempts` and `retry_after` instead.
+  again after a failure whenever the date becomes ready, use `retries` and `retry_after` instead.
 - Adding `.unless_already_done()` to a schedule does not start it again from now, because its times did not
   change.
 - With `every`, it checks every interval until the work is done. To wait for something outside the
@@ -414,8 +414,8 @@ fn upkeep(pipeline: &mut Pipeline, env: AppEnv) {
 - Every task exists in every deployment. A task with no schedule in one deployment still runs
   there when a person, a program or a link starts it.
 - A task that must never run somewhere, such as a backup that only production makes, is switched
-  off there with `.off(reason)` on its entry, under the same `if`:
-  `if env != AppEnv::Production { backup.off("backed up in production only"); }`. Keep the check
+  off there with `.off_if(condition, reason)` on its entry, with the same condition:
+  `pipeline.task(backup).off_if(env != AppEnv::Production, "backed up in production only")`. Keep the check
   out of the task's code, where `check` and the console cannot show it.
   - Every start is refused before a run exists, with "<task> is off in this deployment: <reason>":
     by hand, by a program, Run now, a backfill, a retry and `run-once`, even with

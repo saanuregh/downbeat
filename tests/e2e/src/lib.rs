@@ -110,11 +110,15 @@ pub async fn empty(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
+/// Fails for good when `Run::retries_so_far` is not one less than its count of calls.
 #[task]
-pub async fn flaky(_run: Run, input: Flaky) -> TaskResult<u32> {
+pub async fn flaky(run: Run, input: Flaky) -> TaskResult<u32> {
     let calls: u32 =
         std::fs::read_to_string(&input.counter).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0) + 1;
     std::fs::write(&input.counter, calls.to_string())?;
+    if run.retries_so_far() != calls - 1 {
+        return fail_without_retry(format!("call {calls} saw {} retries so far", run.retries_so_far()));
+    }
     if calls <= input.fail_times {
         return Err(TaskError::msg(format!("call {calls} fails on purpose")));
     }
@@ -136,6 +140,22 @@ pub async fn after_panics(_run: Run) -> TaskResult<()> {
 /// dump is written, which on a busy machine took longer than a test waits for the crash.
 #[task]
 pub async fn aborts(_run: Run) -> TaskResult<()> {
+    abort_without_a_dump()
+}
+
+/// Crashes as `aborts` does, with a retry and the default `retry_on`.
+#[task]
+pub async fn aborts_with_a_retry(_run: Run) -> TaskResult<()> {
+    abort_without_a_dump()
+}
+
+/// Crashes as `aborts` does, with a retry on errors only.
+#[task]
+pub async fn aborts_retried_on_errors_only(_run: Run) -> TaskResult<()> {
+    abort_without_a_dump()
+}
+
+fn abort_without_a_dump() -> ! {
     // SAFETY: `prctl(PR_SET_DUMPABLE, 0)` changes only this process's own dump flag.
     #[allow(unsafe_code)]
     unsafe {
@@ -480,15 +500,17 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
 }
 
 fn failures(pipeline: &mut Pipeline<AppState>) {
-    pipeline.task(flaky).attempts(3).retry_after(1.seconds());
+    pipeline.task(flaky).retries(2).retry_after(1.seconds());
     pipeline.task(panics);
     pipeline.task(after_panics).after(panics);
     pipeline.task(aborts);
+    pipeline.task(aborts_with_a_retry).retries(1).retry_after(1.seconds());
+    pipeline.task(aborts_retried_on_errors_only).retries(1).retry_after(1.seconds()).retry_on([Failure::Error]);
     pipeline.task(sleeps).timeout(2.seconds());
     pipeline
         .task(counts)
         .timeout(1.minutes())
-        .attempts(3)
+        .retries(2)
         .retry_after(1.seconds())
         .retry_on([Failure::Error, Failure::Crash]);
     pipeline.task(waits_for_file).if_not_ready_wait(1.seconds());
@@ -496,7 +518,7 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline
         .task(single)
         .one_at_a_time_per("account")
-        .attempts(2)
+        .retries(1)
         .retry_after(1.seconds())
         .retry_on([Failure::Error, Failure::Crash]);
     pipeline.task(per_account).one_at_a_time_per("account");
@@ -504,7 +526,7 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(fails_with_a_text_output);
     pipeline.task(leaves_a_process_behind);
     pipeline.task(times_out_with_a_helper).timeout(1.seconds());
-    pipeline.task(panics_while_prepared).accepts(tested_then_panics).attempts(2).retry_after(1.seconds()).retry_on([
+    pipeline.task(panics_while_prepared).accepts(tested_then_panics).retries(1).retry_after(1.seconds()).retry_on([
         Failure::Error,
         Failure::Crash,
         Failure::Timeout,
@@ -516,7 +538,7 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
         .task(times_out_while_prepared)
         .accepts(slow_the_first_time)
         .timeout(1.seconds())
-        .attempts(2)
+        .retries(1)
         .retry_after(1.seconds())
         .retry_on([Failure::Timeout]);
     pipeline.task(slow_to_prepare).accepts(after_five_seconds);
@@ -532,7 +554,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline
         .task(prepared_once)
         .accepts(counts_conditions)
-        .attempts(2)
+        .retries(1)
         .retry_after(1.seconds())
         .retry_on([Failure::Error, Failure::Crash]);
     pipeline.task(frequent_flop).timeout(1.minutes()).keep_chains_at_most(20);
@@ -548,7 +570,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(chorus).after((sings_loud, sings_soft));
     pipeline.task(warns);
     pipeline.task(after_warns).after(warns);
-    pipeline.task(warns_then_recovers).attempts(2).retry_after(1.seconds());
+    pipeline.task(warns_then_recovers).retries(1).retry_after(1.seconds());
     pipeline.task(warns_then_fails);
     pipeline.task(warns_then_times_out).timeout(1.seconds());
     pipeline.task(warns_with_a_nul);

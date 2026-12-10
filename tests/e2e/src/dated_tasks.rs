@@ -249,7 +249,7 @@ fn by_the_input(_date: NaiveDate, deadline: &Deadline) -> DateIs {
 /// Undated; its first call outlasts its latest start and fails, so its second may not start.
 #[task]
 pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
-    if run.attempt() == 1 {
+    if run.retries_so_far() == 0 {
         let left = deadline.at.map_or_default(|at| (at - chrono::Utc::now()).to_std().unwrap_or_default());
         tokio::time::sleep(left + std::time::Duration::from_millis(200)).await;
         return Err(TaskError::msg("fails on purpose after its latest start"));
@@ -297,7 +297,7 @@ fn finish_by_the_input(_date: NaiveDate, finish: &FinishBy) -> DateIs {
 /// its first call fails after that long.
 #[task]
 pub async fn finishes_by_input(run: Run, finish: FinishBy) -> TaskResult<()> {
-    if run.attempt() == 1 && finish.first_call_ms > 0 {
+    if run.retries_so_far() == 0 && finish.first_call_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(finish.first_call_ms)).await;
         return Err(TaskError::msg("fails on purpose"));
     }
@@ -321,14 +321,14 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .schedule(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
     pipeline.task(follows_by_midnight).dates(by_its_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).dates(by_its_own_midnight).after(starts_by_midnight);
-    pipeline.task(deadline_in_input).dates(by_the_input).attempts(2).retry_after(1.seconds());
+    pipeline.task(deadline_in_input).dates(by_the_input).retries(1).retry_after(1.seconds());
     pipeline.task(waits_then_expires).dates(in_the_window);
     pipeline
         .task(finishes_by_input)
         .dates(finish_by_the_input)
         .timeout(5.seconds())
         .time_to_stop(1.seconds())
-        .attempts(2)
+        .retries(1)
         .retry_after(1.seconds());
     pipeline.task(needs_odd_root).needs(odd_root.done_on_same_date());
     pipeline

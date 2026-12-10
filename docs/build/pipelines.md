@@ -39,7 +39,7 @@ definition.pipeline("market_hours", market_hours);
 | A test of the input | `.accepts(rule)`, a named `fn(&Input) -> bool`; see [accepting an input](tasks.md#accepting-an-input) |
 | An input that changed | `.if_changed()` |
 | The task's own dates, when each is ready, and its latest start | `.dates(rule)`; see [a task's dates](dated-tasks.md#a-tasks-dates) |
-| Nothing, in this deployment | `.off(reason)`; see [different deployments](schedules.md#different-deployments) |
+| Nothing, in this deployment | `.off_if(condition, reason)`; see [different deployments](schedules.md#different-deployments) |
 
 ## Links: data flows from parent to child
 

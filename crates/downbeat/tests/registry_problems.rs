@@ -250,44 +250,57 @@ fn an_empty_daily_at_is_reported() {
 }
 
 #[task]
-async fn retries_without_attempts(_run: Run) -> TaskResult<()> {
+async fn retry_on_without_retries(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 #[task]
-async fn backs_off_without_attempts(_run: Run) -> TaskResult<()> {
+async fn retry_on_every_kind_without_retries(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 #[task]
-async fn retries_with_attempts(_run: Run) -> TaskResult<()> {
+async fn retry_after_without_retries(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn retry_after_the_default_without_retries(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn retry_settings_with_retries(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
 fn retry_limits(pipeline: &mut Pipeline) {
-    pipeline.task(retries_without_attempts).attempts(1).retry_on([Failure::Error, Failure::Timeout]);
-    pipeline.task(backs_off_without_attempts).attempts(1).retry_after(Duration::from_mins(1));
+    pipeline.task(retry_on_without_retries).retry_on([Failure::Error, Failure::Timeout]);
+    // The default, written out: still refused, because without retries it does nothing.
+    pipeline.task(retry_on_every_kind_without_retries).retry_on([Failure::Error, Failure::Timeout, Failure::Crash]);
+    pipeline.task(retry_after_without_retries).retries(0).retry_after(Duration::from_mins(1));
     pipeline
-        .task(retries_with_attempts)
-        .attempts(2)
+        .task(retry_after_the_default_without_retries)
+        .retry_after(Duration::from_secs(30)..=Duration::from_mins(10));
+    pipeline
+        .task(retry_settings_with_retries)
+        .retries(1)
         .retry_on([Failure::Error, Failure::Timeout])
         .retry_after(Duration::from_mins(1));
 }
 
 #[test]
-fn a_retry_limit_with_one_attempt_is_reported() {
+fn a_retry_setting_without_retries_is_reported() {
     let problems = problems_of(&[("p", retry_limits)]);
-    assert_reported(&problems, "retries_without_attempts: retry_on has no effect with one attempt; set attempts");
-    assert_reported(&problems, "backs_off_without_attempts: retry_after has no effect with one attempt; set attempts");
+    let no_effect = "has no effect without retries; set retries to 1 or more";
+    assert_reported(&problems, &format!("retry_on_without_retries: retry_on {no_effect}"));
+    assert_reported(&problems, &format!("retry_on_every_kind_without_retries: retry_on {no_effect}"));
+    assert_reported(&problems, &format!("retry_after_without_retries: retry_after {no_effect}"));
+    assert_reported(&problems, &format!("retry_after_the_default_without_retries: retry_after {no_effect}"));
     assert!(
-        !problems.iter().any(|problem| problem.starts_with("retries_with_attempts")),
-        "with attempts, retry_on and retry_after are fine: {problems:#?}"
+        !problems.iter().any(|problem| problem.starts_with("retry_settings_with_retries")),
+        "with retries, retry_on and retry_after are fine: {problems:#?}"
     );
-}
-
-#[task]
-async fn no_attempts(_run: Run) -> TaskResult<()> {
-    Ok(())
 }
 
 #[task]
@@ -331,12 +344,11 @@ async fn retry_after_above_its_max(_run: Run) -> TaskResult<()> {
 }
 
 fn zero_limits(pipeline: &mut Pipeline) {
-    pipeline.task(no_attempts).attempts(0);
     pipeline.task(zero_timeout).timeout(Duration::ZERO);
     pipeline.task(zero_if_not_ready_wait).if_not_ready_wait(Duration::ZERO);
     pipeline.task(zero_start_within).start_within(Duration::ZERO);
     pipeline.task(keeps_no_runs).keep_chains_at_most(0);
-    pipeline.task(retry_after_above_its_max).attempts(2).retry_after(Duration::from_mins(10)..=Duration::from_mins(1));
+    pipeline.task(retry_after_above_its_max).retries(1).retry_after(Duration::from_mins(10)..=Duration::from_mins(1));
     pipeline.task(zero_time_to_stop).time_to_stop(Duration::ZERO);
     pipeline.task(keeps_runs_for_no_time).keep_runs_for(Duration::ZERO);
     pipeline.task(expects_success_at_once).expect_success_every(Duration::ZERO);
@@ -345,7 +357,6 @@ fn zero_limits(pipeline: &mut Pipeline) {
 #[test]
 fn a_limit_that_cannot_work_is_reported() {
     let problems = problems_of(&[("p", zero_limits)]);
-    assert_reported(&problems, "no_attempts: attempts must be 1 or more");
     assert_reported(&problems, "zero_timeout: timeout must be more than zero");
     assert_reported(&problems, "zero_if_not_ready_wait: if_not_ready_wait must be more than zero");
     assert_reported(&problems, "zero_start_within: start_within must be more than zero");

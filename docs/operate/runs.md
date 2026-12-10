@@ -42,7 +42,7 @@ stateDiagram-v2
 ```
 
 A running run goes back to the queue when another run holds its turn, when it is not ready, when
-it failed and has another attempt, when its worker shuts down, or when its worker is lost and the
+it failed and has a retry left, when its worker shuts down, or when its worker is lost and the
 reaper takes it back. The reaper is the part of every downbeat process that takes back lost runs.
 `queued_because` says which.
 
@@ -77,15 +77,15 @@ A skipped run did not do its work. Nothing that follows it in the chain runs.
 
 ## How a run failed: `failed_because`
 
-Whether a failure gets another attempt depends on the task's attempts limit and on which kinds of
-failure the developer allowed to retry (`retry_on`).
+Whether a failure gets another attempt depends on how many retries the task allows (`retries`, none
+by default) and on which kinds of failure it retries (`retry_on`, every kind by default).
 
 | How | Meaning | Tried again? |
 | --- | --- | --- |
-| Error (`error`) | The task's code reported an error; the run's page shows it, with its causes. Also a program that could not be started; the reason says why. | While attempts remain. Errors are retried by default (`Error` in `retry_on`). |
+| Error (`error`) | The task's code reported an error; the run's page shows it, with its causes. Also a program that could not be started; the reason says why. | While attempts remain, unless the developer left `Error` out of `retry_on` |
 | Panic (`panic`) | The task's code crashed with a panic (a Rust program's own crash). Also a panic in the product's code that the worker calls to prepare the run, such as the code that adapts a parent's output into this run's input (a link's `map`) or reads the input, or in a program task's function. | Never |
-| Crash (`crash`) | The process running the task died without the worker stopping it: an abort, a signal, or the machine running out of memory. Also a worker that stopped responding while the task ran; the reason names the lost worker. | Only if the developer allowed it (`Crash` in `retry_on`) |
-| Timeout (`timeout`) | The task ran past its time limit. Also preparing the run, or a program task's function, taking longer than the limit. | Only if the developer allowed it (`Timeout` in `retry_on`) |
+| Crash (`crash`) | The process running the task died without the worker stopping it: an abort, a signal, or the machine running out of memory. Also a worker that stopped responding while the task ran; the reason names the lost worker. | While attempts remain, unless the developer left `Crash` out of `retry_on` |
+| Timeout (`timeout`) | The task ran past its time limit. Also preparing the run, or a program task's function, taking longer than the limit. | While attempts remain, unless the developer left `Timeout` out of `retry_on` |
 | Exit code (`exit_code`) | A program ended with a failure status: any status other than 0, 75 or 76. The run's page shows the end of its standard error. | Like an error |
 | Signal (`signal`) | A program was killed by a signal the worker did not send. | Like an error |
 | Bad input (`bad_input`) | The input did not fit what the task takes, the data handed over from a parent did not fit, or a program's argument looked like an option. Also a dry run of a task that does not take `DryRun`, queued before a deploy: one queued before the task stopped supporting dry runs, or a child an older build created in a dry chain. | Never |
@@ -97,7 +97,8 @@ failure the developer allowed to retry (`retry_on`).
 ## Attempts, calls and interruptions
 
 - "Attempt 2 of 3" counts failed calls, a lost worker's call among them. A wait, or an interruption
-  by a deploy, is not an attempt.
+  by a deploy, is not an attempt. The total is the task's `retries` plus the first try, so
+  `.retries(2)` reads "of 3".
 - `calls` counts every time the function was called; `interruptions` counts the shutdowns that
   interrupted it.
 - The run's page lists its last ten calls, each with the worker and build that made it and how it

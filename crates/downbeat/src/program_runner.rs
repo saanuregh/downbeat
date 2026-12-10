@@ -90,6 +90,7 @@ impl Redaction {
 /// What a program learns about its run through `TASK_*` variables.
 pub(crate) struct RunVariables {
     pub(crate) run_id: Uuid,
+    /// `TASK_ATTEMPT`: the try's number, 1 for the first.
     pub(crate) attempt: u32,
     pub(crate) dry_run: bool,
     pub(crate) for_date: Option<NaiveDate>,
@@ -341,7 +342,8 @@ async fn run_started_step(
     input: String,
     time_to_stop: Duration,
 ) -> Result<ProgramEnding, TaskError> {
-    let variables = RunVariables { run_id: run.id, attempt: run.attempt, dry_run: run.dry_run, for_date: run.for_date };
+    let variables =
+        RunVariables { run_id: run.id, attempt: run.retries_so_far + 1, dry_run: run.dry_run, for_date: run.for_date };
     let command = command(spec, env, &variables);
     let mut running = match start(step_spawner(), command, redaction, Group::Starters, input).await {
         Ok(running) => running,

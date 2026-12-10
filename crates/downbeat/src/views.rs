@@ -16,7 +16,7 @@ use crate::store::{chains, pauses, workers};
 
 /// A finished run.
 pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunDetail>) -> RunView {
-    let attempts = registry.task(&row.task_name).map_or(1, |task| i32::from(task.spec.limits.attempts));
+    let attempts = registry.task(&row.task_name).map_or(1, |task| i32::from(task.spec.limits.retries) + 1);
     // Failures count failed calls; a run that ended any other way was on the attempt after them. A
     // run marked as succeeded failed first, so its failures already count its last call.
     let attempt = i32::from(row.failures) + i32::from(row.status != RunStatus::Failed && row.marked_by.is_none());
@@ -81,7 +81,7 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
         views.push(RunView {
             pipeline: task.map(|task| task.pipeline.clone()),
             log_link: registry.log_link_for(row.run_id),
-            attempts: task.map_or(1, |task| i32::from(task.spec.limits.attempts)),
+            attempts: task.map_or(1, |task| i32::from(task.spec.limits.retries) + 1),
             run_id: row.run_id,
             task: row.task_name,
             chain_id: row.chain_id,

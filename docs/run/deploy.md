@@ -114,9 +114,9 @@ workers of heavy queues less often.
 
 When a worker dies without a clean shutdown, its runs wait until their lease has expired, plus ten
 seconds; then the reaper takes them back. A run whose
-function had started counts the lost call as a crash: it gets another attempt only when its task's
-`retry_on` lists `Crash` and attempts remain, and otherwise fails as `crash`. With the default
-limits (one attempt), the first lost worker fails the run. `on_event` receives `WorkerLost`.
+function had started counts the lost call as a crash: it gets another attempt only when its task has
+`retries` left and its `retry_on` lists `Crash`, as it does by default, and otherwise fails as
+`crash`. With the default limits (no retries), the first lost worker fails the run. `on_event` receives `WorkerLost`.
 
 ## Health checks
 

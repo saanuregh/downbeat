@@ -12,7 +12,7 @@ async fn send_report(run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 fn reports(pipeline: &mut Pipeline) {
-    pipeline.task(send_report).attempts(3).timeout(10.minutes()).schedule(daily_at([time!("18:00")]));
+    pipeline.task(send_report).retries(2).timeout(10.minutes()).schedule(daily_at([time!("18:00")]));
 }
 ```
 

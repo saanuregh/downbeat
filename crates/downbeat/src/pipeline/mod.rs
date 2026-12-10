@@ -168,23 +168,24 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// How many calls a run may make before a failure is final. Default: 1.
-    pub fn attempts(self, attempts: u16) -> Self {
-        self.entry.task.limits.attempts = attempts;
+    /// How many more tries a run gets after a failed one, before a failure is final. Default: 0.
+    pub fn retries(self, retries: u16) -> Self {
+        self.entry.task.limits.retries = retries;
         self
     }
 
-    /// The delay before another attempt: one duration for a constant delay, or `first..=max`
-    /// doubling up to `max`. Default: 30 seconds doubling up to 10 minutes.
+    /// The delay before a retry: one duration for a constant delay, or `first..=max` doubling up
+    /// to `max`. Default: 30 seconds doubling up to 10 minutes. Needs `retries`.
     pub fn retry_after(self, retry_after: impl Into<Backoff>) -> Self {
-        self.entry.task.limits.retry_after = retry_after.into();
+        self.entry.task.limits.retry_after = Some(retry_after.into());
         self
     }
 
-    /// Which failures deserve another attempt. Default: `[Failure::Error]`.
+    /// Which failures deserve a retry. Default: every kind, `[Failure::Error, Failure::Timeout,
+    /// Failure::Crash]`. Needs `retries`.
     pub fn retry_on(self, kinds: impl IntoIterator<Item = Failure>) -> Self {
         let kinds: Vec<Failure> = kinds.into_iter().collect();
-        self.entry.task.limits.retry_on = FailureSet::of(&kinds);
+        self.entry.task.limits.retry_on = Some(FailureSet::of(&kinds));
         self
     }
 
@@ -243,11 +244,12 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// Switch the task off in this deployment, for `reason`: every start is refused before a run
-    /// exists, its schedules never fire and a link creates no child. Write it under an `if`, as a
-    /// schedule for some deployments only is.
-    pub fn off(self, reason: impl Into<String>) -> Self {
-        self.entry.task.off = Some(reason.into());
+    /// Switch the task off in this deployment when `condition` is true, for `reason`: every start
+    /// is refused before a run exists, its schedules never fire and a link creates no child.
+    pub fn off_if(self, condition: bool, reason: impl Into<String>) -> Self {
+        if condition {
+            self.entry.task.off = Some(reason.into());
+        }
         self
     }
 

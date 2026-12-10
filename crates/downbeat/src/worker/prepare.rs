@@ -49,7 +49,7 @@ pub(crate) async fn prepare(
     };
     let started_at = chrono::Utc::now();
     let prepared = in_worker(&what, lease, deadline, &context.shutdown.stop_running, work).await;
-    // A timeout here is a failed call like any other, under `retry_on` and `attempts`; a panic
+    // A timeout here is a failed call like any other, under `retry_on` and `retries`; a panic
     // fails the run, as a function's panic does.
     let facts = super::CallFacts::new(context, task, run, started_at);
     let prepared = match prepared {

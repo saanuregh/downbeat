@@ -19,7 +19,7 @@ use proc_macro::TokenStream;
 /// async fn build_candles(run: Run, prices: Prices, state: &AppState) -> TaskResult<Candles> { todo!() }
 ///
 /// fn candles(pipeline: &mut Pipeline<AppState>) {
-///     pipeline.task(build_candles).queue(HEAVY).timeout(2.hours()).attempts(3);
+///     pipeline.task(build_candles).queue(HEAVY).timeout(2.hours()).retries(2);
 /// }
 /// ```
 #[proc_macro_attribute]

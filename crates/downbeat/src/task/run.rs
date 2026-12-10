@@ -22,7 +22,7 @@ use crate::task::ProgramEnv;
 #[allow(clippy::struct_field_names)] // `dry_run` is the term the API uses.
 pub struct Run {
     pub(crate) id: Uuid,
-    pub(crate) attempt: u32,
+    pub(crate) retries_so_far: u32,
     pub(crate) due_at: DateTime<Utc>,
     /// The date a dated task's run is for; `None` for an undated task.
     pub(crate) for_date: Option<NaiveDate>,
@@ -40,7 +40,7 @@ impl fmt::Debug for Run {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Run")
             .field("id", &self.id)
-            .field("attempt", &self.attempt)
+            .field("retries_so_far", &self.retries_so_far)
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
             .field("dry_run", &self.dry_run)
@@ -175,9 +175,11 @@ impl Run {
         self.due_at.with_timezone(&self.zone).date_naive()
     }
 
-    /// Which attempt this is, counting failed calls: 1 for the first.
-    pub fn attempt(&self) -> u32 {
-        self.attempt
+    /// How many retries came before this try, counting failed tries: 0 on the first try, 1 on
+    /// the first retry. A try that was not ready or was interrupted by a shutdown spends no retry,
+    /// so it does not count.
+    pub fn retries_so_far(&self) -> u32 {
+        self.retries_so_far
     }
 
     /// The run's id.
@@ -185,11 +187,11 @@ impl Run {
         self.id
     }
 
-    /// A run for `run-once`, for this date: attempt 1, due now.
+    /// A run for `run-once`, for this date: its first try, due now.
     pub(crate) fn for_run_once(for_date: Option<NaiveDate>, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
         Run {
             id: Uuid::nil(),
-            attempt: 1,
+            retries_so_far: 0,
             due_at: Utc::now(),
             for_date,
             dry_run,

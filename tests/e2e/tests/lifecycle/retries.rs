@@ -1,4 +1,4 @@
-//! Which failures get another attempt, the `retry_after` wait between them, and "check now" on a run that is
+//! Which failures get a retry, the `retry_after` wait between them, and "check now" on a run that is
 //! backing off.
 
 use crate::support;
@@ -60,6 +60,30 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     }
 }
 
+#[tokio::test]
+async fn a_crash_is_retried_by_default() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(aborts_with_a_retry, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.failed_because.as_deref(), Some("crash"), "{}", done.reason);
+    assert_eq!((done.calls, done.failures), (2, 2), "the crash was retried once: {}", done.reason);
+}
+
+#[tokio::test]
+async fn a_crash_is_not_retried_when_retry_on_leaves_it_out() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(aborts_retried_on_errors_only, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.failed_because.as_deref(), Some("crash"), "{}", done.reason);
+    assert_eq!((done.calls, done.failures), (1, 1), "a crash is not an error: {}", done.reason);
+}
+
 // 9.1: a checkpoint saved just before a call fails is read by the next attempt.
 #[tokio::test]
 async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attempt() {
@@ -74,9 +98,9 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
     assert_eq!(done.calls, 2);
 }
 
-// 4.2: `fail_without_retry` ends the run as `task_failed` on its first call, whatever `attempts` and `retry_on` say.
+// 4.2: `fail_without_retry` ends the run as `task_failed` on its first call, whatever `retries` and `retry_on` say.
 #[tokio::test]
-async fn fail_ends_the_run_at_once_though_attempts_remain() {
+async fn fail_ends_the_run_at_once_though_retries_remain() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);

@@ -118,11 +118,11 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     );
     // In dev, the database is not backed up, and the feed is polled once per quarter hour when it
     // publishes, so the demo's console is not flooded with skips.
-    let backups = pipeline.task(backup_database);
-    match deployment {
-        Deployment::Production => backups.schedule(daily_at([time!("03:00")])),
-        Deployment::Dev => backups.off("only production's database is backed up"),
-    };
+    let backups =
+        pipeline.task(backup_database).off_if(deployment == Deployment::Dev, "only production's database is backed up");
+    if deployment == Deployment::Production {
+        backups.schedule(daily_at([time!("03:00")]));
+    }
     let polls = pipeline.task(poll_feed).keep_runs_for(2.days());
     match deployment {
         Deployment::Production => polls.schedule(every(1.minutes())),

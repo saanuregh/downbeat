@@ -90,12 +90,12 @@ receive it, and a child's `if_changed` compares it.
 | --- | --- | --- |
 | Returns `Ok(output)` | `succeeded` | Children linked with `.after` or `.or_after` start, with the output. |
 | Returns `skip("reason")` | `skipped` (`task_skipped`) | Nothing that follows success runs. Use it for "there is nothing to do". |
-| Returns `not_ready("reason")` | Back to the queue | Called again after the task's `if_not_ready_wait`. Not a failure, and it spends no attempt. Use it for "what I need is not there yet". |
-| Returns `fail_without_retry("reason")` | `failed` (`task_failed`) | Never tried again, whatever `attempts` and `retry_on` say. Use it when another attempt cannot help, such as a closed account. |
-| Returns an error (`?` on an error) | Another attempt after the `retry_after` wait, while attempts remain; then `failed` (`error`) | |
-| Returns an error after its run was asked to stop | As the stop decides: back to the queue at a shutdown (interrupted, no attempt spent, continuing from its last checkpoint, if it stored one), `timeout` at a timeout, `cancelled` at a cancel | Use it to stop early with the work half done. |
+| Returns `not_ready("reason")` | Back to the queue | Called again after the task's `if_not_ready_wait`. Not a failure, and it spends no retry. Use it for "what I need is not there yet". |
+| Returns `fail_without_retry("reason")` | `failed` (`task_failed`) | Never tried again, whatever `retries` and `retry_on` say. Use it when a retry cannot help, such as a closed account. |
+| Returns an error (`?` on an error) | A retry after the `retry_after` wait, while retries remain and `retry_on` lists `Error`; then `failed` (`error`) | |
+| Returns an error after its run was asked to stop | As the stop decides: back to the queue at a shutdown (interrupted, no retry spent, continuing from its last checkpoint, if it stored one), `timeout` at a timeout, `cancelled` at a cancel | Use it to stop early with the work half done. |
 | Panics | `failed` (`panic`) | A panic is never retried. |
-| Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | `failed` (`crash`, `timeout`), or another attempt if `retry_on` lists that kind | |
+| Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | A retry while retries remain and `retry_on` lists that kind, as it does by default; then `failed` (`crash`, `timeout`) | |
 
 - `skip`, `not_ready` and `fail_without_retry` return `TaskResult`, so they sit beside `?`.
 - `?` takes any standard error, an `anyhow::Error`, a `String` or a `&str`. The stored message is
@@ -124,7 +124,7 @@ async fn load_settlement(run: Run, date: ForDate) -> TaskResult<u64> {
 }
 ```
 
-A failure that another attempt cannot fix, and an error with its cause:
+A failure that a retry cannot fix, and an error with its cause:
 
 ```rust
 #[task]
@@ -141,12 +141,12 @@ async fn post_statement(input: Statement) -> TaskResult<()> {
 }
 
 pipeline.task(load_settlement).if_not_ready_wait(5.minutes());
-pipeline.task(post_statement).attempts(3).retry_after(1.minutes());
+pipeline.task(post_statement).retries(2).retry_after(1.minutes());
 ```
 
 ### The contract every task accepts
 
-1. **Safe to run twice.** Runs are at least once: another attempt, or a lost worker, calls the
+1. **Safe to run twice.** Runs are at least once: a retry, or a lost worker, calls the
    function again.
 2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.asked_to_stop()` turns true. To stop
    early with the work half done, return an error: the stop then decides how the run ends, and a
@@ -213,7 +213,7 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 | `run.checkpoint(&state).await?` | State a later call of the same run reads to continue. At most 64 KiB. Stored before it returns, in place of the last one. An error when this worker no longer holds the run. Each call is a database write, so save one per step of real work, not per row. |
 | `run.last_checkpoint::<S>()` | What an earlier call of this run last saved. A checkpoint that no longer decodes as `S` reads as none, so the run starts over. |
 | `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
-| `run.due_at()`, `run.attempt()`, `run.id()` | When the run was due; which attempt this is (1 for the first, counting failed calls); its id. |
+| `run.due_at()`, `run.retries_so_far()`, `run.id()` | When the run was due; how many retries came before this try (0 on the first try, 1 on the first retry; a wait after `not_ready` or a shutdown's interruption does not count); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
 | `run.due_date()` | The date `run.due_at()` falls on in the definition's zone: the date an undated task's `dates` rule judged the run by, when its schedule is in that zone. Read it for "the day the run was due", because `run.today()` moves on when a run is late or retried after midnight. |
 

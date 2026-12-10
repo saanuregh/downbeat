@@ -76,7 +76,7 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 fn reports(pipeline: &mut Pipeline) {
     pipeline
         .task(nightly_report)
-        .attempts(3)
+        .retries(2)
         .schedule(daily_at([time!("23:30")]));
 }
 
@@ -91,8 +91,8 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-- The pipeline names the task once, gives its settings and says what starts it: up to three
-  attempts per run, every day at 23:30 London time, each run for that day. See
+- The pipeline names the task once, gives its settings and says what starts it: up to two
+  retries after a failed try, every day at 23:30 London time, each run for that day. See
   [task settings](limits.md). `time!("23:30")` is checked when the code is built. See
   [Pipelines](pipelines.md) and [Schedules](schedules.md).
 - A schedule's rule, `.decide(…)`, can make a run for another date, such as the day before; see

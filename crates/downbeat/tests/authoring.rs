@@ -103,7 +103,7 @@ fn has_files(archive: &Archive) -> bool {
 fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(bhav_archive)
-        .attempts(3)
+        .retries(2)
         .retry_after(30.seconds()..=10.minutes())
         .schedule(every(30.minutes()))
         .schedule(daily_at([time!("07:30")]).named("morning"))
@@ -118,7 +118,7 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(eod_report)
         .one_at_a_time_per("broker_id")
-        .attempts(3)
+        .retries(2)
         .retry_on([Failure::Error, Failure::Timeout])
         .after(bhav_archive.map(|a: Archive| OhlcInput { date: a.day.0, broker_id: 2 }));
     pipeline.task(day_report).after((bhav_archive, bhav_candles));

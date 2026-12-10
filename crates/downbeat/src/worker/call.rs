@@ -425,7 +425,7 @@ fn run_info(run: &RunRow) -> RunInfo {
     RunInfo {
         run_id: run.run_id,
         task: run.task_name.clone(),
-        attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
+        retries_so_far: u32::try_from(run.failures).unwrap_or(0),
         due_at: run.due_at,
         for_date: run.for_date,
         dry_run: run.dry_run,

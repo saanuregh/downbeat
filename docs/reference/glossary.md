@@ -13,7 +13,7 @@ a link to the page that explains it.
 | Program task | A task whose work is an outside program: a `#[program] fn` that returns a `Program`. See [program tasks](../build/program-tasks.md). |
 | State | The one value of the product's own, such as connections and clients, that a definition holds and its tasks take as `&State`. It is built once per process, when a task first needs it. See [state](../build/tasks.md#state). |
 | Task settings | What a task is and how far it may go, written on its pipeline entry and nowhere else: its limits, its `dates` and `accepts` rules, `if_changed` and `latest_date_only`. Every run obeys them, however it was started. See [task settings](../build/limits.md). |
-| Limit | One task setting about how a run is done, such as `queue`, `timeout`, `attempts` or `one_at_a_time_per`. See [task settings](../build/limits.md). |
+| Limit | One task setting about how a run is done, such as `queue`, `timeout`, `retries` or `one_at_a_time_per`. See [task settings](../build/limits.md). |
 | `dates` rule | A task rule: a function of a date, and of the input if the task takes one, that says whether the date is one of the task's and, if so, from when and until when its runs may start, and by when each call must be able to end. See [a task's dates](../build/dated-tasks.md#a-tasks-dates). |
 | `accepts` rule | A task rule: a function of the input that says whether the task does this input. A run whose input it rejects is skipped as `not_accepted`. See [accepting an input](../build/tasks.md#accepting-an-input). |
 | Dated task | A task that takes `date: ForDate`. Each of its runs is for one date, which links carry down the chain. See [dated tasks](../build/dated-tasks.md). |
@@ -34,7 +34,8 @@ a link to the page that explains it.
 | Start | Anything that asks for a run. A run records which kind started it: `schedule`, `link`, `person` (the console), `client` (the API or `InAppClient`), `backfill`, or `task` on a run stored by an earlier version's `run.start`. |
 | Run | One request to do a task with one input, and one date for a dated task. It is `queued` or `running` until it ends as `succeeded`, `skipped`, `failed`, `cancelled` or `expired`, with one reason. See [Runs](../operate/runs.md). |
 | Call | One invocation of the task's function or program for a run. A run can have several: another attempt, a wait after `not_ready`, a call cut short by a lost worker. |
-| Attempt | A run's attempt number is its failed calls plus one. Only failures count. |
+| Attempt | A run's attempt number is its failed calls plus one. Only failures count. A run has its task's `retries` plus one attempts. |
+| Retry | Another try of a run after a failed call, as the task's `retries` and `retry_on` allow. `run.retries_so_far()` counts them: 0 on the first try. |
 | Chain | A run and every run its links started, transitively. Cancelling and retrying act on a chain. See [chains](../build/pipelines.md#chains). |
 | First task | The task of the run that began a chain. Its `keep_runs_for` and `keep_chains_at_most` decide how long the chain is kept, and a join's parents must share one. See [chains](../build/pipelines.md#chains). |
 | Due time | When a run was due: its occurrence for a scheduled run, the `wait_until` time for a start that sets one, and when it was created for any other run. `run.due_at()` reads it. See [the `Run` value](../build/tasks.md#the-run-value). |

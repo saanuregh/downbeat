@@ -91,7 +91,7 @@ async fn if_changed_skips_a_child_whose_input_did_not_change() {
 }
 
 #[tokio::test]
-async fn a_failing_task_is_attempted_again_until_it_succeeds() {
+async fn a_failing_task_is_retried_until_it_succeeds_and_counts_its_retries() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
@@ -99,7 +99,8 @@ async fn a_failing_task_is_attempted_again_until_it_succeeds() {
 
     let run = client.start(flaky, Flaky { counter: counter.display().to_string(), fail_times: 2 }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.status, "succeeded");
+    // `flaky` checks `retries_so_far` against its calls: 0 on the first try, then 1 and 2.
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.failures, 2);
     assert_eq!(done.output, Some(serde_json::json!(3)));
     let _ = std::fs::remove_file(counter);

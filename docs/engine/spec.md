@@ -43,11 +43,11 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       that points to the pipeline entry.
    - e. `latest_date_only` must compile only on a dated task. Building the registry must refuse
       `if_changed` or `accepts` on a task with no input, because neither can do anything there.
-   - f. Building the registry must refuse a setting that cannot work (`attempts` 0; a zero
-      `timeout`, `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for` or
-      `expect_success_every`; `keep_chains_at_most` 0; `retry_on` or `retry_after` with one attempt; a
-      `retry_after` whose first value is above its maximum), because a role then refuses to start and
-      the mistake never reaches a deployment.
+   - f. Building the registry must refuse a setting that cannot work (a zero `timeout`,
+      `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for` or
+      `expect_success_every`; `keep_chains_at_most` 0; `retry_on` or `retry_after` set without
+      `retries`, even to its default; a `retry_after` whose first value is above its maximum),
+      because a role then refuses to start and the mistake never reaches a deployment.
    - g. `queue` takes a `Queue`, so a string does not compile, and `Queue::named` refuses, in a
       const at compile time, a name that is empty or has a character other than an ASCII letter,
       a digit, `_` or `-`, because a misspelt queue is one no worker serves.
@@ -58,7 +58,8 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
       when a worker claims it, before its function is called, as rule 1.9e does for a run with no
       date, because the function cannot be told it is a dry run. Retrying such a run must be
       refused, as starting one is.
-   - j. `.off(reason)` switches a task off in this deployment. Every start of it (by hand, a
+   - j. `.off_if(condition, reason)` switches a task off in this deployment when `condition` is
+      true. Every start of it (by hand, a
       program, Run now, a backfill, a retry, `run-once`) must be refused before a run exists with
       "<task> is off in this deployment: <reason>", whatever `ignore_conditions` says, because it
       is not a condition. A queued run of it must be skipped as `task_skipped` with
@@ -240,7 +241,7 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
    thread of its own process (rule 10.1). It stores the input, hash and turn key, fenced, when
    they differ from what the run carries; a run created with its input already carries them.
    Preparing is bounded by the run's timeout (rule 10.5), its lease and shutdown. A timeout while
-   preparing is a failed call: it gets another attempt when `retry_on` lists it and attempts
+   preparing is a failed call: it gets another attempt when `retry_on` lists it and retries
    remain (section 4). A panic while preparing fails the run as `panic`, with no other attempt.
    An input that does not fit fails it as `bad_input`. A run with `calls > 0` must never be
    prepared again; only its date's latest start is checked again before each later call
@@ -284,17 +285,21 @@ Modules: `worker/mod.rs`, `worker/prepare.rs`, `evaluate.rs`, `worker/call.rs`, 
 
 Modules: `task/limits.rs`, `worker/mod.rs`, `worker/decide.rs`, `reaper.rs`.
 
-1. A run's attempt number is `failures + 1`, where `failures` counts calls that ended in a
-   failure. A call whose worker was lost is such a call (section 9). Waits and interruptions must
-   not change it.
+1. A run's retries so far are `failures`, which counts calls that ended in a failure; its attempt
+   number is `failures + 1`, and `Run::retries_so_far()` returns `failures`. A call whose worker
+   was lost is such a call (section 9). Waits and interruptions must not change it. A run has
+   `retries + 1` attempts in all, which the reasons ("Attempt 2 of 3") and `RunView.attempts`
+   show.
 2. A failure of kind `Error`, `Timeout` or `Crash` (a crashed child, or a call whose worker was
-   lost) must get another attempt exactly when
-   `retry_on` contains the kind and the attempt number is less than `attempts`. Otherwise the run
-   fails. `panic`, `bad_input`, `output_too_large` and `task_failed` must never get
+   lost) must get another attempt exactly when `retry_on` contains the kind and `failures` is less
+   than `retries`. Otherwise the run fails. `retry_on` contains every kind unless the entry lists
+   fewer, because a retry is asked for to ride out a passing fault, and a timeout or a crash is as
+   often one as an error. `panic`, `bad_input`, `output_too_large` and `task_failed` must never get
    another attempt, whatever `retry_on` says. A program
    task's failure (`exit_code`, `signal`, or a program that could not start) is of kind `Error`.
 3. Another attempt must go back to the queue as `backing_off`, with `failures` raised by one,
-   after `min(first × 2^(n−2), max)` for attempt `n`, where `first..=max` is the task's `retry_after`.
+   after `min(first × 2^(n−1), max)` for retry `n` (1 for the first), where `first..=max` is the
+   task's `retry_after`.
 4. A wait (`not_ready`, a program's exit 75) must go back to the queue after `if_not_ready_wait`,
    with nothing counted.
 5. A queued run whose `created_at` and `due_at` are both more than its task's `start_within` ago
@@ -424,7 +429,7 @@ Modules: `worker/prepare.rs`, `evaluate.rs`, `store/history.rs`, `pipeline/need.
       when it names a rule of its own.
    - f. A date rule is called directly, not under the run's timeout, because it is quick,
       synchronous code (rule 1.10). A date rule that fails, here or for a `done_on_same_date()`
-      need, is a failed call (`error`), tried again under the task's `retry_on` and `attempts`.
+      need, is a failed call (`error`), tried again under the task's `retry_on` and `retries`.
    - g. The input is built and the `accepts` rule is called in one step before the date is checked,
       but the rule's answer is acted on only in its place in rule 6.3's order, so a false or
       failing `accepts` on an off date still ends the run as `date_off`.

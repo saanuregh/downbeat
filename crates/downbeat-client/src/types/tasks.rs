@@ -67,8 +67,8 @@ pub struct TaskView {
     /// Only in the single-task view, and only for a dated task: its 30 dates ending at its default
     /// date, oldest first, each by its latest run that is not a dry run. Empty otherwise.
     pub recent_dates: Vec<RecentDate>,
-    /// Why the task is off in this deployment (`.off(reason)`), so every start is refused and its
-    /// schedules never fire; null when it is on. Absent from an older server, which read as on.
+    /// Why the task is off in this deployment (`.off_if(condition, reason)`), so every start is
+    /// refused and its schedules never fire; null when it is on. Absent from an older server, which read as on.
     #[serde(default)]
     pub off: Option<String>,
 }

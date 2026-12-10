@@ -376,7 +376,7 @@ A service's `runs.retry` through `POST /rpc` takes the same path from step 3 on,
   lease through `lease_lost` or `lease_stops`. The reaper waits for the lease plus 10 s. So by
   the time another worker can claim the run, the old copy has been killed.
 - **A lost worker is a crash.** A run taken back after its function started counts a failed call
-  of kind `Crash`: the task's `retry_on` and `attempts` decide between another attempt and
+  of kind `Crash`: the task's `retry_on` and `retries` decide between another attempt and
   `failed`, as for a crashed child process.
 - **One lock per chain.** Ending a run, cancelling, retrying and marking as succeeded all lock the
   chain's row first (`FOR NO KEY UPDATE`, which reads `cancelled_at` too), then any run's row.

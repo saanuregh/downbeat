@@ -11,14 +11,14 @@ use downbeat::chrono::{TimeZone, Utc};
 use downbeat::testing::TestRun;
 
 #[tokio::test]
-async fn fails_once_fails_the_first_attempt_and_succeeds_the_second() {
+async fn fails_once_fails_the_first_try_and_succeeds_on_the_retry() {
     assert!(matches!(fails_once.test(&TestRun::new(fails_once)).await, Outcome::Failed(_)));
-    assert_eq!(fails_once.test(&TestRun::new(fails_once).attempt(2)).await, Outcome::Succeeded(()));
+    assert_eq!(fails_once.test(&TestRun::new(fails_once).retries_so_far(1)).await, Outcome::Succeeded(()));
 }
 
 #[tokio::test]
-async fn times_out_once_returns_at_once_on_the_second_attempt() {
-    assert_eq!(times_out_once.test(&TestRun::new(times_out_once).attempt(2)).await, Outcome::Succeeded(()));
+async fn times_out_once_returns_at_once_on_the_retry() {
+    assert_eq!(times_out_once.test(&TestRun::new(times_out_once).retries_so_far(1)).await, Outcome::Succeeded(()));
 }
 
 #[tokio::test]

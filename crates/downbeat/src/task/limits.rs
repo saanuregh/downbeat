@@ -20,12 +20,14 @@ pub(crate) struct Limits {
     /// is killed. `None` takes the definition's `Settings::time_to_stop`. A worker's shutdown never
     /// waits longer than the definition's, which `stop_within` bounds. A lost lease kills at once.
     pub time_to_stop: Option<Duration>,
-    /// How many failed calls a run may have before it fails for good.
-    pub attempts: u16,
-    /// The delay before the next attempt.
-    pub retry_after: Backoff,
-    /// Which failures deserve another attempt.
-    pub retry_on: FailureSet,
+    /// How many more tries a run gets after a failed one, before it fails for good.
+    pub retries: u16,
+    /// The delay before a retry; `None` until the entry sets it, so `check` can tell a setting
+    /// from the default. Read it through [`Limits::retry_after`].
+    pub retry_after: Option<Backoff>,
+    /// Which failures deserve a retry; `None` until the entry sets it, as for `retry_after`. Read
+    /// it through [`Limits::retry_on`].
+    pub retry_on: Option<FailureSet>,
     /// How often a waiting run is looked at again.
     pub if_not_ready_wait: Duration,
     /// A run still waiting this long after it was created fails.
@@ -47,9 +49,9 @@ impl Limits {
         priority: 0,
         timeout: Duration::from_mins(5),
         time_to_stop: None,
-        attempts: 1,
-        retry_after: Backoff { first: Duration::from_secs(30), max: Duration::from_mins(10) },
-        retry_on: FailureSet::ERROR,
+        retries: 0,
+        retry_after: None,
+        retry_on: None,
         if_not_ready_wait: Duration::from_mins(1),
         start_within: Duration::from_hours(24),
         turn: Turn::SameWork,
@@ -58,44 +60,63 @@ impl Limits {
         expect_success_every: None,
     };
 
-    /// The delay before attempt `next_attempt` (2 for the first retry): doubling from the first
-    /// delay up to the cap.
-    fn wait_before_attempt(&self, next_attempt: u32) -> Duration {
-        let doublings = next_attempt.saturating_sub(2).min(30);
-        self.retry_after.first.saturating_mul(1 << doublings).min(self.retry_after.max)
+    /// The delay before a retry when the entry sets none: 30 seconds doubling up to 10 minutes.
+    const DEFAULT_RETRY_AFTER: Backoff = Backoff { first: Duration::from_secs(30), max: Duration::from_mins(10) };
+
+    /// The delay before a retry, the entry's or the default.
+    pub(crate) fn retry_after(&self) -> Backoff {
+        self.retry_after.unwrap_or(Limits::DEFAULT_RETRY_AFTER)
     }
 
-    /// Whether a failure of this kind on attempt number `attempt` (counting from 1) gets another.
-    pub(crate) fn retries(&self, kind: Failure, attempt: u16) -> bool {
-        self.retry_on.contains(kind) && attempt < self.attempts
+    /// Which failures are retried, the entry's or the default: every kind.
+    pub(crate) fn retry_on(&self) -> FailureSet {
+        self.retry_on.unwrap_or(FailureSet::ALL)
     }
 
-    /// The wait before the next attempt after a failure of this kind on attempt number `attempt`,
+    /// How many tries a run gets in all: the first and its retries. The reasons and the API count
+    /// in tries.
+    pub(crate) fn tries(&self) -> u32 {
+        u32::from(self.retries) + 1
+    }
+
+    /// The delay before retry number `retry` (1 for the first): doubling from the first delay up
+    /// to the cap.
+    fn wait_before(&self, retry: u32) -> Duration {
+        let retry_after = self.retry_after();
+        let doublings = retry.saturating_sub(1).min(30);
+        retry_after.first.saturating_mul(1 << doublings).min(retry_after.max)
+    }
+
+    /// Whether a failure of this kind, after `retries_so_far` retries, gets another try.
+    fn retries_after(&self, kind: Failure, retries_so_far: u32) -> bool {
+        self.retry_on().contains(kind) && retries_so_far < u32::from(self.retries)
+    }
+
+    /// The wait before the next try after a failure of this kind, after `retries_so_far` retries,
     /// or `None` when the run fails for good.
-    pub(crate) fn wait_before_retry(&self, kind: Failure, attempt: u32) -> Option<Duration> {
-        self.retries(kind, u16::try_from(attempt).unwrap_or(u16::MAX)).then(|| self.wait_before_attempt(attempt + 1))
+    pub(crate) fn wait_before_retry(&self, kind: Failure, retries_so_far: u32) -> Option<Duration> {
+        self.retries_after(kind, retries_so_far).then(|| self.wait_before(retries_so_far + 1))
     }
 
     /// Why these limits cannot work as written, for `check`.
     pub(crate) fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        if self.attempts == 0 {
-            problems.push("attempts must be 1 or more; a run's first call is its first attempt".to_owned());
-        }
-        // Only a second attempt waits retry_after or reads `retry_on`, so with one they do nothing.
-        if self.attempts <= 1 {
-            if self.retry_on != Limits::DEFAULT.retry_on {
-                problems.push("retry_on has no effect with one attempt; set attempts to 2 or more".to_owned());
+        // Only a retry waits retry_after or reads retry_on, so without retries they do nothing,
+        // even when set to the default.
+        if self.retries == 0 {
+            if self.retry_on.is_some() {
+                problems.push("retry_on has no effect without retries; set retries to 1 or more".to_owned());
             }
-            if self.retry_after != Limits::DEFAULT.retry_after {
-                problems.push("retry_after has no effect with one attempt; set attempts to 2 or more".to_owned());
+            if self.retry_after.is_some() {
+                problems.push("retry_after has no effect without retries; set retries to 1 or more".to_owned());
             }
         }
-        if self.retry_after.first > self.retry_after.max {
+        let retry_after = self.retry_after();
+        if retry_after.first > retry_after.max {
             problems.push(format!(
                 "retry_after starts at {}, above its maximum of {}; write it first..=max",
-                format_duration(self.retry_after.first),
-                format_duration(self.retry_after.max)
+                format_duration(retry_after.first),
+                format_duration(retry_after.max)
             ));
         }
         // A zero timeout ends every call at once, a zero if_not_ready_wait requeues a waiting run without a
@@ -127,9 +148,8 @@ impl Limits {
     /// shutdown's requeue, which spends no try, are not counted.
     pub(crate) fn longest_run(&self) -> String {
         let each = format!("each try up to {}", format_duration(self.timeout));
-        let waits: Vec<Duration> =
-            (2..=u32::from(self.attempts)).map(|attempt| self.wait_before_attempt(attempt)).collect();
-        let total = self.timeout.saturating_mul(u32::from(self.attempts)) + waits.iter().sum::<Duration>();
+        let waits: Vec<Duration> = (1..=u32::from(self.retries)).map(|retry| self.wait_before(retry)).collect();
+        let total = self.timeout.saturating_mul(self.tries()) + waits.iter().sum::<Duration>();
         let total = format!("at most {} of work", format_duration(total));
         let (Some(shortest), Some(longest)) = (waits.first(), waits.last()) else {
             return format!("{each}; no retry; {total}");
@@ -139,8 +159,8 @@ impl Limits {
         } else {
             format!("{} to {}", format_duration(*shortest), format_duration(*longest))
         };
-        let on = self.retry_on.describe();
-        format!("{each}; up to {} tries on {on}, {apart} apart; {total}", self.attempts)
+        let on = self.retry_on().describe();
+        format!("{each}; up to {} tries on {on}, {apart} apart; {total}", self.tries())
     }
 
     /// The limits that differ from the defaults, in words, for `check` and the API.
@@ -159,16 +179,17 @@ impl Limits {
         if let Some(grace) = self.time_to_stop {
             lines.push(format!("time to stop {}", format_duration(grace)));
         }
-        if self.attempts != default.attempts || self.retry_after != default.retry_after {
+        if self.retries != default.retries || self.retry_after() != default.retry_after() {
+            let retry_after = self.retry_after();
             lines.push(format!(
-                "attempts {}, retry after {}..={}",
-                self.attempts,
-                format_duration(self.retry_after.first),
-                format_duration(self.retry_after.max)
+                "retries {}, retry after {}..={}",
+                self.retries,
+                format_duration(retry_after.first),
+                format_duration(retry_after.max)
             ));
         }
-        if self.retry_on != default.retry_on {
-            lines.push(format!("retry on {}", self.retry_on.describe()));
+        if self.retry_on() != default.retry_on() {
+            lines.push(format!("retry on {}", self.retry_on().describe()));
         }
         if self.if_not_ready_wait != default.if_not_ready_wait {
             lines.push(format!("if not ready wait {}", format_duration(self.if_not_ready_wait)));
@@ -190,7 +211,7 @@ impl Limits {
     }
 }
 
-/// The delay before another attempt: doubling from `first` up to `max`.
+/// The delay before a retry: doubling from `first` up to `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
     /// The delay before the first retry.
@@ -212,7 +233,7 @@ impl From<RangeInclusive<Duration>> for Backoff {
     }
 }
 
-/// A kind of failure that may deserve another attempt. A panic never does.
+/// A kind of failure that may deserve a retry. A panic never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     /// The function returned an error (or a program task's program exited with a failure status).
@@ -228,8 +249,8 @@ pub enum Failure {
 pub(crate) struct FailureSet(u8);
 
 impl FailureSet {
-    /// Retry on [`Failure::Error`] only: the default.
-    pub(crate) const ERROR: FailureSet = FailureSet::of(&[Failure::Error]);
+    /// Retry on every kind: the default.
+    pub(crate) const ALL: FailureSet = FailureSet::of(&[Failure::Error, Failure::Timeout, Failure::Crash]);
 
     /// The set of these kinds.
     pub(crate) const fn of(kinds: &[Failure]) -> Self {
@@ -291,35 +312,48 @@ mod tests {
 
     #[test]
     fn retry_after_doubles_up_to_its_cap() {
-        let limits = Limits { retry_after: (30.seconds()..=2.minutes()).into(), ..Limits::DEFAULT };
-        assert_eq!(limits.wait_before_attempt(2), 30.seconds());
-        assert_eq!(limits.wait_before_attempt(3), 60.seconds());
-        assert_eq!(limits.wait_before_attempt(4), 2.minutes());
-        assert_eq!(limits.wait_before_attempt(9), 2.minutes());
+        let limits = Limits { retry_after: Some((30.seconds()..=2.minutes()).into()), ..Limits::DEFAULT };
+        assert_eq!(limits.wait_before(1), 30.seconds());
+        assert_eq!(limits.wait_before(2), 60.seconds());
+        assert_eq!(limits.wait_before(3), 2.minutes());
+        assert_eq!(limits.wait_before(8), 2.minutes());
     }
 
     #[test]
-    fn retries_only_listed_kinds_while_attempts_remain() {
-        let limits =
-            Limits { attempts: 3, retry_on: FailureSet::of(&[Failure::Error, Failure::Timeout]), ..Limits::DEFAULT };
-        assert!(limits.retries(Failure::Timeout, 1));
-        assert!(!limits.retries(Failure::Crash, 1));
-        assert!(!limits.retries(Failure::Error, 3));
+    fn retries_only_listed_kinds_while_retries_remain() {
+        let limits = Limits {
+            retries: 2,
+            retry_on: Some(FailureSet::of(&[Failure::Error, Failure::Timeout])),
+            ..Limits::DEFAULT
+        };
+        assert!(limits.retries_after(Failure::Timeout, 0));
+        assert!(!limits.retries_after(Failure::Crash, 0));
+        assert!(limits.retries_after(Failure::Error, 1));
+        assert!(!limits.retries_after(Failure::Error, 2));
+    }
+
+    #[test]
+    fn retries_every_kind_by_default() {
+        let limits = Limits { retries: 1, ..Limits::DEFAULT };
+        for kind in [Failure::Error, Failure::Timeout, Failure::Crash] {
+            assert!(limits.retries_after(kind, 0), "{kind:?}");
+        }
+        assert!(!Limits::DEFAULT.retries_after(Failure::Error, 0));
     }
 
     #[test]
     fn the_longest_run_counts_every_try_and_the_waits_between() {
         assert_eq!(Limits::DEFAULT.longest_run(), "each try up to 5m; no retry; at most 5m of work");
-        let twice = Limits { attempts: 2, timeout: 75.minutes(), ..Limits::DEFAULT };
+        let twice = Limits { retries: 1, timeout: 75.minutes(), ..Limits::DEFAULT };
         assert_eq!(
             twice.longest_run(),
-            "each try up to 1h15m; up to 2 tries on error, 30s apart; at most 2h30m30s of work"
+            "each try up to 1h15m; up to 2 tries on error, timeout, crash, 30s apart; at most 2h30m30s of work"
         );
         let three = Limits {
-            attempts: 3,
+            retries: 2,
             timeout: 2.hours(),
-            retry_after: (1.minutes()..=20.minutes()).into(),
-            retry_on: FailureSet::of(&[Failure::Error, Failure::Timeout]),
+            retry_after: Some((1.minutes()..=20.minutes()).into()),
+            retry_on: Some(FailureSet::of(&[Failure::Error, Failure::Timeout])),
             ..Limits::DEFAULT
         };
         assert_eq!(

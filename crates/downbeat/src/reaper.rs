@@ -200,14 +200,14 @@ struct LostCall {
     detail: String,
     call: Call,
     retry_after: Option<Duration>,
-    attempts: u16,
+    attempts: u32,
 }
 
 impl LostCall {
     fn new(registry: &Registry, row: &LostRow, worker: &str, started: DateTime<Utc>) -> Self {
         // A task this build does not know gets the default limits.
         let limits = registry.task(&row.task_name).map_or(&Limits::DEFAULT, |task| &task.spec.limits);
-        let attempt = u32::try_from(row.failures).unwrap_or(0) + 1;
+        let retries_so_far = u32::try_from(row.failures).unwrap_or(0);
         let now = Utc::now();
         let ran_for = (now - started).to_std().unwrap_or_default();
         let call = Call {
@@ -218,11 +218,11 @@ impl LostCall {
             ended: CallEnded::WorkerLost,
         };
         LostCall {
-            attempt,
+            attempt: retries_so_far + 1,
             detail: reasons::worker_lost(worker, ran_for),
             call,
-            retry_after: limits.wait_before_retry(Failure::Crash, attempt),
-            attempts: limits.attempts,
+            retry_after: limits.wait_before_retry(Failure::Crash, retries_so_far),
+            attempts: limits.tries(),
         }
     }
 

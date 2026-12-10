@@ -56,7 +56,7 @@ impl RegisteredTask {
         self.off().is_none().then_some(Watched { task: self.spec.name, schedules: &self.schedules, every })
     }
 
-    /// Why the task is off in this deployment, when it is (`.off(reason)`).
+    /// Why the task is off in this deployment, when it is (`.off_if(condition, reason)`).
     pub(crate) fn off(&self) -> Option<&str> {
         self.spec.off.as_deref()
     }

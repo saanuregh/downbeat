@@ -42,7 +42,7 @@ fn every_setting(pipeline: &mut Pipeline) {
         .priority(3)
         .timeout(2.hours())
         .time_to_stop(30.seconds())
-        .attempts(3)
+        .retries(2)
         .retry_after(1.minutes()..=20.minutes())
         .retry_on([Failure::Error, Failure::Timeout])
         .if_not_ready_wait(5.minutes())
@@ -79,7 +79,7 @@ fn each_setter_reaches_check_output() {
         "priority 3",
         "timeout 2h",
         "time to stop 30s",
-        "attempts 3, retry after 1m..=20m",
+        "retries 2, retry after 1m..=20m",
         "retry on error, timeout",
         "if not ready wait 5m",
         "start within 12h",

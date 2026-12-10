@@ -143,7 +143,7 @@ fn go(
     });
     let run = Run {
         id: run_id,
-        attempt: info.attempt,
+        retries_so_far: info.retries_so_far,
         due_at: info.due_at,
         for_date: info.for_date,
         dry_run: info.dry_run,

@@ -28,7 +28,7 @@ use crate::task::{
 /// without one. The test of a task that takes `&S` takes only a `TestRun` holding an `S`, so leaving
 /// the state out does not compile.
 pub struct TestRun<J, S = ()> {
-    attempt: u32,
+    retries_so_far: u32,
     due_at: DateTime<Utc>,
     for_date: Option<NaiveDate>,
     dry_run: bool,
@@ -45,7 +45,7 @@ impl<J: Task, S> std::fmt::Debug for TestRun<J, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TestRun")
             .field("task", &J::NAME)
-            .field("attempt", &self.attempt)
+            .field("retries_so_far", &self.retries_so_far)
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
             .field("dry_run", &self.dry_run)
@@ -60,7 +60,7 @@ impl<J: Task, S> std::fmt::Debug for TestRun<J, S> {
 }
 
 impl<J: UndatedTask> TestRun<J> {
-    /// A run of an undated task, on attempt 1, due now, on the real clock in UTC, never cancelled.
+    /// A run of an undated task, on its first try, due now, on the real clock in UTC, never cancelled.
     /// A dated task's run is made with [`TestRun::dated`].
     pub fn new(task: J) -> Self {
         let _ = task;
@@ -69,8 +69,8 @@ impl<J: UndatedTask> TestRun<J> {
 }
 
 impl<J: DatedTask> TestRun<J> {
-    /// A run of a dated task for this date, which the function gets as its `ForDate`, on attempt
-    /// 1, due now, on the real clock in UTC, never cancelled.
+    /// A run of a dated task for this date, which the function gets as its `ForDate`, on its first
+    /// try, due now, on the real clock in UTC, never cancelled.
     pub fn dated(task: J, date: NaiveDate) -> Self {
         let _ = task;
         TestRun::with_date(Some(date))
@@ -80,7 +80,7 @@ impl<J: DatedTask> TestRun<J> {
 impl<J: Task> TestRun<J> {
     fn with_date(for_date: Option<NaiveDate>) -> Self {
         TestRun {
-            attempt: 1,
+            retries_so_far: 0,
             due_at: Utc::now(),
             for_date,
             dry_run: false,
@@ -98,7 +98,7 @@ impl<J: Task> TestRun<J> {
     /// built in production. A task that takes `&S` is tested only with it.
     pub fn with_state<S>(self, state: S) -> TestRun<J, S> {
         TestRun {
-            attempt: self.attempt,
+            retries_so_far: self.retries_so_far,
             due_at: self.due_at,
             for_date: self.for_date,
             dry_run: self.dry_run,
@@ -167,10 +167,11 @@ impl<J: Task, S> TestRun<J, S> {
         self
     }
 
-    /// On this attempt, counting failed calls from 1.
+    /// After this many retries, as [`Run::retries_so_far`](crate::Run::retries_so_far) counts
+    /// them: 0 is the first try.
     #[must_use]
-    pub fn attempt(mut self, attempt: u32) -> Self {
-        self.attempt = attempt;
+    pub fn retries_so_far(mut self, retries: u32) -> Self {
+        self.retries_so_far = retries;
         self
     }
 
@@ -256,7 +257,7 @@ impl<J: Task, S> TestRun<J, S> {
     pub(crate) fn to_run(&self) -> Run {
         Run {
             id: Uuid::nil(),
-            attempt: self.attempt,
+            retries_so_far: self.retries_so_far,
             due_at: self.due_at,
             for_date: self.for_date,
             dry_run: self.dry_run,

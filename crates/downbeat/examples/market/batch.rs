@@ -16,28 +16,28 @@ async fn rebuild_search_index(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Exists to show a retry in the demo: the first attempt fails, the second succeeds.
+/// Exists to show a retry in the demo: the first try fails, the retry succeeds.
 #[task]
 pub(crate) async fn fails_once(run: Run) -> TaskResult<()> {
-    if run.attempt() == 1 {
-        return Err(TaskError::msg("the first attempt fails on purpose"));
+    if run.retries_so_far() == 0 {
+        return Err(TaskError::msg("the first try fails on purpose"));
     }
-    run.progress(format!("succeeded on attempt {}", run.attempt()));
+    run.progress(format!("succeeded on retry {}", run.retries_so_far()));
     Ok(())
 }
 
-/// Exists to show a timeout in the demo: the first attempt runs past its three seconds and is
-/// tried again, and the second returns at once.
+/// Exists to show a timeout in the demo: the first try runs past its three seconds and is
+/// tried again, and the retry returns at once.
 #[task]
 pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
-    if run.attempt() == 1 {
+    if run.retries_so_far() == 0 {
         run.progress("sleeping for 10 seconds");
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
             () = run.until_asked_to_stop() => return Err(TaskError::msg("stopped on request")),
         }
     }
-    run.progress(format!("done on attempt {}", run.attempt()));
+    run.progress(format!("done on retry {}", run.retries_so_far()));
     Ok(())
 }
 
@@ -122,13 +122,13 @@ pub(crate) fn upload_report() -> Program {
 }
 
 pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {
-    pipeline.task(rebuild_search_index).queue(HEAVY).timeout(1.hours()).attempts(2);
-    pipeline.task(fails_once).attempts(3).retry_after(5.seconds()..=20.seconds());
+    pipeline.task(rebuild_search_index).queue(HEAVY).timeout(1.hours()).retries(1);
+    pipeline.task(fails_once).retries(2).retry_after(5.seconds()..=20.seconds());
     pipeline
         .task(times_out_once)
         .timeout(3.seconds())
         .retry_on([Failure::Error, Failure::Timeout])
-        .attempts(2)
+        .retries(1)
         .time_to_stop(2.seconds());
     pipeline.task(panics_on_purpose);
     pipeline.task(crashes_on_purpose);

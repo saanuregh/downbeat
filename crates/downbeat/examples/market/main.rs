@@ -111,7 +111,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     let fetches = pipeline
         .task(fetch_prices)
         .dates(trading_days)
-        .attempts(3)
+        .retries(2)
         .retry_after(10.seconds()..=2.minutes())
         .keep_chains_at_most(50);
     match deployment {

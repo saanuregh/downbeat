@@ -76,7 +76,7 @@ fn decide_call(
         // An error after the worker asked the run to stop never gets here: the stop decides (spec
         // 11.2), so this is an error the function returned on its own.
         CallEnding::Ended(ChildEnding::Error(error)) => {
-            let reason = reasons::failed(&error, facts.attempt, limits.attempts);
+            let reason = reasons::failed(&error, facts.attempt, limits.tries());
             facts.fail_or_retry(Failure::Error, CallFailure::Error, reason, error)
         }
         CallEnding::Ended(ChildEnding::Fail(reason)) => {
@@ -103,7 +103,7 @@ fn decide_call(
                 Some(runs::Timeout::After(timeout)) => timeout,
                 _ => limits.timeout,
             };
-            let reason = reasons::timed_out(timeout, facts.attempt, limits.attempts);
+            let reason = reasons::timed_out(timeout, facts.attempt, limits.tries());
             facts.fail_or_retry(
                 Failure::Timeout,
                 CallFailure::Timeout,
@@ -232,14 +232,14 @@ impl<'a> CallFacts<'a> {
         detail: String,
     ) -> Decision {
         let limits = &self.task.spec.limits;
-        let Some(delay) = limits.wait_before_retry(kind, self.attempt) else {
+        let Some(delay) = limits.wait_before_retry(kind, self.attempt - 1) else {
             return self.fail(failure, final_reason, Some(detail));
         };
         let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
         Decision::Requeue(Requeue {
             delay,
             because: QueuedBecause::BackingOff,
-            reason: reasons::another_attempt(self.attempt, limits.attempts, &detail, next, self.context.registry.zone),
+            reason: reasons::another_attempt(self.attempt, limits.tries(), &detail, next, self.context.registry.zone),
             counts: Counts::Failure,
             call: Some(self.call(failure.call_ended())),
         })

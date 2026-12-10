@@ -1,4 +1,4 @@
-//! A task switched off in this deployment with `.off(reason)`: every start is refused before a run
+//! A task switched off in this deployment with `.off_if(condition, reason)`: every start is refused before a run
 //! exists, a link creates no child, and a run queued before the deploy that switched it off is
 //! skipped.
 

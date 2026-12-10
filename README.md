@@ -58,7 +58,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>) {
     pipeline
         .task(fetch_prices)
         .dates(trading_days)
-        .attempts(3)
+        .retries(2)
         .retry_after(10.seconds()..=2.minutes())
         .keep_chains_at_most(50)
         .schedule(daily_at(half_hours_of_the_session()));
@@ -68,7 +68,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>) {
 ```
 
 A task's pipeline entry says which dates it has (`dates`), whether an unchanged input skips it
-(`if_changed`), how it runs (`attempts`, `timeout`, `queue`), what starts it and what it follows. `Market` is the product's state,
+(`if_changed`), how it runs (`retries`, `timeout`, `queue`), what starts it and what it follows. `Market` is the product's state,
 which a task takes by reference; a task that takes another state does not compile in this pipeline.
 
 ## Quick start

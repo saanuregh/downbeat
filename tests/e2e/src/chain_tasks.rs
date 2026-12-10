@@ -169,7 +169,7 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .dates(never_asked_for_dates)
         .expect_success_every(1.days())
         .schedule(daily_at([time!("00:00")]).named("switched_off_daily").decide(never_asked_to_fire))
-        .off(SWITCHED_OFF);
+        .off_if(true, SWITCHED_OFF);
     pipeline.task(needs_switched_off).needs(switched_off.done_on_same_date());
     pipeline
         .task(backfilled_day)

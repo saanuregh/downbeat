@@ -106,7 +106,7 @@ pub fn not_ready<T>(reason: impl Into<String>) -> TaskResult<T> {
     Err(TaskError(TaskEnding::NotReady(reason.into())))
 }
 
-/// End the run as failed, without another attempt, whatever the task's `attempts` and `retry_on`
+/// End the run as failed, without another attempt, whatever the task's `retries` and `retry_on`
 /// say: retrying cannot help. Children linked with `.after` do not start.
 pub fn fail_without_retry<T>(reason: impl Into<String>) -> TaskResult<T> {
     Err(TaskError(TaskEnding::Fail(reason.into())))

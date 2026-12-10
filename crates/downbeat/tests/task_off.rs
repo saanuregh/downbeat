@@ -1,5 +1,6 @@
-//! A task switched off in this deployment with `.off(reason)`: its schedules never fire and their
-//! rules are not called, `check` shows why, and a task that is on cannot need it done within a time.
+//! A task switched off in this deployment with `.off_if(condition, reason)`: its schedules never
+//! fire and their rules are not called, `check` shows why, and a task that is on cannot need it done
+//! within a time.
 
 use chrono::NaiveDate;
 use downbeat::prelude::*;
@@ -29,9 +30,9 @@ fn never_asked(_: &Occurrence) -> Fire<Undated> {
 }
 
 fn backups(pipeline: &mut Pipeline) {
-    pipeline.task(backs_up).schedule(daily_at([time!("02:00")]).decide(never_asked)).off(PRODUCTION_ONLY);
-    pipeline.task(checks_backup).needs(backs_up.done_within(1.days())).off(PRODUCTION_ONLY);
-    pipeline.task(syncs_fixtures).off("production has no fixtures");
+    pipeline.task(backs_up).schedule(daily_at([time!("02:00")]).decide(never_asked)).off_if(true, PRODUCTION_ONLY);
+    pipeline.task(checks_backup).needs(backs_up.done_within(1.days())).off_if(true, PRODUCTION_ONLY);
+    pipeline.task(syncs_fixtures).off_if(true, "production has no fixtures");
 }
 
 /// A deployment where both are off; both being off, the need is fine.
@@ -68,7 +69,7 @@ fn check_shows_an_off_task_and_skips_its_schedules_year_ahead() {
 fn a_task_that_is_on_cannot_need_an_off_task_done_within_a_time() {
     let mut definition = Definition::without_state(chrono_tz::UTC);
     definition.pipeline("backups", |pipeline| {
-        pipeline.task(backs_up).off(PRODUCTION_ONLY);
+        pipeline.task(backs_up).off_if(true, PRODUCTION_ONLY);
         pipeline.task(checks_backup).needs(backs_up.done_within(1.days()));
     });
     let problems = check(definition).unwrap_err().to_string();
@@ -78,4 +79,16 @@ fn a_task_that_is_on_cannot_need_an_off_task_done_within_a_time() {
         ),
         "{problems}"
     );
+}
+
+#[test]
+fn a_false_condition_leaves_the_task_on() {
+    let mut definition = Definition::without_state(chrono_tz::UTC);
+    definition.pipeline("backups", |pipeline| {
+        pipeline.task(backs_up).off_if(false, PRODUCTION_ONLY);
+        pipeline.task(checks_backup).needs(backs_up.done_within(1.days()));
+        pipeline.task(syncs_fixtures).off_if(true, "production has no fixtures");
+    });
+    let checked = check(definition).unwrap();
+    assert!(!checked.pipelines.contains("backs_up\n    off"), "{}", checked.pipelines);
 }

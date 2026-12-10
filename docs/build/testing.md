@@ -49,7 +49,7 @@ A `TestRun` is made for the task it tests, and its date kind decides how:
 | `TestRun::dated(task, date)` | A dated task or program task: the date its run is for, which it gets as its `ForDate`. |
 
 Either one on the other kind of task fails to compile, so a dated task's test cannot leave its date
-out. The run is attempt 1, due now, on the real clock in UTC and never cancelled. Builders change
+out. The run is on its first try, due now, on the real clock in UTC and never cancelled. Builders change
 that:
 
 | Builder | What the function sees |
@@ -57,7 +57,7 @@ that:
 | `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
 | `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
-| `.attempt(n)` | `run.attempt()`. |
+| `.retries_so_far(n)` | `run.retries_so_far()`: `1` is the first retry. |
 | `.already_asked_to_stop()` | A run already asked to stop. |
 | `.dry_run()` | `dry_run.is_on()` is true. Only for a task whose function takes `dry_run: DryRun`; on another task it fails to compile. A test of a helper that takes the flag makes one with `DryRun::from(true)`. |
 | `.last_checkpoint(&state)` | `run.last_checkpoint()` returns this state. |
@@ -181,8 +181,7 @@ the fix, on:
   reference or a box (see [several links](pipelines.md#several-links-or_after));
 - a task that needs itself;
 - [settings that cannot work](limits.md#what-check-refuses): `retry_on` or `retry_after` on a task
-  with one attempt, where they do nothing; `.attempts(0)`; a `retry_after` whose first delay is above
-  its maximum; a zero `timeout`, `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for`
+  without `retries`, where they do nothing; a `retry_after` whose first delay is above its maximum; a zero `timeout`, `time_to_stop`, `if_not_ready_wait`, `start_within`, `keep_runs_for`
   or `expect_success_every`; `.keep_chains_at_most(0)`; `if_changed` or `accepts` on a task with no
   input; a `one_at_a_time_per` field that is not one of the input's fields; a `dates` or `accepts` rule
   written as a closure, a function pointer, a reference or a box;
