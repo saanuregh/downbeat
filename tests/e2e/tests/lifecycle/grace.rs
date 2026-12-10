@@ -15,7 +15,7 @@ use downbeat_e2e::process_tasks::{
     ticks_and_checkpoints,
 };
 use downbeat_e2e::*;
-use support::rpc::{Rpc, input, local_rpc};
+use support::rpc::{Rpc, input, local_rpc, local_rpc_with};
 use support::{App, Database, SOON, eventually, finished};
 use uuid::Uuid;
 
@@ -347,6 +347,48 @@ async fn fail_after_a_shutdown_asked_the_function_to_stop_is_kept() {
         "{}",
         done.reason
     );
+}
+
+// Rule 11.2: by default a shutdown keeps an `Ok` the function returns after the stop.
+#[tokio::test]
+async fn ok_after_a_shutdown_asked_the_function_to_stop_is_kept() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let run = running_stops_as_told(&rpc, &database, "ok", None).await;
+    rpc.app.stop();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!(done.output, Some(serde_json::json!({ "text": "ok" })));
+}
+
+// Rule 11.2: with `OkAfterStop::Stopped`, that `Ok` is the stop's, so the run goes back to the
+// queue as interrupted and its output is not stored.
+#[tokio::test]
+async fn ok_after_a_shutdown_asked_the_function_to_stop_is_an_interruption_when_the_definition_says_so() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_with(
+        &database,
+        &["server", "worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=2"), (OK_AFTER_STOP_STOPPED, "1")],
+    )
+    .await;
+    let run = running_stops_as_told(&rpc, &database, "ok", None).await;
+    rpc.app.stop();
+
+    let (state, failures, interruptions): (String, i16, i16) =
+        sqlx::query_as("SELECT status, failures, interruptions FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), failures, interruptions), ("queued", 0, 1), "back to the queue, spending no retry");
+    let stored: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(!stored, "the run did not finish, so its output is not stored");
 }
 
 // Rule 9.4: after a timeout, the timeout decides the ending, whatever the function returns.

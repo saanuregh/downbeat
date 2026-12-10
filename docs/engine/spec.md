@@ -217,7 +217,7 @@ Modules: `store/runs.rs`, `store/ending.rs`, `views.rs`.
    a call that is requeued (not ready, retried, interrupted) loses its warnings, and a call that
    crashes, times out or is stopped has none, even when its function returns
    in its grace period (after a timeout or a cancel, whatever it returns; at a shutdown, an
-   error; rules 9.4 and 11.2). At most 20 are kept, each cut to 1,000 bytes with a NUL character replaced
+   error, or an `Ok` under `OkAfterStop::Stopped`; rules 9.4 and 11.2). At most 20 are kept, each cut to 1,000 bytes with a NUL character replaced
    by U+FFFD, then one line counting the rest. A run with none stores none. A succeeded run
    with warnings must have the reason "Succeeded with a warning: <first>." or "Succeeded with N
    warnings; the first: <first>.", naming the first line of the first warning, or no warning when
@@ -900,7 +900,9 @@ Modules: `cli.rs` (`wait_for_signal`, `serve`), `worker/mod.rs`, `definition.rs`
    `TaskError::msg` or a program step); `Ok`, `skip`, `not_ready` and `fail_without_retry(…)` are kept, and a
    panic or an output over the limit is recorded as it is. A program task's program is asked to
    stop with SIGTERM, so it is recorded as ended only when it exits 0, 75 or 76 within the grace
-   period; any other exit counts as stopped. "During the grace period" means an ending the worker
+   period; any other exit counts as stopped. When the definition's `Settings.ok_after_stop` is
+   `OkAfterStop::Stopped`, an `Ok` (for a program, an exit 0) also counts as stopped, because
+   some functions return `Ok` with their work cut short when asked to stop. "During the grace period" means an ending the worker
    receives after it began stopping the call. Otherwise the run must go back to the queue at once
    as `no_free_worker`, with `interruptions` raised by one and nothing else counted; the first
    line of an error the function stopped with is kept in the reason (not a program step's

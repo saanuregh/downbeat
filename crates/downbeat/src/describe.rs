@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use crate::definition::OkAfterStop;
 use crate::pipeline::{LinkInput, LinkSpec, NeedTest};
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, DatePicker, Times};
@@ -125,6 +126,13 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
             for line in task.spec.describe_limits() {
                 writeln!(text, "    {line}").ok();
             }
+        }
+    }
+    // Only a setting that differs from its default, as for a task's limits.
+    match registry.settings.ok_after_stop {
+        OkAfterStop::Succeeded => {}
+        OkAfterStop::Stopped => {
+            writeln!(text, "an Ok after a shutdown's stop request ends as stopped").ok();
         }
     }
     text

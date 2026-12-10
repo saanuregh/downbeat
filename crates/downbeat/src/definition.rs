@@ -171,6 +171,18 @@ pub enum Migrations {
     Manual,
 }
 
+/// How a function or program that ends with `Ok` after a worker's shutdown asked it to stop ends.
+/// After a timeout or a cancel, the stop decides whatever it returns, under either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OkAfterStop {
+    /// The `Ok` is kept: the run succeeds with its output.
+    #[default]
+    Succeeded,
+    /// The `Ok` is discarded: the run goes back to the queue as interrupted, spending no retry, as
+    /// if it had not returned in time.
+    Stopped,
+}
+
 /// The engine's timings. The defaults fit a platform that allows 30 seconds between SIGTERM and
 /// SIGKILL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +199,8 @@ pub struct Settings {
     pub stop_within: Duration,
     /// How often servers and workers look for work.
     pub poll: Duration,
+    /// How an `Ok` returned after a shutdown's stop request ends.
+    pub ok_after_stop: OkAfterStop,
 }
 
 impl Default for Settings {
@@ -203,6 +217,7 @@ impl Settings {
         time_to_stop: Duration::from_secs(10),
         stop_within: Duration::from_secs(30),
         poll: Duration::from_secs(1),
+        ok_after_stop: OkAfterStop::Succeeded,
     };
 
     /// Shutdown keeps this long to release runs back to the queue.

@@ -167,14 +167,6 @@ impl Run {
         self.now().with_timezone(&self.zone).date_naive()
     }
 
-    /// The date of [`Run::due_at`] in the definition's zone (in a test, the zone given to
-    /// [`TestRun::in_zone`](crate::testing::TestRun::in_zone), or UTC). Unlike [`Run::today`], it
-    /// does not move on when the run is late or retried after midnight. The date the run is for
-    /// is its `date: ForDate`, which may differ.
-    pub fn due_date(&self) -> NaiveDate {
-        self.due_at.with_timezone(&self.zone).date_naive()
-    }
-
     /// How many retries came before this try, counting failed tries: 0 on the first try, 1 on
     /// the first retry. A try that was not ready or was interrupted by a shutdown spends no retry,
     /// so it does not count.

@@ -48,9 +48,9 @@ on the real clock in UTC and never cancelled. Builders change that:
 | Builder | What the function sees |
 | --- | --- |
 | `.date(date)` | The date the run is for, which a function that takes `date: ForDate` gets (its `run.today()` otherwise). A function that takes no date runs the same either way. |
-| `.due(instant)` | `run.due_at()`, and so `run.due_date()`. It does not move the clock. |
+| `.due(instant)` | `run.due_at()`. It does not move the clock. |
 | `.clock_at(instant)` | `run.now()` and `run.today()` read this instant. It does not change the due time. |
-| `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` and `run.due_date()` use (UTC otherwise). |
+| `.in_zone(downbeat::chrono_tz::Asia::Kolkata)` | The zone `run.today()` uses (UTC otherwise). |
 | `.retries_so_far(n)` | `run.retries_so_far()`: `1` is the first retry. |
 | `.already_asked_to_stop()` | A run already asked to stop. |
 | `.dry_run()` | `dry_run.is_on()` is true. Only for a task whose function takes `dry_run: DryRun`; on another task it fails to compile. A test of a helper that takes the flag makes one with `DryRun::from(true)`. |

@@ -41,12 +41,6 @@ async fn read_clock(run: Run) -> TaskResult<(DateTime<Utc>, NaiveDate, DateTime<
     Ok((run.now(), run.today(), run.due_at()))
 }
 
-/// The date the run was due and today's date.
-#[task]
-async fn read_dates(run: Run) -> TaskResult<(NaiveDate, NaiveDate)> {
-    Ok((run.due_date(), run.today()))
-}
-
 /// Counts up from its last checkpoint, saving each step, until asked to stop.
 #[task]
 async fn count_up(run: Run, steps: u32) -> TaskResult<u32> {
@@ -106,7 +100,6 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
         .schedule(every(1.hours()).named("hourly_ping"))
         .schedule(daily_at(time!("12:00")).named("weekday_ping").on(weekdays));
     pipeline.task(read_clock);
-    pipeline.task(read_dates);
     pipeline.task(reads_its_date);
     pipeline.task(count_up);
     pipeline.task(write_report);
@@ -214,16 +207,6 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
         panic!("the clock reads")
     };
     assert_eq!(today, monday(), "a test run's zone is UTC unless given");
-}
-
-#[tokio::test]
-async fn a_run_due_before_midnight_and_called_after_it_keeps_its_due_date() {
-    // 18:20 UTC on Monday is 23:50 in Kolkata; 18:32 UTC is 00:02 on Tuesday there.
-    let due = Utc.with_ymd_and_hms(2026, 11, 23, 18, 20, 0).unwrap();
-    let late = Utc.with_ymd_and_hms(2026, 11, 23, 18, 32, 0).unwrap();
-    let run = TestRun::new(read_dates).due(due).clock_at(late).in_zone(chrono_tz::Asia::Kolkata);
-    let Outcome::Succeeded((due_date, today)) = read_dates.test(&run).await else { panic!("the dates read") };
-    assert_eq!((due_date, today), (monday(), downbeat::date!("2026-11-24")));
 }
 
 /// The date its run is for.

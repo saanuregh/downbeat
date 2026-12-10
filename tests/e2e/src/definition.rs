@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use downbeat::{Definition, Migrations, Schedule, Settings};
+use downbeat::{Definition, Migrations, OkAfterStop, Schedule, Settings};
 
 use super::*;
 
@@ -85,6 +85,9 @@ pub const DEFINITION_ENV: &str = "E2E_DEFINITION_ENV";
 
 /// When set, the test product runs with the engine's default settings instead of the fast test ones.
 pub const DEFAULT_SETTINGS: &str = "E2E_DEFAULT_SETTINGS";
+
+/// When set, the test product's definition says `OkAfterStop::Stopped`.
+pub const OK_AFTER_STOP_STOPPED: &str = "E2E_OK_AFTER_STOP_STOPPED";
 
 /// When set, each build of the state leaves a file in this directory: `built-<process id>-<count>`,
 /// the count being how many times this process has built it.
@@ -200,6 +203,12 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
             // Leaves one second to drain, after the grace and five seconds to release runs.
             stop_within: Duration::from_secs(7),
             poll: Duration::from_millis(200),
+            // `tests/lifecycle/grace.rs` sets E2E_OK_AFTER_STOP_STOPPED to hand an `Ok` at shutdown to the stop.
+            ok_after_stop: if std::env::var_os(OK_AFTER_STOP_STOPPED).is_some() {
+                OkAfterStop::Stopped
+            } else {
+                OkAfterStop::Succeeded
+            },
         }
     });
     definition.pipeline("basics", basics);

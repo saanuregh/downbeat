@@ -12,6 +12,7 @@ use super::WorkerContext;
 use super::child_handle::ChildHandle;
 use super::lease::{Lease, StopReason};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
+use crate::definition::OkAfterStop;
 use crate::process::{Group, describe_exit};
 use crate::program_runner::{self, ProgramEnding, Redaction, RunVariables, Running};
 use crate::registry::{RegisteredTask, Registry};
@@ -231,8 +232,11 @@ pub(crate) async fn function(
                 Some(FromChild::Ended { ending, warnings }) => {
                     // Work that finished during a shutdown is kept, and so is a decision the
                     // function made; a failure after the stop is the stop's doing, as a program
-                    // task's failing exit is (spec 11.2). A timeout or a cancel stands whatever ends.
-                    let kept = matches!(stop, CallEnding::Interrupted { .. }) && !ending.may_be_the_stop();
+                    // task's failing exit is, and so is an `Ok` when the definition says
+                    // `OkAfterStop::Stopped` (spec 11.2). A timeout or a cancel stands whatever ends.
+                    let kept = matches!(stop, CallEnding::Interrupted { .. })
+                        && !ending.may_be_the_stop()
+                        && !ok_is_the_stop(&ending, &context.registry);
                     if kept {
                         return (CallEnding::Ended(ending), warnings);
                     }
@@ -391,10 +395,10 @@ async fn run_program(
     match waited {
         // Work that finished during a shutdown is kept, as for a function (spec 11.2). A program
         // that failed because it was asked to stop was interrupted, not failed.
-        Ok(status) if matches!(stop, CallEnding::Interrupted { .. }) => {
-            let ended = program_ended(running, status).await;
-            if matches!(ended, CallEnding::Ended(_)) { ended } else { stop }
-        }
+        Ok(status) if matches!(stop, CallEnding::Interrupted { .. }) => match program_ended(running, status).await {
+            CallEnding::Ended(ending) if !ok_is_the_stop(&ending, &context.registry) => CallEnding::Ended(ending),
+            _ => stop,
+        },
         // The program ended, but what it started in the background may still run: the group goes.
         Ok(_) => {
             running.process.kill_group();
@@ -405,6 +409,12 @@ async fn run_program(
             stop
         }
     }
+}
+
+/// Whether `ending`, returned after a shutdown asked the call to stop, is an `Ok` the definition's
+/// `OkAfterStop::Stopped` hands to the stop.
+fn ok_is_the_stop(ending: &ChildEnding, registry: &Registry) -> bool {
+    matches!(ending, ChildEnding::Output(_)) && registry.settings.ok_after_stop == OkAfterStop::Stopped
 }
 
 /// How a program task's program ended, from its exit status and the tail of its standard error,

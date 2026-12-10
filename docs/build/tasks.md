@@ -96,6 +96,7 @@ receive it, and a link's `.when_changed()` compares it.
 | Returns `fail_without_retry("reason")` | `failed` (`task_failed`) | Never tried again, whatever `retries` and `retry_on` say. Use it when a retry cannot help, such as a closed account. |
 | Returns an error (`?` on an error) | A retry after the `retry_after` wait, while retries remain and `retry_on` lists `Error`; then `failed` (`error`) | |
 | Returns an error after its run was asked to stop | As the stop decides: back to the queue at a shutdown (interrupted, no retry spent, continuing from its last checkpoint, if it stored one), `timeout` at a timeout, `cancelled` at a cancel | Use it to stop early with the work half done. |
+| Returns `Ok` after its run was asked to stop | `succeeded` at a shutdown, unless the definition's settings say `ok_after_stop: OkAfterStop::Stopped`, when it goes back to the queue as for an error and its output is dropped; as the stop decides at a timeout or a cancel | See [shutdown settings](../run/deploy.md#shutdown-and-deploy-timing). |
 | Panics | `failed` (`panic`) | A panic is never retried. |
 | Crashes (including a kill by the kernel when memory runs out), or runs past its timeout | A retry while retries remain and `retry_on` lists that kind, as it does by default; then `failed` (`crash`, `timeout`) | |
 
@@ -153,7 +154,8 @@ pipeline.task(post_statement).retries(2).retry_after(1.minutes());
 2. **Safe to kill.** At a timeout, a cancel or a shutdown, `run.asked_to_stop()` turns true. To stop
    early with the work half done, return an error: the stop then decides how the run ends, and a
    shutdown puts it back in the queue. Return `Ok` only when the work is done, because at a
-   shutdown it is kept as succeeded. After the grace period the process is killed. A worker that
+   shutdown it is kept as succeeded, unless the definition sets `ok_after_stop` to
+   `OkAfterStop::Stopped`. After the grace period the process is killed. A worker that
    loses the run's lease, or its database for a whole lease, kills the process at once.
 3. **Nothing to do means `skip`.** Never return `Ok` with an empty output, because children follow
    success.
@@ -217,7 +219,6 @@ pipeline.task(load_closing_quotes).accepts(is_nse_or_bse);
 | `run.run_program(program).await?` | Run a program as one step of this task. See [a program as one step](program-tasks.md#a-program-as-one-step-of-a-task). |
 | `run.due_at()`, `run.retries_so_far()`, `run.id()` | When the run was due; how many retries came before this try (0 on the first try, 1 on the first retry; a wait after `not_ready` or a shutdown's interruption does not count); its id. |
 | `run.now()`, `run.today()` | The current time, and its date in the definition's zone. Read them instead of `Utc::now()`, so a test can set the time. |
-| `run.due_date()` | The date `run.due_at()` falls on in the definition's zone. Unlike `run.today()`, it does not move on when a run is late or retried after midnight. The date the run is for is its `date: ForDate`, which may differ. |
 
 ### Warnings
 

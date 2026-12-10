@@ -46,7 +46,7 @@ mod views;
 mod worker;
 mod year_ahead;
 
-pub use definition::{CallbackResult, Definition, Migrations, Settings};
+pub use definition::{CallbackResult, Definition, Migrations, OkAfterStop, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
@@ -132,9 +132,9 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 pub mod prelude {
     pub use crate::{
         Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver, MapExt,
-        Migrations, NeedOn, Occurrence, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith, Schedule,
-        Settings, Started, Task, TaskData, TaskError, TaskResult, WhenExt, daily_at, date, every, fail_without_retry,
-        not_ready, program, skip, task,
+        Migrations, NeedOn, Occurrence, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith,
+        Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, WhenExt, daily_at, date, every,
+        fail_without_retry, not_ready, program, skip, task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.

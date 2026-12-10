@@ -56,6 +56,14 @@ fn a_picked_date_the_task_never_has_is_a_warning_not_a_problem() {
     assert_eq!(checked.warnings.len(), 1, "{:#?}", checked.warnings);
 }
 
+#[test]
+fn a_setting_other_than_its_default_is_printed() {
+    let mut stopped = definition(false);
+    stopped.settings(Settings { ok_after_stop: OkAfterStop::Stopped, ..Settings::DEFAULT });
+    let checked = downbeat::testing::check(stopped).unwrap();
+    assert_eq!(checked.pipelines, format!("{PINNED}an Ok after a shutdown's stop request ends as stopped\n"));
+}
+
 /// Recorded from `check` before the year-ahead pass existed, with each task's longest run, which
 /// `check` prints since, and with an `every` schedule's default window.
 const PINNED: &str = "weekdays\n  after_weekdays\n    after on_weekdays\n    each try up to 5m; no retry; at most 5m of work\n  on_weekdays\n    schedule (weekday_mornings): Europe/London daily at 09:00, 17:30\n    schedule (quarter_hours): Europe/London every 15m, start within 15m, expires quietly\n    for dates by weekdays_only\n    each try up to 5m; no retry; at most 5m of work\n";
