@@ -1,12 +1,12 @@
 ---
 name: Bug
-about: Something downbeat does differently from its documentation or specification
+about: Something downbeat does differently from its documentation or expected behaviour
 labels: bug
 ---
 
 **What happened**
 
-**What you expected**, with a link to the rule in `docs/engine/spec.md` or the page in `docs/` if there is one.
+**What you expected**, with a link to the page in `docs/` or relevant code if there is one.
 
 **How to reproduce**: the smallest task, pipeline or request that shows it.
 

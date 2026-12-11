@@ -16,6 +16,6 @@ fn reports(pipeline: &mut Pipeline) {
 }
 ```
 
-Start with the [quick start](https://github.com/downbeat-rs/downbeat/blob/main/docs/build/quick-start.md); the [docs map](https://github.com/downbeat-rs/downbeat/blob/main/docs/README.md) lists every page.
+Start with [getting started](https://github.com/downbeat-rs/downbeat/blob/main/docs/getting-started.md).
 
 Licensed under the MIT license.

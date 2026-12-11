@@ -11,8 +11,13 @@ import subprocess
 import sys
 
 root = sys.argv[1]
-listed = subprocess.run(["git", "-C", root, "ls-files", "*.md"], capture_output=True, text=True, check=True)
-files = [os.path.join(root, name) for name in listed.stdout.splitlines()]
+listed = subprocess.run(
+    ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "*.md"],
+    capture_output=True,
+    text=True,
+    check=True,
+)
+files = [os.path.join(root, name) for name in listed.stdout.splitlines() if os.path.exists(os.path.join(root, name))]
 
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
 

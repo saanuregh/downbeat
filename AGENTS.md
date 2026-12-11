@@ -6,13 +6,10 @@ layers and the code style, and they apply to agents too.
 
 - Run `mise run check` before you say a change is done. `mise run test-rust [cargo test args]`
   runs a subset. The Rust tests need podman, which runs a throwaway Postgres.
-- The rules the engine must keep are in [docs/engine/spec.md](docs/engine/spec.md); the code's
-  layout is in [docs/engine/architecture.md](docs/engine/architecture.md). The
-  [docs map](docs/README.md) lists every page by reader.
-- A behaviour change updates, in the same change, the page for each reader it affects (`build/`,
-  `run/`, `operate/`, `integrate/`), the reference and the spec. Docs describe the current design
-  only. A rule that needs its reason gets one "because" clause beside it in the spec or the
-  architecture page.
+- The code's layout is in [docs/architecture.md](docs/architecture.md); the code and module `//!`
+  docs are the source of truth for engine rules.
+- Keep `README.md` and `docs/` short and limited to the basics; update them when a basic workflow,
+  environment variable, API entrypoint, or architecture boundary changes.
 - mise is the one place for recurring commands. Keep `mise.toml` formatted and locked
   (`mise lock`), with its `min_version`. CI does not use mise, so keep the steps in `mise-tasks/`
   runnable as plain bash.

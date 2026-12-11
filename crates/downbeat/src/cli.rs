@@ -19,7 +19,7 @@ use crate::worker::Shutdown;
 
 /// The after-help of every command that reads settings.
 const SETTINGS: &str = "Settings come from DOWNBEAT_* environment variables, such as DOWNBEAT_DATABASE_URL; \
-docs/reference/environment.md lists each with its default.";
+see docs/running.md and crates/downbeat/src/env.rs for the list.";
 
 #[derive(Debug, Parser)]
 #[command(about = "Runs this product's tasks with downbeat.", version, after_help = SETTINGS)]

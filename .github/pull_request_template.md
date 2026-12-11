@@ -4,5 +4,4 @@
 
 **Checks**
 - [ ] `mise run check` passes (or the same commands run without mise, as CONTRIBUTING.md lists).
-- [ ] The docs for each affected reader, the reference and `docs/engine/spec.md` describe the new behaviour.
-- [ ] A rule that needs its reason has it beside the rule, in `docs/engine/spec.md` or `docs/engine/architecture.md`.
+- [ ] `README.md` and `docs/` are updated if a basic workflow, CLI, environment variable, API entrypoint, or architecture boundary changed.

@@ -16,8 +16,7 @@ receives security fixes.
 ## Threat model in brief
 
 downbeat runs a product's own code with the product's own credentials. It is built for one
-product's environment, not for tenants who distrust each other. The full set of rules is in the
-[specification](docs/engine/spec.md); this is a summary.
+product's environment, not for tenants who distrust each other.
 
 | Party | Trusted to |
 | --- | --- |
@@ -86,5 +85,3 @@ What downbeat does not protect against, and leaves to you:
   Only the values of secret variables passed to a program are hidden from its output.
 - Database roles: the engine needs its own schema only; what tasks can reach is the product's
   choice.
-
-Known limits are listed under [known limits](docs/run/deploy.md#known-limits).

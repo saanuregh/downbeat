@@ -1,4 +1,4 @@
-//! A measurement of the engine's hot paths against a real Postgres, for `docs/engine/performance.md`.
+//! A measurement of the engine's hot paths against a real Postgres.
 //! It seeds large tables, so it does not run with the other tests: `mise run measure`, which runs
 //! a release build against Postgres with its data on disk, `fsync=on` and `pg_stat_statements`.
 

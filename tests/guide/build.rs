@@ -18,7 +18,7 @@ fn main() {
     for file in &files {
         println!("cargo::rerun-if-changed={}", file.display());
         let text = std::fs::read_to_string(file).unwrap();
-        // Named from the path, so `README.md` and `docs/README.md` stay apart.
+        // Named from the relative path so modules stay distinct across directories.
         let relative = file.strip_prefix(&root).unwrap().with_extension("");
         let stem: String = relative
             .to_string_lossy()

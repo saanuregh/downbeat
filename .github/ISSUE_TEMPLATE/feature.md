@@ -8,5 +8,4 @@ labels: enhancement
 
 **What you do today instead**
 
-**What you propose**, if you have an idea. Say which existing rule in `docs/engine/spec.md` it changes,
-if any.
+**What you propose**, if you have an idea. Say which existing behaviour it changes, if any.

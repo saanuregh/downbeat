@@ -13,6 +13,6 @@ async fn start(client: &Client) -> Result<(), downbeat_client::Error> {
 }
 ```
 
-The `downbeat` crate re-exports it at `downbeat::rpc`. See [the Rust client](https://github.com/downbeat-rs/downbeat/blob/main/docs/integrate/rust-client.md) for a guide and the [API reference](https://github.com/downbeat-rs/downbeat/blob/main/docs/reference/api.md) for every method.
+The `downbeat` crate re-exports it at `downbeat::rpc`. See [API and clients](https://github.com/downbeat-rs/downbeat/blob/main/docs/api.md) for usage.
 
 Licensed under the MIT license.

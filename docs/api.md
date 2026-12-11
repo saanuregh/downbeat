@@ -1,0 +1,108 @@
+# API and clients
+
+Services can start tasks and inspect runs over HTTP JSON-RPC (`POST /rpc`), through the
+`downbeat-client` crate, or directly from inside the product binary with `InAppClient`.
+
+The source of truth for every RPC method, request/response struct, and error code is
+[`crates/downbeat-client/src/`](../crates/downbeat-client/src) and
+[`crates/downbeat/src/rpc/`](../crates/downbeat/src/rpc).
+
+## HTTP JSON-RPC
+
+The server serves JSON-RPC 2.0 at `POST /rpc` on `DOWNBEAT_LISTEN` with
+`Authorization: Bearer <key>`.
+
+Generate a key per calling service:
+
+```sh
+<binary> keygen --name billing-service
+```
+
+Add the printed `name=<sha256>` entry to the server's `DOWNBEAT_API_KEYS` and give the raw key to
+the caller. Keys have no per-method scopes (every action is audited under the key's name); rotate a
+key by adding the new entry, switching callers, then removing the old entry.
+
+Example (`tasks.start`):
+
+```sh
+curl -sS https://downbeat.internal/rpc \
+  -H "Authorization: Bearer $SCHEDULER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tasks.start","params":{"name":"daily_report","request":{"for_date":"2026-11-20"},"idempotency_key":"report-2026-11-20"}}'
+```
+
+- **Idempotency**: pass `idempotency_key` on any start you may retry. Repeated calls return the
+  original run (`repeated`) instead of creating a duplicate.
+- **Previews**: mutating methods that depend on current state accept `"preview": true` and return
+  what would happen without making changes.
+- **Pagination**: list methods return `next_cursor`; pass it as `cursor` for the next page.
+- **Errors**: match on `error.data.code` (such as `not_found`, `conflict`, `bad_input`, `database`),
+  not the message string.
+
+Operators can also start a task from the CLI with `<binary> start` using `DOWNBEAT_SERVER_URL` and
+`DOWNBEAT_API_KEY`.
+
+## Rust client (`downbeat-client`)
+
+External Rust services depend on `downbeat-client` alone (no engine or Postgres dependencies).
+`downbeat` also re-exports it as `downbeat::rpc`.
+
+```rust
+use downbeat_client::types::{StartRequest, Started};
+use downbeat_client::{Client, Request};
+
+let client = Client::new("https://downbeat.internal", std::env::var("SCHEDULER_API_KEY")?);
+let started: Started = client
+    .call_as(Request::TasksStart {
+        name: "daily_report".into(),
+        request: StartRequest::default().for_date(date).priority(10),
+        idempotency_key: Some(format!("report-{date}")),
+        preview: false,
+    })
+    .await?;
+println!("{}", started.run_id());
+```
+
+For compile-time checked task inputs across services, declare tasks in a shared crate with
+`downbeat_client::declare_task!(pub send_report: ReportRequest)` and call
+`client.start(send_report, &input)`:
+
+```rust
+mod shared {
+    use serde::{Deserialize, Serialize};
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, downbeat::TaskData)]
+    pub struct ReportRequest {
+        pub user_id: u64,
+    }
+    downbeat_client::declare_task!(pub send_report: ReportRequest);
+}
+
+async fn request_report(client: &Client, user_id: u64) -> Result<Started, downbeat_client::Error> {
+    client
+        .start(shared::send_report, &shared::ReportRequest { user_id })
+        .priority(10)
+        .idempotency_key(format!("report-{user_id}"))
+        .await
+}
+```
+
+`Client` enforces HTTPS except for loopback addresses, times out after 30 seconds, and does not
+auto-retry.
+
+## `InAppClient`
+
+Code running inside the product binary (outside a task, such as an HTTP handler) can start tasks
+directly against Postgres using the task handle and no API key:
+
+```rust
+let tasks = downbeat::InAppClient::connect(definition, &database_url).await?;
+let started = tasks
+    .start(daily_report, ())
+    .for_date(date)
+    .actor("admin-ui:asha")
+    .idempotency_key(format!("report-{date}"))
+    .await?;
+println!("{}", started.run_id());
+```
+
+`InAppClient` applies the same validation, deduplication, and audit rules as `tasks.start`.

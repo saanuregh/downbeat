@@ -15,11 +15,11 @@ description = "Format the Rust code"
 run = "cargo fmt --all"
 
 [tasks.measure]
-description = "Measure the engine's hot paths, in a release build against Postgres on disk (see docs/engine/performance.md)"
+description = "Measure the engine's hot paths, in a release build against Postgres on disk"
 env = { DEV_PG_ON_DISK = "1", DEV_PG_OPTIONS = "-c shared_preload_libraries=pg_stat_statements -c fsync=on" }
 run = "mise-tasks/test-rust --release -p downbeat-e2e --test e2e -- measure:: --ignored --nocapture --test-threads=1"
 
 [tasks.measure-scale]
-description = "Measure the engine at increasing scale, in a release build (see docs/engine/performance.md)"
+description = "Measure the engine at increasing scale, in a release build"
 env = { DEV_PG_OPTIONS = "-c max_connections=5000 -c shared_preload_libraries=pg_stat_statements -c fsync=on" }
 run = "mise-tasks/test-rust --release -p downbeat-e2e --test e2e -- measure_at_scale:: --ignored --nocapture --test-threads=1"
