@@ -279,6 +279,9 @@ pub struct Firing {
     /// Whether its run, if it expires, needs no attention: its entry or its schedule says
     /// `.expire_quietly()`, as an `every` schedule always does.
     pub expires_quietly: bool,
+    /// The longest one try of this task may take (`timeout + time_to_stop`), or `None` when the
+    /// task has no timeout.
+    pub longest_call: Option<std::time::Duration>,
 }
 
 impl Firing {
@@ -312,6 +315,7 @@ impl Firing {
             occurrence,
             expires_at,
             expires_quietly: registry.expires_quietly(compiled.task, Some(&compiled.name)),
+            longest_call: registry.task(compiled.task).and_then(|task| registry.longest_call(task, None)),
         })
     }
 }

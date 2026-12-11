@@ -25,7 +25,7 @@ use serde_json::Value;
 
 pub use crate::rpc::types::Started;
 pub use choices::{Choices, choices};
-pub use data::{FieldShape, Shape, TaskData, without_fields};
+pub use data::{FieldShape, Json, Shape, TaskData, without_fields};
 pub(crate) use data::{ScalarType, decode_strict, identity_hash};
 pub use dry_run::DryRun;
 #[doc(hidden)]

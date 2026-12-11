@@ -61,7 +61,7 @@ pub use pipeline::{
 };
 pub use schedule::{DateRule, IntoTimes, Occurrence, Schedule, TimeFunction, WindowTime, daily_at, every};
 pub use task::{
-    Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, MAX_VALUE_BYTES, Outcome, Program,
+    Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, Json, MAX_VALUE_BYTES, Outcome, Program,
     ProgramSpec, Queue, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData, TaskError, TaskResult,
     fail_without_retry, not_ready, skip,
 };
@@ -136,9 +136,9 @@ pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
 /// Everything a product's task and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver, MapExt,
-        Migrations, NeedOn, Occurrence, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith,
-        Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, WhenExt, daily_at, date, every,
+        Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver, Json,
+        MapExt, Migrations, NeedOn, Occurrence, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus,
+        RunsWith, Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, WhenExt, daily_at, date, every,
         fail_without_retry, not_ready, skip, task,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`

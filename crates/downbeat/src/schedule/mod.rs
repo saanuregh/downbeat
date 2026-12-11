@@ -233,7 +233,7 @@ impl Schedule<()> {
     /// The input of every run the schedule creates. Required when the task takes an input. For one
     /// schedule per input, add one per value in a loop, each `.named(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as a task's input is given everywhere.
-    pub fn with_input<T: TaskData + Clone>(self, value: T) -> Schedule<T> {
+    pub fn with_input<T: TaskData>(self, value: T) -> Schedule<T> {
         let mut spec = self.spec;
         spec.input = serde_json::to_value(&value).map_err(|error| error.to_string());
         Schedule { spec, marker: PhantomData }

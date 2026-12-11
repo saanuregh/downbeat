@@ -129,18 +129,37 @@ impl ChainTest {
     /// The tasks linked after `task`, its direct followers, sorted by name.
     pub fn followers_of<J: Task>(&self, task: J) -> Vec<&'static str> {
         let _ = task;
+        self.followers_of_name(J::NAME)
+    }
+
+    /// The tasks linked after the task named `task`, its direct followers, sorted by name.
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names `task`.
+    pub fn followers_of_name(&self, task: &str) -> Vec<&'static str> {
         let shared = lock(&self.shared);
-        shared.task(J::NAME);
-        shared.registry.children.get(J::NAME).cloned().unwrap_or_default()
+        let registered = shared.task(task);
+        shared.registry.children.get(registered.spec.name).cloned().unwrap_or_default()
     }
 
     /// Every task a run of `task` can lead to through links, nearest first, as the console's chain
     /// lists them, each once.
     pub fn leads_to<J: Task>(&self, task: J) -> Vec<&'static str> {
         let _ = task;
+        self.leads_to_name(J::NAME)
+    }
+
+    /// Every task a run of the task named `task` can lead to through links, nearest first, as the
+    /// console's chain lists them, each once.
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names `task`.
+    pub fn leads_to_name(&self, task: &str) -> Vec<&'static str> {
         let shared = lock(&self.shared);
-        shared.task(J::NAME);
-        let mut reached = shared.registry.reachable_from(J::NAME);
+        let registered = shared.task(task);
+        let mut reached = shared.registry.reachable_from(registered.spec.name);
         reached.remove(0);
         reached
     }

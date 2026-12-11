@@ -187,18 +187,84 @@ macro_rules! plain_task_data {
     )*};
 }
 
+/// Wrapper that implements [`TaskData`] for any `Serialize + DeserializeOwned` type, such as a
+/// type from another crate that cannot derive `TaskData` due to Rust's orphan rule.
+///
+/// The wrapped value serializes transparently (identical JSON to `T`), and its [`Shape`] names
+/// `T` without listing fields (so the console edits it as JSON).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Json<T>(pub T);
+
+impl<T> Json<T> {
+    /// Wraps `value` so it can be used as a task's input or output.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    /// Unwraps the inner value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<T> From<T> for Json<T> {
+    fn from(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T> std::ops::Deref for Json<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Json<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T> AsRef<T> for Json<T> {
+    fn as_ref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> AsMut<T> for Json<T> {
+    fn as_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> TaskData for Json<T> {
+    fn shape() -> Shape {
+        let full = std::any::type_name::<T>();
+        let short = full.split('<').next().and_then(|head| head.rsplit("::").next()).unwrap_or(full);
+        Shape::named(short)
+    }
+}
+
 plain_task_data!(
     (),
     bool,
+    char,
     i8,
     i16,
     i32,
     i64,
+    i128,
+    isize,
     u8,
     u16,
     u32,
     u64,
+    u128,
     usize,
+    f32,
     f64,
     String,
     chrono::NaiveDate,
@@ -434,5 +500,19 @@ mod tests {
     fn strict_decoding_accepts_known_fields_a_type_skips_and_unknown_nulls() {
         let sent = json!({"day": 1, "tags": [], "note": null, "retired": null, "lines": []});
         assert!(decode_strict::<Order>(&sent).is_ok());
+    }
+
+    #[test]
+    fn json_wrapper_serializes_transparently_and_names_the_inner_type() {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Summary {
+            rows: u64,
+        }
+        let wrapped = Json::new(Summary { rows: 42 });
+        assert_eq!(wrapped.rows, 42);
+        assert_eq!(serde_json::to_value(&wrapped).unwrap(), json!({ "rows": 42 }));
+        assert_eq!(Json::<Summary>::shape().type_name, "Summary");
+        assert!(Json::<Summary>::shape().fields.is_empty());
+        assert_eq!(wrapped.into_inner(), Summary { rows: 42 });
     }
 }

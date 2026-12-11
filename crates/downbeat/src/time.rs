@@ -1,7 +1,10 @@
 //! Wall-clock times: [`time!`](crate::time!), a time checked when the code is built, and times on
 //! dates, read the way the engine reads a schedule's times.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use std::ops::RangeInclusive;
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveDate, NaiveTime, Timelike, Utc};
 
 /// The instant `time` on `date` in `zone`, by the engine's own rule for clock changes: a local time
 /// that does not exist (clocks moved forward) is the next valid instant, and one that happens twice
@@ -10,6 +13,37 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 /// itself.
 pub fn at(date: NaiveDate, time: NaiveTime, zone: chrono_tz::Tz) -> DateTime<Utc> {
     crate::schedule::times::resolve(zone, date.and_time(time))
+}
+
+/// Every wall-clock time from the start of `range` through its end, stepping by `step`. Pass the
+/// result straight to [`daily_at`](crate::daily_at), such as
+/// `daily_at(time::every(15.minutes(), time!("17:00")..=time!("23:45")))`.
+///
+/// Returns an empty list when the start is after the end.
+///
+/// # Panics
+///
+/// When `step` is zero or has sub-second nanoseconds.
+pub fn every(step: Duration, range: RangeInclusive<NaiveTime>) -> Vec<NaiveTime> {
+    assert!(!step.is_zero(), "time::every needs a step longer than zero");
+    assert!(step.subsec_nanos() == 0, "time::every steps in whole seconds");
+    let step_secs = step.as_secs();
+    let start = u64::from(range.start().num_seconds_from_midnight());
+    let end = u64::from(range.end().num_seconds_from_midnight());
+    let mut times = Vec::new();
+    let mut at = start;
+    while at <= end {
+        if let Ok(secs) = u32::try_from(at)
+            && let Some(time) = NaiveTime::from_num_seconds_from_midnight_opt(secs, 0)
+        {
+            times.push(time);
+        }
+        let Some(next) = at.checked_add(step_secs) else {
+            break;
+        };
+        at = next;
+    }
+    times
 }
 
 /// [`time!`](crate::time!), under its own name: `#[macro_export]` puts a macro at the crate root,
@@ -85,5 +119,17 @@ mod tests {
     fn a_time_that_happens_twice_is_the_first() {
         // 2030-11-03 02:00 EDT becomes 01:00 EST, so 01:30 happens at 05:30 and again at 06:30 UTC.
         assert_eq!(at(crate::date!("2030-11-03"), time(1, 30), New_York), utc("2030-11-03T05:30:00Z"));
+    }
+
+    #[test]
+    fn every_steps_across_an_inclusive_range() {
+        use crate::DurationExt;
+        let times = super::every(15.minutes(), crate::time!("17:00")..=crate::time!("17:45"));
+        assert_eq!(
+            times,
+            vec![crate::time!("17:00"), crate::time!("17:15"), crate::time!("17:30"), crate::time!("17:45")]
+        );
+        assert!(super::every(15.minutes(), crate::time!("18:00")..=crate::time!("17:00")).is_empty());
+        assert_eq!(super::every(1.hours(), crate::time!("23:30")..=crate::time!("23:59")), vec![crate::time!("23:30")]);
     }
 }

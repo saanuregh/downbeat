@@ -33,12 +33,12 @@ fn picks(pipeline: &mut Pipeline) {
         daily_at(time!("21:00")).named("up_to").for_latest_date(),
         daily_at(time!("06:00")).named("day_before").on(after_a_weekday).for_previous_date(),
     ]);
-    pipeline.task(loose).schedule(daily_at(time!("05:00")));
+    pipeline.task(loose).schedule(daily_at(time!("05:00")).for_previous_date());
 }
 
 fn without_dates(pipeline: &mut Pipeline) {
     pipeline.task(report).dates(weekdays);
-    pipeline.task(loose).schedule(daily_at(time!("05:00")).for_previous_date());
+    pipeline.task(loose).schedule(daily_at(time!("05:00")).for_latest_date());
 }
 
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
@@ -69,15 +69,16 @@ fn a_picker_picks_the_run_s_date_from_the_task_s_dates_rule() {
     assert_eq!(firing(&schedules, "day_before", saturday), Ok(friday), "a day off still fires for the day before");
     assert_eq!(firing(&schedules, "day_before", sunday), Err("2030-01-06 is not one of after_a_weekday".to_owned()));
     assert!(firing(&schedules, "day_before", monday).is_err(), "Sunday was not one of its dates");
+    assert_eq!(firing(&schedules, "loose", monday), Ok(sunday), "without .dates, .for_previous_date() picks yesterday");
 }
 
 #[test]
-fn check_refuses_a_picker_without_a_dates_rule() {
+fn check_refuses_latest_date_picker_without_a_dates_rule() {
     let problems = downbeat::testing::check(definition(without_dates)).unwrap_err().lines().to_vec();
     assert!(
-        problems.iter().any(
-            |problem| problem.starts_with("loose: ") && problem.contains(".for_previous_date() needs a dates rule")
-        ),
+        problems
+            .iter()
+            .any(|problem| problem.starts_with("loose: ") && problem.contains(".for_latest_date() needs a dates rule")),
         "{problems:#?}"
     );
 }

@@ -21,12 +21,11 @@ pub(super) fn add_schedule(
     zone: Tz,
     problems: &mut Problems,
 ) -> CompiledSchedule {
-    if !schedule.date_pickers.is_empty() && task.dates.is_none() {
+    if schedule.date_pickers.contains(&crate::schedule::DatePicker::LatestDate) && task.dates.is_none() {
         problems.add(
             name,
             format!(
-                "{} needs a dates rule on {}, which it picks each run's date from; add .dates(…)",
-                schedule.date_pickers[0].method(),
+                ".for_latest_date() needs a dates rule on {}, which it picks each run's date from; add .dates(…)",
                 task.name
             ),
         );
