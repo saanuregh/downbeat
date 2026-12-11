@@ -236,15 +236,17 @@ Indexes and what uses them:
 | `run_same_work` unique on `run (task_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work` | Rule 1 (the insert's `ON CONFLICT`) |
 | `run_turn` unique on `run (turn_key) WHERE calls > 0` | Rule 2 (the function-start write fails on it) |
 | `run_try` unique on `run (task_name, input_hash) WHERE function_started_at IS NOT NULL` | Rule 2 across dates: one running try of a task with one input, because no other index covers tries of different dates (the function-start write fails on it; the claim and the views' turn reader look it up) |
-| `run_task_chain` on `run (task_name, chain_id)` | "Is this child already in the chain?" |
-| `run_chain` on `run (chain_id)` | Reading and cancelling a chain; backfill progress |
+| `run_chain` on `run (chain_id, task_name)` | Reading and cancelling a chain; "Is this child already in the chain?"; backfill progress |
 | `run_history_task` on `(task_name, finished_at DESC)` | A task's runs; last success for needs and overdue |
-| `run_history_finished` on `(finished_at DESC)` | The runs list |
+| `run_history_finished` on `(finished_at DESC, run_id DESC)` | The runs list, matching keyset pagination |
+| `run_history_marked` on `(task_name, marked_at DESC) WHERE marked_at IS NOT NULL` | Latest marked-as-succeeded run for `expect_success_every` and pruning |
 | `run_history_chain` on `(chain_id)` | Reading a chain; parents' endings; pruning |
 | `run_history_attention` on `(finished_at DESC) WHERE status = 'failed' OR warnings IS NOT NULL OR (status = 'expired' AND NOT expired_quietly)` | Failure lists; the report's expired runs that need attention and its warned runs |
 | `run_history_schedule` on `(schedule, due_at) WHERE schedule IS NOT NULL` | The calendar |
 | `run_history_by_date` on `(task_name, for_date, finished_at DESC)` | A task's last 30 dates; `.when_changed()`, `done_on_same_date`, `latest_date_only` and `.unless_already_done()` for a date; the Runs filter by date |
 | `occurrence_without_run` primary key `(schedule, due_at)` | The calendar |
+| `schedule_state_next_due` on `schedule_state (next_due_at) WHERE next_due_at IS NOT NULL` | Finding due schedules on every server poll |
+| `backfill_running` on `backfill (backfill_id) WHERE state = 'running'` | Finding running backfills on every server poll |
 | `audit_at` on `audit (at DESC)` | Pruning's delete of entries older than a year |
 | `audit_lapses` on `audit (task_name, schedule, at)` for the `task_overdue`, `task_recovered` and `schedule_failed` events | The watch's overdue and recovered checks; the schedules list's failing schedules |
 

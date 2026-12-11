@@ -206,8 +206,15 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
         "SELECT w.task, waiting.since, success.at AS last_success, waiting.since < now() - w.every AS overdue
            FROM unnest($1::text[], $2::interval[]) AS w(task, every)
           CROSS JOIN LATERAL (
-                SELECT max(GREATEST(finished_at, marked_at)) AS at FROM downbeat.run_history
-                 WHERE task_name = w.task AND task_name = ANY($1) AND status = 'succeeded' AND NOT dry_run) AS success
+                SELECT GREATEST(
+                    (SELECT finished_at FROM downbeat.run_history
+                      WHERE task_name = w.task AND task_name = ANY($1) AND status = 'succeeded' AND NOT dry_run
+                      ORDER BY finished_at DESC LIMIT 1),
+                    (SELECT marked_at FROM downbeat.run_history
+                      WHERE task_name = w.task AND task_name = ANY($1) AND status = 'succeeded' AND NOT dry_run
+                        AND marked_at IS NOT NULL
+                      ORDER BY marked_at DESC LIMIT 1)
+                ) AS at) AS success
           CROSS JOIN LATERAL (
                 SELECT COALESCE(success.at, (
                          SELECT min(began) FROM (

@@ -105,8 +105,8 @@ pub struct TaskSpec {
     /// The task function's doc comment.
     pub(crate) description: Option<&'static str>,
     pub(crate) limits: Limits,
-    pub(crate) input: Shape,
-    pub(crate) output: Shape,
+    input: LazyShape,
+    output: LazyShape,
     pub(crate) takes_input: bool,
     /// Its function takes `date: ForDate`: it reads the date its run is for. Every run has a date
     /// either way; this is only shown.
@@ -183,7 +183,33 @@ pub(crate) struct KeyedInput {
     pub(crate) turn_value: Option<String>,
 }
 
+struct LazyShape {
+    build: fn() -> Shape,
+    cache: std::sync::OnceLock<Shape>,
+}
+
+impl LazyShape {
+    fn new(build: fn() -> Shape) -> Self {
+        Self { build, cache: std::sync::OnceLock::new() }
+    }
+
+    fn get(&self) -> &Shape {
+        self.cache.get_or_init(self.build)
+    }
+}
+
 impl TaskSpec {
+    /// The task's input shape, computed on first read so workers and child processes do not probe
+    /// enum choices on startup.
+    pub(crate) fn input_shape(&self) -> &Shape {
+        self.input.get()
+    }
+
+    /// The task's output shape, computed on first read.
+    pub(crate) fn output_shape(&self) -> &Shape {
+        self.output.get()
+    }
+
     /// Decodes, hashes and reads `one_at_a_time_per` from an input, outside a child process. These call the
     /// product's types, so a panic is caught and becomes an error that names the task.
     pub(crate) fn keyed(&self, value: Value, strict: bool) -> std::result::Result<KeyedInput, String> {
@@ -217,8 +243,8 @@ impl TaskSpec {
             name: J::NAME,
             description,
             limits: Limits::DEFAULT,
-            input: J::Input::shape(),
-            output: J::Output::shape(),
+            input: LazyShape::new(J::Input::shape),
+            output: LazyShape::new(J::Output::shape),
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
             reads_date: false,
             latest_date_only: false,

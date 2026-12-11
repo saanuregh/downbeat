@@ -12,13 +12,18 @@ use super::ending::HistoryRow;
 /// A table of rows waiting for `on_event`, and the table it reads them from.
 pub(crate) trait Source {
     type Row: for<'r> FromRow<'r, PgRow> + Send + Unpin;
-    type Key: for<'q> sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres> + Send + Copy;
+    type Key: for<'q> sqlx::Encode<'q, Postgres>
+        + sqlx::Type<Postgres>
+        + sqlx::postgres::PgHasArrayType
+        + Send
+        + Sync
+        + Copy;
     /// Deletes every waiting row, for when the product set no callback.
     const CLEAR_ALL: &'static str;
     /// Pushes a batch of due rows five minutes ahead and returns them.
     const CLAIM: &'static str;
-    /// Deletes one waiting row, by its key.
-    const CLEAR: &'static str;
+    /// Deletes a batch of waiting rows, by their keys (`= ANY($1)`).
+    const CLEAR_BATCH: &'static str;
 
     fn key(row: &Self::Row) -> Self::Key;
 }
@@ -34,9 +39,9 @@ pub(crate) async fn claim<S: Source>(pool: &PgPool, limit: i64) -> sqlx::Result<
     sqlx::query_as(S::CLAIM).bind(limit).fetch_all(pool).await
 }
 
-/// Deletes one waiting row, by its key: it needs no further delivery.
-pub(crate) async fn clear<S: Source>(pool: &PgPool, key: S::Key) -> sqlx::Result<()> {
-    sqlx::query(S::CLEAR).bind(key).execute(pool).await?;
+/// Deletes a batch of waiting rows by their keys: they need no further delivery.
+pub(crate) async fn clear_batch<S: Source>(pool: &PgPool, keys: &[S::Key]) -> sqlx::Result<()> {
+    sqlx::query(S::CLEAR_BATCH).bind(keys).execute(pool).await?;
     Ok(())
 }
 
@@ -58,7 +63,8 @@ impl Source for FinishedRuns {
     // Not when the run was marked as succeeded while its call ran: marking made it due again, and
     // that delivery is still to come. A call ends well inside the five minutes the claim pushed
     // the row ahead, so a row still ahead is one nothing has touched since.
-    const CLEAR: &'static str = "DELETE FROM downbeat.run_delivery WHERE run_id = $1 AND deliver_after > now()";
+    const CLEAR_BATCH: &'static str =
+        "DELETE FROM downbeat.run_delivery WHERE run_id = ANY($1) AND deliver_after > now()";
 
     fn key(row: &ClaimedRun) -> Uuid {
         row.row.run_id
@@ -95,7 +101,7 @@ impl Source for Events {
             RETURNING audit_id)
         SELECT a.audit_id, a.at, a.detail, a.at < now() - interval '1 day' AS stale
           FROM downbeat.audit a JOIN due ON due.audit_id = a.audit_id";
-    const CLEAR: &'static str = "DELETE FROM downbeat.event_delivery WHERE audit_id = $1";
+    const CLEAR_BATCH: &'static str = "DELETE FROM downbeat.event_delivery WHERE audit_id = ANY($1)";
 
     fn key(row: &EventRow) -> i64 {
         row.audit_id

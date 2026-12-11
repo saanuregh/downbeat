@@ -99,7 +99,7 @@ pub async fn prune<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<
 /// One pass of callback delivery, as the server runs it every `poll`.
 pub async fn deliver_callbacks<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
-    crate::server::delivery::deliver(pool, &registry).await
+    crate::server::delivery::deliver_once(pool, &registry).await
 }
 
 /// Prunes one batch of a task's old chains with `between` awaited between pruning's two steps (taking

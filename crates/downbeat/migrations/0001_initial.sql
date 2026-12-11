@@ -33,7 +33,7 @@ CREATE TABLE downbeat.run (
     run_at              timestamptz NOT NULL DEFAULT now(),
     due_at              timestamptz NOT NULL,
     expires_at          timestamptz,
-    started_by          text NOT NULL CHECK (started_by IN ('schedule', 'link', 'person', 'client', 'backfill', 'task')),
+    started_by          text NOT NULL CHECK (started_by IN ('schedule', 'link', 'person', 'client', 'backfill')),
     schedule            text,
     chain_id            uuid NOT NULL REFERENCES downbeat.chain ON DELETE CASCADE,
     parents             uuid[] NOT NULL DEFAULT '{}',
@@ -95,10 +95,8 @@ CREATE UNIQUE INDEX run_turn ON downbeat.run (turn_key) WHERE calls > 0;
 -- (`function_started_at` is cleared whenever the run goes back to the queue), so a run that waits
 -- holds up no other date. The claim reads it too, so a blocked run is not claimed again and again.
 CREATE UNIQUE INDEX run_try ON downbeat.run (task_name, input_hash) WHERE function_started_at IS NOT NULL;
--- "Has this child already been created in this chain?"
-CREATE INDEX run_task_chain ON downbeat.run (task_name, chain_id);
--- Reading and cancelling a chain.
-CREATE INDEX run_chain ON downbeat.run (chain_id);
+-- Reading and cancelling a chain, and checking whether a child is already in it.
+CREATE INDEX run_chain ON downbeat.run (chain_id, task_name);
 
 CREATE TABLE downbeat.run_history (
     run_id           uuid PRIMARY KEY,
@@ -147,8 +145,10 @@ CREATE TABLE downbeat.run_history (
 
 -- A task's runs; "last success" for needs and expect_success_every.
 CREATE INDEX run_history_task ON downbeat.run_history (task_name, finished_at DESC);
--- The runs list.
-CREATE INDEX run_history_finished ON downbeat.run_history (finished_at DESC);
+-- The runs list, matching keyset pagination on (finished_at, run_id).
+CREATE INDEX run_history_finished ON downbeat.run_history (finished_at DESC, run_id DESC);
+-- Marked-as-succeeded runs: lets waits_for_success and pruning find the latest mark in one index lookup.
+CREATE INDEX run_history_marked ON downbeat.run_history (task_name, marked_at DESC) WHERE marked_at IS NOT NULL;
 -- Reading a chain; how a child's parents ended.
 CREATE INDEX run_history_chain ON downbeat.run_history (chain_id);
 -- Failures, warned runs and expiries that were not quiet: the report's lists.
@@ -191,6 +191,8 @@ CREATE TABLE downbeat.schedule_state (
     -- When a server first registered the schedule: a task that has never run is overdue from here.
     registered_at      timestamptz NOT NULL DEFAULT now()
 );
+-- Finding due schedules on every server poll without scanning the whole table.
+CREATE INDEX schedule_state_next_due ON downbeat.schedule_state (next_due_at) WHERE next_due_at IS NOT NULL;
 
 CREATE TABLE downbeat.schedule_override (
     override_id  bigserial PRIMARY KEY,
@@ -236,6 +238,8 @@ CREATE TABLE downbeat.backfill (
     created_by          text NOT NULL,
     created_at          timestamptz NOT NULL DEFAULT now()
 );
+-- Driving running backfills on every server poll without scanning finished ones.
+CREATE INDEX backfill_running ON downbeat.backfill (backfill_id) WHERE state = 'running';
 
 CREATE TABLE downbeat.idempotency (
     actor      text NOT NULL,

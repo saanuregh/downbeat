@@ -39,7 +39,7 @@ pub(crate) fn usage(registry: &Registry, task: &RegisteredTask, binary: &str) ->
         writeln!(text, "{}", format!("  {line}").trim_end()).ok();
     }
     text.push('\n');
-    text.push_str(&input(spec.takes_input, &spec.input));
+    text.push_str(&input(spec.takes_input, spec.input_shape()));
     text.push_str("\nStarts and conditions:\n");
     for line in crate::describe::triggers_and_conditions(registry, task) {
         writeln!(text, "  {line}").ok();
@@ -56,7 +56,7 @@ pub(crate) fn usage(registry: &Registry, task: &RegisteredTask, binary: &str) ->
         text.push_str("It takes a dry run: add --dry-run to run-once.\n");
     }
     text.push('\n');
-    let input = example_input(spec.takes_input, &spec.input)
+    let input = example_input(spec.takes_input, spec.input_shape())
         .map_or_else(String::new, |json| format!(" --input '{}'", json.replace('\'', r"'\''")));
     let name = spec.name;
     writeln!(text, "Run it here, with no history or limits:\n  {binary} run-once {name}{input}").ok();
@@ -100,7 +100,7 @@ fn tags(task: &RegisteredTask) -> String {
     let spec = &task.spec;
     let mut tags = Vec::new();
     if spec.takes_input {
-        tags.push(format!("input {}", spec.input.type_name));
+        tags.push(format!("input {}", spec.input_shape().type_name));
     }
     for (has, tag) in
         [(spec.reads_date, "reads date"), (spec.supports_dry_run, "dry run"), (task.off().is_some(), "off")]

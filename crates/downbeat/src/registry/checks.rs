@@ -58,26 +58,12 @@ pub(super) fn check_graph(
         list.dedup();
     }
 
-    // Cycles: walk from every task; a task met again on the current path closes a cycle.
+    // Cycles: Tarjan strongly connected components in O(V + E). A task is in a cycle when its
+    // component has more than one task or it has a self-loop.
+    for name in cyclic_tasks(tasks) {
+        problems.add(name, "its links form a cycle");
+    }
     let parents_of = |name: &str| -> Vec<&'static str> { tasks.get(name).map_or_default(RegisteredTask::parents) };
-    let mut cyclic = BTreeSet::new();
-    for start in tasks.keys() {
-        let mut stack = vec![(*start, vec![*start])];
-        while let Some((at, path)) = stack.pop() {
-            for parent in parents_of(at) {
-                if parent == *start {
-                    cyclic.insert(*start);
-                } else if !path.contains(&parent) {
-                    let mut next = path.clone();
-                    next.push(parent);
-                    stack.push((parent, next));
-                }
-            }
-        }
-    }
-    for name in &cyclic {
-        problems.add(*name, "its links form a cycle");
-    }
 
     // Joins: every parent must be downstream of one common task, so they can end in one chain.
     for (name, task) in tasks {
@@ -145,4 +131,76 @@ fn ancestors_and_self<'a>(name: &'a str, parents_of: &impl Fn(&str) -> Vec<&'sta
         }
     }
     seen
+}
+
+/// Every task that belongs to a directed cycle in the parent links, in O(V + E) via Tarjan's SCC.
+fn cyclic_tasks(tasks: &BTreeMap<&'static str, RegisteredTask>) -> BTreeSet<&'static str> {
+    struct Tarjan<'a> {
+        tasks: &'a BTreeMap<&'static str, RegisteredTask>,
+        next_index: usize,
+        indices: BTreeMap<&'static str, usize>,
+        lowlink: BTreeMap<&'static str, usize>,
+        stack: Vec<&'static str>,
+        on_stack: BTreeSet<&'static str>,
+        cyclic: BTreeSet<&'static str>,
+    }
+
+    impl Tarjan<'_> {
+        fn visit(&mut self, node: &'static str) {
+            let index = self.next_index;
+            self.next_index += 1;
+            self.indices.insert(node, index);
+            self.lowlink.insert(node, index);
+            self.stack.push(node);
+            self.on_stack.insert(node);
+
+            let parents = self.tasks.get(node).map_or_default(RegisteredTask::parents);
+            for parent in parents {
+                if !self.tasks.contains_key(parent) {
+                    continue;
+                }
+                if parent == node {
+                    self.cyclic.insert(node);
+                }
+                if !self.indices.contains_key(parent) {
+                    self.visit(parent);
+                    let low = self.lowlink[node].min(self.lowlink[parent]);
+                    self.lowlink.insert(node, low);
+                } else if self.on_stack.contains(parent) {
+                    let low = self.lowlink[node].min(self.indices[parent]);
+                    self.lowlink.insert(node, low);
+                }
+            }
+
+            if self.lowlink[node] == index {
+                let mut component = Vec::new();
+                while let Some(member) = self.stack.pop() {
+                    self.on_stack.remove(member);
+                    component.push(member);
+                    if member == node {
+                        break;
+                    }
+                }
+                if component.len() > 1 {
+                    self.cyclic.extend(component);
+                }
+            }
+        }
+    }
+
+    let mut state = Tarjan {
+        tasks,
+        next_index: 0,
+        indices: BTreeMap::new(),
+        lowlink: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        cyclic: BTreeSet::new(),
+    };
+    for &name in tasks.keys() {
+        if !state.indices.contains_key(name) {
+            state.visit(name);
+        }
+    }
+    state.cyclic
 }

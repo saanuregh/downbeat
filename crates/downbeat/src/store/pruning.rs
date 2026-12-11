@@ -63,12 +63,15 @@ const PRUNABLE: &str = "
     AND NOT EXISTS (
         SELECT 1 FROM downbeat.run_history h
          WHERE h.chain_id = c.chain_id AND h.status = 'succeeded' AND NOT h.dry_run
-           AND GREATEST(h.finished_at, h.marked_at) >= (
-                   SELECT max(l.finished_at) FROM downbeat.run_history l
-                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run)
            AND GREATEST(h.finished_at, h.marked_at) >= COALESCE((
-                   SELECT max(l.marked_at) FROM downbeat.run_history l
-                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run), '-infinity'))";
+                   SELECT l.finished_at FROM downbeat.run_history l
+                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run
+                    ORDER BY l.finished_at DESC LIMIT 1), '-infinity')
+           AND GREATEST(h.finished_at, h.marked_at) >= COALESCE((
+                   SELECT l.marked_at FROM downbeat.run_history l
+                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run
+                      AND l.marked_at IS NOT NULL
+                    ORDER BY l.marked_at DESC LIMIT 1), '-infinity'))";
 
 /// Ends a query that names candidate chains (as `c`) so that it returns only those whose lock it
 /// took, without waiting: the chain row's, `FOR UPDATE`, which conflicts with every other lock on

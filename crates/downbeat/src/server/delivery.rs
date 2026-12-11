@@ -13,6 +13,8 @@ use crate::registry::Registry;
 use crate::store::deliveries::{self, ClaimedRun, EventRow, Events, FinishedRuns, Source};
 
 const BATCH: i64 = 20;
+/// Cap batches per tick so a huge backlog yields back to the periodic loop and shutdown checks.
+const MAX_BATCHES_PER_TICK: usize = 50;
 // A batch of `BATCH` calls then ends within 200 s, inside the five minutes its rows are pushed
 // ahead, so a slow batch never overlaps its own next claim.
 const CALL_LIMIT: Duration = Duration::from_secs(10);
@@ -25,8 +27,17 @@ async fn call_bounded(on_event: &OnEvent, delivery: EventDelivery) -> Result<(),
 }
 
 pub(crate) async fn deliver(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    deliver_from::<FinishedRuns>(pool, registry).await?;
-    deliver_from::<Events>(pool, registry).await
+    drain::<FinishedRuns>(pool, registry).await?;
+    drain::<Events>(pool, registry).await
+}
+
+/// One batch of delivery per source (at most `BATCH` rows each), used by single-step tests and
+/// measurements.
+#[cfg(feature = "measure")]
+pub(crate) async fn deliver_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    deliver_batch::<FinishedRuns>(pool, registry).await?;
+    deliver_batch::<Events>(pool, registry).await?;
+    Ok(())
 }
 
 /// How a waiting row is delivered to `on_event`.
@@ -35,18 +46,34 @@ trait Deliver: Source {
     async fn call(on_event: &OnEvent, registry: &Registry, row: Self::Row) -> bool;
 }
 
-async fn deliver_from<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let Some(callback) = registry.on_event.as_ref() else {
-        return deliveries::clear_all::<S>(pool).await;
-    };
-    let rows = deliveries::claim::<S>(pool, BATCH).await?;
-    for row in rows {
-        let key = S::key(&row);
-        if S::call(callback, registry, row).await {
-            deliveries::clear::<S>(pool, key).await?;
+async fn drain<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    for _ in 0..MAX_BATCHES_PER_TICK {
+        if !deliver_batch::<S>(pool, registry).await? {
+            break;
         }
     }
     Ok(())
+}
+
+/// Delivers at most one `BATCH` of rows; returns `true` when the batch was full and more may wait.
+async fn deliver_batch<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::Result<bool> {
+    let Some(callback) = registry.on_event.as_ref() else {
+        deliveries::clear_all::<S>(pool).await?;
+        return Ok(false);
+    };
+    let rows = deliveries::claim::<S>(pool, BATCH).await?;
+    let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) == BATCH;
+    let mut delivered = Vec::with_capacity(rows.len());
+    for row in rows {
+        let key = S::key(&row);
+        if S::call(callback, registry, row).await {
+            delivered.push(key);
+        }
+    }
+    if !delivered.is_empty() {
+        deliveries::clear_batch::<S>(pool, &delivered).await?;
+    }
+    Ok(full)
 }
 
 impl Deliver for FinishedRuns {

@@ -388,11 +388,12 @@ fn register(
 /// Why a task's `one_at_a_time_per` field cannot be read from its input: a name its input does not have.
 fn one_at_a_time_per_problem(task: &crate::task::TaskSpec) -> Option<String> {
     let crate::task::Turn::OneAtATimePer(field) = task.limits.turn else { return None };
-    let fields: Vec<&str> = task.input.fields.iter().map(|shape| shape.name.as_str()).collect();
+    let shape = task.input_shape();
+    let fields: Vec<&str> = shape.fields.iter().map(|shape| shape.name.as_str()).collect();
     if fields.contains(&field.0) {
         return None;
     }
-    let input = &task.input.type_name;
+    let input = &shape.type_name;
     Some(if fields.is_empty() {
         format!(
             "one_at_a_time_per names \"{}\", which is not a field of its input ({input}), which lists no fields",

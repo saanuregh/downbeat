@@ -65,6 +65,9 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
 /// not stored. However many rows there are, this costs at most four queries: one per kind of fact
 /// the reasons and expected durations need, for every row at once.
 pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<RunRow>) -> sqlx::Result<Vec<RunView>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
     let tasks: Vec<String> = rows.iter().map(|row| row.task_name.clone()).collect();
     let durations = crate::store::history::expected_durations(pool, &tasks).await?;
     let reasons = queued_reasons(pool, registry, &rows).await?;
