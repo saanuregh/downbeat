@@ -1,40 +1,40 @@
 //! One chain: the runs one start set off, task by task, each task's runs with their reasons or why it
 //! has none, and cancelling the chain. The page refreshes itself while a run in it is unfinished.
 
-use crate::rpc::types::{ChainView, RunStatus};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Path;
+use axum::routing::{get, post};
 use chrono::Utc;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page, path_param};
-use topcoat::view::{View, component, view};
+use maud::{Markup, html};
 use uuid::Uuid;
 
 use super::runs::is_unfinished;
-use crate::console::components::{Clock, csrf_field, data_table, heading, live, live_mark, path_segment, status_badge};
+use crate::console::components::{csrf_field, data_table, heading, live, live_mark, path_segment, status_badge};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
-use crate::console::{Section, operations, session};
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::chains;
 use crate::reasons;
+use crate::rpc::types::{ChainView, RunStatus};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(chain).page(cancel)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/chains/{id}", get(chain)).route("/chains/{id}/cancel", post(cancel))
 }
 
-path_param!(id: Uuid else not_found);
-
-#[page("/(console)/chains/{id}", with(Section::Runs))]
-async fn chain(cx: &Cx) -> topcoat::Result<impl View> {
-    let view = chains::chain(operations(cx), *id(cx)?).await?;
-    let clock = Clock::of(cx);
+async fn chain(ctx: PageCtx, Path(raw_id): Path<String>) -> PageResult {
+    let page = ctx.section(Section::Runs);
+    let chain_id: Uuid = page.parse_path(&raw_id)?;
+    let view = chains::chain(page.ops(), chain_id).await.map_err(|e| page.err(e))?;
+    let clock = page.clock();
     let title = format!("Chain {}", reasons::short(view.chain_id));
     let subtitle =
         format!("pipeline {}, began with {} at {}", view.pipeline, view.first_task, clock.full(view.started_at));
     let unfinished = moving(&view);
-    Ok(view! {
-        heading(title: &title, subtitle: Some(subtitle.as_str()))
-        live(id: "chain", unfinished: unfinished,
-            chain_body(view: &view, unfinished: unfinished)
-        )
+    page.ok(html! {
+        (heading(clock, &title, Some(subtitle.as_str())))
+        (live(page.address(), "chain", unfinished, chain_body(&page, &view, unfinished)))
     })
 }
 
@@ -57,9 +57,8 @@ struct Step {
     retry: Option<String>,
 }
 
-#[component]
-async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Result<impl View> {
-    let clock = Clock::of(cx);
+fn chain_body(page: &Page, view: &ChainView, unfinished: bool) -> Markup {
+    let clock = page.clock();
     let now = Utc::now();
     let cancelled = view.cancelled_at.map(|at| {
         format!(
@@ -102,59 +101,67 @@ async fn chain_body(cx: &Cx, view: &ChainView, unfinished: bool) -> topcoat::Res
         }
     }
     let cancel_href = (view.cancelled_at.is_none() && unfinished).then(|| format!("/chains/{}/cancel", view.chain_id));
-    Ok(view! {
-        if let Some(cancelled) = cancelled {
-            <p class="panel" data-test="cancelled">(cancelled)</p>
+    html! {
+        @if let Some(cancelled) = cancelled {
+            p.panel data-test="cancelled" { (cancelled) }
         }
-        if let Some(href) = cancel_href {
-            <div class="actions" data-test="actions">
-                <form class="inline" method="post" action=(href)>
-                    csrf_field()
-                    <button class="danger-quiet" id="cancel-chain" data-test="cancel-chain">"Cancel the chain…"</button>
-                </form>
-            </div>
-        }
-        <h2>"Task by task" live_mark(unfinished: unfinished)</h2>
-        data_table(test: "steps", rows: steps.len(), empty: "The chain has no tasks.",
-            <thead><tr><th>"Task"</th><th>"After"</th><th>"Run"</th><th>"Status"</th><th>"At"</th><th>"Reason"</th><th></th></tr></thead>
-            <tbody>
-                for step in steps {
-                    <tr data-test="step">
-                        <td><a href=(step.task_href) id=(format!("step-task-{}", step.key)) data-test="step-task">(step.task)</a></td>
-                        <td class="muted">(step.after)</td>
-                        match step.run {
-                            Some((href, short, status, at)) => {
-                                <td class="mono"><a href=(href) id=(format!("step-run-{}", step.key)) data-test="run-link">(short)</a></td>
-                                <td>status_badge(status: status)</td>
-                                <td>(at)</td>
-                            },
-                            None => {
-                                <td>"–"</td>
-                                <td></td>
-                                <td></td>
-                            },
-                        }
-                        <td data-test="step-reason">(step.reason)</td>
-                        <td>
-                            if let Some(retry) = step.retry {
-                                <form class="inline" method="post" action=(retry)>
-                                    csrf_field()
-                                    <button id=(format!("retry-{}", step.key)) data-test="retry">"Retry this step…"</button>
-                                </form>
-                            }
-                        </td>
-                    </tr>
+        @if let Some(href) = cancel_href {
+            div.actions data-test="actions" {
+                form.inline method="post" action=(href) {
+                    (csrf_field(page.session()))
+                    button.danger-quiet id="cancel-chain" data-test="cancel-chain" { "Cancel the chain…" }
                 }
-            </tbody>
-        )
-    })
+            }
+        }
+        h2 { "Task by task" (live_mark(unfinished)) }
+        (data_table("steps", steps.len(), "The chain has no tasks.", html! {
+            thead { tr { th { "Task" } th { "After" } th { "Run" } th { "Status" } th { "At" } th { "Reason" } th {} } }
+            tbody {
+                @for step in steps {
+                    tr data-test="step" {
+                        td {
+                            a href=(step.task_href) id=(format!("step-task-{}", step.key)) data-test="step-task" {
+                                (step.task)
+                            }
+                        }
+                        td.muted { (step.after) }
+                        @match step.run {
+                            Some((href, short, status, at)) => {
+                                td.mono {
+                                    a href=(href) id=(format!("step-run-{}", step.key)) data-test="run-link" {
+                                        (short)
+                                    }
+                                }
+                                td { (status_badge(status, None)) }
+                                td { (at) }
+                            }
+                            None => {
+                                td { "–" }
+                                td {}
+                                td {}
+                            }
+                        }
+                        td data-test="step-reason" { (step.reason) }
+                        td {
+                            @if let Some(retry) = step.retry {
+                                form.inline method="post" action=(retry) {
+                                    (csrf_field(page.session()))
+                                    button id=(format!("retry-{}", step.key)) data-test="retry" { "Retry this step…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+    }
 }
 
 /// Cancels everything queued or running in the chain; nothing more is created in it.
-#[page(POST "/(console)/chains/{id}/cancel", with(Section::Runs))]
-async fn cancel(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let chain_id = *id(cx)?;
-    let (ops, actor) = (operations(cx), session::current(cx).actor());
+async fn cancel(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {
+    let page = ctx.section(Section::Runs);
+    let chain_id: Uuid = page.parse_path(&raw_id)?;
+    let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/chains/{chain_id}");
     let title = format!("Cancel chain {}?", reasons::short(chain_id));
     let action = Action {
@@ -167,5 +174,5 @@ async fn cancel(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     };
     let done = back.clone();
     let cancel_chain = move |mode| async move { chains::cancel_chain(ops, &actor, mode, chain_id).await };
-    act(cx, &action, &fields, cancel_chain, move |_| done).await
+    Ok(act(&page, &action, &fields, cancel_chain, move |_| done).await)
 }

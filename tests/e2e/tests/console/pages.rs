@@ -83,7 +83,7 @@ async fn every_answer_carries_a_strict_content_policy() {
         assert_eq!(
             headers["content-security-policy"],
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; \
-             frame-ancestors 'none'",
+             frame-ancestors 'none'; base-uri 'none'",
             "{path}"
         );
         assert_eq!(headers["x-content-type-options"], "nosniff", "{path}");
@@ -143,6 +143,14 @@ async fn in_local_mode_only_this_machines_own_names_on_its_port_are_answered() {
             assert_eq!(status(path, host.clone()).await, (host.clone(), 403), "{path}");
         }
     }
+    let rpc = http
+        .post(format!("{}/rpc", console.base))
+        .header("host", "attacker.example")
+        .header("authorization", format!("Bearer {}", downbeat::rpc::LOCAL_DEVELOPMENT_KEY))
+        .body("{}")
+        .send()
+        .await;
+    assert_eq!(rpc.unwrap().status(), 403, "the local RPC key is guarded against DNS rebinding too");
     let health = http.get(format!("{}/healthz", console.base)).header("host", "attacker.example").send().await;
     assert_eq!(health.unwrap().status(), 200, "the health checks are not the console's");
 }

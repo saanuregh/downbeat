@@ -370,7 +370,7 @@ async fn serve<S>(
         if let Some(config) = config {
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
-                Some(crate::console::service(console, config.listen.port(), operations, registry.zone).await?)
+                Some(crate::console::service(console, operations, registry.zone).await?)
             } else {
                 None
             };

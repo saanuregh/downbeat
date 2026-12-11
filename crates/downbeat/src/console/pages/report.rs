@@ -2,45 +2,50 @@
 //! yesterday's failed runs, the runs that expired and need attention, and the runs that succeeded
 //! with warnings.
 
-use crate::rpc::types::{DayReport, Report, TaskReport};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Query;
+use axum::extract::rejection::QueryRejection;
+use axum::routing::get;
 use chrono::{DateTime, Utc};
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page, query_params};
-use topcoat::view::{View, class, view};
+use maud::{Markup, html};
+use serde::Deserialize;
 
-use crate::console::components::{Clock, current_address, data_table, duration, heading, path_segment, with_query};
-use crate::console::{Section, operations};
+use crate::console::components::{Clock, data_table, duration, heading, path_segment, with_query};
+use crate::console::{Console, PageCtx, PageResult, Section};
+use crate::rpc::types::{DayReport, Report, TaskReport};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(report)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/report", get(report))
 }
 
 /// The spans the page offers, in days; the first is the default.
 const SPANS: [u32; 3] = [7, 14, 30];
 
-#[query_params(error = bad_request)]
+#[derive(Deserialize)]
 struct ReportQuery {
     days: Option<u32>,
     /// `1` lists every task, not only those that ran in the span.
     all: Option<String>,
 }
 
-#[page("/(console)/report", with(Section::Report))]
-async fn report(cx: &Cx) -> topcoat::Result<impl View> {
-    let query = query_params::<ReportQuery>(cx)?;
+async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>) -> PageResult {
+    let page = ctx.section(Section::Report);
+    let query = page.query(query)?;
     let days = query.days.unwrap_or(SPANS[0]);
     let every_task = query.all.as_deref() == Some("1");
-    let report = crate::operations::report::report(operations(cx), Some(days)).await?;
-    let (clock, now) = (Clock::of(cx), chrono::Utc::now());
-    let here = current_address(cx);
+    let report = crate::operations::report::report(page.ops(), Some(days)).await.map_err(|e| page.err(e))?;
+    let (clock, now) = (page.clock(), Utc::now());
+    let here = page.address();
     let spans: Vec<_> = SPANS
         .iter()
         .map(|span| {
             let value = (*span != SPANS[0]).then(|| span.to_string());
-            (with_query(&here, "days", value.as_deref()), format!("{span} days"), *span == days)
+            (with_query(here, "days", value.as_deref()), format!("{span} days"), *span == days)
         })
         .collect();
-    let toggle = with_query(&here, "all", (!every_task).then_some("1"));
+    let toggle = with_query(here, "all", (!every_task).then_some("1"));
     let total = report.tasks.len();
     let tasks: Vec<TaskRow> = report.tasks.iter().filter(|task| every_task || ran(task)).map(TaskRow::new).collect();
     let shown = format!("{} of {total} tasks", tasks.len());
@@ -57,56 +62,56 @@ async fn report(cx: &Cx) -> topcoat::Result<impl View> {
         })
         .collect();
     let [failed, expired, warned] = yesterday_runs(report, clock, now);
-    let subtitle = "How each task did, day by day".to_owned();
-    Ok(view! {
-        heading(title: "Report", subtitle: Some(subtitle.as_str()))
-        <nav class="filters" data-test="spans">
-            for (href, label, current) in spans {
-                <a class=(class!("button", "primary" if current)) href=(href) if current { aria-current="page" }>(label)</a>
+    page.ok(html! {
+        (heading(clock, "Report", Some("How each task did, day by day")))
+        nav.filters data-test="spans" {
+            @for (href, label, current) in spans {
+                a.button.primary[current] href=(href) aria-current=[current.then_some("page")] { (label) }
             }
-        </nav>
-        <h2>"Tasks"</h2>
-        <p class="muted">
-            <span data-test="shown">(shown)</span>" · "
-            <a href=(toggle) data-test="every-task">
-                if every_task { "Only tasks that ran in these days" } else { "Show every task" }
-            </a>
-        </p>
-        data_table(test: "report-tasks", rows: tasks.len(), empty: "No task ran in these days.",
-            <tr>
-                <th>"Task"</th><th>"Failure rate"</th><th>"Yesterday's time"</th>
-                for column in columns { <th>(column)</th> }
-            </tr>
-            for task in tasks {
-                <tr data-test="report-task">
-                    <td><a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task">(task.name)</a></td>
-                    <td class=(class!("muted" if task.quiet_rate)) data-test="failure-rate">(task.failure_rate)</td>
-                    <td class=(class!("muted" if task.timing == "–"))>(task.timing)</td>
-                    for (cell, tone, title) in task.days {
-                        <td title=(title)>
-                            match tone {
-                                Some(tone) => <span class=(format!("badge {tone}"))>(cell)</span>,
-                                None => <span class=(class!("muted" if cell == "–"))>(cell)</span>,
+        }
+        h2 { "Tasks" }
+        p.muted {
+            span data-test="shown" { (shown) }
+            " · "
+            a href=(toggle) data-test="every-task" {
+                @if every_task { "Only tasks that ran in these days" } @else { "Show every task" }
+            }
+        }
+        (data_table("report-tasks", tasks.len(), "No task ran in these days.", html! {
+            tr {
+                th { "Task" } th { "Failure rate" } th { "Yesterday's time" }
+                @for column in columns { th { (column) } }
+            }
+            @for task in tasks {
+                tr data-test="report-task" {
+                    td { a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task" { (task.name) } }
+                    td.muted[task.quiet_rate] data-test="failure-rate" { (task.failure_rate) }
+                    td.muted[task.timing == "–"] { (task.timing) }
+                    @for (cell, tone, title) in task.days {
+                        td title=(title) {
+                            @match tone {
+                                Some(tone) => { span class=(format!("badge {tone}")) { (cell) } }
+                                None => { span.muted[cell == "–"] { (cell) } }
                             }
-                        </td>
+                        }
                     }
-                </tr>
+                }
             }
-        )
-        <h2>"Failed yesterday"</h2>
-        yesterday_table(test: "failed-yesterday", empty: "No failed run from yesterday is in the history.", runs: failed)
-        <h2>"Expired yesterday"</h2>
-        yesterday_table(
-            test: "expired-yesterday",
-            empty: "No expired run from yesterday that needs attention is in the history.",
-            runs: expired,
-        )
-        <h2>"Warned yesterday"</h2>
-        yesterday_table(
-            test: "warned-yesterday",
-            empty: "No run from yesterday that succeeded with warnings is in the history.",
-            runs: warned,
-        )
+        }))
+        h2 { "Failed yesterday" }
+        (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &failed))
+        h2 { "Expired yesterday" }
+        (yesterday_table(
+            "expired-yesterday",
+            "No expired run from yesterday that needs attention is in the history.",
+            &expired,
+        ))
+        h2 { "Warned yesterday" }
+        (yesterday_table(
+            "warned-yesterday",
+            "No run from yesterday that succeeded with warnings is in the history.",
+            &warned,
+        ))
     })
 }
 
@@ -148,26 +153,29 @@ fn yesterday_runs(daily: Report, clock: Clock, now: DateTime<Utc>) -> [Vec<Yeste
 }
 
 /// Yesterday's failed, expired or warned runs.
-#[topcoat::view::component]
-async fn yesterday_table(cx: &Cx, test: &str, empty: &str, runs: Vec<YesterdayRun>) -> topcoat::Result<impl View> {
-    Ok(view! {
-        data_table(test: test, rows: runs.len(), empty: empty,
-            <tr><th>"Reason"</th><th>"Task"</th><th>"Ended"</th><th>"Run"</th></tr>
-            for YesterdayRun { id, task, reason, ended, log } in runs {
-                <tr>
-                    <td>(reason)</td>
-                    <td><a href=(format!("/tasks/{}", path_segment(&task)))>(task)</a></td>
-                    <td>(ended)</td>
-                    <td>
-                        <a class="mono" href=(format!("/runs/{id}"))>(crate::reasons::short(id))</a>
-                        if let Some(log) = log {
-                            " " <a href=(log) rel="noreferrer">"Logs"</a>
+fn yesterday_table(test: &str, empty: &str, runs: &[YesterdayRun]) -> Markup {
+    data_table(
+        test,
+        runs.len(),
+        empty,
+        html! {
+            tr { th { "Reason" } th { "Task" } th { "Ended" } th { "Run" } }
+            @for YesterdayRun { id, task, reason, ended, log } in runs {
+                tr {
+                    td { (reason) }
+                    td { a href=(format!("/tasks/{}", path_segment(task))) { (task) } }
+                    td { (ended) }
+                    td {
+                        a.mono href=(format!("/runs/{id}")) { (crate::reasons::short(*id)) }
+                        @if let Some(log) = log {
+                            " "
+                            a href=(log) rel="noreferrer" { "Logs" }
                         }
-                    </td>
-                </tr>
+                    }
+                }
             }
-        )
-    })
+        },
+    )
 }
 
 /// Whether the task had any run in the report's days.

@@ -5,10 +5,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
-use topcoat::router::tower::TowerService;
 
 use crate::env;
 use crate::operations::Operations;
@@ -24,6 +27,7 @@ pub(crate) const LOCAL_LISTEN: &str = "127.0.0.1:7400";
 pub(crate) struct Config {
     pub(crate) listen: SocketAddr,
     pub(crate) api_keys: ApiKeys,
+    pub(crate) local: bool,
 }
 
 impl Config {
@@ -45,7 +49,7 @@ impl Config {
                     env::LISTEN
                 )));
             }
-            return Ok(Some(Config { listen, api_keys: ApiKeys::local() }));
+            return Ok(Some(Config { listen, api_keys: ApiKeys::local(), local: true }));
         }
         let Some(listen) = listen else {
             if console {
@@ -67,7 +71,7 @@ impl Config {
                 env::LOCAL
             )));
         }
-        Ok(Some(Config { listen, api_keys }))
+        Ok(Some(Config { listen, api_keys, local: false }))
     }
 }
 
@@ -86,31 +90,72 @@ pub(crate) async fn serve(
     pool: PgPool,
     registry: Arc<Registry>,
     config: Config,
-    console: Option<TowerService>,
+    console: Option<Router>,
     stop: CancellationToken,
 ) -> Result<(), ProcessError> {
     let listen = config.listen;
+    let local = config.local;
     let operations = Operations::new(pool.clone(), registry);
     let state = Arc::new(ServerState { pool, operations, api_keys: config.api_keys });
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
     tracing::info!(%listen, "listening");
-    let app = router(state);
-    let app = match console {
-        Some(console) => app.fallback_service(console),
-        None => app,
-    };
+    let health = Router::new()
+        .route("/healthz", get(super::health::healthz))
+        .route("/readyz", get(super::health::readyz))
+        .with_state(Arc::clone(&state));
+    let mut protected = Router::new().route("/rpc", post(crate::rpc::server::handle)).with_state(state);
+    if let Some(console) = console {
+        protected = protected.merge(console);
+    }
+    if local {
+        let port = listen.port();
+        protected = protected.layer(middleware::from_fn(move |request, next| local_host_guard(port, request, next)));
+    }
+    let app = health.merge(protected);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { stop.cancelled().await })
         .await
         .map_err(|source| ProcessError::io(format!("serving on {listen}"), source))
 }
 
-fn router(state: State) -> Router {
-    Router::new()
-        .route("/rpc", post(crate::rpc::server::handle))
-        .route("/healthz", get(super::health::healthz))
-        .route("/readyz", get(super::health::readyz))
-        .with_state(state)
+async fn local_host_guard(port: u16, request: Request, next: Next) -> Response {
+    let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok());
+    if !host.is_some_and(|host| is_this_machine(host, port)) {
+        return (
+            StatusCode::FORBIDDEN,
+            "in DOWNBEAT_LOCAL mode this server answers only to 127.0.0.1, localhost or [::1]",
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+/// Whether `host`, a request's `Host` header, names this machine on `port`. In `DOWNBEAT_LOCAL` mode
+/// everyone is the stand-in person and the local RPC key is public, so a page elsewhere must not
+/// reach this server by pointing its own name at this machine (DNS rebinding).
+fn is_this_machine(host: &str, port: u16) -> bool {
+    let Some((name, raw_port)) = host.rsplit_once(':') else {
+        return false;
+    };
+    if raw_port.parse::<u16>().ok() != Some(port) {
+        return false;
+    }
+    name == "127.0.0.1" || name == "[::1]" || name.eq_ignore_ascii_case("localhost")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_this_machine;
+
+    #[test]
+    fn only_this_machines_own_names_on_its_port_are_answered() {
+        for host in ["127.0.0.1:7400", "localhost:7400", "LOCALHOST:7400", "[::1]:7400"] {
+            assert!(is_this_machine(host, 7400), "{host}");
+        }
+        for host in ["attacker.example", "127.0.0.1", "localhost:7401", "[::1]:74000", "localhost:74000", ""] {
+            assert!(!is_this_machine(host, 7400), "{host}");
+        }
+    }
 }

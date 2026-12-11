@@ -2,13 +2,13 @@
 //! every path the API does not route is a console page. It runs only with `DOWNBEAT_CONSOLE_URL`
 //! (people sign in with OpenID Connect) or `DOWNBEAT_LOCAL` (one stand-in person, this machine only).
 //!
-//! Pages live under the route group `/(console)`, which the served URLs do not show: the
-//! [`session::signed_in`] layer wraps exactly them, so sign-in (`/auth/…`) and the assets
-//! (`/assets/…`) stay outside it. The [`security`] layer wraps everything the console answers.
+//! Pages live on an authenticated sub-router wrapped by [`session::signed_in`], so sign-in
+//! (`/auth/…`) and the assets (`/assets/…`) stay outside it. The [`security`] layer wraps everything
+//! the console answers.
 //!
-//! A page reads what it shows through [`operations`](crate::operations) with [`operations`], and
-//! the signed-in person with [`session::current`]. Each file in `pages/` registers its own handlers
-//! (`register`), so the screens grow without touching this file.
+//! A page extracts [`PageCtx`], binds its [`Section`] with [`PageCtx::section`], reads what it
+//! shows through [`Page::ops`], and acts as [`Page::session`]'s actor. Each file in `pages/`
+//! registers its own handlers (`register`), so the screens grow without touching this file.
 
 mod assets;
 mod components;
@@ -20,16 +20,22 @@ mod provider_http;
 mod session;
 mod sign_in;
 
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
 use chrono_tz::Tz;
-use topcoat::context::{Cx, context};
-use topcoat::cookie::CookieLayer;
-use topcoat::router::header::{self, HeaderValue};
-use topcoat::router::response::{IntoResponse, Response};
-use topcoat::router::tower::TowerService;
-use topcoat::router::{Body, Next, Router, StatusCode, layer};
+use maud::Markup;
 
 use crate::operations::Operations;
+use components::Clock;
 pub(crate) use config::Config;
+use session::Session;
 
 /// Why the console could not start.
 #[derive(Debug, thiserror::Error)]
@@ -51,10 +57,8 @@ pub(crate) enum Error {
 /// How people reach the console.
 #[derive(Debug)]
 pub(crate) enum Access {
-    /// `DOWNBEAT_LOCAL`: no sign-in; one stand-in person, and requests only to this machine's own names
-    /// on this port.
+    /// `DOWNBEAT_LOCAL`: no sign-in; one stand-in person (loopback host guard lives on the server).
     Local {
-        port: u16,
         /// The stand-in person's CSRF token, new at every start.
         csrf_token: String,
     },
@@ -62,92 +66,197 @@ pub(crate) enum Access {
     SignIn(Box<sign_in::Provider>),
 }
 
-/// What every console request shares, in the router's context.
+/// What every console request shares, in axum's router state.
 #[derive(Debug)]
 pub(crate) struct Console {
-    operations: Operations,
+    pub(crate) operations: Operations,
     /// The definition's zone: the console shows every time in it.
-    zone: Tz,
-    access: Access,
+    pub(crate) zone: Tz,
+    pub(crate) access: Access,
+    pub(crate) cookie_key: cookie::Key,
 }
 
-/// The console with these settings, or for `DOWNBEAT_LOCAL` listening on `port` when `None`: discovers
-/// the identity provider, and returns the console as a service to mount.
-pub(crate) async fn service(
-    config: Option<Config>,
-    port: u16,
-    operations: Operations,
-    zone: Tz,
-) -> Result<TowerService, Error> {
-    let (access, key) = match config {
+/// The console with these settings, or for `DOWNBEAT_LOCAL` when `None`: discovers the identity
+/// provider, and returns the console as an axum [`Router`] to merge.
+pub(crate) async fn service(config: Option<Config>, operations: Operations, zone: Tz) -> Result<Router, Error> {
+    let (access, cookie_key) = match config {
         Some(config) => {
             let key = config.cookie_key.clone();
             (Access::SignIn(Box::new(sign_in::Provider::discover(config).await?)), key)
         }
-        None => (Access::Local { port, csrf_token: session::random_token() }, cookie::Key::generate()),
+        None => (Access::Local { csrf_token: session::random_token() }, cookie::Key::generate()),
     };
-    Ok(TowerService::new(router(Console { operations, zone, access }, key)))
+    Ok(router(Arc::new(Console { operations, zone, access, cookie_key })))
 }
 
-fn router(console: Console, key: cookie::Key) -> Router {
-    let router = Router::builder()
-        .with(console)
-        .with(key)
-        .layer(security)
-        .layer(CookieLayer::new())
-        .layout(layout::shell)
-        .layer(session::signed_in)
-        .page(layout::not_found)
-        .route(assets::style)
-        .route(assets::htmx)
-        .route(sign_in::login)
-        .route(sign_in::callback)
-        .route(sign_in::logout)
-        .route(sign_in::signed_out);
-    pages::register(router).build()
-}
-
-/// The server's operations, for a page to read and act through.
-pub(crate) fn operations(cx: &Cx) -> &Operations {
-    &context::<Console>(cx).operations
-}
-
-/// The zone the console shows times in: the definition's.
-pub(crate) fn zone(cx: &Cx) -> Tz {
-    context::<Console>(cx).zone
+fn router(state: Arc<Console>) -> Router {
+    let authenticated = pages::register(Router::new())
+        .fallback(layout::not_found)
+        .layer(middleware::from_fn_with_state(Arc::clone(&state), session::signed_in));
+    Router::new()
+        .route("/assets/style.css", get(assets::style))
+        .route("/assets/htmx.min.js", get(assets::htmx))
+        .route("/auth/sign-in", get(sign_in::login))
+        .route("/auth/callback", get(sign_in::callback))
+        .route("/auth/sign-out", post(sign_in::logout))
+        .route("/auth/signed-out", get(sign_in::signed_out))
+        .merge(authenticated)
+        .layer(middleware::from_fn(security))
+        .with_state(state)
 }
 
 /// What the console allows a page to do and load, and nothing from elsewhere.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-     form-action 'self'; frame-ancestors 'none'";
+     form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-/// Wraps every request the console answers: in `DOWNBEAT_LOCAL` mode it refuses names other than this
-/// machine's own, then it sets the security headers on the answer.
-#[layer("/")]
-async fn security(cx: &Cx, body: Body, next: Next<'_>) -> topcoat::Result<Response> {
-    if let Access::Local { port, .. } = &context::<Console>(cx).access {
-        let host = topcoat::router::request::headers(cx).get(header::HOST).and_then(|value| value.to_str().ok());
-        if !host.is_some_and(|host| is_this_machine(host, *port)) {
-            return (
-                StatusCode::FORBIDDEN,
-                "in DOWNBEAT_LOCAL mode the console answers only to 127.0.0.1, localhost or [::1]",
-            )
-                .into_response(cx);
-        }
-    }
-    let mut response = next.run(cx, body).await?;
+/// Wraps every request the console answers: sets the security headers and defaults `Cache-Control`
+/// to `no-store` (preserving `immutable` on `/assets/*`).
+async fn security(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CONTENT_SECURITY_POLICY));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
-    Ok(response)
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
-/// Whether `host`, a request's `Host` header, names this machine on `port`. In `DOWNBEAT_LOCAL` mode
-/// everyone is the stand-in person, so a page elsewhere must not reach the console by pointing its
-/// own name at this machine (DNS rebinding).
-fn is_this_machine(host: &str, port: u16) -> bool {
-    [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")].iter().any(|ours| ours == host)
+/// Request context extracted by every authenticated console handler.
+#[derive(Debug, Clone)]
+pub(crate) struct PageCtx {
+    pub(crate) console: Arc<Console>,
+    pub(crate) session: Session,
+    pub(crate) address: String,
+    pub(crate) hx_request: bool,
+}
+
+impl PageCtx {
+    /// Binds this request to a top-bar [`Section`].
+    pub(crate) fn section(self, section: Section) -> Page {
+        Page { ctx: self, section }
+    }
+}
+
+impl FromRequestParts<Arc<Console>> for PageCtx {
+    type Rejection = StatusCode;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<Console>,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        let result =
+            parts.extensions.get::<Session>().cloned().ok_or(StatusCode::INTERNAL_SERVER_ERROR).map(|session| {
+                let address =
+                    parts.uri.path_and_query().map_or_else(|| "/".to_owned(), |path| path.as_str().to_owned());
+                let hx_request = session::hx_request(&parts.headers);
+                PageCtx { console: Arc::clone(state), session, address, hx_request }
+            });
+        std::future::ready(result)
+    }
+}
+
+/// A console handler's page context, bound to a [`Section`].
+#[derive(Debug, Clone)]
+pub(crate) struct Page {
+    ctx: PageCtx,
+    section: Section,
+}
+
+/// The return type of every console page handler.
+pub(crate) type PageResult = Result<Response, PageError>;
+
+impl Page {
+    pub(crate) fn ops(&self) -> &Operations {
+        &self.ctx.console.operations
+    }
+
+    pub(crate) fn zone(&self) -> Tz {
+        self.ctx.console.zone
+    }
+
+    pub(crate) fn clock(&self) -> Clock {
+        Clock::new(self.ctx.console.zone)
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.ctx.session
+    }
+
+    pub(crate) fn address(&self) -> &str {
+        &self.ctx.address
+    }
+
+    /// Renders `body` inside the console's shell with `200 OK`.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn ok(&self, body: Markup) -> PageResult {
+        Ok(self.render(StatusCode::OK, body))
+    }
+
+    /// Renders `body` inside the console's shell with `status`.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn status(&self, status: StatusCode, body: Markup) -> PageResult {
+        Ok(self.render(status, body))
+    }
+
+    /// Renders `body` directly into a [`Response`] inside the console's shell.
+    pub(crate) fn render(&self, status: StatusCode, body: Markup) -> Response {
+        layout::shell(&self.ctx, Some(self.section), status, body)
+    }
+
+    fn error(&self, kind: PageErrorKind) -> PageError {
+        PageError(Box::new(PageErrorInner { ctx: self.ctx.clone(), section: self.section, kind }))
+    }
+
+    /// Turns an operation error into a [`PageError`] rendered inside this page's shell.
+    pub(crate) fn err(&self, error: crate::operations::Error) -> PageError {
+        self.error(PageErrorKind::Operation(error))
+    }
+
+    /// Parses a typed path parameter (`Uuid`, `i64`, etc.), returning `404` on parse failure.
+    pub(crate) fn parse_path<T: std::str::FromStr>(&self, raw: &str) -> Result<T, PageError> {
+        raw.parse::<T>().map_err(|_| self.error(PageErrorKind::NotFound))
+    }
+
+    /// Unwraps an axum `Query<T>` extraction, returning `400` inside the shell on parse failure.
+    pub(crate) fn query<T>(
+        &self,
+        query: Result<axum::extract::Query<T>, axum::extract::rejection::QueryRejection>,
+    ) -> Result<T, PageError> {
+        query
+            .map(|axum::extract::Query(value)| value)
+            .map_err(|error| self.error(PageErrorKind::BadRequest(error.body_text())))
+    }
+
+    /// A `303 See Other` redirect to `location`.
+    pub(crate) fn see_other(location: &str) -> Response {
+        Redirect::to(location).into_response()
+    }
+}
+
+/// An error returned from a console page handler, rendered inside [`layout::shell`].
+#[derive(Debug)]
+pub(crate) struct PageError(Box<PageErrorInner>);
+
+#[derive(Debug)]
+struct PageErrorInner {
+    ctx: PageCtx,
+    section: Section,
+    kind: PageErrorKind,
+}
+
+#[derive(Debug)]
+pub(crate) enum PageErrorKind {
+    NotFound,
+    BadRequest(String),
+    Operation(crate::operations::Error),
+}
+
+impl IntoResponse for PageError {
+    fn into_response(self) -> Response {
+        layout::error_page(&self.0.ctx, Some(self.0.section), &self.0.kind)
+    }
 }
 
 /// One of the console's sections: what the top bar marks and the page title names.
@@ -200,21 +309,6 @@ impl Section {
             Section::Calendar => "/calendar",
             Section::Report => "/report",
             Section::Audit => "/audit",
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_this_machine;
-
-    #[test]
-    fn only_this_machines_own_names_on_its_port_are_answered() {
-        for host in ["127.0.0.1:7400", "localhost:7400", "[::1]:7400"] {
-            assert!(is_this_machine(host, 7400), "{host}");
-        }
-        for host in ["attacker.example", "127.0.0.1", "localhost:7401", "[::1]:74000", "localhost:74000", ""] {
-            assert!(!is_this_machine(host, 7400), "{host}");
         }
     }
 }

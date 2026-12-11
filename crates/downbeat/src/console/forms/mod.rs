@@ -7,23 +7,35 @@ pub(crate) mod input;
 pub(crate) mod pause;
 pub(crate) mod shape_form;
 
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use chrono_tz::Tz;
-
-use topcoat::context::Cx;
-use topcoat::router::Body;
-use topcoat::router::content::RawForm;
-use topcoat::router::request::FromRequest;
 use url::form_urlencoded;
 
+use super::Console;
+
+/// Maximum POST form body size (2 MiB).
+const MAX_FORM_BODY: usize = 2 * 1024 * 1024;
+
 /// A posted form's fields, in order, a name repeated once per value (as a group of checkboxes
-/// posts). A page takes it as its body parameter: `async fn page(cx: &Cx, fields: Fields)`.
+/// posts). A handler takes it as its body extractor: `async fn page(ctx: PageCtx, fields: Fields)`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Fields(Vec<(String, String)>);
 
 impl Fields {
     pub(crate) fn parse(bytes: &[u8]) -> Fields {
         Fields(form_urlencoded::parse(bytes).map(|(name, value)| (name.into_owned(), value.into_owned())).collect())
+    }
+
+    pub(crate) async fn read(body: Body) -> Result<Fields, (StatusCode, &'static str)> {
+        let bytes = to_bytes(body, MAX_FORM_BODY)
+            .await
+            .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "the posted form is too large"))?;
+        Ok(Fields::parse(&bytes))
     }
 
     /// The first value of the field `name`.
@@ -60,10 +72,14 @@ pub(crate) fn wall_time_in_zone(wall: NaiveDateTime, zone: Tz) -> Result<DateTim
     wall.and_local_timezone(zone).earliest().map(|at| at.with_timezone(&Utc)).ok_or(SkippedTime)
 }
 
-impl FromRequest for Fields {
-    async fn from_request(cx: &Cx, body: Body) -> topcoat::Result<Fields> {
-        let RawForm(bytes) = RawForm::from_request(cx, body).await?;
-        Ok(Fields::parse(&bytes))
+impl FromRequest<Arc<Console>> for Fields {
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request(mut request: Request, _state: &Arc<Console>) -> Result<Self, Self::Rejection> {
+        if let Some(fields) = request.extensions_mut().remove::<Fields>() {
+            return Ok(fields);
+        }
+        Fields::read(request.into_body()).await
     }
 }
 

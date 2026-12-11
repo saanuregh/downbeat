@@ -171,7 +171,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `store/audit.rs` | Audit rows and engine events; the audit list; the watch's lapse checks. |
 | `store/report.rs` | What the daily report reads. |
 | `store/idempotency.rs` | Idempotency keys. |
-| `console/mod.rs` | The Topcoat router, the security layer (CSP, the `DOWNBEAT_LOCAL` host guard), `Access` (`DOWNBEAT_LOCAL` or sign-in). |
+| `console/mod.rs` | The axum router, `PageCtx`/`Page`/`PageError`, the security layer (CSP, `no-store`), `Access` (`DOWNBEAT_LOCAL` or sign-in). |
 | `console/config.rs` | The console's settings from `DOWNBEAT_CONSOLE_URL` and the variables beside it, with both secrets read from the environment only. |
 | `console/sign_in.rs`, `console/session.rs` | OpenID Connect discovery, sign-in (RS256 identity tokens only) and sign-out; sessions in private cookies; CSRF. |
 | `console/provider_http.rs` | The HTTP client the console calls the identity provider with: downbeat's own reqwest, following no redirects. |

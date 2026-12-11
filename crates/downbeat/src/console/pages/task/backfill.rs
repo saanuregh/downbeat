@@ -4,27 +4,30 @@
 //! each field's error, or the preview, then starts the backfill on confirm and goes back to the
 //! task's page.
 
-use crate::rpc::types::{BackfillRequest, TaskView};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Path;
+use axum::http::StatusCode;
+use axum::routing::get;
 use chrono::NaiveDate;
-use chrono_tz::Tz;
+use maud::{Markup, html};
 use serde_json::Value;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, StatusCode, page};
-use topcoat::view::{View, ViewExt, component, view};
 
 use super::start::check;
-use super::{name, task_path};
+use super::task_path;
 use crate::console::components::{csrf_field, heading};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, shape_controls};
-use crate::console::{Section, operations, session, zone};
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::start_backfill;
 use crate::operations::{schedules, tasks};
+use crate::rpc::types::{BackfillRequest, TaskView};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(backfill_form).page(backfill)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/tasks/{name}/backfill", get(backfill_form).post(backfill))
 }
 
 const FROM: &str = "from";
@@ -71,26 +74,22 @@ impl Range {
     }
 }
 
-#[page("/(console)/tasks/{name}/backfill", with(Section::Tasks))]
-async fn backfill_form(cx: &Cx) -> topcoat::Result<impl View> {
-    let name = name(cx).to_owned();
-    let ops = operations(cx);
-    let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))?;
+async fn backfill_form(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
+    let page = ctx.section(Section::Tasks);
+    let ops = page.ops();
+    let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
+        .map_err(|error| page.err(error))?;
     let first = schedules.into_iter().find_map(|schedule| Some((schedule.name, schedule.input_now?)));
     let filled_from =
         first.as_ref().map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now."));
     let form = ShapeForm::input(&task, first.as_ref().map(|(_, input)| input));
-    let zone = zone(cx);
-    Ok(view! {
-        backfill_page(task: task, form: form, errors: FieldErrors::default(), range: Range::default(), filled_from: filled_from, zone: zone)
-    })
+    page.ok(backfill_page(&page, &task, &form, &FieldErrors::default(), &Range::default(), filled_from.as_deref()))
 }
 
-#[page(POST "/(console)/tasks/{name}/backfill", with(Section::Tasks))]
-async fn backfill(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let name = name(cx).to_owned();
-    let (ops, zone) = (operations(cx), zone(cx));
-    let task = tasks::task(ops, &name).await?;
+async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
+    let page = ctx.section(Section::Tasks);
+    let (ops, zone) = (page.ops(), page.zone());
+    let task = tasks::task(ops, &name).await.map_err(|error| page.err(error))?;
     let form = ShapeForm::input(&task, None);
     let range = Range::posted(&fields);
     let input = form.read(&fields, zone);
@@ -99,14 +98,11 @@ async fn backfill(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
         read => {
             let errors = FieldErrors(read.err().into_iter().chain(input.err()).flat_map(|errors| errors.0).collect());
             let form = form.refilled(&fields);
-            return Ok(view! {
-                (StatusCode::UNPROCESSABLE_ENTITY)
-                backfill_page(task: task, form: form, errors: errors, range: range, filled_from: None, zone: zone)
-            }
-            .boxed());
+            return page
+                .status(StatusCode::UNPROCESSABLE_ENTITY, backfill_page(&page, &task, &form, &errors, &range, None));
         }
     };
-    let actor = session::current(cx).actor();
+    let actor = page.session().actor();
     let title = format!("Backfill {name}?");
     let back = task_path(&name);
     let again = format!("{back}/backfill");
@@ -119,64 +115,80 @@ async fn backfill(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
         note: Note::Absent,
     };
     let done = back.clone();
-    let view = act(
-        cx,
+    Ok(act(
+        &page,
         &action,
         &fields,
         move |mode| async move { start_backfill(ops, &actor, mode, request).await },
         move |_| done,
     )
-    .await?;
-    Ok(view.boxed())
+    .await)
 }
 
-#[component]
-async fn backfill_page(
-    cx: &Cx,
-    task: TaskView,
-    form: ShapeForm,
-    errors: FieldErrors,
-    range: Range,
-    filled_from: Option<String>,
-    zone: Tz,
-) -> topcoat::Result<impl View> {
+fn backfill_page(
+    page: &Page,
+    task: &TaskView,
+    form: &ShapeForm,
+    errors: &FieldErrors,
+    range: &Range,
+    filled_from: Option<&str>,
+) -> Markup {
     let path = task_path(&task.name);
     let title = format!("Backfill {}", task.name);
     let passed_over = task.dates.as_ref().map(|rule| format!(" Dates {rule} turns off are passed over."));
     let (from_error, to_error) =
         (errors.of(FROM).map(|error| error.to_string()), errors.of(TO).map(|error| error.to_string()));
     let takes_input = !form.is_empty();
-    Ok(view! {
-        heading(title: &title)
-        <form class="panel" method="post" action=(format!("{path}/backfill")) data-test="backfill-form">
-            csrf_field()
-            <p class="muted">
+    html! {
+        (heading(page.clock(), &title, None))
+        form.panel method="post" action=(format!("{path}/backfill")) data-test="backfill-form" {
+            (csrf_field(page.session()))
+            p.muted {
                 "Runs the task once for each of its dates in the range, one date at a time, oldest first, \
                  stopping at the first failure unless told to go on."
-                (passed_over)
-            </p>
-            <label for="from">"First date"</label>
-            <input id="from" type="date" name=(FROM) value=(range.from.as_str()) data-test="from" aria-invalid=(from_error.is_some())>
-            if let Some(error) = from_error {
-                <p class="field-error" data-test="field-error">(error)</p>
-            }
-            <label for="to">"Last date"</label>
-            <input id="to" type="date" name=(TO) value=(range.to.as_str()) data-test="to" aria-invalid=(to_error.is_some())>
-            if let Some(error) = to_error {
-                <p class="field-error" data-test="field-error">(error)</p>
-            }
-            if takes_input {
-                <h2>"Input, the same for every date"</h2>
-                if let Some(filled_from) = filled_from {
-                    <p class="muted" data-test="filled-from">(filled_from)</p>
+                @if let Some(passed_over) = passed_over {
+                    (passed_over)
                 }
             }
-            shape_controls(form: form, errors: errors, zone: zone)
-            check(name: CONTINUE_ON_FAILURE, checked: range.continue_on_failure, label: "Continue past a failed date", hint: "Otherwise the backfill stops at the first date that fails.")
-            <div class="actions">
-                <button class="primary" data-test="preview">"Preview"</button>
-                <a class="button" href=(path.as_str()) data-test="back">"Back"</a>
-            </div>
-        </form>
-    })
+            label for="from" { "First date" }
+            input
+                id="from"
+                type="date"
+                name=(FROM)
+                value=(range.from.as_str())
+                data-test="from"
+                aria-invalid=[from_error.is_some().then_some("true")];
+            @if let Some(error) = from_error {
+                p.field-error data-test="field-error" { (error) }
+            }
+            label for="to" { "Last date" }
+            input
+                id="to"
+                type="date"
+                name=(TO)
+                value=(range.to.as_str())
+                data-test="to"
+                aria-invalid=[to_error.is_some().then_some("true")];
+            @if let Some(error) = to_error {
+                p.field-error data-test="field-error" { (error) }
+            }
+            @if takes_input {
+                h2 { "Input, the same for every date" }
+                @if let Some(filled_from) = filled_from {
+                    p.muted data-test="filled-from" { (filled_from) }
+                }
+            }
+            (shape_controls(form, errors, page.zone()))
+            (check(
+                CONTINUE_ON_FAILURE,
+                range.continue_on_failure,
+                "Continue past a failed date",
+                "Otherwise the backfill stops at the first date that fails.",
+            ))
+            div.actions {
+                button.primary data-test="preview" { "Preview" }
+                a.button href=(path.as_str()) data-test="back" { "Back" }
+            }
+        }
+    }
 }

@@ -1,57 +1,64 @@
 //! Who did what to tasks on this server, newest first, a page at a time. The console's own
 //! events (sign-ins, sign-outs, refusals) are in its log, not here.
 
-use crate::rpc::types::{AuditEntry, PageRequest};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Query;
+use axum::extract::rejection::QueryRejection;
+use axum::routing::get;
+use maud::html;
+use serde::Deserialize;
 use serde_json::Value;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page, query_params};
-use topcoat::view::{View, view};
 
 use super::humanize;
 use crate::console::components::{Clock, data_table, heading, pager, path_segment};
-use crate::console::{Section, operations};
+use crate::console::{Console, PageCtx, PageResult, Section};
+use crate::rpc::types::{AuditEntry, PageRequest};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(audit)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/audit", get(audit))
 }
 
-#[query_params(error = bad_request)]
+#[derive(Deserialize)]
 struct AuditQuery {
     cursor: Option<String>,
 }
 
-#[page("/(console)/audit", with(Section::Audit))]
-async fn audit(cx: &Cx) -> topcoat::Result<impl View> {
-    let cursor = query_params::<AuditQuery>(cx)?.cursor.clone();
-    let page = crate::operations::audit::audit(operations(cx), &PageRequest { limit: None, cursor }).await?;
-    let clock = Clock::of(cx);
-    let rows: Vec<Row> = page.items.into_iter().map(|entry| Row::new(entry, clock)).collect();
-    let next = page.next_cursor;
-    Ok(view! {
-        heading(title: "Audit", subtitle: Some("Who did what to tasks on this server, newest first"))
-        data_table(test: "audit", rows: rows.len(), empty: "Nothing recorded.",
-            <tr><th>"When"</th><th>"Who"</th><th>"Did"</th><th>"To"</th><th>"Detail"</th></tr>
-            for row in rows {
-                <tr data-test="audit-row">
-                    <td>(row.at)</td>
-                    <td data-test="actor">(row.actor)</td>
-                    <td data-test="action">(row.action)</td>
-                    <td>
-                        if let Some(task) = row.task {
-                            <a href=(format!("/tasks/{}", path_segment(&task)))>(task)</a>" "
+async fn audit(ctx: PageCtx, query: Result<Query<AuditQuery>, QueryRejection>) -> PageResult {
+    let page = ctx.section(Section::Audit);
+    let cursor = page.query(query)?.cursor;
+    let found = crate::operations::audit::audit(page.ops(), &PageRequest { limit: None, cursor })
+        .await
+        .map_err(|error| page.err(error))?;
+    let clock = page.clock();
+    let rows: Vec<Row> = found.items.into_iter().map(|entry| Row::new(entry, clock)).collect();
+    let next = found.next_cursor;
+    page.ok(html! {
+        (heading(clock, "Audit", Some("Who did what to tasks on this server, newest first")))
+        (data_table("audit", rows.len(), "Nothing recorded.", html! {
+            tr { th { "When" } th { "Who" } th { "Did" } th { "To" } th { "Detail" } }
+            @for row in rows {
+                tr data-test="audit-row" {
+                    td { (row.at) }
+                    td data-test="actor" { (row.actor) }
+                    td data-test="action" { (row.action) }
+                    td {
+                        @if let Some(task) = row.task {
+                            a href=(format!("/tasks/{}", path_segment(&task))) { (task) } " "
                         }
-                        if let Some(schedule) = row.schedule {
-                            <span class="muted">"schedule " (schedule)</span>" "
+                        @if let Some(schedule) = row.schedule {
+                            span.muted { "schedule " (schedule) } " "
                         }
-                        if let Some((href, label)) = row.run {
-                            <a class="mono" href=(href)>(label)</a>
+                        @if let Some((href, label)) = row.run {
+                            a.mono href=(href) { (label) }
                         }
-                    </td>
-                    <td data-test="detail">(row.detail)</td>
-                </tr>
+                    }
+                    td data-test="detail" { (row.detail) }
+                }
             }
-        )
-        pager(next_cursor: next.as_deref())
+        }))
+        (pager(page.address(), next.as_deref()))
     })
 }
 

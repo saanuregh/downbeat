@@ -9,11 +9,9 @@
 
 use std::sync::LazyLock;
 
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
-use topcoat::context::Cx;
-use topcoat::router::header::{self, HeaderValue};
-use topcoat::router::response::{IntoResponse, Response};
-use topcoat::router::route;
 
 const STYLE: &[u8] = include_bytes!("assets/style.css");
 const HTMX: &[u8] = include_bytes!("assets/htmx.min.js");
@@ -44,17 +42,15 @@ fn versioned(path: &str, bytes: &[u8]) -> String {
     format!("{path}?v={hash}")
 }
 
-#[route(GET "/assets/style.css")]
-pub(super) async fn style(cx: &Cx) -> topcoat::Result<Response> {
-    file(cx, STYLE, "text/css; charset=utf-8")
+pub(super) async fn style() -> Response {
+    file(STYLE, "text/css; charset=utf-8")
 }
 
-#[route(GET "/assets/htmx.min.js")]
-pub(super) async fn htmx(cx: &Cx) -> topcoat::Result<Response> {
-    file(cx, HTMX, "text/javascript; charset=utf-8")
+pub(super) async fn htmx() -> Response {
+    file(HTMX, "text/javascript; charset=utf-8")
 }
 
-fn file(cx: &Cx, bytes: &'static [u8], content_type: &'static str) -> topcoat::Result<Response> {
+fn file(bytes: &'static [u8], content_type: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
@@ -62,7 +58,7 @@ fn file(cx: &Cx, bytes: &'static [u8], content_type: &'static str) -> topcoat::R
         ],
         bytes,
     )
-        .into_response(cx)
+        .into_response()
 }
 
 #[cfg(test)]

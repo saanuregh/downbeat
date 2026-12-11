@@ -2,37 +2,35 @@
 //! CSRF field, and times in the definition's zone. Every element a test reads carries a
 //! `data-test` hook.
 
-use crate::rpc::types::RunStatus;
+use axum::http::StatusCode;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use chrono_tz::Tz;
-use topcoat::Result;
-use topcoat::context::Cx;
-use topcoat::router::{StatusCode, request};
-use topcoat::view::{Child, View, ViewExt, ViewHandle, component, view};
+use maud::{DOCTYPE, Markup, Render, html};
 use url::form_urlencoded;
 
-use super::session::{self, CSRF_FIELD};
+use super::session::{CSRF_FIELD, Session};
 use crate::operations::Error;
+use crate::rpc::types::RunStatus;
 
 /// A page's heading and the line under it, which ends by naming the zone the page's times are in.
-#[component]
-pub(crate) async fn heading(cx: &Cx, title: &str, #[default] subtitle: Option<&str>) -> Result<impl View> {
-    let zone = Clock::of(cx).zone_label();
+pub(crate) fn heading(clock: Clock, title: &str, subtitle: Option<&str>) -> Markup {
+    let zone = clock.zone_label();
     let subtitle = match subtitle {
         Some(subtitle) => format!("{subtitle} · {zone}"),
         None => zone,
     };
-    Ok(view! {
-        <h1 data-test="heading">(title)</h1>
-        <p class="sub" data-test="subtitle">(subtitle)</p>
-    })
+    html! {
+        h1 data-test="heading" { (title) }
+        p.sub data-test="subtitle" { (subtitle) }
+    }
 }
 
 /// A run's status as a coloured badge, the word always shown; with `count`, "3 succeeded".
-#[component]
-pub(crate) async fn status_badge(cx: &Cx, status: RunStatus, #[default] count: Option<usize>) -> Result<impl View> {
+pub(crate) fn status_badge(status: RunStatus, count: Option<usize>) -> Markup {
     let text = count.map_or_else(|| status.as_str().to_owned(), |count| format!("{count} {}", status.as_str()));
-    Ok(view! { <span class=(format!("badge {}", tone(status))) data-test="status">(text)</span> })
+    html! {
+        span class=(format!("badge {}", tone(status))) data-test="status" { (text) }
+    }
 }
 
 /// The colour a status shows in: a badge's class, and `tone-<it>` on a status card.
@@ -50,59 +48,47 @@ pub(crate) fn tone(status: RunStatus) -> &'static str {
 
 /// A task's name for a table cell: a line may break after each underscore, so a long name wraps
 /// instead of squeezing the cells beside it.
-#[component]
-pub(crate) async fn breakable(cx: &Cx, name: &str) -> Result<impl View> {
-    let parts: Vec<String> = name.split_inclusive('_').map(str::to_owned).collect();
-    let last = parts.len().saturating_sub(1);
-    Ok(view! {
-        for (index, part) in parts.into_iter().enumerate() {
+pub(crate) fn breakable(name: &str) -> Markup {
+    let mut parts = name.split_inclusive('_').peekable();
+    html! {
+        @while let Some(part) = parts.next() {
             (part)
-            if index < last { <wbr> }
+            @if parts.peek().is_some() { wbr; }
         }
-    })
+    }
 }
 
 /// A table of rows the page writes, with the `data-test` hook `test`; or, with no rows, the
 /// sentence `empty` instead.
-#[component]
-pub(crate) async fn data_table(
-    cx: &Cx,
-    test: &str,
-    rows: usize,
-    empty: &str,
-    #[default] child: Child<'_>,
-) -> Result<impl View> {
-    Ok(view! {
-        if rows == 0 {
-            <p class="empty" data-test=(test)>(empty)</p>
-        } else {
-            <div class="table-wrap">
-                <table data-test=(test)>(child)</table>
-            </div>
+pub(crate) fn data_table(test: &str, rows: usize, empty: &str, content: impl Render) -> Markup {
+    html! {
+        @if rows == 0 {
+            p.empty data-test=(test) { (empty) }
+        } @else {
+            div.table-wrap {
+                table data-test=(test) { (content) }
+            }
         }
-    })
+    }
 }
 
 /// Links through a list paged by cursor: back to its first page when this is a later one, and on
 /// to the page after `next_cursor`. Each keeps the page's other query parameters.
-#[component]
-pub(crate) async fn pager(cx: &Cx, next_cursor: Option<&str>) -> Result<impl View> {
-    let here = current_address(cx);
-    let later_page = query_value(&here, CURSOR).is_some();
-    let first = with_query(&here, CURSOR, None);
-    let next = next_cursor.map(|cursor| with_query(&here, CURSOR, Some(cursor)));
-    Ok(view! {
-        if later_page || next.is_some() {
-            <nav class="pager" data-test="pager">
-                if later_page {
-                    <a href=(first) id="pager-first" data-test="pager-first">"← First page"</a>
+pub(crate) fn pager(address: &str, next_cursor: Option<&str>) -> Markup {
+    let first = query_value(address, CURSOR).is_some().then(|| with_query(address, CURSOR, None));
+    let next = next_cursor.map(|cursor| with_query(address, CURSOR, Some(cursor)));
+    html! {
+        @if first.is_some() || next.is_some() {
+            nav.pager data-test="pager" {
+                @if let Some(first) = first {
+                    a href=(first) id="pager-first" data-test="pager-first" { "← First page" }
                 }
-                if let Some(next) = next {
-                    <a href=(next) id="pager-next" data-test="pager-next">"Next page →"</a>
+                @if let Some(next) = next {
+                    a href=(next) id="pager-next" data-test="pager-next" { "Next page →" }
                 }
-            </nav>
+            }
         }
-    })
+    }
 }
 
 /// The query parameter a paged list reads its cursor from.
@@ -112,71 +98,64 @@ pub(crate) const CURSOR: &str = "cursor";
 /// page every five seconds and swaps in this section's new copy (`hx-select`), which stops the
 /// refresh once nothing in it is unfinished. The layout answers such a request with the page
 /// alone, without its frame. `id` must be unique on the page; it is also the `data-test` hook.
-#[component]
-pub(crate) async fn live(cx: &Cx, id: &str, unfinished: bool, #[default] child: Child<'_>) -> Result<impl View> {
-    let here = current_address(cx);
-    let select = format!("#{id}");
-    Ok(view! {
-        <section
+pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Render) -> Markup {
+    let select = unfinished.then(|| format!("#{id}"));
+    html! {
+        section
             id=(id)
             data-test=(id)
-            if unfinished {
-                class="live-section"
-                hx-get=(here)
-                hx-trigger="every 5s"
-                hx-select=(select)
-                hx-swap="outerHTML"
-            }
-        >
-            (child)
-        </section>
-    })
+            class=[unfinished.then_some("live-section")]
+            hx-get=[unfinished.then_some(address)]
+            hx-trigger=[unfinished.then_some("every 5s")]
+            hx-select=[select.as_deref()]
+            hx-swap=[unfinished.then_some("outerHTML")]
+        {
+            (content)
+        }
+    }
 }
 
 /// The `· live` mark beside a heading whose section refreshes itself.
-#[component]
-pub(crate) async fn live_mark(cx: &Cx, unfinished: bool) -> Result<impl View> {
-    Ok(view! {
-        if unfinished {
-            <span class="live" data-test="live">" · live"</span>
+pub(crate) fn live_mark(unfinished: bool) -> Markup {
+    html! {
+        @if unfinished {
+            span.live data-test="live" { " · live" }
         }
-    })
+    }
 }
 
 /// The hidden field that carries the session's CSRF token: every form that posts to the console
 /// needs it, or the console refuses the post.
-#[component]
-pub(crate) async fn csrf_field(cx: &Cx) -> Result<impl View> {
-    let token = session::current(cx).csrf_token.clone();
-    Ok(view! { <input type="hidden" name=(CSRF_FIELD) value=(token)> })
+pub(crate) fn csrf_field(session: &Session) -> Markup {
+    html! {
+        input type="hidden" name=(CSRF_FIELD) value=(session.csrf_token.as_str());
+    }
 }
 
 /// A whole page outside the console's frame, for sign-in: a heading, a sentence, and a link on.
-pub(crate) async fn plain_page(cx: &Cx, title: &str, message: &str, link: Option<(&str, &str)>) -> Result<ViewHandle> {
+pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>) -> Markup {
     let page_title = format!("{title} · downbeat");
-    view! {
-        <!DOCTYPE html>
-        <html lang="en">
-            <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>(page_title)</title>
-                <link rel="stylesheet" href=(super::assets::style_url())>
-            </head>
-            <body>
-                <header class="top"><span class="brand">"downbeat"</span></header>
-                <main>
-                    <h1 data-test="heading">(title)</h1>
-                    <p class="panel" data-test="message">(message)</p>
-                    if let Some((href, label)) = link {
-                        <p><a class="button" href=(href)>(label)</a></p>
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (page_title) }
+                link rel="stylesheet" href=(super::assets::style_url());
+            }
+            body {
+                header.top { span.brand { "downbeat" } }
+                main {
+                    h1 data-test="heading" { (title) }
+                    p.panel data-test="message" { (message) }
+                    @if let Some((href, label)) = link {
+                        p { a.button href=(href) { (label) } }
                     }
-                </main>
-            </body>
-        </html>
+                }
+            }
+        }
     }
-    .single()
-    .await
 }
 
 /// What a page shows for an operation's refusal or failure: the answer's status, a heading, and
@@ -204,11 +183,6 @@ pub(crate) fn failure(error: &Error) -> (StatusCode, &'static str, String) {
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-}
-
-/// The address of this request, path and query.
-pub(crate) fn current_address(cx: &Cx) -> String {
-    request::uri(cx).path_and_query().map_or_else(|| "/".to_owned(), |path| path.as_str().to_owned())
 }
 
 /// `address` (a path and query) with the query parameter `name` set to `value`, or removed.
@@ -256,8 +230,8 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
-    pub(crate) fn of(cx: &Cx) -> Clock {
-        Clock { zone: super::zone(cx) }
+    pub(crate) fn new(zone: Tz) -> Clock {
+        Clock { zone }
     }
 
     /// The date `at` falls on in the zone.

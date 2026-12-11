@@ -16,7 +16,7 @@ downbeat-macros = { path = "crates/downbeat-macros", version = "0.1.0" }
 downbeat-client = { path = "crates/downbeat-client", version = "0.1.0" }
 
 anyhow = "1"
-axum = { version = "0.8", features = ["macros"] }
+axum = "0.8"
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 chrono-tz = "0.10"
@@ -41,7 +41,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 syn = { version = "3", features = ["full", "extra-traits"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-topcoat = { version = "=0.12.1", default-features = false, features = ["router", "view", "tower", "cookie", "htmx"] }
+maud = { version = "0.27", features = ["axum"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

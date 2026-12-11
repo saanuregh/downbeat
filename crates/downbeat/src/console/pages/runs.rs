@@ -3,13 +3,13 @@
 //! shows a queued or running run.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, RunsQuery, SkippedBecause, StartedBy};
+use axum::Router;
+use axum::routing::get;
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page, request};
-use topcoat::view::{View, component, view};
+use maud::{Markup, html};
 use url::form_urlencoded;
 
 use super::humanize;
@@ -17,12 +17,13 @@ use crate::console::components::{
     CURSOR, Clock, breakable, data_table, heading, live, live_mark, pager, path_segment, status_badge, took,
 };
 use crate::console::forms::{wall_time, wall_time_in_zone};
-use crate::console::{Section, operations, zone};
+use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 use crate::reasons;
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, RunsQuery, SkippedBecause, StartedBy};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(list)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/runs", get(list))
 }
 
 /// How many runs one page shows.
@@ -31,23 +32,23 @@ const PAGE_SIZE: u32 = 50;
 /// The query parameter of the "Why" filter: `<kind>:<word>`, such as `failed_because:error`.
 const WHY: &str = "why";
 
-#[page("/(console)/runs", with(Section::Runs))]
-async fn list(cx: &Cx) -> topcoat::Result<impl View> {
-    let query = request::uri(cx).query().unwrap_or_default().to_owned();
-    let filters = Filters::parse(&query);
-    let runs_query = filters.runs_query(zone(cx))?;
-    let page = runs::runs(operations(cx), &runs_query).await?;
-    let unfinished = page.items.iter().any(|run| is_unfinished(run.status));
-    let next_cursor = page.next_cursor;
-    let items = page.items;
-    Ok(view! {
-        heading(title: "Runs")
-        filter_form(filters: &filters)
-        live(id: "runs", unfinished: unfinished,
-            <h2>"Runs" live_mark(unfinished: unfinished)</h2>
-            run_table(runs: &items, show_task: true, empty: "No runs match these filters.")
-            pager(next_cursor: next_cursor.as_deref())
-        )
+async fn list(ctx: PageCtx) -> PageResult {
+    let page = ctx.section(Section::Runs);
+    let query = page.address().split_once('?').map_or("", |(_, query)| query);
+    let filters = Filters::parse(query);
+    let runs_query = filters.runs_query(page.zone()).map_err(|error| page.err(error))?;
+    let runs_page = runs::runs(page.ops(), &runs_query).await.map_err(|error| page.err(error))?;
+    let unfinished = runs_page.items.iter().any(|run| is_unfinished(run.status));
+    let next_cursor = runs_page.next_cursor;
+    let items = runs_page.items;
+    page.ok(html! {
+        (heading(page.clock(), "Runs", None))
+        (filter_form(&filters, page.zone()))
+        (live(page.address(), "runs", unfinished, html! {
+            h2 { "Runs" (live_mark(unfinished)) }
+            (run_table(page.clock(), &items, true, "No runs match these filters."))
+            (pager(page.address(), next_cursor.as_deref()))
+        }))
     })
 }
 
@@ -58,43 +59,50 @@ pub(super) fn is_unfinished(status: RunStatus) -> bool {
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for.
 /// `empty` is the text shown when there are none.
-#[component]
-pub(super) async fn run_table(cx: &Cx, runs: &[RunView], show_task: bool, empty: &str) -> topcoat::Result<impl View> {
-    let clock = Clock::of(cx);
+pub(super) fn run_table(clock: Clock, runs: &[RunView], show_task: bool, empty: &str) -> Markup {
     let now = Utc::now();
     let rows: Vec<Row> = runs.iter().map(|run| Row::of(run, clock, now)).collect();
-    Ok(view! {
-        data_table(test: "runs-table", rows: rows.len(), empty: empty,
-            <thead>
-                <tr>
-                    <th>"Run"</th>
-                    <th>"Status"</th>
-                    if show_task { <th>"Task"</th> }
-                    <th>"For date"</th>
-                    <th>"Started by"</th>
-                    <th>"Created"</th>
-                    <th>"Took"</th>
-                    <th>"Reason"</th>
-                </tr>
-            </thead>
-            <tbody>
-                for row in rows {
-                    <tr data-test="run-row">
-                        <td class="mono"><a href=(row.href) id=(format!("run-{}", row.id)) data-test="run-link">(row.short_id)</a></td>
-                        <td>status_badge(status: row.status)</td>
-                        if show_task {
-                            <td class="name"><a href=(row.task_href) id=(format!("run-task-{}", row.id)) data-test="run-task">breakable(name: &row.task)</a></td>
-                        }
-                        <td class="nowrap">(row.for_date)</td>
-                        <td data-test="started-by">(row.started_by)</td>
-                        <td class="nowrap" title=(row.created_full)>(row.created)</td>
-                        <td class="nowrap">(row.took)</td>
-                        <td class="text" data-test="run-reason">(row.reason)</td>
-                    </tr>
+    data_table(
+        "runs-table",
+        rows.len(),
+        empty,
+        html! {
+            thead {
+                tr {
+                    th { "Run" }
+                    th { "Status" }
+                    @if show_task { th { "Task" } }
+                    th { "For date" }
+                    th { "Started by" }
+                    th { "Created" }
+                    th { "Took" }
+                    th { "Reason" }
                 }
-            </tbody>
-        )
-    })
+            }
+            tbody {
+                @for row in rows {
+                    tr data-test="run-row" {
+                        td.mono {
+                            a href=(row.href) id=(format!("run-{}", row.id)) data-test="run-link" { (row.short_id) }
+                        }
+                        td { (status_badge(row.status, None)) }
+                        @if show_task {
+                            td.name {
+                                a href=(row.task_href) id=(format!("run-task-{}", row.id)) data-test="run-task" {
+                                    (breakable(&row.task))
+                                }
+                            }
+                        }
+                        td.nowrap { (row.for_date) }
+                        td data-test="started-by" { (row.started_by) }
+                        td.nowrap title=(row.created_full) { (row.created) }
+                        td.nowrap { (row.took) }
+                        td.text data-test="run-reason" { (row.reason) }
+                    }
+                }
+            }
+        },
+    )
 }
 
 /// One run's row, as text.
@@ -234,9 +242,8 @@ fn instant(text: &str, zone: Tz) -> Result<DateTime<Utc>, Error> {
 }
 
 /// The filter form; it submits by `GET`, so the filters land in the address and start a new list.
-#[component]
-async fn filter_form(cx: &Cx, filters: &Filters) -> topcoat::Result<impl View> {
-    let zone = zone(cx).name().to_owned();
+fn filter_form(filters: &Filters, zone: Tz) -> Markup {
+    let zone = zone.name();
     let status = filters.text("status");
     let started_by = filters.text("started_by");
     let why = filters.text(WHY);
@@ -254,81 +261,80 @@ async fn filter_form(cx: &Cx, filters: &Filters) -> topcoat::Result<impl View> {
         ("skipped_because", "Skipped because", SkippedBecause::ALL.iter().map(|word| word.as_str()).collect()),
         ("failed_because", "Failed because", FailedBecause::ALL.iter().map(|word| word.as_str()).collect()),
     ];
-    Ok(view! {
-        <form class="filters" method="get" action="/runs" data-test="filters">
-            <div>
-                <label for="filter-status">"Status"</label>
-                <select id="filter-status" name="status">
-                    <option value="">"Any"</option>
-                    for word in RunStatus::ALL {
-                        <option value=(word.as_str()) selected=(status == word.as_str())>(word.as_str())</option>
+    html! {
+        form.filters method="get" action="/runs" data-test="filters" {
+            div {
+                label for="filter-status" { "Status" }
+                select id="filter-status" name="status" {
+                    option value="" { "Any" }
+                    @for word in RunStatus::ALL {
+                        option value=(word.as_str()) selected[status == word.as_str()] { (word.as_str()) }
                     }
-                </select>
-            </div>
-            for (name, label, value) in main_texts {
-                let id = format!("filter-{name}");
-                <div>
-                    <label for=(id.clone())>(label)</label>
-                    <input id=(id) name=(name) value=(value)>
-                </div>
+                }
             }
-            <details open=(open) data-test="more-filters">
-                <summary>(summary)</summary>
-                <div class="more">
-                    <div>
-                        <label for="filter-why">"Why"</label>
-                        <select id="filter-why" name=(WHY)>
-                            <option value="">"Any"</option>
-                            for (kind, label, words) in reasons {
-                                <optgroup label=(label)>
-                                    for word in words {
-                                        let value = format!("{kind}:{word}");
-                                        let selected = why == value;
-                                        <option value=(value) selected=(selected)>(humanize(word))</option>
+            @for (name, label, value) in main_texts {
+                @let id = format!("filter-{name}");
+                div {
+                    label for=(id.as_str()) { (label) }
+                    input id=(id.as_str()) name=(name) value=(value);
+                }
+            }
+            details open[open] data-test="more-filters" {
+                summary { (summary) }
+                div.more {
+                    div {
+                        label for="filter-why" { "Why" }
+                        select id="filter-why" name=(WHY) {
+                            option value="" { "Any" }
+                            @for (kind, label, words) in reasons {
+                                optgroup label=(label) {
+                                    @for word in words {
+                                        @let value = format!("{kind}:{word}");
+                                        option value=(value.as_str()) selected[why == value] { (humanize(word)) }
                                     }
-                                </optgroup>
+                                }
                             }
-                        </select>
-                    </div>
-                    <div>
-                        <label for="filter-started_by">"Started by"</label>
-                        <select id="filter-started_by" name="started_by">
-                            <option value="">"Any"</option>
-                            for word in StartedBy::ALL {
-                                <option value=(word.as_str()) selected=(started_by == word.as_str())>(word.as_str())</option>
-                            }
-                        </select>
-                    </div>
-                    <div>
-                        <label for="filter-queue">"Queue"</label>
-                        <input id="filter-queue" name="queue" value=(queue)>
-                    </div>
-                    <div>
-                        <label for="filter-input">"Input field"</label>
-                        <input id="filter-input" name="input" value=(input) placeholder="day=2026-11-08">
-                    </div>
-                    for (name, label, value) in times {
-                        let id = format!("filter-{name}");
-                        <div>
-                            <label for=(id.clone())>(label)</label>
-                            <input id=(id) type="datetime-local" name=(name) value=(value)>
-                        </div>
-                    }
-                    <div>
-                        <label for="filter-for_date">"For date"</label>
-                        <input id="filter-for_date" type="date" name="for_date" value=(for_date) disabled=(!has_task)>
-                        if !has_task {
-                            <div class="hint">"Choose a task first: each task has its own dates."</div>
                         }
-                    </div>
-                </div>
-            </details>
-            <div class="actions">
-                <button class="primary" data-test="apply">"Apply"</button>
-                <a class="button" href="/runs" data-test="clear">"Clear"</a>
-            </div>
-        </form>
-    })
+                    }
+                    div {
+                        label for="filter-started_by" { "Started by" }
+                        select id="filter-started_by" name="started_by" {
+                            option value="" { "Any" }
+                            @for word in StartedBy::ALL {
+                                option value=(word.as_str()) selected[started_by == word.as_str()] { (word.as_str()) }
+                            }
+                        }
+                    }
+                    div {
+                        label for="filter-queue" { "Queue" }
+                        input id="filter-queue" name="queue" value=(queue);
+                    }
+                    div {
+                        label for="filter-input" { "Input field" }
+                        input id="filter-input" name="input" value=(input) placeholder="day=2026-11-08";
+                    }
+                    @for (name, label, value) in times {
+                        @let id = format!("filter-{name}");
+                        div {
+                            label for=(id.as_str()) { (label) }
+                            input id=(id.as_str()) type="datetime-local" name=(name) value=(value);
+                        }
+                    }
+                    div {
+                        label for="filter-for_date" { "For date" }
+                        input id="filter-for_date" type="date" name="for_date" value=(for_date) disabled[!has_task];
+                        @if !has_task {
+                            div.hint { "Choose a task first: each task has its own dates." }
+                        }
+                    }
+                }
+            }
+            div.actions {
+                button.primary data-test="apply" { "Apply" }
+                a.button href="/runs" data-test="clear" { "Clear" }
+            }
+        }
+    }
 }
 
 /// The folded filters, in the form's order: their query names and how the summary names them.

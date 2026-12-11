@@ -1,10 +1,5 @@
-//! The console's screens, one file each. Each file registers its own pages, the screen and its
-//! actions, in its `register`, so a screen grows without touching this file or `console/mod.rs`.
-//!
-//! A page is `#[page("/(console)/…", with(Section::…))]`: the `(console)` group puts it inside the
-//! sign-in layer and the frame without showing in its address, and the section marks the top bar
-//! and names the title. It reads through [`operations`](crate::console::operations), and acts as
-//! [`session::current`](crate::console::session::current)`(cx).actor()`.
+//! The console's screens, one file each. Each file registers its own routes in its `register`,
+//! so a screen grows without touching this file or `console/mod.rs`.
 
 mod audit;
 mod calendar;
@@ -19,9 +14,13 @@ mod runs;
 mod task;
 mod tasks;
 
-use topcoat::router::RouterBuilder;
+use std::sync::Arc;
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
+use axum::Router;
+
+use super::Console;
+
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = overview::register(router);
     let router = tasks::register(router);
     let router = task::register(router);

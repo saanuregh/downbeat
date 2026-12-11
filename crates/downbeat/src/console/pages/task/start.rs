@@ -7,28 +7,34 @@
 //! `POST /tasks/{name}/schedules/{schedule}/run-now` previews and, confirmed, starts the
 //! schedule's task with the input the schedule gives a run now.
 
-use crate::rpc::types::{DateState, ScheduleView, StartRequest, TaskView};
-use chrono::NaiveDate;
-use chrono_tz::Tz;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, StatusCode, page, path_param, query_params};
-use topcoat::view::{View, ViewExt, component, view};
+use std::sync::Arc;
 
-use super::{name, task_path};
+use axum::Router;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query};
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::routing::{get, post};
+use chrono::NaiveDate;
+use maud::{Markup, html};
+use serde::Deserialize;
+
+use super::task_path;
 use crate::console::components::{csrf_field, heading, with_query};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, shape_controls};
-use crate::console::{Section, operations, session, zone};
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::start::{start as start_task, start_schedule};
 use crate::operations::{runs, schedules, tasks};
+use crate::rpc::types::{DateState, ScheduleView, StartRequest, TaskView};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(start_form).page(start).page(run_now)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router
+        .route("/tasks/{name}/start", get(start_form).post(start))
+        .route("/tasks/{name}/schedules/{schedule}/run-now", post(run_now))
 }
-
-path_param!(schedule);
 
 /// The start options' fields.
 const FOR_DATE: &str = "for_date";
@@ -81,18 +87,22 @@ impl Options {
     }
 }
 
-#[query_params(error = bad_request)]
+#[derive(Deserialize)]
 struct StartQuery {
     /// Fill the input from this schedule's input now.
     schedule: Option<String>,
 }
 
-#[page("/(console)/tasks/{name}/start", with(Section::Tasks))]
-async fn start_form(cx: &Cx) -> topcoat::Result<impl View> {
-    let name = name(cx).to_owned();
-    let ops = operations(cx);
-    let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))?;
-    let from_schedule = query_params::<StartQuery>(cx)?.schedule.clone();
+async fn start_form(
+    ctx: PageCtx,
+    Path(name): Path<String>,
+    query: Result<Query<StartQuery>, QueryRejection>,
+) -> PageResult {
+    let page = ctx.section(Section::Tasks);
+    let ops = page.ops();
+    let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
+        .map_err(|error| page.err(error))?;
+    let from_schedule = page.query(query)?.schedule;
     let (earlier, filled_from) = match &from_schedule {
         Some(chosen) => {
             let input = schedules
@@ -112,55 +122,48 @@ async fn start_form(cx: &Cx) -> topcoat::Result<impl View> {
     };
     let form = ShapeForm::input(&task, earlier.as_ref());
     let options = Options { for_date: default_date(&task).unwrap_or_default(), ..Options::default() };
-    let zone = zone(cx);
-    Ok(view! {
-        start_page(task: task, schedules: schedules, form: form, errors: FieldErrors::default(), options: options, filled_from: filled_from, zone: zone)
-    })
+    page.ok(start_page(&page, &task, &schedules, &form, &FieldErrors::default(), &options, filled_from.as_deref()))
 }
 
-#[page(POST "/(console)/tasks/{name}/start", with(Section::Tasks))]
-async fn start(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let name = name(cx).to_owned();
-    let ops = operations(cx);
-    let zone = zone(cx);
-    let task = tasks::task(ops, &name).await?;
+async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
+    let page = ctx.section(Section::Tasks);
+    let ops = page.ops();
+    let zone = page.zone();
+    let task = tasks::task(ops, &name).await.map_err(|error| page.err(error))?;
     let form = ShapeForm::input(&task, None);
     let options = Options::posted(&fields);
     let read = form.read(&fields, zone).and_then(|input| options.request(input));
     let request = match read {
         Ok(request) => request,
         Err(errors) => {
-            let schedules = schedules::schedules(ops, Some(&name)).await?;
+            let schedules = schedules::schedules(ops, Some(&name)).await.map_err(|error| page.err(error))?;
             let form = form.refilled(&fields);
-            return Ok(view! {
-                (StatusCode::UNPROCESSABLE_ENTITY)
-                start_page(task: task, schedules: schedules, form: form, errors: errors, options: options, filled_from: None, zone: zone)
-            }
-            .boxed());
+            return page.status(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                start_page(&page, &task, &schedules, &form, &errors, &options, None),
+            );
         }
     };
-    let actor = session::current(cx).actor();
+    let actor = page.session().actor();
     let title = format!("Start {name}?");
     let back = format!("{}/start", task_path(&name));
     let confirm = if request.dry_run { "Start a dry run" } else { "Start" };
     let action =
         Action { title: &title, subtitle: None, confirm, tone: Tone::Primary, back: &back, note: Note::Absent };
-    let view = act(
-        cx,
+    Ok(act(
+        &page,
         &action,
         &fields,
         move |mode| async move { start_task(ops, &actor, mode, &name, &request, None).await },
         |started| format!("/runs/{}", started.run_id()),
     )
-    .await?;
-    Ok(view.boxed())
+    .await)
 }
 
-#[page(POST "/(console)/tasks/{name}/schedules/{schedule}/run-now", with(Section::Tasks))]
-async fn run_now(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let (name, schedule) = (name(cx).to_owned(), schedule(cx).to_owned());
-    let ops = operations(cx);
-    let actor = session::current(cx).actor();
+async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, fields: Fields) -> Response {
+    let page = ctx.section(Section::Tasks);
+    let ops = page.ops();
+    let actor = page.session().actor();
     let title = format!("Run {schedule} now?");
     let subtitle = format!("Starts {name} now, with the input this schedule gives a run now");
     let back = task_path(&name);
@@ -174,7 +177,7 @@ async fn run_now(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
     };
     let request = StartRequest::default();
     act(
-        cx,
+        &page,
         &action,
         &fields,
         move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, None).await },
@@ -189,76 +192,116 @@ fn default_date(task: &TaskView) -> Option<String> {
     task.recent_dates.iter().rev().find(|day| day.state != DateState::Off).map(|day| day.date.to_string())
 }
 
-#[component]
-async fn start_page(
-    cx: &Cx,
-    task: TaskView,
-    schedules: Vec<ScheduleView>,
-    form: ShapeForm,
-    errors: FieldErrors,
-    options: Options,
-    filled_from: Option<String>,
-    zone: Tz,
-) -> topcoat::Result<impl View> {
+fn start_page(
+    page: &Page,
+    task: &TaskView,
+    schedules: &[ScheduleView],
+    form: &ShapeForm,
+    errors: &FieldErrors,
+    options: &Options,
+    filled_from: Option<&str>,
+) -> Markup {
     let path = task_path(&task.name);
     let title = format!("Start {}", task.name);
-    let fills: Vec<String> = if form.is_empty() {
+    let fills: Vec<&str> = if form.is_empty() {
         Vec::new()
     } else {
-        schedules.iter().filter(|schedule| schedule.input_now.is_some()).map(|schedule| schedule.name.clone()).collect()
+        schedules
+            .iter()
+            .filter(|schedule| schedule.input_now.is_some())
+            .map(|schedule| schedule.name.as_str())
+            .collect()
     };
     let date_error = errors.of(FOR_DATE).map(|error| error.to_string());
     let takes_input = !form.is_empty();
-    Ok(view! {
-        heading(title: &title, subtitle: task.description.as_deref().and_then(|text| text.split("\n\n").next()))
-        <form class="panel" method="post" action=(format!("{path}/start")) data-test="start-form">
-            csrf_field()
-            <label for="for-date">"Date " <span class="muted">"the date this run is for"</span></label>
-            <input id="for-date" type="date" name=(FOR_DATE) value=(options.for_date.as_str()) data-test="for-date" aria-invalid=(date_error.is_some())>
-            <p class="hint">"Left empty, the run is for the task's latest date up to today. Its children run for the same date."</p>
-            if let Some(error) = date_error {
-                <p class="field-error" data-test="field-error">(error)</p>
+    html! {
+        (heading(page.clock(), &title, task.description.as_deref().and_then(|text| text.split("\n\n").next())))
+        form.panel method="post" action=(format!("{path}/start")) data-test="start-form" {
+            (csrf_field(page.session()))
+            label for="for-date" { "Date " span.muted { "the date this run is for" } }
+            input
+                id="for-date"
+                type="date"
+                name=(FOR_DATE)
+                value=(options.for_date.as_str())
+                data-test="for-date"
+                aria-invalid=[date_error.is_some().then_some("true")];
+            p.hint {
+                "Left empty, the run is for the task's latest date up to today. Its children run for the same date."
             }
-            if takes_input {
-                <h2>"Input"</h2>
-                if !fills.is_empty() {
-                    <p class="hint">
+            @if let Some(error) = date_error {
+                p.field-error data-test="field-error" { (error) }
+            }
+            @if takes_input {
+                h2 { "Input" }
+                @if !fills.is_empty() {
+                    p.hint {
                         "Fill in from a schedule: "
-                        for schedule in &fills {
-                            <a href=(with_query(&format!("{path}/start"), "schedule", Some(schedule))) data-test="fill-from-schedule">(schedule.as_str())</a>
+                        @for schedule in &fills {
+                            a
+                                href=(with_query(&format!("{path}/start"), "schedule", Some(schedule)))
+                                data-test="fill-from-schedule"
+                            {
+                                (schedule)
+                            }
                             " "
                         }
-                    </p>
+                    }
                 }
-                if let Some(filled_from) = filled_from {
-                    <p class="muted" data-test="filled-from">(filled_from)</p>
+                @if let Some(filled_from) = filled_from {
+                    p.muted data-test="filled-from" { (filled_from) }
                 }
             }
-            shape_controls(form: form, errors: errors, zone: zone)
-            <h2>"Options"</h2>
-            if task.supports_dry_run {
-                check(name: DRY_RUN, checked: options.dry_run, label: "Dry run", hint: "The task is told it is a dry run; what it then leaves out is up to the task.")
+            (shape_controls(form, errors, page.zone()))
+            h2 { "Options" }
+            @if task.supports_dry_run {
+                (check(
+                    DRY_RUN,
+                    options.dry_run,
+                    "Dry run",
+                    "The task is told it is a dry run; what it then leaves out is up to the task.",
+                ))
             }
-            check(name: WITHOUT_CHILDREN, checked: options.without_children, label: "Without children", hint: "Nothing linked after this task starts when the run ends.")
-            check(name: EVEN_IF_QUEUED, checked: options.even_if_queued, label: "Even if the same work is already queued", hint: "Otherwise a start with the same input joins the run already queued.")
-            check(name: IGNORE_CONDITIONS, checked: options.ignore_conditions, label: "Ignore conditions", hint: "Run even when its accepts or dates rule or a need would skip it.")
-            <div class="actions">
-                <button class="primary" data-test="preview">"Preview"</button>
-                <a class="button" href=(path.as_str()) data-test="back">"Back"</a>
-            </div>
-        </form>
-    })
+            (check(
+                WITHOUT_CHILDREN,
+                options.without_children,
+                "Without children",
+                "Nothing linked after this task starts when the run ends.",
+            ))
+            (check(
+                EVEN_IF_QUEUED,
+                options.even_if_queued,
+                "Even if the same work is already queued",
+                "Otherwise a start with the same input joins the run already queued.",
+            ))
+            (check(
+                IGNORE_CONDITIONS,
+                options.ignore_conditions,
+                "Ignore conditions",
+                "Run even when its accepts or dates rule or a need would skip it.",
+            ))
+            div.actions {
+                button.primary data-test="preview" { "Preview" }
+                a.button href=(path.as_str()) data-test="back" { "Back" }
+            }
+        }
+    }
 }
 
 /// A checkbox posting `true`, with a line saying what it does.
-#[component]
-pub(super) async fn check(cx: &Cx, name: &str, checked: bool, label: &str, hint: &str) -> topcoat::Result<impl View> {
+pub(super) fn check(name: &str, checked: bool, label: &str, hint: &str) -> Markup {
     let id = name.replace('_', "-");
-    Ok(view! {
-        <label for=(id.as_str())>
-            <input id=(id.as_str()) type="checkbox" name=(name) value="true" checked=(checked) data-test=(id.as_str())>
+    html! {
+        label for=(id.as_str()) {
+            input
+                id=(id.as_str())
+                type="checkbox"
+                name=(name)
+                value="true"
+                checked[checked]
+                data-test=(id.as_str());
             (label)
-        </label>
-        <p class="hint">(hint)</p>
-    })
+        }
+        p.hint { (hint) }
+    }
 }

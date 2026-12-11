@@ -1,23 +1,24 @@
 //! Every pipeline: its tasks, and how its latest chains went.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use axum::Router;
+use axum::routing::get;
+use maud::html;
+
+use crate::console::components::{data_table, heading, path_segment, status_badge};
+use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::rpc::types::{ChainSummary, RunStatus};
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page};
-use topcoat::view::{View, view};
 
-use crate::console::components::{Clock, data_table, heading, path_segment, status_badge};
-use crate::console::{Section, operations};
-
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(pipelines)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/pipelines", get(pipelines))
 }
 
-#[page("/(console)/pipelines", with(Section::Pipelines))]
-async fn pipelines(cx: &Cx) -> topcoat::Result<impl View> {
-    let all = crate::operations::pipelines::pipelines(operations(cx)).await?;
-    let (clock, now) = (Clock::of(cx), chrono::Utc::now());
+async fn pipelines(ctx: PageCtx) -> PageResult {
+    let page = ctx.section(Section::Pipelines);
+    let all = crate::operations::pipelines::pipelines(page.ops()).await.map_err(|error| page.err(error))?;
+    let (clock, now) = (page.clock(), chrono::Utc::now());
     let rows: Vec<_> = all
         .into_iter()
         .map(|pipeline| {
@@ -26,23 +27,23 @@ async fn pipelines(cx: &Cx) -> topcoat::Result<impl View> {
             (pipeline.name, pipeline.tasks.len(), began.map(|at| clock.short(at, now)), counts)
         })
         .collect();
-    Ok(view! {
-        heading(title: "Pipelines", subtitle: Some("Tasks linked to run one after another, and their latest chains"))
-        data_table(test: "pipelines", rows: rows.len(), empty: "No pipelines.",
-            <tr><th>"Pipeline"</th><th>"Tasks"</th><th>"Latest chain began"</th><th>"Latest status of its tasks"</th></tr>
-            for (name, tasks, began, counts) in rows {
-                <tr data-test="pipeline">
-                    <td><a href=(format!("/pipelines/{}", path_segment(&name))) data-test="name">(name)</a></td>
-                    <td>(tasks)</td>
-                    <td>(began.unwrap_or_else(|| "—".to_owned()))</td>
-                    <td>
-                        for (status, count) in counts {
-                            status_badge(status: status, count: Some(count))" "
+    page.ok(html! {
+        (heading(clock, "Pipelines", Some("Tasks linked to run one after another, and their latest chains")))
+        (data_table("pipelines", rows.len(), "No pipelines.", html! {
+            tr { th { "Pipeline" } th { "Tasks" } th { "Latest chain began" } th { "Latest status of its tasks" } }
+            @for (name, tasks, began, counts) in rows {
+                tr data-test="pipeline" {
+                    td { a href=(format!("/pipelines/{}", path_segment(&name))) data-test="name" { (name) } }
+                    td { (tasks) }
+                    td { (began.unwrap_or_else(|| "—".to_owned())) }
+                    td {
+                        @for (status, count) in counts {
+                            (status_badge(status, Some(count))) " "
                         }
-                    </td>
-                </tr>
+                    }
+                }
             }
-        )
+        }))
     })
 }
 

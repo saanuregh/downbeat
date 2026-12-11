@@ -5,6 +5,12 @@
 //! like the session cookie. Whoever the provider vouches for, with a verified email in an allowed
 //! domain or a membership of an allowed group, may do everything in the console.
 
+use std::sync::Arc;
+
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
@@ -13,10 +19,6 @@ use openidconnect::{
     PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
 };
 use serde::{Deserialize, Serialize};
-use topcoat::context::{Cx, context};
-use topcoat::router::error::{not_found, see_other};
-use topcoat::router::response::{IntoResponse, Response};
-use topcoat::router::{StatusCode, query_params, route};
 
 use super::config::{Config, SignIn};
 use super::forms::Fields;
@@ -133,28 +135,36 @@ impl Refusal {
     }
 }
 
-/// The provider, or a 404 in `DOWNBEAT_LOCAL` mode, which signs nobody in.
-fn provider(cx: &Cx) -> Option<&Provider> {
-    match &context::<Console>(cx).access {
+/// The provider, or `None` in `DOWNBEAT_LOCAL` mode, which signs nobody in.
+fn provider(console: &Console) -> Option<&Provider> {
+    match &console.access {
         Access::SignIn(provider) => Some(provider),
         Access::Local { .. } => None,
     }
 }
 
-#[topcoat::router::query_params(error = bad_request)]
-struct LoginQuery {
+#[derive(Debug, Deserialize)]
+pub(super) struct LoginQuery {
     #[serde(rename = "return")]
     return_to: Option<String>,
 }
 
 /// `GET /auth/sign-in`: sends the browser to the identity provider, to come back to `return`.
-#[route(GET "/auth/sign-in")]
-pub(super) async fn login(cx: &Cx) -> topcoat::Result<Response> {
-    let return_to = safe_return(query_params::<LoginQuery>(cx)?.return_to.as_deref());
-    let Some(provider) = provider(cx) else { return see_other(return_to).into_response(cx) };
+pub(super) async fn login(
+    State(console): State<Arc<Console>>,
+    query: Result<Query<LoginQuery>, QueryRejection>,
+) -> Response {
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
+    };
+    let return_to = safe_return(query.return_to.as_deref());
+    let Some(provider) = provider(&console) else {
+        return Redirect::to(&return_to).into_response();
+    };
     let client = match provider.client() {
         Ok(client) => client,
-        Err(refusal) => return refused(cx, refusal).await,
+        Err(refusal) => return refused(&refusal),
     };
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (url, csrf, nonce) = client
@@ -170,8 +180,10 @@ pub(super) async fn login(cx: &Cx) -> topcoat::Result<Response> {
         return_to,
         created_at: now(),
     };
-    session::seal(cx, provider.config(), SIGN_IN, &pending, SIGN_IN_LIFETIME);
-    see_other(url.as_str()).into_response(cx)
+    let cookie = session::seal_header(&console.cookie_key, provider.config(), SIGN_IN, &pending, SIGN_IN_LIFETIME);
+    let mut response = Redirect::to(url.as_str()).into_response();
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+    response
 }
 
 /// Only paths on this console, so the return address cannot send the browser elsewhere, and no
@@ -193,8 +205,8 @@ fn safe_return(path: Option<&str>) -> String {
 }
 
 /// The provider's answer: a code, or an error (RFC 6749 §4.1.2.1), with the sign-in's `state`.
-#[topcoat::router::query_params(error = bad_request)]
-struct CallbackQuery {
+#[derive(Debug, Deserialize)]
+pub(super) struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
@@ -203,11 +215,16 @@ struct CallbackQuery {
 
 /// `GET /auth/callback`: checks the provider's answer and starts a session. The sign-in cookie is
 /// cleared whatever the answer, so a callback cannot be used twice from the same browser.
-#[route(GET "/auth/callback")]
-pub(super) async fn callback(cx: &Cx) -> topcoat::Result<Response> {
-    let provider = provider(cx).ok_or_else(not_found)?;
-    let signed_in = match query_params::<CallbackQuery>(cx) {
-        Ok(query) => sign_in(cx, provider, query).await,
+pub(super) async fn callback(
+    State(console): State<Arc<Console>>,
+    headers: HeaderMap,
+    query: Result<Query<CallbackQuery>, QueryRejection>,
+) -> Response {
+    let Some(provider) = provider(&console) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let signed_in = match query {
+        Ok(Query(query)) => sign_in(&console, &headers, provider, &query).await,
         Err(error) => Err(Refusal::logged(
             StatusCode::BAD_REQUEST,
             None,
@@ -215,18 +232,31 @@ pub(super) async fn callback(cx: &Cx) -> topcoat::Result<Response> {
             "the identity provider's answer could not be read; try again",
         )),
     };
-    session::remove(cx, provider.config(), SIGN_IN);
-    match signed_in {
-        Ok(return_to) => see_other(return_to).into_response(cx),
-        Err(refusal) => refused(cx, refusal).await,
-    }
+    let remove_sign_in = session::remove_header(provider.config(), SIGN_IN);
+    let mut response = match signed_in {
+        Ok((return_to, session_cookie)) => {
+            let mut response = Redirect::to(&return_to).into_response();
+            response.headers_mut().append(header::SET_COOKIE, session_cookie);
+            response
+        }
+        Err(refusal) => refused(&refusal),
+    };
+    response.headers_mut().append(header::SET_COOKIE, remove_sign_in);
+    response
 }
 
-async fn sign_in(cx: &Cx, provider: &Provider, query: &CallbackQuery) -> Result<String, Refusal> {
+async fn sign_in(
+    console: &Console,
+    headers: &HeaderMap,
+    provider: &Provider,
+    query: &CallbackQuery,
+) -> Result<(String, HeaderValue), Refusal> {
     let config = provider.config();
-    let Some(pending) = session::open::<SignInCookie>(cx, config, SIGN_IN).filter(|pending| {
-        query.state.as_deref() == Some(pending.state.as_str()) && now() - pending.created_at <= SIGN_IN_LIFETIME
-    }) else {
+    let Some(pending) =
+        session::open::<SignInCookie>(headers, &console.cookie_key, config, SIGN_IN).filter(|pending| {
+            query.state.as_deref() == Some(pending.state.as_str()) && now() - pending.created_at <= SIGN_IN_LIFETIME
+        })
+    else {
         return Err(Refusal::logged(
             StatusCode::UNAUTHORIZED,
             None,
@@ -297,9 +327,9 @@ async fn sign_in(cx: &Cx, provider: &Provider, query: &CallbackQuery) -> Result<
     }
     let started = now();
     let cookie = SessionCookie { email, csrf_token: random_token(), issued_at: started, last_used_at: started };
-    session::send(cx, config, &cookie);
+    let header = session::send_header(&console.cookie_key, config, &cookie);
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
-    Ok(pending.return_to)
+    Ok((pending.return_to, header))
 }
 
 /// The code the provider answered with, or its refusal.
@@ -356,39 +386,38 @@ fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
 }
 
 /// The page that says why a sign-in was refused, with its status.
-async fn refused(cx: &Cx, refusal: Refusal) -> topcoat::Result<Response> {
-    let page =
-        components::plain_page(cx, "Sign-in refused", &refusal.message, Some(("/auth/sign-in", "Try again"))).await?;
-    (refusal.status, page).into_response(cx)
+fn refused(refusal: &Refusal) -> Response {
+    let page = components::plain_page("Sign-in refused", &refusal.message, Some(("/auth/sign-in", "Try again")));
+    (refusal.status, page).into_response()
 }
 
 /// `POST /auth/sign-out`: tells the browser to drop the session, when the form carries its CSRF
 /// token. A copy of the cookie kept elsewhere stays valid until it expires.
-#[route(POST "/auth/sign-out")]
-pub(super) async fn logout(cx: &Cx, fields: Fields) -> topcoat::Result<Response> {
-    let Some(provider) = provider(cx) else { return see_other("/").into_response(cx) };
+pub(super) async fn logout(State(console): State<Arc<Console>>, headers: HeaderMap, fields: Fields) -> Response {
+    let Some(provider) = provider(&console) else {
+        return Redirect::to("/").into_response();
+    };
     let config = provider.config();
-    if let Some(session) = session::open::<SessionCookie>(cx, config, SESSION) {
-        if fields.get(CSRF_FIELD) != Some(session.csrf_token.as_str()) {
+    if let Some(session) = session::open::<SessionCookie>(&headers, &console.cookie_key, config, SESSION) {
+        if !session::verify_csrf(fields.get(CSRF_FIELD), &session.csrf_token) {
             return (
                 StatusCode::FORBIDDEN,
                 "signing out needs this session's CSRF token; reload the page and try again",
             )
-                .into_response(cx);
+                .into_response();
         }
         tracing::info!(actor = session.email, action = "sign_out", "signed out");
     }
-    session::remove(cx, config, SESSION);
-    see_other("/auth/signed-out").into_response(cx)
+    let remove = session::remove_header(config, SESSION);
+    let mut response = Redirect::to("/auth/signed-out").into_response();
+    response.headers_mut().append(header::SET_COOKIE, remove);
+    response
 }
 
 /// `GET /auth/signed-out`: where signing out ends, rather than at a page that would sign the person
 /// straight back in through the provider.
-#[route(GET "/auth/signed-out")]
-pub(super) async fn signed_out(cx: &Cx) -> topcoat::Result<Response> {
-    let page =
-        components::plain_page(cx, "Signed out", "You have signed out of the console.", Some(("/", "Sign in"))).await?;
-    page.into_response(cx)
+pub(super) async fn signed_out() -> Response {
+    components::plain_page("Signed out", "You have signed out of the console.", Some(("/", "Sign in"))).into_response()
 }
 
 #[cfg(test)]

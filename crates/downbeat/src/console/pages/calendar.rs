@@ -7,34 +7,41 @@
 //! [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use crate::rpc::types::{CalendarEntry, OverrideRequest, PageRequest, RunStatus};
+use axum::Router;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query};
+use axum::response::Response;
+use axum::routing::{get, post};
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page, path_param, query_params};
-use topcoat::view::{View, view};
+use maud::{Markup, html};
+use serde::Deserialize;
 
 use crate::console::components::{
     Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
 };
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act, confirm_then_act};
-use crate::console::{Section, operations, session, zone};
+use crate::console::session::Session;
+use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::Error;
 use crate::operations::overrides;
+use crate::rpc::types::{CalendarEntry, OverrideRequest, PageRequest, RunStatus};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(calendar).page(add_override).page(remove_override)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router
+        .route("/calendar", get(calendar))
+        .route("/calendar/overrides", post(add_override))
+        .route("/calendar/overrides/{id}/remove", post(remove_override))
 }
-
-path_param!(id: i64 else not_found);
 
 /// The field naming the date, in the page's query and in its forms.
 const DATE_FIELD: &str = "date";
 /// The field naming a schedule to turn off, once per schedule.
 const SCHEDULE_FIELD: &str = "schedule";
 
-#[query_params(error = bad_request)]
+#[derive(Deserialize)]
 struct CalendarQuery {
     date: Option<NaiveDate>,
     cursor: Option<String>,
@@ -42,19 +49,19 @@ struct CalendarQuery {
     schedule: Option<String>,
 }
 
-#[page("/(console)/calendar", with(Section::Calendar))]
-async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
-    let query = query_params::<CalendarQuery>(cx)?;
-    let ops = operations(cx);
-    let today = Utc::now().with_timezone(&zone(cx)).date_naive();
+async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejection>) -> PageResult {
+    let page = ctx.section(Section::Calendar);
+    let query = page.query(query)?;
+    let ops = page.ops();
+    let today = Utc::now().with_timezone(&page.zone()).date_naive();
     let date = query.date.unwrap_or(today);
     let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
     let (day, overrides) = tokio::join!(
         crate::operations::calendar::calendar(ops, Some(date)),
         overrides::overrides(ops, Some(date), &listed)
     );
-    let (day, overrides) = (day?, overrides?);
-    let (clock, now) = (Clock::of(cx), Utc::now());
+    let (day, overrides) = (day.map_err(|e| page.err(e))?, overrides.map_err(|e| page.err(e))?);
+    let (clock, now) = (page.clock(), Utc::now());
     let schedules: BTreeSet<String> = day.entries.iter().map(|entry| entry.schedule.clone()).collect();
     let each = query.schedule.clone();
     let rows = match &each {
@@ -73,167 +80,173 @@ async fn calendar(cx: &Cx) -> topcoat::Result<impl View> {
     let subtitle = format!("Every occurrence of every schedule on {date}");
     let date_text = date.to_string();
     let all_schedules = day_address(date);
-    Ok(view! {
-        heading(title: "Calendar", subtitle: Some(subtitle.as_str()))
-        day_picker(date: date, today: today)
-        if !days_off.is_empty() {
-            <h2>"Days off"</h2>
-            data_table(test: "days-off", rows: days_off.len(), empty: "",
-                <tr><th>"Schedule"</th><th>"Why"</th></tr>
-                for (schedule, reason) in days_off {
-                    <tr data-test="day-off"><td>(schedule)</td><td>(reason)</td></tr>
+    page.ok(html! {
+        (heading(clock, "Calendar", Some(subtitle.as_str())))
+        (day_picker(date, today))
+        @if !days_off.is_empty() {
+            h2 { "Days off" }
+            (data_table("days-off", days_off.len(), "", html! {
+                tr { th { "Schedule" } th { "Why" } }
+                @for (schedule, reason) in days_off {
+                    tr data-test="day-off" { td { (schedule) } td { (reason) } }
                 }
-            )
+            }))
         }
-        if !overrides.is_empty() || query.cursor.is_some() {
-            <h2>"Overrides on this date"</h2>
-            data_table(test: "overrides", rows: overrides.len(), empty: "No more overrides.",
-                <tr><th>"Schedule"</th><th>"Why"</th><th>"By"</th><th></th></tr>
-                for (override_id, schedule, note, by) in overrides {
-                    <tr data-test="override">
-                        <td data-test="schedule">(schedule)</td>
-                        <td>(note)</td>
-                        <td>(by)</td>
-                        <td>
-                            <form class="inline" method="post" action=(format!("/calendar/overrides/{override_id}/remove"))>
-                                csrf_field()
-                                <input type="hidden" name=(DATE_FIELD) value=(date_text.clone())>
-                                <button data-test="remove-override">"Remove…"</button>
-                            </form>
-                        </td>
-                    </tr>
+        @if !overrides.is_empty() || query.cursor.is_some() {
+            h2 { "Overrides on this date" }
+            (data_table("overrides", overrides.len(), "No more overrides.", html! {
+                tr { th { "Schedule" } th { "Why" } th { "By" } th {} }
+                @for (override_id, schedule, note, by) in overrides {
+                    tr data-test="override" {
+                        td data-test="schedule" { (schedule) }
+                        td { (note) }
+                        td { (by) }
+                        td {
+                            form.inline method="post" action=(format!("/calendar/overrides/{override_id}/remove")) {
+                                (csrf_field(page.session()))
+                                input type="hidden" name=(DATE_FIELD) value=(date_text);
+                                button data-test="remove-override" { "Remove…" }
+                            }
+                        }
+                    }
                 }
-            )
-            pager(next_cursor: next_overrides.as_deref())
+            }))
+            (pager(page.address(), next_overrides.as_deref()))
         }
-        match &each {
+        @match &each {
             Some(schedule) => {
-                <h2 data-test="occurrences-of">
-                    "Occurrences of " (schedule.as_str()) " · "
-                    <a href=(all_schedules) data-test="all-schedules">"All schedules"</a>
-                </h2>
-            },
-            None => <h2>"Occurrences"</h2>,
-        }
-        data_table(test: "entries", rows: rows.len(), empty: "No occurrences on this date.",
-            <tr><th>"Time"</th><th>"Schedule"</th><th>"Task"</th><th>"What happened"</th><th>"Notes"</th></tr>
-            for row in rows {
-                match row {
-                    Row::One(entry) => entry_row(entry: entry),
-                    Row::Repeated(repeated) => repeated_row(repeated: repeated, date: date),
+                h2 data-test="occurrences-of" {
+                    "Occurrences of " (schedule) " · "
+                    a href=(all_schedules) data-test="all-schedules" { "All schedules" }
                 }
             }
-        )
-        if !schedules.is_empty() {
-            override_form(date: date, schedules: schedules)
+            None => { h2 { "Occurrences" } }
+        }
+        (data_table("entries", rows.len(), "No occurrences on this date.", html! {
+            tr { th { "Time" } th { "Schedule" } th { "Task" } th { "What happened" } th { "Notes" } }
+            @for row in &rows {
+                @match row {
+                    Row::One(entry) => { (entry_row(entry)) }
+                    Row::Repeated(repeated) => { (repeated_row(repeated, date)) }
+                }
+            }
+        }))
+        @if !schedules.is_empty() {
+            (override_form(page.session(), date, &schedules))
         }
     })
 }
 
 /// One occurrence: when, and what it became.
-#[topcoat::view::component]
-async fn entry_row(cx: &Cx, entry: Entry) -> topcoat::Result<impl View> {
-    Ok(view! {
-        <tr data-test="entry">
-            <td class="nowrap">(entry.at)</td>
-            <td data-test="schedule">(entry.schedule)</td>
-            <td><a href=(format!("/tasks/{}", path_segment(&entry.task)))>(entry.task)</a></td>
-            <td class="text">
-                match entry.became {
+fn entry_row(entry: &Entry) -> Markup {
+    html! {
+        tr data-test="entry" {
+            td.nowrap { (entry.at) }
+            td data-test="schedule" { (entry.schedule) }
+            td { a href=(format!("/tasks/{}", path_segment(&entry.task))) { (entry.task) } }
+            td.text {
+                @match &entry.became {
                     Became::Run { id, status, reason } => {
-                        status_badge(status: status)" "
-                        <a class="mono" href=(format!("/runs/{id}"))>(crate::reasons::short(id))</a>
-                        " " <span class="muted">(reason)</span>
-                    },
-                    Became::Upcoming => <span class="muted">"upcoming"</span>,
-                    Became::Nothing => <span class="muted">"no run"</span>,
+                        (status_badge(*status, None))
+                        " "
+                        a.mono href=(format!("/runs/{id}")) { (crate::reasons::short(*id)) }
+                        " "
+                        span.muted { (reason) }
+                    }
+                    Became::Upcoming => { span.muted { "upcoming" } }
+                    Became::Nothing => { span.muted { "no run" } }
                 }
-            </td>
-            <td class="text">
-                if entry.paused { <span class="badge wait">"paused"</span> }
-            </td>
-        </tr>
-    })
+            }
+            td.text {
+                @if entry.paused { span.badge.wait { "paused" } }
+            }
+        }
+    }
 }
 
 /// A schedule that fires more than once in the day, as one row: its first and last time, what
 /// its occurrences became counted in words, its latest run, and a link listing each occurrence.
-#[topcoat::view::component]
-async fn repeated_row(cx: &Cx, repeated: Repeated, date: NaiveDate) -> topcoat::Result<impl View> {
+fn repeated_row(repeated: &Repeated, date: NaiveDate) -> Markup {
     let each = with_query(&day_address(date), SCHEDULE_FIELD, Some(&repeated.schedule));
     let times = format!("{} times", repeated.count);
     let runs_shown = !repeated.runs.is_empty();
-    Ok(view! {
-        <tr data-test="entry">
-            <td class="nowrap">(repeated.first) "–" (repeated.last)</td>
-            <td><span data-test="schedule">(repeated.schedule.as_str())</span> <span class="muted">" · " (times)</span></td>
-            <td><a href=(format!("/tasks/{}", path_segment(&repeated.task)))>(repeated.task.as_str())</a></td>
-            <td class="text" data-test="counts">
-                for (index, (status, count)) in repeated.runs.into_iter().enumerate() {
-                    if index > 0 { " · " }
-                    status_badge(status: status, count: Some(count))
+    html! {
+        tr data-test="entry" {
+            td.nowrap { (repeated.first) "–" (repeated.last) }
+            td {
+                span data-test="schedule" { (repeated.schedule) }
+                " "
+                span.muted { " · " (times) }
+            }
+            td { a href=(format!("/tasks/{}", path_segment(&repeated.task))) { (repeated.task) } }
+            td.text data-test="counts" {
+                @for (index, (status, count)) in repeated.runs.iter().enumerate() {
+                    @if index > 0 { " · " }
+                    (status_badge(*status, Some(*count)))
                 }
-                if repeated.nothing > 0 {
-                    if runs_shown { " · " }
-                    <span class="muted">(repeated.nothing) " no run"</span>
+                @if repeated.nothing > 0 {
+                    @if runs_shown { " · " }
+                    span.muted { (repeated.nothing) " no run" }
                 }
-                if repeated.upcoming > 0 {
-                    if runs_shown || repeated.nothing > 0 { " · " }
-                    <span class="muted">(repeated.upcoming) " upcoming"</span>
+                @if repeated.upcoming > 0 {
+                    @if runs_shown || repeated.nothing > 0 { " · " }
+                    span.muted { (repeated.upcoming) " upcoming" }
                 }
-                if let Some(id) = repeated.last_run {
+                @if let Some(id) = repeated.last_run {
                     " · last run "
-                    <a class="mono" href=(format!("/runs/{id}"))>(crate::reasons::short(id))</a>
+                    a.mono href=(format!("/runs/{id}")) { (crate::reasons::short(id)) }
                 }
-                " · " <a href=(each) data-test="show-each">"Show each"</a>
-            </td>
-            <td class="text">
-                if repeated.paused { <span class="badge wait">"paused"</span> }
-            </td>
-        </tr>
-    })
+                " · "
+                a href=(each) data-test="show-each" { "Show each" }
+            }
+            td.text {
+                @if repeated.paused { span.badge.wait { "paused" } }
+            }
+        }
+    }
 }
 
 /// Moves between days: the previous and next day, any date, and back to today.
-#[topcoat::view::component]
-async fn day_picker(cx: &Cx, date: NaiveDate, today: NaiveDate) -> topcoat::Result<impl View> {
+fn day_picker(date: NaiveDate, today: NaiveDate) -> Markup {
     let (previous, next, date_text) = (date - Days::new(1), date + Days::new(1), date.to_string());
-    Ok(view! {
-        <form class="filters" method="get" action="/calendar">
-            <a class="button" href=(day_address(previous)) data-test="previous-day">"← Previous day"</a>
-            <div>
-                <label for="date">"Date"</label>
-                <input id="date" type="date" name=(DATE_FIELD) value=(date_text)>
-            </div>
-            <button>"Show"</button>
-            <a class="button" href=(day_address(next)) data-test="next-day">"Next day →"</a>
-            if date != today {
-                <a class="button" href="/calendar" data-test="today">"Today"</a>
+    html! {
+        form.filters method="get" action="/calendar" {
+            a.button href=(day_address(previous)) data-test="previous-day" { "← Previous day" }
+            div {
+                label for="date" { "Date" }
+                input id="date" type="date" name=(DATE_FIELD) value=(date_text);
             }
-        </form>
-    })
+            button { "Show" }
+            a.button href=(day_address(next)) data-test="next-day" { "Next day →" }
+            @if date != today {
+                a.button href="/calendar" data-test="today" { "Today" }
+            }
+        }
+    }
 }
 
 /// The form that turns `date` off for some of the schedules that run on it.
-#[topcoat::view::component]
-async fn override_form(cx: &Cx, date: NaiveDate, schedules: BTreeSet<String>) -> topcoat::Result<impl View> {
+fn override_form(session: &Session, date: NaiveDate, schedules: &BTreeSet<String>) -> Markup {
     let date_text = date.to_string();
-    Ok(view! {
-        <h2>"Turn this date off"</h2>
-        <form class="panel" method="post" action="/calendar/overrides" data-test="override-form">
-            csrf_field()
-            <input type="hidden" name=(DATE_FIELD) value=(date_text.clone())>
-            <p class="muted">"The chosen schedules have no runs on " (date_text.clone()) "."</p>
-            for schedule in schedules {
-                <label>
-                    <input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule.clone())>(schedule.clone())
-                </label>
+    html! {
+        h2 { "Turn this date off" }
+        form.panel method="post" action="/calendar/overrides" data-test="override-form" {
+            (csrf_field(session))
+            input type="hidden" name=(DATE_FIELD) value=(date_text);
+            p.muted { "The chosen schedules have no runs on " (date_text) "." }
+            @for schedule in schedules {
+                label {
+                    input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule);
+                    (schedule)
+                }
             }
-            <label for="override-note">"Why"</label>
-            <input id="override-note" type="text" name=(NOTE_FIELD) required=(true)>
-            <div class="actions"><button class="primary" data-test="override-preview">"Preview the override"</button></div>
-        </form>
-    })
+            label for="override-note" { "Why" }
+            input id="override-note" type="text" name=(NOTE_FIELD) required;
+            div.actions {
+                button.primary data-test="override-preview" { "Preview the override" }
+            }
+        }
+    }
 }
 
 /// A row of the occurrences table.
@@ -361,9 +374,9 @@ fn back_to(fields: &Fields) -> String {
     fields.get(DATE_FIELD).and_then(|text| text.parse().ok()).map_or_else(|| "/calendar".to_owned(), day_address)
 }
 
-#[page(POST "/(console)/calendar/overrides", with(Section::Calendar))]
-async fn add_override(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let (ops, actor) = (operations(cx), session::current(cx).actor());
+async fn add_override(ctx: PageCtx, fields: Fields) -> Response {
+    let page = ctx.section(Section::Calendar);
+    let (ops, actor) = (page.ops(), page.session().actor());
     let back = back_to(&fields);
     let schedules: Vec<String> = fields.all(SCHEDULE_FIELD).map(str::to_owned).collect();
     let title = format!("Turn {} off?", fields.get(DATE_FIELD).unwrap_or("this date"));
@@ -383,13 +396,13 @@ async fn add_override(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
         overrides::add_override(ops, &actor, mode, OverrideRequest::new(schedules, date, note)).await
     };
     let done = back.clone();
-    act(cx, &action, &fields, run, move |_| done).await
+    act(&page, &action, &fields, run, move |_| done).await
 }
 
-#[page(POST "/(console)/calendar/overrides/{id}/remove", with(Section::Calendar))]
-async fn remove_override(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> {
-    let id = *id(cx)?;
-    let (ops, actor) = (operations(cx), session::current(cx).actor());
+async fn remove_override(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {
+    let page = ctx.section(Section::Calendar);
+    let id: i64 = page.parse_path(&raw_id)?;
+    let (ops, actor) = (page.ops(), page.session().actor());
     let back = back_to(&fields);
     let title = format!("Remove override {id}?");
     let action = Action {
@@ -403,5 +416,5 @@ async fn remove_override(cx: &Cx, fields: Fields) -> topcoat::Result<impl View> 
     let effect = "Would remove the override, restoring the schedule's usual times on its date.".to_owned();
     let run = move || async move { overrides::remove_override(ops, &actor, id).await };
     let done = back.clone();
-    confirm_then_act(cx, &action, &fields, effect, run, move |_| done).await
+    Ok(confirm_then_act(&page, &action, &fields, effect, run, move |_| done).await)
 }

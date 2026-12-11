@@ -4,13 +4,12 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use topcoat::context::Cx;
-use topcoat::view::{View, component, view};
+use maud::{Markup, html};
 
 use super::Fields;
 use super::action::NOTE_FIELD;
+use crate::console::Page;
 use crate::console::components::{csrf_field, heading};
-use crate::console::zone;
 use crate::operations::Error;
 use crate::rpc::types::{PauseKind, PauseRequest};
 
@@ -32,35 +31,28 @@ pub(crate) fn resume_effect(kind: PauseKind, name: &str) -> String {
 
 /// The form that starts a pause, posting to `action`: why, and until when. `holds` says what the
 /// pause holds; Back goes to `back`.
-#[component]
-pub(crate) async fn pause_form(
-    cx: &Cx,
-    title: &str,
-    holds: &str,
-    action: &str,
-    back: &str,
-) -> topcoat::Result<impl View> {
-    let ends = format!("Ends at ({})", zone(cx).name());
-    Ok(view! {
-        heading(title: title)
-        <form class="panel" method="post" action=(action) data-test="pause-form">
-            csrf_field()
-            <p class="muted">(holds)</p>
-            <label for="note">"Why " <span class="muted">"kept in the audit"</span></label>
-            <input id="note" type="text" name=(NOTE_FIELD) required=(true) data-test="note">
-            <label for="until">(ends)</label>
-            <input id="until" type="datetime-local" name=(UNTIL_FIELD) data-test="until">
-            <label for="until-resumed">
-                <input id="until-resumed" type="checkbox" name=(UNTIL_RESUMED_FIELD) value="true" data-test="until-resumed">
+pub(crate) fn pause_form(page: &Page, title: &str, holds: &str, action: &str, back: &str) -> Markup {
+    let ends = format!("Ends at ({})", page.zone().name());
+    html! {
+        (heading(page.clock(), title, None))
+        form.panel method="post" action=(action) data-test="pause-form" {
+            (csrf_field(page.session()))
+            p.muted { (holds) }
+            label for="note" { "Why " span.muted { "kept in the audit" } }
+            input id="note" type="text" name=(NOTE_FIELD) required data-test="note";
+            label for="until" { (ends) }
+            input id="until" type="datetime-local" name=(UNTIL_FIELD) data-test="until";
+            label for="until-resumed" {
+                input id="until-resumed" type="checkbox" name=(UNTIL_RESUMED_FIELD) value="true" data-test="until-resumed";
                 "Until someone resumes it"
-            </label>
-            <p class="hint">"Otherwise the pause ends at the time above."</p>
-            <div class="actions">
-                <button class="primary" data-test="preview">"Preview"</button>
-                <a class="button" href=(back) data-test="back">"Back"</a>
-            </div>
-        </form>
-    })
+            }
+            p.hint { "Otherwise the pause ends at the time above." }
+            div.actions {
+                button.primary data-test="preview" { "Preview" }
+                a.button href=(back) data-test="back" { "Back" }
+            }
+        }
+    }
 }
 
 /// The pause the posted form asks for. The operation refuses a missing note or end itself.

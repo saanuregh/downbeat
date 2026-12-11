@@ -3,29 +3,30 @@
 //! tasks, and what is paused. It refreshes itself while anything is queued or running.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use crate::rpc::types::{ActivePause, PageRequest, PauseKind, RunStatus, RunView, RunsQuery, ScheduleView, TaskView};
-use chrono::Utc;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page};
-use topcoat::view::{View, component, view};
+use axum::Router;
+use axum::routing::get;
+use chrono::{DateTime, Utc};
+use maud::{Markup, html};
 
 use super::queues::everything_paused;
 use crate::console::components::{Clock, data_table, duration, heading, live, live_mark, path_segment, status_badge};
-use crate::console::{Section, operations};
+use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{pauses, queues, runs, schedules, tasks};
 use crate::reasons;
+use crate::rpc::types::{ActivePause, PageRequest, PauseKind, RunStatus, RunView, RunsQuery, ScheduleView, TaskView};
 
 /// The most running runs, and active pauses, the overview lists; a link leads to the rest.
 const SHOWN: u32 = 50;
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    router.page(overview)
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    router.route("/", get(overview))
 }
 
-#[page("/(console)", with(Section::Overview))]
-async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
-    let ops = operations(cx);
+async fn overview(ctx: PageCtx) -> PageResult {
+    let page = ctx.section(Section::Overview);
+    let ops = page.ops();
     let running_query = RunsQuery::new().status(RunStatus::Running).limit(SHOWN);
     let pauses_page = PageRequest::new().limit(SHOWN);
     let (tasks, schedules, queues, running, pauses) = tokio::try_join!(
@@ -34,8 +35,9 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
         queues::queues(ops),
         runs::runs(ops, &running_query),
         pauses::pauses(ops, &pauses_page),
-    )?;
-    let (clock, now) = (Clock::of(cx), Utc::now());
+    )
+    .map_err(|error| page.err(error))?;
+    let (clock, now) = (page.clock(), Utc::now());
     let running_count: i64 = queues.iter().map(|queue| queue.running).sum();
     let queued_count: i64 = queues.iter().map(|queue| queue.queued).sum();
     let unfinished = running_count + queued_count > 0;
@@ -58,159 +60,148 @@ async fn overview(cx: &Cx) -> topcoat::Result<impl View> {
         })
         .collect();
     let more_running = running.next_cursor.is_some();
-    Ok(view! {
-        heading(title: "Overview", subtitle: Some("What needs attention now"))
-        live(id: "overview", unfinished: unfinished,
-            if let Some(everything) = everything {
-                <p class="message paused" data-test="paused-everything">(everything)</p>
+    page.ok(html! {
+        (heading(clock, "Overview", Some("What needs attention now")))
+        (live(page.address(), "overview", unfinished, html! {
+            @if let Some(everything) = everything {
+                p.message.paused data-test="paused-everything" { (everything) }
             }
-            <h2>"Now" live_mark(unfinished: unfinished)</h2>
-            counts(running: running_count, queued: queued_count, needing_attention: needing_attention.len(), paused: &paused_count)
+            h2 { "Now" (live_mark(unfinished)) }
+            (counts(running_count, queued_count, needing_attention.len(), &paused_count))
 
-            <h2 id="needs-attention">"Tasks whose last run needs attention"</h2>
-            data_table(test: "needs-attention", rows: needing_attention.len(), empty: "No task's last run needs attention.",
-                <tr><th>"Task"</th><th>"Last run"</th><th>"Ended"</th><th>"Why"</th></tr>
-                #[key(task.name.as_str())]
-                for task in &needing_attention {
-                    if let Some(last) = &task.last_run {
-                        <tr>
-                            <td><a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("needs-attention-task-{}", path_segment(&task.name))) data-test="needs-attention-task">(task.name.as_str())</a></td>
-                            <td>
-                                status_badge(status: last.status)
+            h2 id="needs-attention" { "Tasks whose last run needs attention" }
+            (data_table("needs-attention", needing_attention.len(), "No task's last run needs attention.", html! {
+                tr { th { "Task" } th { "Last run" } th { "Ended" } th { "Why" } }
+                @for task in &needing_attention {
+                    @if let Some(last) = &task.last_run {
+                        tr {
+                            td { a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("needs-attention-task-{}", path_segment(&task.name))) data-test="needs-attention-task" { (task.name) } }
+                            td {
+                                (status_badge(last.status, None))
                                 " "
-                                <a class="mono" href=(format!("/runs/{}", last.run_id)) id=(format!("needs-attention-run-{}", last.run_id))>(reasons::short(last.run_id))</a>
-                            </td>
-                            <td>(clock.short(last.at, now))</td>
-                            <td>(last.reason.as_str())</td>
-                        </tr>
-                    }
-                }
-            )
-
-            if !cannot_fire.is_empty() {
-                <h2>"Schedules that cannot fire"</h2>
-                data_table(test: "cannot-fire", rows: cannot_fire.len(), empty: "",
-                    <tr><th>"Schedule"</th><th>"Task"</th><th>"Failing since"</th><th>"Why"</th></tr>
-                    for schedule in &cannot_fire {
-                        if let Some(failing) = &schedule.failing {
-                            <tr>
-                                <td>(schedule.name.as_str())</td>
-                                <td><a href=(format!("/tasks/{}", path_segment(&schedule.task))) id=(format!("cannot-fire-{}", path_segment(&schedule.name)))>(schedule.task.as_str())</a></td>
-                                <td>(clock.short(failing.since, now))</td>
-                                <td>(failing.error.as_str())</td>
-                            </tr>
+                                a.mono href=(format!("/runs/{}", last.run_id)) id=(format!("needs-attention-run-{}", last.run_id)) { (reasons::short(last.run_id)) }
+                            }
+                            td { (clock.short(last.at, now)) }
+                            td { (last.reason) }
                         }
                     }
-                )
-            }
+                }
+            }))
 
-            running_table(runs: &running.items, more: more_running)
-
-            if !overdue.is_empty() {
-                <h2>"Overdue"</h2>
-                data_table(test: "overdue", rows: overdue.len(), empty: "",
-                    <tr><th>"Task"</th><th>"Last run"</th></tr>
-                    for task in &overdue {
-                        <tr>
-                            <td><a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("overdue-{}", path_segment(&task.name)))>(task.name.as_str())</a></td>
-                            <td>(task.last_run.as_ref().map_or("It has never run.", |run| run.reason.as_str()))</td>
-                        </tr>
+            @if !cannot_fire.is_empty() {
+                h2 { "Schedules that cannot fire" }
+                (data_table("cannot-fire", cannot_fire.len(), "", html! {
+                    tr { th { "Schedule" } th { "Task" } th { "Failing since" } th { "Why" } }
+                    @for schedule in &cannot_fire {
+                        @if let Some(failing) = &schedule.failing {
+                            tr {
+                                td { (schedule.name) }
+                                td { a href=(format!("/tasks/{}", path_segment(&schedule.task))) id=(format!("cannot-fire-{}", path_segment(&schedule.name))) { (schedule.task) } }
+                                td { (clock.short(failing.since, now)) }
+                                td { (failing.error) }
+                            }
+                        }
                     }
-                )
+                }))
             }
 
-            paused_table(held: &held)
-        )
+            (running_table(clock, now, &running.items, more_running))
+
+            @if !overdue.is_empty() {
+                h2 { "Overdue" }
+                (data_table("overdue", overdue.len(), "", html! {
+                    tr { th { "Task" } th { "Last run" } }
+                    @for task in &overdue {
+                        tr {
+                            td { a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("overdue-{}", path_segment(&task.name))) { (task.name) } }
+                            td { (task.last_run.as_ref().map_or("It has never run.", |run| run.reason.as_str())) }
+                        }
+                    }
+                }))
+            }
+
+            (paused_table(clock, now, &held))
+        }))
     })
 }
 
 /// How much is running, queued, needing attention and paused, each linking to its list.
-#[component]
-async fn counts(
-    cx: &Cx,
-    running: i64,
-    queued: i64,
-    needing_attention: usize,
-    paused: &str,
-) -> topcoat::Result<impl View> {
+fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> Markup {
     let attention_class = if needing_attention == 0 { "fact" } else { "fact alert" };
-    Ok(view! {
-        <div class="facts">
-            <div class="fact">
-                <div class="k">"Running"</div>
-                <div class="v"><a class="count" href="/runs?status=running" id="running-count" data-test="running-count">(running)</a></div>
-            </div>
-            <div class="fact">
-                <div class="k">"Queued"</div>
-                <div class="v"><a class="count" href="/runs?status=queued" id="queued-count" data-test="queued-count">(queued)</a></div>
-            </div>
-            <div class=(attention_class)>
-                <div class="k">"Need attention"</div>
-                <div class="v"><a class="count" href="#needs-attention" id="needs-attention-count" data-test="needs-attention-count">(needing_attention)</a></div>
-            </div>
-            <div class="fact">
-                <div class="k">"Paused"</div>
-                <div class="v"><a class="count" href="#paused" id="paused-count" data-test="paused-count">(paused)</a></div>
-            </div>
-        </div>
-    })
+    html! {
+        div.facts {
+            div.fact {
+                div.k { "Running" }
+                div.v { a.count href="/runs?status=running" id="running-count" data-test="running-count" { (running) } }
+            }
+            div.fact {
+                div.k { "Queued" }
+                div.v { a.count href="/runs?status=queued" id="queued-count" data-test="queued-count" { (queued) } }
+            }
+            div class=(attention_class) {
+                div.k { "Need attention" }
+                div.v { a.count href="#needs-attention" id="needs-attention-count" data-test="needs-attention-count" { (needing_attention) } }
+            }
+            div.fact {
+                div.k { "Paused" }
+                div.v { a.count href="#paused" id="paused-count" data-test="paused-count" { (paused) } }
+            }
+        }
+    }
 }
 
 /// What is running now, slow ones marked.
-#[component]
-async fn running_table(cx: &Cx, runs: &[RunView], more: bool) -> topcoat::Result<impl View> {
-    let (clock, now) = (Clock::of(cx), Utc::now());
-    Ok(view! {
-    <h2>"Running"</h2>
-    data_table(test: "running", rows: runs.len(), empty: "Nothing is running.",
-        <tr><th>"Task"</th><th>"Run"</th><th>"For date"</th><th>"Started"</th><th>"Progress"</th></tr>
-        for run in runs {
-            <tr>
-                <td><a href=(format!("/tasks/{}", path_segment(&run.task))) id=(format!("running-task-{}", run.run_id))>(run.task.as_str())</a></td>
-                <td><a class="mono" href=(format!("/runs/{}", run.run_id)) id=(format!("running-run-{}", run.run_id))>(reasons::short(run.run_id))</a></td>
-                <td>(run.for_date.to_string())</td>
-                <td>
-                    if let Some(started) = run.started_at {
-                        (clock.short(started, now)) " · " (duration((now - started).num_seconds()))
+fn running_table(clock: Clock, now: DateTime<Utc>, runs: &[RunView], more: bool) -> Markup {
+    html! {
+        h2 { "Running" }
+        (data_table("running", runs.len(), "Nothing is running.", html! {
+            tr { th { "Task" } th { "Run" } th { "For date" } th { "Started" } th { "Progress" } }
+            @for run in runs {
+                tr {
+                    td { a href=(format!("/tasks/{}", path_segment(&run.task))) id=(format!("running-task-{}", run.run_id)) { (run.task) } }
+                    td { a.mono href=(format!("/runs/{}", run.run_id)) id=(format!("running-run-{}", run.run_id)) { (reasons::short(run.run_id)) } }
+                    td { (run.for_date.to_string()) }
+                    td {
+                        @if let Some(started) = run.started_at {
+                            (clock.short(started, now)) " · " (duration((now - started).num_seconds()))
+                        }
+                        @if run.slow {
+                            " " span.badge.wait data-test="slow" { "slow" }
+                        }
                     }
-                    if run.slow {
-                        " " <span class="badge wait" data-test="slow">"slow"</span>
-                    }
-                </td>
-                <td>(run.progress.as_deref().unwrap_or("—"))</td>
-            </tr>
+                    td { (run.progress.as_deref().unwrap_or("—")) }
+                }
+            }
+        }))
+        @if more {
+            p { a href="/runs?status=running" id="all-running" { "All running runs →" } }
         }
-    )
-    if more {
-        <p><a href="/runs?status=running" id="all-running">"All running runs →"</a></p>
     }
-    })
 }
 
 /// The active pauses, each with what it holds and why.
-#[component]
-async fn paused_table(cx: &Cx, held: &[(String, Option<String>, ActivePause)]) -> topcoat::Result<impl View> {
-    let (clock, now) = (Clock::of(cx), Utc::now());
-    Ok(view! {
-    <h2 id="paused">"Paused"</h2>
-    data_table(test: "paused", rows: held.len(), empty: "Nothing is paused.",
-        <tr><th>"What"</th><th>"By"</th><th>"Since"</th><th>"Ends"</th><th>"Note"</th></tr>
-        for (what, link, item) in held {
-            <tr>
-                <td>
-                    match link {
-                        Some(link) => <a href=(link.as_str()) id=(format!("paused-{}", path_segment(what)))>(what.as_str())</a>,
-                        None => (what.as_str()),
+fn paused_table(clock: Clock, now: DateTime<Utc>, held: &[(String, Option<String>, ActivePause)]) -> Markup {
+    html! {
+        h2 id="paused" { "Paused" }
+        (data_table("paused", held.len(), "Nothing is paused.", html! {
+            tr { th { "What" } th { "By" } th { "Since" } th { "Ends" } th { "Note" } }
+            @for (what, link, item) in held {
+                tr {
+                    td {
+                        @if let Some(link) = link {
+                            a href=(link) id=(format!("paused-{}", path_segment(what))) { (what) }
+                        } @else {
+                            (what)
+                        }
                     }
-                </td>
-                <td>(item.pause.paused_by.as_str())</td>
-                <td>(clock.short(item.pause.paused_at, now))</td>
-                <td>(item.pause.until.map_or_else(|| "When resumed".to_owned(), |until| clock.short(until, now)))</td>
-                <td>(item.pause.note.as_str())</td>
-            </tr>
-        }
-    )
-    })
+                    td { (item.pause.paused_by) }
+                    td { (clock.short(item.pause.paused_at, now)) }
+                    td { (item.pause.until.map_or_else(|| "When resumed".to_owned(), |until| clock.short(until, now))) }
+                    td { (item.pause.note) }
+                }
+            }
+        }))
+    }
 }
 
 /// What a pause holds, in words, and the page about it.

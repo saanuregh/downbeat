@@ -5,9 +5,8 @@
 //! fields, such as `note` or `csrf`.
 
 use chrono_tz::Tz;
+use maud::{Markup, html};
 use serde_json::Value;
-use topcoat::context::Cx;
-use topcoat::view::{View, component, view};
 
 use super::Fields;
 use super::input::{
@@ -138,106 +137,117 @@ impl ShapeForm {
 }
 
 /// The controls of `form`, each with its error from `errors`. Date-times show in `zone`.
-#[component]
-pub(crate) async fn shape_controls(
-    cx: &Cx,
-    form: ShapeForm,
-    errors: FieldErrors,
-    zone: Tz,
-) -> topcoat::Result<impl View> {
+pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: Tz) -> Markup {
     let side = form.side;
-    let json_error = errors.of(side.json_box()).map(|error| error.to_string());
-    let json_id = format!("{}-json", side.hook());
-    Ok(view! {
-        match form.controls {
-            Controls::None => "",
+    html! {
+        @match &form.controls {
+            Controls::None => {}
             Controls::Json(text) => {
-                <label for=(json_id.as_str())>(side.label()) " " <span class="muted">"JSON"</span></label>
-                <textarea id=(json_id.as_str()) name=(side.json_box()) rows="4" data-test=(json_id.as_str()) aria-invalid=(json_error.is_some())>(text)</textarea>
-                if let Some(error) = json_error {
-                    <p class="field-error" data-test="field-error">(error)</p>
+                @let json_error = errors.of(side.json_box());
+                @let json_id = format!("{}-json", side.hook());
+                label for=(json_id.as_str()) { (side.label()) " " span.muted { "JSON" } }
+                textarea
+                    id=(json_id.as_str())
+                    name=(side.json_box())
+                    rows="4"
+                    data-test=(json_id.as_str())
+                    aria-invalid=[json_error.is_some().then_some("true")]
+                {
+                    (text)
                 }
-            },
+                @if let Some(error) = json_error {
+                    p.field-error data-test="field-error" { (error) }
+                }
+            }
             Controls::Fields(fields) => {
-                for field in fields {
-                    let error = errors.of(&field.name).map(|error| error.to_string());
-                    control(side: side, field: field, error: error, zone: zone)
+                @for field in fields {
+                    (control(side, field, errors.of(&field.name), zone))
                 }
-            },
+            }
         }
-    })
+    }
 }
 
-#[component]
-async fn control(cx: &Cx, side: Side, field: Field, error: Option<String>, zone: Tz) -> topcoat::Result<impl View> {
+fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Markup {
     let id = format!("{}-{}", side.hook(), field.name);
     let name = format!("{}{}", side.prefix(), field.name);
     let words = field.type_words();
-    let invalid = error.is_some();
+    let invalid = error.is_some().then_some("true");
     let text = match &field.current {
         Current::Text(text) if field.kind == Kind::DateTime => local_date_time(text, zone),
         Current::Text(text) => text.clone(),
         Current::Picked(_) | Current::Unset => String::new(),
     };
     let picked = match &field.current {
-        Current::Picked(values) => Some(values.clone()),
+        Current::Picked(values) => Some(values),
         Current::Text(_) | Current::Unset => None,
     };
-    let hook = id.clone();
-    Ok(view! {
-        <label for=(id.as_str())>(field.name.as_str()) " " <span class="muted">(words)</span></label>
-        match &field.kind {
+    html! {
+        label for=(id.as_str()) { (field.name.as_str()) " " span.muted { (words) } }
+        @match &field.kind {
             Kind::Boolean => {
-                <input id=(id.as_str()) type="checkbox" name=(name.as_str()) value="true" checked=(text == "true") data-test=(hook.as_str())>
-            },
+                input
+                    id=(id.as_str())
+                    type="checkbox"
+                    name=(name.as_str())
+                    value="true"
+                    checked[text == "true"]
+                    data-test=(id.as_str());
+            }
             Kind::Choice(values) => {
-                <select id=(id.as_str()) name=(name.as_str()) data-test=(hook.as_str()) aria-invalid=(invalid)>
-                    if !field.required || text.is_empty() {
-                        <option value="">"—"</option>
+                select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
+                    @if !field.required || text.is_empty() {
+                        option value="" { "—" }
                     }
-                    for value in values {
-                        <option value=(value.as_str()) selected=(*value == text)>(value.as_str())</option>
+                    @for value in values {
+                        option value=(value.as_str()) selected[*value == text] { (value.as_str()) }
                     }
-                </select>
-            },
+                }
+            }
             Kind::Choices(values) => {
-                if picked.is_some() {
-                    <input type="hidden" name=(name.as_str()) value="">
+                @if picked.is_some() {
+                    input type="hidden" name=(name.as_str()) value="";
                 }
-                for value in values {
-                    let checked = picked.as_ref().is_some_and(|picked| picked.contains(value));
-                    <div>
-                        <input type="checkbox" name=(name.as_str()) value=(value.as_str()) checked=(checked) data-test=(hook.as_str())>
+                @for value in values {
+                    @let checked = picked.is_some_and(|picked| picked.contains(value));
+                    div {
+                        input
+                            type="checkbox"
+                            name=(name.as_str())
+                            value=(value.as_str())
+                            checked[checked]
+                            data-test=(id.as_str());
                         (value.as_str())
-                    </div>
+                    }
                 }
-            },
+            }
             Kind::Json(_) => {
-                <textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(hook.as_str()) aria-invalid=(invalid)>(text)</textarea>
-            },
+                textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(id.as_str()) aria-invalid=[invalid] {
+                    (text)
+                }
+            }
             kind => {
-                let control = match kind {
+                @let control = match kind {
                     Kind::Date => "date",
                     Kind::Time => "time",
                     Kind::DateTime => "datetime-local",
                     _ => "text",
                 };
-                <input
+                input
                     id=(id.as_str())
                     type=(control)
                     name=(name.as_str())
                     value=(text)
-                    if matches!(kind, Kind::Time | Kind::DateTime) { step="1" }
-                    data-test=(hook.as_str())
-                    aria-invalid=(invalid)
-                >
-            },
+                    step=[matches!(kind, Kind::Time | Kind::DateTime).then_some("1")]
+                    data-test=(id.as_str())
+                    aria-invalid=[invalid];
+            }
         }
-        if let Some(description) = &field.description {
-            <p class="hint">(description.as_str())</p>
+        @if let Some(description) = &field.description {
+            p.hint { (description.as_str()) }
         }
-        if let Some(error) = error {
-            <p class="field-error" data-test="field-error">(error)</p>
+        @if let Some(error) = error {
+            p.field-error data-test="field-error" { (error) }
         }
-    })
+    }
 }

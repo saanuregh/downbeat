@@ -4,41 +4,41 @@
 mod actions;
 mod mark_succeeded;
 
-use crate::rpc::types::{QueuedBecause, RunStatus, RunView, StartedBy};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Path;
+use axum::routing::get;
 use chrono::{DateTime, Utc};
+use maud::{Markup, html};
 use serde_json::Value;
-use topcoat::context::Cx;
-use topcoat::router::{RouterBuilder, page, path_param};
-use topcoat::view::{View, component, view};
 use uuid::Uuid;
 
 use super::runs::is_unfinished;
 use crate::console::components::{
     Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, tone, took,
 };
-use crate::console::session::random_token;
-use crate::console::{Section, operations};
+use crate::console::session::{Session, random_token};
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::runs;
 use crate::reasons;
+use crate::rpc::types::{QueuedBecause, RunStatus, RunView, StartedBy};
 
-pub(super) fn register(router: RouterBuilder) -> RouterBuilder {
-    let router = router.page(run);
+pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+    let router = router.route("/runs/{id}", get(run));
     let router = actions::register(router);
     mark_succeeded::register(router)
 }
 
-path_param!(id: Uuid else not_found);
-
-#[page("/(console)/runs/{id}", with(Section::Runs))]
-async fn run(cx: &Cx) -> topcoat::Result<impl View> {
-    let view = runs::run(operations(cx), *id(cx)?).await?;
+async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
+    let page = ctx.section(Section::Runs);
+    let id: Uuid = page.parse_path(&raw)?;
+    let view = runs::run(page.ops(), id).await.map_err(|error| page.err(error))?;
     let title = title(&view);
     let unfinished = is_unfinished(view.status);
-    Ok(view! {
-        heading(title: &title, subtitle: view.pipeline.as_deref())
-        live(id: "run", unfinished: unfinished,
-            run_body(view: &view, unfinished: unfinished)
-        )
+    page.ok(html! {
+        (heading(page.clock(), &title, view.pipeline.as_deref()))
+        (live(page.address(), "run", unfinished, run_body(&page, &view, unfinished)))
     })
 }
 
@@ -50,8 +50,7 @@ pub(super) fn title(view: &RunView) -> String {
 /// The status card (the status, the reason, the progress and the buttons), then the facts and
 /// the detail. The reason already says why the run waits, was skipped or failed, so the card adds
 /// only what it does not say.
-#[component]
-async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<impl View> {
+fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Markup {
     let tags: Vec<String> = [
         (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
         view.slow.then(|| "slow".to_owned()),
@@ -62,41 +61,47 @@ async fn run_body(cx: &Cx, view: &RunView, unfinished: bool) -> topcoat::Result<
     .collect();
     let tags = tags.join(" · ");
     let card = format!("status-card tone-{}", tone(view.status));
-    let facts = facts(view, Clock::of(cx));
+    let facts = facts(view, page.clock());
     let chain_href = format!("/chains/{}", view.chain_id);
     let chain_label = reasons::short(view.chain_id);
     let pipeline = view.pipeline.clone().map(|name| (format!("/pipelines/{}", path_segment(&name)), name));
     let task_href = format!("/tasks/{}", path_segment(&view.task));
-    Ok(view! {
-        <div class=(card)>
-            <div class="reason">
-                <span data-test="state">
-                    status_badge(status: view.status)
-                    if !tags.is_empty() { " " <span class="muted">(tags)</span> }
-                </span>
-                live_mark(unfinished: unfinished)
-                <p data-test="reason">(view.reason.as_str())</p>
-                if let Some(progress) = view.progress.clone() {
-                    <p class="muted">"Progress: " <span data-test="progress">(progress)</span></p>
+    html! {
+        div class=(card) {
+            div.reason {
+                span data-test="state" {
+                    (status_badge(view.status, None))
+                    @if !tags.is_empty() { " " span.muted { (tags) } }
                 }
-            </div>
-            run_actions(view: view)
-        </div>
-        <div class="facts" data-test="facts">
-            <div class="fact"><div class="k">"Task"</div><div class="v"><a href=(task_href) id="task-link">(view.task.as_str())</a></div></div>
-            <div class="fact"><div class="k">"Chain"</div><div class="v mono"><a href=(chain_href) id="chain-link" data-test="chain-link">(chain_label)</a></div></div>
-            if let Some((href, name)) = pipeline {
-                <div class="fact"><div class="k">"Pipeline"</div><div class="v"><a href=(href) id="pipeline-link">(name)</a></div></div>
+                (live_mark(unfinished))
+                p data-test="reason" { (view.reason.as_str()) }
+                @if let Some(progress) = &view.progress {
+                    p.muted { "Progress: " span data-test="progress" { (progress.as_str()) } }
+                }
             }
-            for (label, value) in facts {
-                <div class="fact"><div class="k">(label)</div><div class="v" data-test=(label)>(value)</div></div>
+            (run_actions(page.session(), view))
+        }
+        div.facts data-test="facts" {
+            div.fact { div.k { "Task" } div.v { a href=(task_href) id="task-link" { (view.task.as_str()) } } }
+            div.fact {
+                div.k { "Chain" }
+                div.v.mono { a href=(chain_href) id="chain-link" data-test="chain-link" { (chain_label) } }
             }
-            if let Some(link) = view.log_link.clone() {
-                <div class="fact"><div class="k">"Logs"</div><div class="v"><a href=(link) id="logs-link" rel="noreferrer">"Open logs"</a></div></div>
+            @if let Some((href, name)) = pipeline {
+                div.fact { div.k { "Pipeline" } div.v { a href=(href) id="pipeline-link" { (name) } } }
             }
-        </div>
-        run_detail(view: view)
-    })
+            @for (label, value) in facts {
+                div.fact { div.k { (label) } div.v data-test=(label) { (value) } }
+            }
+            @if let Some(link) = &view.log_link {
+                div.fact {
+                    div.k { "Logs" }
+                    div.v { a href=(link.as_str()) id="logs-link" rel="noreferrer" { "Open logs" } }
+                }
+            }
+        }
+        (run_detail(page.clock(), view))
+    }
 }
 
 /// The run's facts, each labelled, times in the definition's zone.
@@ -139,9 +144,7 @@ fn facts(view: &RunView, clock: Clock) -> Vec<(&'static str, String)> {
 
 /// What the run warned about and failed with, its input and output, its calls, and its parents
 /// and children.
-#[component]
-async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
-    let clock = Clock::of(cx);
+fn run_detail(clock: Clock, view: &RunView) -> Markup {
     let detail = view.detail.clone().unwrap_or_default();
     let mut call_rows: Vec<[String; 5]> = detail
         .call_log
@@ -168,91 +171,87 @@ async fn run_detail(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
             took(started, None, Utc::now()),
         ]);
     }
-    let (parents, children) = (detail.parents.clone(), detail.children.clone());
     let (input, output) = (json(view.input.as_ref()), json(view.output.as_ref()));
     // One cause that is the reason itself says nothing the card does not.
     let error_chain = match detail.error_chain.as_slice() {
-        [only] if *only == view.reason => Vec::new(),
-        causes => causes.to_vec(),
+        [only] if *only == view.reason => &[][..],
+        causes => causes,
     };
     let error_heading = if view.marked_by.is_some() { "Error before it was marked as succeeded" } else { "Error" };
-    Ok(view! {
-        if !view.warnings.is_empty() {
-            <h2>"Warnings"</h2>
-            <ul data-test="warnings">
-                for warning in view.warnings.clone() { <li>(warning)</li> }
-            </ul>
+    html! {
+        @if !view.warnings.is_empty() {
+            h2 { "Warnings" }
+            ul data-test="warnings" {
+                @for warning in &view.warnings { li { (warning.as_str()) } }
+            }
         }
-        if !error_chain.is_empty() {
-            <h2>(error_heading)</h2>
-            <ol data-test="error-chain">
-                for cause in error_chain { <li>(cause)</li> }
-            </ol>
+        @if !error_chain.is_empty() {
+            h2 { (error_heading) }
+            ol data-test="error-chain" {
+                @for cause in error_chain { li { (cause.as_str()) } }
+            }
         }
-        if let Some(stderr) = detail.stderr_tail.clone() {
-            <h2>"Last lines of stderr"</h2>
-            <pre class="mono" data-test="stderr">(stderr)</pre>
+        @if let Some(stderr) = &detail.stderr_tail {
+            h2 { "Last lines of stderr" }
+            pre.mono data-test="stderr" { (stderr.as_str()) }
         }
-        if input.is_none() && output.is_none() {
-            <h2>"Input and output"</h2>
-            <p class="muted">"No input and no output."</p>
-        } else {
-            <div class="pair">
-                <div><h2>"Input"</h2> json_box(value: input, test: "input")</div>
-                <div><h2>"Output"</h2> json_box(value: output, test: "output")</div>
-            </div>
+        @if input.is_none() && output.is_none() {
+            h2 { "Input and output" }
+            p.muted { "No input and no output." }
+        } @else {
+            div.pair {
+                div { h2 { "Input" } (json_box(input.as_deref(), "input")) }
+                div { h2 { "Output" } (json_box(output.as_deref(), "output")) }
+            }
         }
-        <h2>"Calls"</h2>
-        data_table(test: "calls", rows: call_rows.len(), empty: "The function has not been called yet.",
-            <thead><tr><th>"Ended"</th><th>"Worker"</th><th>"Build"</th><th>"Started"</th><th>"Took"</th></tr></thead>
-            <tbody>
-                for row in call_rows {
-                    <tr>for cell in row { <td>(cell)</td> }</tr>
+        h2 { "Calls" }
+        (data_table("calls", call_rows.len(), "The function has not been called yet.", html! {
+            thead { tr { th { "Ended" } th { "Worker" } th { "Build" } th { "Started" } th { "Took" } } }
+            tbody {
+                @for row in call_rows {
+                    tr { @for cell in row { td { (cell) } } }
                 }
-            </tbody>
-        )
-        if !parents.is_empty() || !children.is_empty() {
-            <h2>"Parents and children"</h2>
-            <p>
-                <span class="muted">"Parents "</span>
-                run_links(links: parents, empty: "none: this run began its chain", test: "parents")
-                <span class="muted">" · Children "</span>
-                run_links(links: children, empty: "none yet", test: "children")
-            </p>
+            }
+        }))
+        @if !detail.parents.is_empty() || !detail.children.is_empty() {
+            h2 { "Parents and children" }
+            p {
+                span.muted { "Parents " }
+                (run_links(&detail.parents, "none: this run began its chain", "parents"))
+                span.muted { " · Children " }
+                (run_links(&detail.children, "none yet", "children"))
+            }
         }
-    })
+    }
 }
 
 /// Runs as links on one line, separated by commas, or `empty`.
-#[component]
-async fn run_links(cx: &Cx, links: Vec<Uuid>, empty: &str, test: &str) -> topcoat::Result<impl View> {
-    Ok(view! {
-        <span data-test=(test)>
-            if links.is_empty() {
-                <span class="muted">(empty)</span>
+fn run_links(links: &[Uuid], empty: &str, test: &str) -> Markup {
+    html! {
+        span data-test=(test) {
+            @if links.is_empty() {
+                span.muted { (empty) }
             }
-            for (index, linked) in links.into_iter().enumerate() {
-                if index > 0 { ", " }
-                <a class="mono" href=(format!("/runs/{linked}")) id=(format!("{test}-{linked}"))>(reasons::short(linked))</a>
+            @for (index, linked) in links.iter().enumerate() {
+                @if index > 0 { ", " }
+                a.mono href=(format!("/runs/{linked}")) id=(format!("{test}-{linked}")) { (reasons::short(*linked)) }
             }
-        </span>
-    })
+        }
+    }
 }
 
 /// A run's input or output in a box, or a muted "None".
-#[component]
-async fn json_box(cx: &Cx, value: Option<String>, test: &str) -> topcoat::Result<impl View> {
-    Ok(view! {
-        match value {
-            Some(shown) => <pre class="mono" data-test=(test)>(shown)</pre>,
-            None => <p class="muted" data-test=(test)>"None"</p>,
+fn json_box(value: Option<&str>, test: &str) -> Markup {
+    html! {
+        @match value {
+            Some(shown) => pre.mono data-test=(test) { (shown) },
+            None => p.muted data-test=(test) { "None" },
         }
-    })
+    }
 }
 
 /// The buttons of what can be done to the run now; each posts to its action's preview.
-#[component]
-async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
+fn run_actions(session: &Session, view: &RunView) -> Markup {
     let base = format!("/runs/{}", view.run_id);
     let unfinished = is_unfinished(view.status);
     let failed = view.status == RunStatus::Failed;
@@ -260,35 +259,35 @@ async fn run_actions(cx: &Cx, view: &RunView) -> topcoat::Result<impl View> {
         view.status == RunStatus::Queued && view.queued_because.is_some_and(QueuedBecause::waits_on_a_check);
     // A linked run that ended before it was prepared has no input to start again with.
     let unprepared = view.input.is_none() && view.started_by == StartedBy::Link;
-    let buttons: Vec<(String, &str, &str, &str)> = [
-        unfinished.then_some(("cancel", "Cancel…", "danger-quiet")),
-        waits_on_a_check.then_some(("check-now", "Check now…", "")),
-        failed.then_some(("retry", "Retry this step…", "primary")),
-        (!unfinished && !unprepared).then_some(("restart", "Restart from here…", "")),
+    let buttons: Vec<(String, &str, Option<&str>, &str)> = [
+        unfinished.then_some(("cancel", "Cancel…", Some("danger-quiet"))),
+        waits_on_a_check.then_some(("check-now", "Check now…", None)),
+        failed.then_some(("retry", "Retry this step…", Some("primary"))),
+        (!unfinished && !unprepared).then_some(("restart", "Restart from here…", None)),
     ]
     .into_iter()
     .flatten()
     .map(|(action, label, class)| (format!("{base}/{action}"), label, class, action))
     .collect();
     let mark_href = format!("{base}/mark-succeeded");
-    Ok(view! {
-        if !buttons.is_empty() || failed {
-            <div class="actions" data-test="actions">
-                for (href, label, class, action) in buttons {
-                    <form class="inline" method="post" action=(href)>
-                        csrf_field()
-                        if action == "restart" {
-                            <input type="hidden" name=(actions::RESTART_KEY) value=(random_token())>
+    html! {
+        @if !buttons.is_empty() || failed {
+            div.actions data-test="actions" {
+                @for (href, label, class, action) in buttons {
+                    form.inline method="post" action=(href) {
+                        (csrf_field(session))
+                        @if action == "restart" {
+                            input type="hidden" name=(actions::RESTART_KEY) value=(random_token());
                         }
-                        <button class=(class) id=(action) data-test=(action)>(label)</button>
-                    </form>
+                        button class=[class] id=(action) data-test=(action) { (label) }
+                    }
                 }
-                if failed {
-                    <a class="button" href=(mark_href) id="mark-succeeded" data-test="mark-succeeded">"Mark succeeded…"</a>
+                @if failed {
+                    a.button href=(mark_href) id="mark-succeeded" data-test="mark-succeeded" { "Mark succeeded…" }
                 }
-            </div>
+            }
         }
-    })
+    }
 }
 
 /// Who or what started the run: "schedule market_open", "asha@example.com",
