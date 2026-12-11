@@ -50,7 +50,7 @@ impl Redaction {
             })
             .filter(|value| value.len() >= Self::SHORTEST)
             .collect();
-        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
         Redaction { secrets }
     }
@@ -244,11 +244,13 @@ fn pass_on(stream: impl Read, redaction: &Redaction, mut pass: impl FnMut(&[u8])
     if redaction.hides_nothing() {
         let mut stream = stream;
         let mut buffer = [0_u8; 8192];
-        while let Ok(read) = stream.read(&mut buffer) {
-            if read == 0 {
-                break;
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => pass(&buffer[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
-            pass(&buffer[..read]);
         }
         return;
     }

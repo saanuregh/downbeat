@@ -221,11 +221,18 @@ pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> 
         }
     };
     init_logging();
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
-    let result = runtime.block_on(dispatch(cli.command, definition, &binary));
-    // Product code the worker gave up waiting for (a condition that hangs, say) still holds a
-    // blocking thread; dropping the runtime would wait for it forever.
-    runtime.shutdown_background();
+    let result = match dispatch_sync(cli.command, definition, &binary) {
+        Ok(code) => Ok(code),
+        Err(SyncOrAsync::Error(error)) => Err(error),
+        Err(SyncOrAsync::Async(command)) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
+            let result = runtime.block_on(dispatch_async(command, definition, &binary));
+            // Product code the worker gave up waiting for (a condition that hangs, say) still holds a
+            // blocking thread; dropping the runtime would wait for it forever.
+            runtime.shutdown_background();
+            result
+        }
+    };
     match result {
         Ok(code) => code,
         // Once, in the format the process writes: a JSON line for a log pipeline, plain text for
@@ -241,25 +248,32 @@ pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> 
     }
 }
 
-/// `DOWNBEAT_LOG_FORMAT=json`: logs are JSON lines.
-fn json_logs() -> bool {
-    std::env::var(env::LOG_FORMAT).is_ok_and(|format| format == "json")
+enum SyncOrAsync {
+    Async(Command),
+    Error(ProcessError),
 }
 
-pub(crate) fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
-    let builder = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr);
-    let _ = if json_logs() { builder.json().try_init() } else { builder.try_init() };
+impl From<ProcessError> for SyncOrAsync {
+    fn from(error: ProcessError) -> Self {
+        SyncOrAsync::Error(error)
+    }
 }
 
-async fn dispatch<S>(
+impl From<crate::Error> for SyncOrAsync {
+    fn from(error: crate::Error) -> Self {
+        SyncOrAsync::Error(error.into())
+    }
+}
+
+/// Runs commands that need no Tokio runtime; returns `Err(SyncOrAsync::Async(command))` otherwise.
+fn dispatch_sync<S>(
     command: Command,
     definition: fn() -> Definition<S>,
     binary: &str,
-) -> Result<ExitCode, ProcessError> {
+) -> Result<ExitCode, SyncOrAsync> {
     match command {
         Command::Check => Ok(crate::check::run(definition())),
-        Command::Schedules { next } => crate::check::schedules(definition(), next),
+        Command::Schedules { next } => crate::check::schedules(definition(), next).map_err(SyncOrAsync::Error),
         Command::Tasks { task, date, input } => {
             let registry = Registry::build_or_explain(definition())?;
             let text = match task {
@@ -285,6 +299,36 @@ async fn dispatch<S>(
             eprintln!("Dated overrides and pauses are in the database and are not applied here.");
             Ok(if answered { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Command::Keygen { name } => {
+            let (key, item) = crate::rpc::api_keys::new_key(&name).map_err(ProcessError::Refused)?;
+            println!("{key}\n{item}");
+            eprintln!(
+                "Give the key on the first line to {name} and keep it secret; append the item below it to the server's {}, separated by a comma.",
+                env::API_KEYS
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(SyncOrAsync::Async(other)),
+    }
+}
+
+/// `DOWNBEAT_LOG_FORMAT=json`: logs are JSON lines.
+fn json_logs() -> bool {
+    std::env::var(env::LOG_FORMAT).is_ok_and(|format| format == "json")
+}
+
+pub(crate) fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
+    let builder = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr);
+    let _ = if json_logs() { builder.json().try_init() } else { builder.try_init() };
+}
+
+async fn dispatch_async<S>(
+    command: Command,
+    definition: fn() -> Definition<S>,
+    binary: &str,
+) -> Result<ExitCode, ProcessError> {
+    match command {
         Command::RunOnce { task, input, for_date: date, dry_run, ignore_conditions } => {
             let registry = Registry::build_or_explain(definition())?;
             let found = match task_named(&registry, task.as_deref(), binary) {
@@ -299,15 +343,11 @@ async fn dispatch<S>(
         }
         Command::Start(args) => start(args, definition(), binary).await,
         Command::Health => health(&Common::read()?, definition()).await,
-        Command::Keygen { name } => {
-            let (key, item) = crate::rpc::api_keys::new_key(&name).map_err(ProcessError::Refused)?;
-            println!("{key}\n{item}");
-            eprintln!(
-                "Give the key on the first line to {name} and keep it secret; append the item below it to the server's {}, separated by a comma.",
-                env::API_KEYS
-            );
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::Check
+        | Command::Schedules { .. }
+        | Command::Tasks { .. }
+        | Command::Day { .. }
+        | Command::Keygen { .. } => unreachable!("handled by dispatch_sync"),
         Command::Worker => serve(definition, Some(queues()?), None).await,
         Command::Server { also } => {
             let queues = also.map(|_| queues()).transpose()?;

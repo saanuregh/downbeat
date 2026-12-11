@@ -21,14 +21,6 @@ impl From<OverrideRow> for ScheduleOverride {
     }
 }
 
-/// Every override of one schedule, by date.
-pub(crate) async fn of_schedule(executor: impl sqlx::PgExecutor<'_>, schedule: &str) -> sqlx::Result<Vec<OverrideRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = $1 ORDER BY date")
-        .bind(schedule)
-        .fetch_all(executor)
-        .await
-}
-
 /// Every override of each of these schedules, by schedule and then date: one statement for all.
 pub(crate) async fn of_schedules(
     executor: impl sqlx::PgExecutor<'_>,

@@ -85,7 +85,7 @@ pub(crate) async fn expired(
                          THEN 'paused' ELSE queued_because END AS queued_because
                FROM downbeat.run r
               WHERE status = 'queued' AND expires_at < now() AND run_id > $2
-              ORDER BY run_id LIMIT $1"
+              ORDER BY run_id LIMIT $1 FOR UPDATE OF r SKIP LOCKED"
     ))
     .bind(limit)
     .bind(after)
@@ -116,7 +116,7 @@ pub(crate) async fn waited_too_long(
           WHERE r.status = 'queued' AND r.created_at < now() - $5
             AND r.created_at < now() - COALESCE(l.waited, $6) AND r.due_at < now() - COALESCE(l.waited, $6)
             AND r.run_id > $4
-          ORDER BY r.run_id LIMIT $3",
+          ORDER BY r.run_id LIMIT $3 FOR UPDATE OF r SKIP LOCKED",
     )
     .bind(tasks)
     .bind(limits)

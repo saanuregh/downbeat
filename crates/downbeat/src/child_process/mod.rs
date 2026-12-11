@@ -72,9 +72,9 @@ async fn serve<S>(definition: fn() -> Definition<S>, descriptor: &str) -> Result
     let mut stream = UnixStream::from_std(socket).map_err(socket_error)?;
     protocol::write(&mut stream, &FromChild::Ready).await.map_err(|_| ProcessError::WorkerGone)?;
 
-    let first = match protocol::read::<_, ToChild>(&mut stream).await.map_err(socket_error)? {
+    let (run, input, checkpoint) = match protocol::read::<_, ToChild>(&mut stream).await.map_err(socket_error)? {
         None => return Ok(()),
-        Some(first @ ToChild::Go { .. }) => first,
+        Some(ToChild::Go { run, input, checkpoint }) => (run, input, checkpoint),
         // The worker sends `Go` first; anything else is a broken protocol.
         Some(other) => return Err(socket_error(std::io::Error::other(format!("expected Go first, got {other:?}")))),
     };
@@ -85,18 +85,11 @@ async fn serve<S>(definition: fn() -> Definition<S>, descriptor: &str) -> Result
     tokio::spawn(write_messages(writer, receiver));
 
     let pending: Pending = Arc::default();
-    let mut next = Some(first);
-    loop {
-        let message = match next.take() {
-            Some(message) => message,
-            None => match protocol::read::<_, ToChild>(&mut reader).await.map_err(socket_error)? {
-                Some(message) => message,
-                None => return Ok(()),
-            },
-        };
+    go(&registry, &run, input, checkpoint, cancelled.clone(), &outgoing, &pending);
+    while let Some(message) = protocol::read::<_, ToChild>(&mut reader).await.map_err(socket_error)? {
         match message {
-            ToChild::Go { run, input, checkpoint } => {
-                go(&registry, &run, input, checkpoint, cancelled.clone(), &outgoing, &pending);
+            ToChild::Go { .. } => {
+                return Err(socket_error(std::io::Error::other("child serves one run; received a second Go")));
             }
             ToChild::Cancel => cancelled.cancel(),
             ToChild::Answer { request, result } => {
@@ -106,6 +99,7 @@ async fn serve<S>(definition: fn() -> Definition<S>, descriptor: &str) -> Result
             }
         }
     }
+    Ok(())
 }
 
 async fn write_messages(mut writer: OwnedWriteHalf, mut receiver: mpsc::UnboundedReceiver<FromChild>) {
@@ -126,20 +120,19 @@ fn go(
     pending: &Pending,
 ) {
     let run_id = info.run_id;
-    let Some(body) = registry.task(&info.task).map(|task| &task.spec.body) else {
+    let Some(task) = registry.task(&info.task) else {
         let _ = outgoing.send(FromChild::Ended {
             ending: ChildEnding::BadInput(format!("this build has no task function named {}", info.task)),
             warnings: Vec::new(),
         });
         return;
     };
+    let body = &task.spec.body;
     let link = Arc::new(ChildLink {
         outgoing: outgoing.clone(),
         pending: Arc::clone(pending),
         registry: Arc::clone(registry),
-        time_to_stop: registry
-            .task(&info.task)
-            .map_or(registry.settings.time_to_stop, |task| registry.time_to_stop(task)),
+        time_to_stop: registry.time_to_stop(task),
         next: AtomicU64::new(0),
         warnings: Mutex::new(Warnings::default()),
     });

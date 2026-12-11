@@ -7,7 +7,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::types::PgInterval;
-use sqlx::{FromRow, PgConnection, PgPool};
+use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use crate::rpc::types::{CallEnded, QueuedBecause, RunStatus, StartedBy};
@@ -377,14 +377,14 @@ pub(crate) fn waits_on_a_check(run: &RunRow) -> bool {
 }
 
 /// Makes a waiting run due now ("check now"), if it still waits on a check.
-pub(crate) async fn check_now(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool> {
+pub(crate) async fn check_now(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<bool> {
     let done = sqlx::query(
         "UPDATE downbeat.run SET run_at = now()
           WHERE run_id = $1 AND status = 'queued' AND queued_because = ANY($2)",
     )
     .bind(run_id)
     .bind(QueuedBecause::WAITING_ON_A_CHECK)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(done.rows_affected() == 1)
 }

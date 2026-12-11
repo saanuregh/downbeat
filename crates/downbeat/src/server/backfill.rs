@@ -118,10 +118,10 @@ async fn start_next_date(
                 runs::create(connection, &run).await.map_err(|error| error.to_string())?;
             return Ok(Some((chain_id, date)));
         }
-        date = date.succ_opt().unwrap_or(date);
-        if date == NaiveDate::MAX {
+        let Some(next) = date.succ_opt() else {
             break;
-        }
+        };
+        date = next;
     }
     Ok(None)
 }

@@ -136,6 +136,37 @@ pub(crate) async fn end(
     fence: i64,
     ending: Ending,
 ) -> sqlx::Result<Option<HistoryRow>> {
+    if ending.status != RunStatus::Succeeded {
+        return move_to_history(pool, run_id, fence, &ending, registry.on_event.is_some()).await;
+    }
+    end_with_chain_lock(pool, registry, run_id, chain_id, fence, ending).await
+}
+
+/// Ends a run whose task name is known: takes the 1-round-trip fast path when no children can be
+/// created (non-succeeded status or a leaf task with no `.after` followers).
+pub(crate) async fn end_for_task(
+    pool: &PgPool,
+    registry: &Registry,
+    task_name: &str,
+    run_id: Uuid,
+    chain_id: Uuid,
+    fence: i64,
+    ending: Ending,
+) -> sqlx::Result<Option<HistoryRow>> {
+    if ending.status != RunStatus::Succeeded || registry.children_created(task_name, false).next().is_none() {
+        return move_to_history(pool, run_id, fence, &ending, registry.on_event.is_some()).await;
+    }
+    end_with_chain_lock(pool, registry, run_id, chain_id, fence, ending).await
+}
+
+async fn end_with_chain_lock(
+    pool: &PgPool,
+    registry: &Registry,
+    run_id: Uuid,
+    chain_id: Uuid,
+    fence: i64,
+    ending: Ending,
+) -> sqlx::Result<Option<HistoryRow>> {
     let mut transaction = pool.begin().await?;
     // A run keeps its chain, so a chain that is gone means the run is gone too.
     let Some(chain) = lock_chain(&mut transaction, chain_id).await? else { return Ok(None) };

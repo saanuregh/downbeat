@@ -40,7 +40,7 @@ strsim = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
 syn = { version = "3", features = ["full", "extra-traits"] }
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time", "fs"] }
 maud = { version = "0.27", features = ["axum"] }
 tokio-util = "0.7"
 tracing = "0.1"

@@ -1,3 +1,4 @@
 /target
 mise.local.toml
 *.log
+**/wip/

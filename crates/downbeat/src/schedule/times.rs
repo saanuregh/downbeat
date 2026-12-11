@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 
@@ -133,11 +133,17 @@ fn from_nanoseconds(nanoseconds: i128) -> Option<TimeDelta> {
 /// A local wall-clock time as an instant. Where the time does not exist (clocks moved forward)
 /// the next valid instant; where it happens twice (clocks moved back) the first.
 pub(crate) fn resolve(zone: Tz, local: NaiveDateTime) -> DateTime<Utc> {
-    let mut probe = local;
+    if let LocalResult::Single(at) | LocalResult::Ambiguous(at, _) = zone.from_local_datetime(&local) {
+        return at.with_timezone(&Utc);
+    }
+    // In a spring-forward gap, step minute-by-minute on whole minutes so e.g. 02:30:45 in a
+    // 02:00 -> 03:00 gap resolves to 03:00:00 rather than 03:00:45.
+    let mut probe = local.date().and_hms_opt(local.hour(), local.minute(), 0).unwrap_or(local);
     for _ in 0..=24 * 60 {
+        probe += TimeDelta::minutes(1);
         match zone.from_local_datetime(&probe) {
             LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => return at.with_timezone(&Utc),
-            LocalResult::None => probe += TimeDelta::minutes(1),
+            LocalResult::None => {}
         }
     }
     Utc.from_utc_datetime(&local)
@@ -187,6 +193,13 @@ mod tests {
 
     fn utc_times(occurrences: &[Occurrence]) -> Vec<String> {
         occurrences.iter().map(|o| o.at.format("%m-%d %H:%M").to_string()).collect()
+    }
+
+    #[test]
+    fn spring_forward_gap_with_seconds_resolves_to_exact_transition() {
+        let local = date("2026-03-08").and_hms_opt(2, 30, 45).unwrap();
+        let resolved = resolve(chrono_tz::America::New_York, local).with_timezone(&chrono_tz::America::New_York);
+        assert_eq!(resolved.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-03-08 03:00:00");
     }
 
     /// The occurrences of `every(interval)` in New York on a date.

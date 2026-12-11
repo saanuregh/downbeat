@@ -57,12 +57,13 @@ pub(crate) async fn add_override(
         return Err(Error::BadRequest("name at least one schedule".to_owned()));
     }
     let mut effects = Vec::new();
+    let names: Vec<&str> = request.schedules.iter().map(String::as_str).collect();
+    let all_overrides: Vec<ScheduleOverride> =
+        overrides::on_date(&ops.pool, &names, request.date).await?.into_iter().map(ScheduleOverride::from).collect();
     for name in &request.schedules {
         let schedule = known_schedule(&ops.registry, name)?;
-        let overrides =
-            overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
         let (before, _) =
-            plan::plan_for(&ops.registry, schedule, &overrides, request.date).map_err(Error::RuleFailed)?;
+            plan::plan_for(&ops.registry, schedule, &all_overrides, request.date).map_err(Error::RuleFailed)?;
         let before = schedule.occurrences_on(request.date, &before);
         let after = schedule.occurrences_on(request.date, &DayPlan::Off(request.note.clone()));
         effects.push(format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len()));

@@ -75,6 +75,7 @@ async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: wa
     // believes it holds the run for longer than the database does.
     let mut last_good_send = Instant::now();
     let mut next_beat = Instant::now() + heartbeat;
+    let mut cancel_sent = false;
     loop {
         // Wake for the next beat, or when the lease would run out without one, whichever is first,
         // so any `heartbeat`, including one under a second, is kept exactly.
@@ -96,7 +97,10 @@ async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: wa
         match sent_heartbeat {
             Ok(Ok(Some(cancel))) => {
                 last_good_send = sent;
-                if let Some(by) = cancel {
+                if let Some(by) = cancel
+                    && !cancel_sent
+                {
+                    cancel_sent = true;
                     let _ = signal.send(Some(StopReason::CancelRequested(by)));
                 }
                 continue;

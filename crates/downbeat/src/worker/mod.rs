@@ -278,11 +278,17 @@ async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
     loop {
         let result = match &decision {
             Decision::Nothing => return,
-            Decision::End(ending) => {
-                ending::end(&context.pool, &context.registry, run.run_id, run.chain_id, run.fence, ending.clone())
-                    .await
-                    .map(|_| None)
-            }
+            Decision::End(ending) => ending::end_for_task(
+                &context.pool,
+                &context.registry,
+                &run.task_name,
+                run.run_id,
+                run.chain_id,
+                run.fence,
+                ending.clone(),
+            )
+            .await
+            .map(|_| None),
             Decision::Requeue(requeue) => {
                 claim::requeue(&context.pool, held, requeue).await.map(|answer| match answer {
                     // Someone asked for a cancel while the function ran: the run ends instead.
@@ -322,9 +328,8 @@ pub(crate) fn host_name() -> String {
 }
 
 fn rand_suffix() -> u16 {
-    let nanos =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
-    u16::try_from(nanos % 65_536).unwrap_or(0)
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    u16::from_be_bytes([bytes[0], bytes[1]])
 }
 
 /// What build this process is: `DOWNBEAT_BUILD` when set, otherwise the binary's name and age.

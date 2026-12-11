@@ -40,6 +40,9 @@ fn next_batch<T>(rows: &[T], run_id: impl Fn(&T) -> Uuid) -> Option<Uuid> {
     if i64::try_from(rows.len()).is_ok_and(|n| n >= BATCH) { rows.last().map(run_id) } else { None }
 }
 
+/// Advisory lock key so only one server/worker prunes history at a time.
+const PRUNE_LOCK_KEY: i64 = 0x646f_776e_7072_756e; // "downprun"
+
 pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: CancellationToken) {
     let sweep = || async {
         for error in Box::pin(sweep_once(&pool, &registry)).await {
@@ -47,8 +50,22 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
         }
     };
     // Boxed, as the sweep is: both futures are large, and the reaper would otherwise hold them inline.
-    let prune = || Box::pin(crate::store::pruning::prune(&pool, &registry));
+    let prune = || Box::pin(prune_if_leader(&pool, &registry));
     on_two_clocks(sweep, prune, stop).await;
+}
+
+/// Prunes history only if this process acquires the non-blocking advisory lock, preventing
+/// N-process stampedes on startup and on the hourly tick.
+async fn prune_if_leader(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    let mut lock_conn = pool.acquire().await?;
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(PRUNE_LOCK_KEY).fetch_one(&mut *lock_conn).await?;
+    if !acquired {
+        return Ok(());
+    }
+    let result = crate::store::pruning::prune(pool, registry).await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)").bind(PRUNE_LOCK_KEY).execute(&mut *lock_conn).await;
+    result
 }
 
 /// Calls `sweep` every five seconds and `prune` every hour, each first at once, until stopped. The

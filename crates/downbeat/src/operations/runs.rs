@@ -365,12 +365,12 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Resu
     if !runs::waits_on_a_check(&run) {
         return Err(not_waiting());
     }
-    if !runs::check_now(&ops.pool, id).await? {
+    let mut transaction = ops.pool.begin().await?;
+    if !runs::check_now(&mut *transaction, id).await? {
         return Err(not_waiting());
     }
-    let mut connection = ops.pool.acquire().await?;
     audit::record(
-        &mut connection,
+        &mut transaction,
         actor.audit_name(),
         AuditAction::CheckNow,
         Some(&run.task_name),
@@ -379,6 +379,7 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Resu
         json!({}),
     )
     .await?;
+    transaction.commit().await?;
     Ok(done("The run is due now.", Some(id), None))
 }
 

@@ -149,7 +149,7 @@ impl Provider {
 
     fn client_from(&self, metadata: CoreProviderMetadata) -> Result<Client, Refusal> {
         let redirect = RedirectUrl::new(format!("{}/auth/callback", self.config.public_url))
-            .map_err(|error| Refusal::internal(format!("DOWNBEAT_CONSOLE_URL makes no callback URL: {error}")))?;
+            .map_err(|error| Refusal::internal(&format!("DOWNBEAT_CONSOLE_URL makes no callback URL: {error}")))?;
         Ok(CoreClient::from_provider_metadata(
             metadata,
             ClientId::new(self.config.sign_in.client_id.clone()),
@@ -200,9 +200,12 @@ impl Refusal {
         Refusal { status, message: message.into() }
     }
 
-    fn internal(message: String) -> Refusal {
-        tracing::error!(%message, "a sign-in failed");
-        Refusal { status: StatusCode::INTERNAL_SERVER_ERROR, message }
+    fn internal(detail: &str) -> Refusal {
+        tracing::error!(detail, "a sign-in failed");
+        Refusal {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "sign-in failed due to an internal configuration error; ask its administrators".to_owned(),
+        }
     }
 }
 
@@ -339,7 +342,7 @@ async fn sign_in(
     let client = provider.client().await?;
     let tokens = client
         .exchange_code(AuthorizationCode::new(code))
-        .map_err(|error| Refusal::internal(format!("the identity provider names no token endpoint: {error}")))?
+        .map_err(|error| Refusal::internal(&format!("the identity provider names no token endpoint: {error}")))?
         .set_pkce_verifier(PkceCodeVerifier::new(pending.pkce_verifier))
         .request_async(&provider.http)
         .await
@@ -347,8 +350,8 @@ async fn sign_in(
             Refusal::logged(
                 StatusCode::UNAUTHORIZED,
                 None,
-                "the identity provider refused the code",
-                format!("the identity provider refused the sign-in: {error}"),
+                &format!("the identity provider refused the code: {error}"),
+                "the identity provider refused the sign-in; try again",
             )
         })?;
     let id_token = tokens.id_token().ok_or_else(|| {
@@ -376,8 +379,8 @@ async fn sign_in(
                         Refusal::logged(
                             StatusCode::UNAUTHORIZED,
                             None,
-                            "the identity token is not valid",
-                            format!("the identity token is not valid: {error}"),
+                            &format!("the identity token is not valid: {error}"),
+                            "the identity token is not valid; try again",
                         )
                     })?
                     .clone()
@@ -385,8 +388,8 @@ async fn sign_in(
                 return Err(Refusal::logged(
                     StatusCode::UNAUTHORIZED,
                     None,
-                    "the identity token is not valid",
-                    format!("the identity token is not valid: {first_error}"),
+                    &format!("the identity token is not valid: {first_error}"),
+                    "the identity token is not valid; try again",
                 ));
             }
         }

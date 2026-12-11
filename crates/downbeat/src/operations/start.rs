@@ -106,8 +106,11 @@ pub(crate) async fn start_schedule(
         if pauses::schedule_paused(&ops.pool, name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }
-        let overrides =
-            overrides::of_schedule(&ops.pool, name).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
+        let overrides = overrides::on_date(&ops.pool, &[name], occurrence.date())
+            .await?
+            .into_iter()
+            .map(ScheduleOverride::from)
+            .collect::<Vec<_>>();
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()) {
             Ok((DayPlan::Off(reason), PlanSource::Override)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
