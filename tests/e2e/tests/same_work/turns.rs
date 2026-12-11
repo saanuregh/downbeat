@@ -461,3 +461,160 @@ async fn concurrent_runs_in_the_same_turn_never_overlap() {
         assert!(pair[1].0 >= pair[0].1, "two runs in the same lane overlapped: {:?} and {:?}", pair[0], pair[1]);
     }
 }
+
+/// Deterministic xorshift64 PRNG for reproducible chaos sequences.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn range(&mut self, upper: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(upper).unwrap()).unwrap()
+    }
+}
+
+/// Drives a seeded mix of starts (with dedup and shared lanes), cancels, retries, sweeps, and
+/// prunes against real Postgres, then checks global spec invariants across all finished runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeded_chaos_operations_preserve_engine_invariants() {
+    let seed: u64 =
+        std::env::var("DOWNBEAT_CHAOS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x5EED_CAFE_1234_5678);
+    let mut rng = Rng(seed);
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("chaos-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut started_ids = std::collections::HashSet::new();
+    let mut all_ids = Vec::new();
+    let mut lane_seq = 0usize;
+
+    for step in 0..24 {
+        match rng.range(7) {
+            0 => {
+                // Rule 1 dedup target: only 3 distinct echo inputs so starts collide.
+                let key = format!("echo-{}", rng.range(3));
+                let id = client.start(echo, Text { text: key }).await.unwrap().run_id();
+                if started_ids.insert(id) {
+                    all_ids.push(id);
+                }
+            }
+            1 | 2 => {
+                // Rule 2 turn serialization across two shared lanes.
+                lane_seq += 1;
+                let lane = if rng.range(2) == 0 { "chaos-a" } else { "chaos-b" };
+                let file = dir.join(format!("item-{lane_seq}"));
+                std::fs::write(&file, "ready").unwrap();
+                let id = client
+                    .start(waits_its_turn_for_file, InLane { lane: lane.into(), text: file.display().to_string() })
+                    .await
+                    .unwrap()
+                    .run_id();
+                if started_ids.insert(id) {
+                    all_ids.push(id);
+                }
+            }
+            3 => {
+                // Failing task to exercise failure paths alongside successes.
+                let id = client.start(panics, ()).await.unwrap().run_id();
+                if started_ids.insert(id) {
+                    all_ids.push(id);
+                }
+            }
+            4 => {
+                // Best-effort cancel of a previously started run (may already have ended).
+                if !all_ids.is_empty() {
+                    let target = all_ids[rng.range(all_ids.len())];
+                    let _ = rpc.client.call(downbeat::rpc::Request::RunsCancel { id: target, preview: false }).await;
+                }
+            }
+            5 => {
+                // Best-effort retry of a previously started run (succeeds only if failed/cancelled).
+                if !all_ids.is_empty() {
+                    let target = all_ids[rng.range(all_ids.len())];
+                    if let Ok(retried) = rpc.retry(target).await
+                        && started_ids.insert(retried)
+                    {
+                        all_ids.push(retried);
+                    }
+                }
+            }
+            _ => {
+                // Interleave reaper sweep and pruning while workers are active.
+                let engine = downbeat::measure::Engine::new(definition()).unwrap();
+                let _ = engine.sweep(&database.pool).await;
+                downbeat::measure::prune(&database.pool, definition()).await.unwrap();
+            }
+        }
+        if step % 6 == 5 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)", Duration::from_secs(30)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_chaos_invariants(&database.pool, seed, &started_ids).await;
+}
+
+async fn assert_chaos_invariants(pool: &sqlx::PgPool, seed: u64, started_ids: &std::collections::HashSet<Uuid>) {
+    // Invariant 1: no run exists in both `run` and `run_history`.
+    let in_both: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run r JOIN downbeat.run_history h ON h.run_id = r.run_id")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(in_both, 0, "seed {seed}: run appeared in both run and run_history");
+
+    // Invariant 2: every started run is accounted for in `run_history`.
+    let history_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run_history").fetch_all(pool).await.unwrap();
+    let history_set: std::collections::HashSet<Uuid> = history_ids.into_iter().collect();
+    for id in started_ids {
+        assert!(history_set.contains(id), "seed {seed}: started run {id} missing from run_history");
+    }
+
+    // Invariant 3: Rule 2 — zero overlapping runs within each shared lane.
+    for lane in ["chaos-a", "chaos-b"] {
+        let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT started_at, finished_at FROM downbeat.run_history
+              WHERE task_name = 'waits_its_turn_for_file'
+                AND input->>'lane' = $1
+                AND started_at IS NOT NULL
+              ORDER BY started_at",
+        )
+        .bind(lane)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        spans.sort_by_key(|(start, _)| *start);
+        for pair in spans.windows(2) {
+            assert!(pair[1].0 >= pair[0].1, "seed {seed}: lane {lane} overlapped: {:?} and {:?}", pair[0], pair[1]);
+        }
+    }
+
+    // Invariant 4: every history row has a valid parent chain and consistent call count.
+    let orphaned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run_history h
+          WHERE NOT EXISTS (SELECT 1 FROM downbeat.chain c WHERE c.chain_id = h.chain_id)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(orphaned, 0, "seed {seed}: run_history row without chain");
+
+    let bad_calls: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run_history WHERE calls < 0 OR jsonb_array_length(call_log) > calls",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(bad_calls, 0, "seed {seed}: call_log exceeded calls count");
+}
