@@ -70,10 +70,13 @@ pub(crate) async fn add_override(
     if mode == Mode::Preview {
         return Ok(Acted::preview(effects, Vec::new()));
     }
+    let mut schedule_names = request.schedules.clone();
+    schedule_names.sort_unstable();
+    schedule_names.dedup();
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let mut ids = Vec::new();
-    for name in &request.schedules {
+    for name in &schedule_names {
         let id = overrides::save(&mut transaction, name, request.date, &request.note, by).await?;
         ids.push(id);
         // Saving an override marks the schedule due, so its next time is worked out again.

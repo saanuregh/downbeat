@@ -131,8 +131,7 @@ fn tasks_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String
 
 /// One run, unfinished or finished, with its detail.
 pub(crate) async fn run(ops: &Operations, id: Uuid) -> Result<RunView, Error> {
-    let mut connection = ops.pool.acquire().await?;
-    if let Some(row) = runs::get(&mut connection, id).await? {
+    if let Some(row) = runs::get(&ops.pool, id).await? {
         let detail =
             views::detail(&ops.pool, (id, row.chain_id), row.parents.clone(), &row.call_log, None, None).await?;
         let views = views::unfinished(&ops.pool, &ops.registry, vec![row]).await?;
@@ -140,7 +139,7 @@ pub(crate) async fn run(ops: &Operations, id: Uuid) -> Result<RunView, Error> {
         view.detail = Some(detail);
         return Ok(view);
     }
-    let row = history::get(&mut *connection, id).await?.ok_or_else(|| no_run(id))?;
+    let row = history::get(&ops.pool, id).await?.ok_or_else(|| no_run(id))?;
     let detail = views::detail(
         &ops.pool,
         (id, row.chain_id),
@@ -182,6 +181,9 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
         }
         None => Cancelled::Gone,
     };
+    if cancelled == Cancelled::Gone {
+        return Err(Error::Conflict("the run finished before it could be cancelled".to_owned()));
+    }
     audit::record(
         &mut transaction,
         by,
@@ -198,7 +200,7 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
         Cancelled::Asked => {
             Ok(Acted::done("Asked the worker to stop the run; it will within a heartbeat.", Some(run.run_id), None))
         }
-        Cancelled::Gone => Err(Error::Conflict("the run finished before it could be cancelled".to_owned())),
+        Cancelled::Gone => unreachable!("returned before auditing"),
     }
 }
 
@@ -388,7 +390,7 @@ enum Found {
 
 async fn find_run(ops: &Operations, id: Uuid) -> Result<Found, Error> {
     let mut connection = ops.pool.acquire().await?;
-    if let Some(row) = runs::get(&mut connection, id).await? {
+    if let Some(row) = runs::get(&mut *connection, id).await? {
         return Ok(Found::Unfinished(row));
     }
     let row = history::get(&mut *connection, id).await?.ok_or_else(|| no_run(id))?;

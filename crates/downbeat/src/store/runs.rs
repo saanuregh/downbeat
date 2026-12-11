@@ -390,8 +390,8 @@ pub(crate) async fn check_now(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool>
 }
 
 /// One unfinished run, by id.
-pub(crate) async fn get(connection: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Option<RunRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1").bind(run_id).fetch_optional(connection).await
+pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Option<RunRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1").bind(run_id).fetch_optional(executor).await
 }
 
 /// The chain of an unfinished run.

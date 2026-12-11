@@ -70,6 +70,10 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
         MIGRATIONS.iter().filter(|migration| !applied.iter().any(|(version, _)| *version == migration.version))
     {
         let mut transaction = sqlx::Connection::begin(&mut *connection).await.map_err(crate::Error::database)?;
+        sqlx::query("SET LOCAL statement_timeout = 0")
+            .execute(&mut *transaction)
+            .await
+            .map_err(crate::Error::database)?;
         sqlx::raw_sql(migration.sql).execute(&mut *transaction).await.map_err(crate::Error::database)?;
         sqlx::query("INSERT INTO downbeat.migration (version, name, breaking) VALUES ($1, $2, $3)")
             .bind(migration.version)

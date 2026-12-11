@@ -13,8 +13,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use tokio::sync::oneshot;
 
@@ -113,7 +112,9 @@ fn spawn(mut launch: Launch) -> io::Result<Child> {
 pub(crate) struct Process {
     pid: i32,
     group: Group,
-    exited: Arc<AtomicBool>,
+    /// True once the waiting thread has begun reaping `pid`. Held across `kill`/`killpg` in
+    /// [`Process::signal_group`] so the OS cannot reap and reuse `pid` mid-signal.
+    reaped: Arc<Mutex<bool>>,
     exit: oneshot::Receiver<io::Result<ExitStatus>>,
     status: Option<ExitStatus>,
     pub(crate) child_pipes: Pipes,
@@ -135,11 +136,16 @@ impl Process {
     fn watch(mut child: Child, group: Group) -> io::Result<Process> {
         let pid = i32::try_from(child.id()).expect("a process id fits in i32");
         let child_pipes = Pipes { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take() };
-        let exited = Arc::new(AtomicBool::new(false));
+        let reaped = Arc::new(Mutex::new(false));
         let (sender, exit) = oneshot::channel();
-        let flag = Arc::clone(&exited);
+        let flag = Arc::clone(&reaped);
         let started = std::thread::Builder::new().name(format!("downbeat-wait-{pid}")).spawn(move || {
-            if group == Group::Own && wait_without_reaping(pid).is_ok() {
+            // Wait until the child exits without reaping it, so `pid` stays reserved until we hold
+            // `flag` and prevent concurrent `signal_group` calls from racing against PID reuse.
+            let waited = wait_without_reaping(pid).is_ok();
+            let mut guard = flag.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = true;
+            if group == Group::Own && waited {
                 // SAFETY: killpg only sends a signal. The leader has exited but is not reaped, so
                 // it still holds its id, and the group id cannot have been given to another group.
                 unsafe {
@@ -147,7 +153,7 @@ impl Process {
                 }
             }
             let status = child.wait();
-            flag.store(true, Ordering::SeqCst);
+            drop(guard);
             let _ = sender.send(status);
         });
         if let Err(error) = started {
@@ -159,7 +165,7 @@ impl Process {
             }
             return Err(error);
         }
-        Ok(Process { pid, group, exited, exit, status: None, child_pipes })
+        Ok(Process { pid, group, reaped, exit, status: None, child_pipes })
     }
 
     /// Waits for the process to exit. Returns at once if it already has. Safe to cancel, so it
@@ -177,9 +183,10 @@ impl Process {
     /// process in its starter's group gets it alone: that group is its run's, which the worker
     /// signals.
     pub(crate) fn signal_group(&self, signal: i32) {
-        if !self.exited.load(Ordering::SeqCst) {
-            // SAFETY: kill and killpg only send a signal; the id is this process's own (and its
-            // group's, when it leads one), which it still holds because it has not been reaped.
+        let reaped = self.reaped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*reaped {
+            // SAFETY: kill and killpg only send a signal; `reaped` is held and false, so the
+            // waiting thread has not reaped `self.pid`, and the OS cannot have reused the id.
             unsafe {
                 match self.group {
                     Group::Own => libc::killpg(self.pid, signal),

@@ -46,6 +46,9 @@ pub(super) fn add_schedule(
     for method in &schedule.given_twice {
         problems.add(name, format!("{method} is given twice, and the second would replace the first; keep one"));
     }
+    if schedule.window.start_within == Some(std::time::Duration::ZERO) {
+        problems.add(name, "start_within cannot be zero; every run would expire at once");
+    }
     compile::compile(name, task.name, schedule, role, zone, problems)
 }
 

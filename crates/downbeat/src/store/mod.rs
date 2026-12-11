@@ -40,7 +40,11 @@ pub(crate) async fn open(url: &str, connections: u32) -> Result<PgPool, crate::E
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(10))
-        .connect_with(options.application_name("downbeat").options([("statement_timeout", "60s")]))
+        .connect_with(
+            options
+                .application_name("downbeat")
+                .options([("statement_timeout", "60s"), ("idle_in_transaction_session_timeout", "60s")]),
+        )
         .await
         .map_err(crate::Error::database)
 }

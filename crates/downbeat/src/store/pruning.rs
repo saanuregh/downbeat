@@ -91,11 +91,17 @@ pub(crate) async fn remove_locked(mut transaction: Transaction<'_, Postgres>, lo
     Ok(removed)
 }
 
-/// Removes one batch of chains older than the retention of their first task; returns how many went.
+/// Removes one batch of chains older than the retention of their first task; returns how many
+/// candidate chains were locked (so callers keep looping while a full batch was found even if one
+/// locked chain became unprunable concurrently).
 async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx::Result<i64> {
     let mut transaction = pool.begin().await?;
     let locked = lock_older_than(&mut transaction, retention).await?;
-    remove_locked(transaction, &locked).await
+    let count = i64::try_from(locked.len()).unwrap_or(i64::MAX);
+    if !locked.is_empty() {
+        remove_locked(transaction, &locked).await?;
+    }
+    Ok(count)
 }
 
 /// The first step of [`prune_older_than`]: locks one batch of chains older than the retention of
@@ -155,5 +161,9 @@ async fn prune_beyond_count(pool: &PgPool, task: &str, keep: i64) -> sqlx::Resul
         .bind(BATCH)
         .fetch_all(&mut *transaction)
         .await?;
-    remove_locked(transaction, &locked).await
+    let count = i64::try_from(locked.len()).unwrap_or(i64::MAX);
+    if !locked.is_empty() {
+        remove_locked(transaction, &locked).await?;
+    }
+    Ok(count)
 }

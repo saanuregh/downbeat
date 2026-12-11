@@ -49,9 +49,20 @@ struct SignInCookie {
     created_at: i64,
 }
 
-/// The identity provider, discovered at start, and the console's settings.
-pub(crate) struct Provider {
+/// How long cached OIDC discovery metadata (including its JWKS) is reused before refreshing.
+const METADATA_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Minimum interval between on-demand JWKS refreshes after a token verification failure.
+const REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct Discovered {
     metadata: CoreProviderMetadata,
+    fetched_at: std::time::Instant,
+}
+
+/// The identity provider, discovered at start and refreshed periodically or on key rotation, and
+/// the console's settings.
+pub(crate) struct Provider {
+    discovered: tokio::sync::RwLock<Discovered>,
     http: ProviderHttp,
     config: Config,
 }
@@ -73,37 +84,77 @@ impl Provider {
             source,
         };
         let http = ProviderHttp::new().map_err(|error| discovery(error.into()))?;
-        let issuer = IssuerUrl::new(sign_in.issuer.clone()).map_err(|error| discovery(error.into()))?;
-        let metadata =
-            CoreProviderMetadata::discover_async(issuer, &http).await.map_err(|error| discovery(error.into()))?;
-        let listed = metadata.id_token_signing_alg_values_supported();
-        if !listed.contains(&ACCEPTED_ALGORITHM) {
-            let names: Vec<String> = listed.iter().map(algorithm_name).collect();
-            return Err(discovery(
-                format!(
-                    "it does not sign identity tokens with RS256, the console's one algorithm: it lists {}",
-                    names.join(", ")
-                )
-                .into(),
-            ));
-        }
-        Ok(Provider { metadata, http, config })
+        let metadata = fetch_metadata(&sign_in.issuer, &http).await.map_err(discovery)?;
+        Ok(Provider {
+            discovered: tokio::sync::RwLock::new(Discovered { metadata, fetched_at: std::time::Instant::now() }),
+            http,
+            config,
+        })
     }
 
     pub(super) fn config(&self) -> &Config {
         &self.config
     }
 
-    fn client(&self) -> Result<Client, Refusal> {
+    /// The OIDC client with current discovery metadata, refreshing it once [`METADATA_TTL`] has
+    /// elapsed. A refresh failure logs a warning and falls back to the cached metadata.
+    async fn client(&self) -> Result<Client, Refusal> {
+        let stale = self.discovered.read().await.fetched_at.elapsed() >= METADATA_TTL;
+        if stale {
+            let _ = self.refresh(METADATA_TTL).await;
+        }
+        let metadata = self.discovered.read().await.metadata.clone();
+        self.client_from(metadata)
+    }
+
+    /// Re-fetches discovery metadata (and its JWKS) if at least `min_age` has passed since the
+    /// last fetch, returning `true` when new metadata was stored.
+    async fn refresh(&self, min_age: std::time::Duration) -> bool {
+        let mut guard = self.discovered.write().await;
+        if guard.fetched_at.elapsed() < min_age {
+            return false;
+        }
+        match fetch_metadata(&self.config.sign_in.issuer, &self.http).await {
+            Ok(metadata) => {
+                guard.metadata = metadata;
+                guard.fetched_at = std::time::Instant::now();
+                true
+            }
+            Err(error) => {
+                tracing::warn!(issuer = %self.config.sign_in.issuer, %error, "refreshing OIDC discovery metadata failed");
+                false
+            }
+        }
+    }
+
+    fn client_from(&self, metadata: CoreProviderMetadata) -> Result<Client, Refusal> {
         let redirect = RedirectUrl::new(format!("{}/auth/callback", self.config.public_url))
             .map_err(|error| Refusal::internal(format!("DOWNBEAT_CONSOLE_URL makes no callback URL: {error}")))?;
         Ok(CoreClient::from_provider_metadata(
-            self.metadata.clone(),
+            metadata,
             ClientId::new(self.config.sign_in.client_id.clone()),
             Some(self.config.client_secret.clone()),
         )
         .set_redirect_uri(redirect))
     }
+}
+
+async fn fetch_metadata(
+    issuer: &str,
+    http: &ProviderHttp,
+) -> Result<CoreProviderMetadata, Box<dyn std::error::Error + Send + Sync>> {
+    let issuer = IssuerUrl::new(issuer.to_owned())?;
+    let metadata = CoreProviderMetadata::discover_async(issuer, http).await?;
+    let listed = metadata.id_token_signing_alg_values_supported();
+    if !listed.contains(&ACCEPTED_ALGORITHM) {
+        let names: Vec<String> = listed.iter().map(algorithm_name).collect();
+        return Err(format!(
+            "it does not sign identity tokens with RS256, the console's one algorithm: it lists {}",
+            names.join(", ")
+        )
+        .into());
+    }
+    Ok(metadata)
 }
 
 /// An algorithm's name as a JWS header gives it, such as `RS256`.
@@ -162,7 +213,7 @@ pub(super) async fn login(
     let Some(provider) = provider(&console) else {
         return Redirect::to(&return_to).into_response();
     };
-    let client = match provider.client() {
+    let client = match provider.client().await {
         Ok(client) => client,
         Err(refusal) => return refused(&refusal),
     };
@@ -265,7 +316,7 @@ async fn sign_in(
         ));
     };
     let code = code_of(query)?;
-    let client = provider.client()?;
+    let client = provider.client().await?;
     let tokens = client
         .exchange_code(AuthorizationCode::new(code))
         .map_err(|error| Refusal::internal(format!("the identity provider names no token endpoint: {error}")))?
@@ -289,16 +340,37 @@ async fn sign_in(
         )
     })?;
     // Checks the signature, issuer, audience, expiry and nonce. The client allows every algorithm
-    // the provider lists unless told otherwise.
+    // the provider lists unless told otherwise. On failure, refresh JWKS once (rate-limited) in
+    // case the provider rotated its signing keys since discovery.
+    let nonce = Nonce::new(pending.nonce);
     let verifier = client.id_token_verifier().set_allowed_algs([ACCEPTED_ALGORITHM]);
-    let claims = id_token.claims(&verifier, &Nonce::new(pending.nonce)).map_err(|error| {
-        Refusal::logged(
-            StatusCode::UNAUTHORIZED,
-            None,
-            "the identity token is not valid",
-            format!("the identity token is not valid: {error}"),
-        )
-    })?;
+    let claims = match id_token.claims(&verifier, &nonce) {
+        Ok(claims) => claims.clone(),
+        Err(first_error) => {
+            if provider.refresh(REFRESH_COOLDOWN).await {
+                let refreshed = provider.client().await?;
+                let verifier = refreshed.id_token_verifier().set_allowed_algs([ACCEPTED_ALGORITHM]);
+                id_token
+                    .claims(&verifier, &nonce)
+                    .map_err(|error| {
+                        Refusal::logged(
+                            StatusCode::UNAUTHORIZED,
+                            None,
+                            "the identity token is not valid",
+                            format!("the identity token is not valid: {error}"),
+                        )
+                    })?
+                    .clone()
+            } else {
+                return Err(Refusal::logged(
+                    StatusCode::UNAUTHORIZED,
+                    None,
+                    "the identity token is not valid",
+                    format!("the identity token is not valid: {first_error}"),
+                ));
+            }
+        }
+    };
     let email = claims.email().map(|email| email.as_str().to_owned()).ok_or_else(|| {
         Refusal::logged(
             StatusCode::UNAUTHORIZED,

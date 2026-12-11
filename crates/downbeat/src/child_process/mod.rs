@@ -49,21 +49,24 @@ pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> st
 /// closes the socket, which it may do before the run, when the run loses its turn.
 async fn serve<S>(definition: fn() -> Definition<S>, descriptor: &str) -> Result<(), ProcessError> {
     let descriptor: i32 = descriptor.parse().map_err(|_| ProcessError::Descriptor(descriptor.to_owned()))?;
-    let registry = Registry::build_or_explain(definition())?;
-    let registry = Arc::new(registry);
-
-    // SAFETY: the worker started this process with its end of a socket pair on this descriptor,
-    // which nothing else in the process owns.
+    if descriptor < 3 {
+        return Err(ProcessError::Descriptor(descriptor.to_string()));
+    }
+    let socket_error = |source| ProcessError::io("the socket to the worker", source);
+    // SAFETY: the worker started this process with its end of a socket pair on this descriptor
+    // (>= 3, never stdin/stdout/stderr or -1), which nothing else in the process owns.
     #[allow(unsafe_code)]
     let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    let socket_error = |source| ProcessError::io("the socket to the worker", source);
-    // The worker clears close-on-exec to hand the socket over; set it again, so no program this
-    // child starts (a task's program step) inherits the socket and can write to the worker.
+    // The worker clears close-on-exec to hand the socket over; set it again before running
+    // product code, so no subprocess spawned in `definition()` or a program step inherits the
+    // socket and can write to the worker.
     // SAFETY: fcntl only sets a flag on a descriptor this process owns.
     #[allow(unsafe_code)]
     if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
         return Err(socket_error(std::io::Error::last_os_error()));
     }
+    let registry = Registry::build_or_explain(definition())?;
+    let registry = Arc::new(registry);
     let socket = std::os::unix::net::UnixStream::from(owned);
     socket.set_nonblocking(true).map_err(socket_error)?;
     let mut stream = UnixStream::from_std(socket).map_err(socket_error)?;

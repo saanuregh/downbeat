@@ -148,9 +148,10 @@ async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Re
 
 async fn refresh(context: Arc<WorkerContext>) {
     let mut tick = tokio::time::interval(context.registry.settings.heartbeat);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(error) = workers::refresh(&context.pool, &context.id).await {
+        if let Err(error) = workers::refresh(&context.leases, &context.id).await {
             tracing::warn!(%error, "the worker's own heartbeat failed");
         }
     }

@@ -16,11 +16,15 @@ use crate::process::{Group, Launch, Process, Spawner};
 /// How long a new child may take to build the definition and say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
+/// Bounded IPC buffer from a child to its worker, so a chatty child hits socket backpressure
+/// instead of growing worker memory without bound.
+const CHILD_MESSAGE_BUFFER: usize = 32;
+
 /// A child, killed with its process group when the handle is dropped.
 pub(crate) struct ChildHandle {
     pub(crate) process: Process,
     writer: OwnedWriteHalf,
-    messages: mpsc::UnboundedReceiver<FromChild>,
+    messages: mpsc::Receiver<FromChild>,
 }
 
 impl ChildHandle {
@@ -41,12 +45,12 @@ impl ChildHandle {
 
         ours.set_nonblocking(true)?;
         let (mut reader, writer) = UnixStream::from_std(ours)?.into_split();
-        let (sender, messages) = mpsc::unbounded_channel();
+        let (sender, messages) = mpsc::channel(CHILD_MESSAGE_BUFFER);
         tokio::spawn(async move {
             loop {
                 match protocol::read::<_, FromChild>(&mut reader).await {
                     Ok(Some(message)) => {
-                        if sender.send(message).is_err() {
+                        if sender.send(message).await.is_err() {
                             break;
                         }
                     }
