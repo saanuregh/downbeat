@@ -166,7 +166,7 @@ pub(crate) fn latest_on_or_before<E>(
     from: NaiveDate,
     mut wanted: impl FnMut(NaiveDate) -> Result<bool, E>,
 ) -> Result<Option<NaiveDate>, E> {
-    for date in from.iter_days().rev().take(LOOK_BACK_DAYS + 1) {
+    for date in std::iter::successors(Some(from), NaiveDate::pred_opt).take(LOOK_BACK_DAYS + 1) {
         if wanted(date)? {
             return Ok(Some(date));
         }
