@@ -48,6 +48,7 @@ impl Operations {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Actor {
     /// A person, named by their email.
+    #[cfg(feature = "console")]
     Person { email: String },
     /// A client acting for itself, named as its caller.
     Client { name: String },
@@ -57,6 +58,7 @@ impl Actor {
     /// The name the audit and a started run's `actor` record.
     pub(crate) fn audit_name(&self) -> &str {
         match self {
+            #[cfg(feature = "console")]
             Actor::Person { email } => email,
             Actor::Client { name } => name,
         }
@@ -65,6 +67,7 @@ impl Actor {
     /// What a run this actor starts says started it.
     pub(crate) fn started_by(&self) -> StartedBy {
         match self {
+            #[cfg(feature = "console")]
             Actor::Person { .. } => StartedBy::Person,
             Actor::Client { .. } => StartedBy::Client,
         }

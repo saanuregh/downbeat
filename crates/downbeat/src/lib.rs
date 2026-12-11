@@ -9,6 +9,7 @@ mod check;
 mod child_process;
 mod cli;
 mod conditions;
+#[cfg(feature = "console")]
 mod console;
 pub mod dates;
 mod day;
@@ -20,6 +21,7 @@ mod evaluate;
 mod events;
 mod guard;
 mod in_app_client;
+mod input_fields;
 #[cfg(feature = "measure")]
 #[doc(hidden)]
 pub mod measure;

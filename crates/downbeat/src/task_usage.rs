@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::console::forms::input::{Field, Kind, field_of, fields};
+use crate::input_fields::{Field, Kind, field_of, fields};
 use crate::registry::{RegisteredTask, Registry};
 use crate::task::{FieldShape, Shape};
 

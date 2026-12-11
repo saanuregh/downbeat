@@ -1,9 +1,13 @@
 //! A start form from a task's input shape, and the input JSON back from the posted form. The shape
 //! gives the fields, their order, descriptions and kinds.
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+#[cfg(any(feature = "console", test))]
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+#[cfg(any(feature = "console", test))]
 use chrono_tz::Tz;
-use serde_json::{Map, Value};
+#[cfg(any(feature = "console", test))]
+use serde_json::Map;
+use serde_json::Value;
 
 use crate::task::{FieldShape, ScalarType, Shape};
 
@@ -73,7 +77,29 @@ pub(crate) enum Current {
     Unset,
 }
 
+/// A wall time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS]`, in no zone yet.
+#[cfg(any(feature = "console", test))]
+pub(crate) fn wall_time(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
+}
+
+/// A wall time skipped by a clock change in the console's zone, so it names no instant.
+#[cfg(any(feature = "console", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("That time does not exist in the console's zone: the clocks skip it.")]
+pub(crate) struct SkippedTime;
+
+/// `wall` read in `zone`. A time the clocks repeat takes the earlier instant; one they skip is
+/// refused.
+#[cfg(any(feature = "console", test))]
+pub(crate) fn wall_time_in_zone(wall: NaiveDateTime, zone: Tz) -> Result<DateTime<Utc>, SkippedTime> {
+    wall.and_local_timezone(zone).earliest().map(|at| at.with_timezone(&Utc)).ok_or(SkippedTime)
+}
+
 /// Why one field could not be read.
+#[cfg(any(feature = "console", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum FieldError {
     #[error("Required.")]
@@ -89,7 +115,7 @@ pub(crate) enum FieldError {
     #[error("A time such as 2026-11-20T08:00:00Z.")]
     DateTime,
     #[error(transparent)]
-    Skipped(#[from] super::SkippedTime),
+    Skipped(#[from] SkippedTime),
     #[error("A time as HH:MM.")]
     Time,
     #[error("Not valid JSON.")]
@@ -97,9 +123,11 @@ pub(crate) enum FieldError {
 }
 
 /// Each field that could not be read, in the form's order, by field name.
+#[cfg(any(feature = "console", test))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FieldErrors(pub(crate) Vec<(String, FieldError)>);
 
+#[cfg(any(feature = "console", test))]
 impl FieldErrors {
     /// The error for this field, if it has one.
     pub(crate) fn of(&self, name: &str) -> Option<FieldError> {
@@ -108,12 +136,14 @@ impl FieldErrors {
 }
 
 /// The error when the JSON box does not hold JSON: serde's message.
+#[cfg(any(feature = "console", test))]
 #[derive(Debug, thiserror::Error)]
 #[error("not valid JSON")]
 pub(crate) struct JsonBoxError(#[source] pub(crate) serde_json::Error);
 
 impl Field {
     /// The field's type in plain words, such as "date, optional" or "one of 5".
+    #[cfg(any(feature = "console", test))]
     pub(crate) fn type_words(&self) -> String {
         let words = self.kind_words();
         if self.required { words } else { format!("{words}, optional") }
@@ -229,6 +259,7 @@ fn current_of(kind: &Kind, value: Option<&Value>) -> Current {
 /// The input JSON from the posted form pairs, or an error per field that cannot be read. A field
 /// with no pair reads as empty text; a `Choices` field takes every non-empty pair of its name. A
 /// date and time without an offset is read in `zone`, the definition's.
+#[cfg(any(feature = "console", test))]
 pub(crate) fn input_from_form(fields: &[Field], pairs: &[(String, String)], zone: Tz) -> Result<Value, FieldErrors> {
     let mut input = Map::new();
     let mut errors = Vec::new();
@@ -250,6 +281,7 @@ pub(crate) fn input_from_form(fields: &[Field], pairs: &[(String, String)], zone
 
 /// The checked values, listed ones first in their order, then any earlier value no longer listed.
 /// No pair at all is a list never set: null for an `Option`, `[]` otherwise.
+#[cfg(any(feature = "console", test))]
 fn picked<'a>(values: &[String], required: bool, posted: impl Iterator<Item = &'a str>) -> Value {
     let posted: Vec<&str> = posted.collect();
     if posted.is_empty() && !required {
@@ -266,6 +298,7 @@ fn picked<'a>(values: &[String], required: bool, posted: impl Iterator<Item = &'
     Value::Array(listed.chain(unlisted).map(Value::from).collect())
 }
 
+#[cfg(any(feature = "console", test))]
 fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, FieldError> {
     let text = raw.trim();
     if text.is_empty() && *kind != Kind::Boolean {
@@ -302,7 +335,7 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, 
         Kind::DateTime => {
             let time = match DateTime::parse_from_rfc3339(text) {
                 Ok(time) => time.with_timezone(&Utc),
-                Err(_) => super::wall_time_in_zone(super::wall_time(text).ok_or(FieldError::DateTime)?, zone)?,
+                Err(_) => wall_time_in_zone(wall_time(text).ok_or(FieldError::DateTime)?, zone)?,
             };
             Ok(Value::from(time.to_rfc3339_opts(SecondsFormat::Millis, true)))
         }
@@ -320,12 +353,14 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, 
 
 /// A date and time from an earlier input, as a `datetime-local` control shows it: the wall time
 /// in `zone`, which [`input_from_form`] reads back as the same instant. Other text is kept.
+#[cfg(any(feature = "console", test))]
 pub(crate) fn local_date_time(text: &str, zone: Tz) -> String {
     DateTime::parse_from_rfc3339(text)
         .map_or_else(|_| text.to_owned(), |time| time.with_timezone(&zone).format("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
 /// Shows the posted `pairs` in `fields` again, as the person wrote them, such as after an error.
+#[cfg(any(feature = "console", test))]
 pub(crate) fn refill(fields: &mut [Field], pairs: &[(String, String)]) {
     for field in fields {
         let mut posted = pairs.iter().filter(|(name, _)| *name == field.name).map(|(_, value)| value.as_str());
@@ -345,11 +380,13 @@ pub(crate) fn refill(fields: &mut [Field], pairs: &[(String, String)]) {
 }
 
 /// `NN:NN` or `NN:NN:NN`.
+#[cfg(any(feature = "console", test))]
 fn is_clock(text: &str) -> bool {
     text.bytes().enumerate().all(|(at, byte)| if at % 3 == 2 { byte == b':' } else { byte.is_ascii_digit() })
 }
 
 /// Parses the JSON box used when the shape has no fields; an empty box is null.
+#[cfg(any(feature = "console", test))]
 pub(crate) fn input_from_json_box(text: &str) -> Result<Value, JsonBoxError> {
     if text.trim().is_empty() {
         return Ok(Value::Null);

@@ -31,6 +31,7 @@ impl Idempotency {
     pub(crate) fn of(actor: &Actor, key: String) -> Idempotency {
         let scope = match actor {
             Actor::Client { name } => format!("{name}/{name}"),
+            #[cfg(feature = "console")]
             Actor::Person { email } => format!("console/{email}"),
         };
         Idempotency { scope, key }

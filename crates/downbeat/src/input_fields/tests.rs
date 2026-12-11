@@ -333,7 +333,7 @@ fn reads_a_date_time_without_an_offset_in_the_definitions_zone() {
     let skipped = read_text(&Kind::DateTime, true, "2026-03-08T02:30", new_york);
     assert_eq!(
         skipped,
-        Err(FieldError::Skipped(super::super::SkippedTime)),
+        Err(FieldError::Skipped(super::SkippedTime)),
         "02:30 does not exist on the day clocks go forward"
     );
 }

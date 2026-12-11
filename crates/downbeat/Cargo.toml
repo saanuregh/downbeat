@@ -12,6 +12,10 @@ categories = ["asynchronous", "date-and-time"]
 exclude = ["examples/"]
 
 [features]
+default = ["console"]
+# The built-in server-rendered console and its OIDC sign-in. Disable with `default-features = false`
+# for headless or worker-only binaries.
+console = ["dep:cookie", "dep:maud", "dep:openidconnect", "dep:reqwest", "dep:url"]
 # Hidden entry points that run one engine step against a database, for the end-to-end tests and the
 # measurements. Not part of the API.
 measure = []
@@ -24,14 +28,14 @@ base64.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 clap.workspace = true
-cookie.workspace = true
+cookie = { workspace = true, optional = true }
 futures.workspace = true
 hex.workspace = true
 inventory.workspace = true
 libc.workspace = true
-openidconnect.workspace = true
+openidconnect = { workspace = true, optional = true }
 rand.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 serde_ignored.workspace = true
@@ -41,10 +45,10 @@ strsim.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-maud.workspace = true
+maud = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-url.workspace = true
+url = { workspace = true, optional = true }
 uuid.workspace = true
 
 [lints]

@@ -368,10 +368,16 @@ async fn serve<S>(
     });
     if let Some((local, console, config)) = listening {
         if let Some(config) = config {
+            #[cfg(feature = "console")]
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
                 Some(crate::console::service(console, operations, registry.zone).await?)
             } else {
+                None
+            };
+            #[cfg(not(feature = "console"))]
+            let console = {
+                let _ = (local, console);
                 None
             };
             let serving = crate::server::http::serve(
@@ -397,11 +403,16 @@ async fn serve<S>(
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(feature = "console")]
+type ConsoleConfig = crate::console::Config;
+#[cfg(not(feature = "console"))]
+type ConsoleConfig = ();
+
 /// The server's listener settings, checked: whether it is local, the console's settings, and the
 /// listener's when it listens.
 fn listening(
     listen: &Listen,
-) -> Result<(bool, Option<crate::console::Config>, Option<crate::server::http::Config>), ProcessError> {
+) -> Result<(bool, Option<ConsoleConfig>, Option<crate::server::http::Config>), ProcessError> {
     if listen.local && env::text(env::CONSOLE_URL).map_err(ProcessError::Refused)?.is_some() {
         return Err(ProcessError::Refused(format!(
             "{} serves the console without sign-in, and {} with it; set only one",
@@ -409,7 +420,18 @@ fn listening(
             env::CONSOLE_URL
         )));
     }
+    #[cfg(feature = "console")]
     let console = crate::console::Config::from_env()?;
+    #[cfg(not(feature = "console"))]
+    let console = {
+        if env::text(env::CONSOLE_URL).map_err(ProcessError::Refused)?.is_some() {
+            return Err(ProcessError::Refused(format!(
+                "{} needs downbeat's `console` Cargo feature, which this binary was built without",
+                env::CONSOLE_URL
+            )));
+        }
+        None
+    };
     let config =
         crate::server::http::Config::load(listen.address, listen.api_keys.as_deref(), listen.local, console.is_some())?;
     Ok((listen.local, console, config))

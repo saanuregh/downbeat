@@ -8,8 +8,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 # The workspace turns on downbeat-client's sqlx feature; services build it without, so check that too.
 cargo clippy -p downbeat-client --all-targets -- -D warnings
-# The workspace turns on downbeat's measure feature for the e2e tests; products build without it.
+# The workspace turns on downbeat's measure feature for the e2e tests; products build without it,
+# and headless/worker-only binaries may disable the default console feature.
 cargo clippy -p downbeat --all-targets -- -D warnings
+cargo clippy -p downbeat --no-default-features --all-targets -- -D warnings
 cargo test -q -p downbeat-client
 shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/vendor-htmx
 # mise installs actionlint; CI's runners do not have it, and GitHub reads the workflow itself.

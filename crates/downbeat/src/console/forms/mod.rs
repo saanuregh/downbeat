@@ -3,7 +3,7 @@
 //! the pause form and what it posts ([`pause`]).
 
 pub(crate) mod action;
-pub(crate) mod input;
+pub(crate) use crate::input_fields as input;
 pub(crate) mod pause;
 pub(crate) mod shape_form;
 
@@ -12,11 +12,12 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
-use chrono::{DateTime, NaiveDateTime, Utc};
-use chrono_tz::Tz;
 use url::form_urlencoded;
 
 use super::Console;
+#[cfg(test)]
+pub(crate) use crate::input_fields::SkippedTime;
+pub(crate) use crate::input_fields::{wall_time, wall_time_in_zone};
 
 /// Maximum POST form body size (2 MiB).
 const MAX_FORM_BODY: usize = 2 * 1024 * 1024;
@@ -52,24 +53,6 @@ impl Fields {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(name, value)| (name.as_str(), value.as_str()))
     }
-}
-
-/// A wall time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS]`, in no zone yet.
-pub(crate) fn wall_time(text: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M")
-        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
-        .ok()
-}
-
-/// A wall time skipped by a clock change in the console's zone, so it names no instant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("That time does not exist in the console's zone: the clocks skip it.")]
-pub(crate) struct SkippedTime;
-
-/// `wall` read in `zone`. A time the clocks repeat takes the earlier instant; one they skip is
-/// refused.
-pub(crate) fn wall_time_in_zone(wall: NaiveDateTime, zone: Tz) -> Result<DateTime<Utc>, SkippedTime> {
-    wall.and_local_timezone(zone).earliest().map(|at| at.with_timezone(&Utc)).ok_or(SkippedTime)
 }
 
 impl FromRequest<Arc<Console>> for Fields {

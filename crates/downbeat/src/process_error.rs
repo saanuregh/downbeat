@@ -15,6 +15,7 @@ pub(crate) enum ProcessError {
     #[error("{0}")]
     Refused(String),
     /// The console could not start.
+    #[cfg(feature = "console")]
     #[error(transparent)]
     Console(#[from] crate::console::Error),
     /// A command-line option that should hold JSON does not.
