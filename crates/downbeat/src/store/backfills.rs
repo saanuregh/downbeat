@@ -36,11 +36,21 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) by: &'a str,
 }
 
-/// Locks every running backfill, passing over those another server is driving.
-pub(crate) async fn lock_running(connection: &mut PgConnection) -> sqlx::Result<Vec<BackfillRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.backfill WHERE state = 'running' FOR UPDATE SKIP LOCKED")
-        .fetch_all(connection)
+/// The ids of every running backfill, so each can be locked and driven in its own transaction.
+pub(crate) async fn running_ids(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT backfill_id FROM downbeat.backfill WHERE state = 'running' ORDER BY backfill_id")
+        .fetch_all(executor)
         .await
+}
+
+/// Locks one running backfill, returning `None` if it is no longer running or another server holds it.
+pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) -> sqlx::Result<Option<BackfillRow>> {
+    sqlx::query_as(
+        "SELECT * FROM downbeat.backfill WHERE backfill_id = $1 AND state = 'running' FOR UPDATE SKIP LOCKED",
+    )
+    .bind(backfill_id)
+    .fetch_optional(connection)
+    .await
 }
 
 /// How a chain's date failed, as `<task> <status>`, if any run in it failed, expired or was

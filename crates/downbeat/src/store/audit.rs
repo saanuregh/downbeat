@@ -99,6 +99,34 @@ pub(crate) async fn told_overdue_before(
     .await
 }
 
+/// Which of `(task, success)` currently have `task_overdue` as their latest lapse event before
+/// `success`, in one query so healthy tasks pay no N+1 round trips.
+pub(crate) async fn told_overdue_batch(
+    pool: &sqlx::PgPool,
+    candidates: &[(&str, DateTime<Utc>)],
+) -> sqlx::Result<Vec<String>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (tasks, times): (Vec<&str>, Vec<DateTime<Utc>>) = candidates.iter().copied().unzip();
+    sqlx::query_scalar(
+        "SELECT c.task_name
+           FROM unnest($1::text[], $2::timestamptz[]) AS c(task_name, success)
+          CROSS JOIN LATERAL (
+              SELECT a.at, a.detail->>'event' AS event
+                FROM downbeat.audit a
+               WHERE a.action = 'event' AND a.task_name = c.task_name AND a.schedule IS NULL
+                 AND a.detail->>'event' IN ('task_overdue', 'task_recovered')
+               ORDER BY a.at DESC LIMIT 1
+          ) AS latest
+          WHERE latest.event = 'task_overdue' AND latest.at < c.success",
+    )
+    .bind(tasks)
+    .bind(times)
+    .fetch_all(pool)
+    .await
+}
+
 /// Serializes the overdue and recovered checks of one task across servers.
 pub(crate) async fn lock_lapses(connection: &mut PgConnection, task: &str) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('task_overdue:' || $1, 0))")

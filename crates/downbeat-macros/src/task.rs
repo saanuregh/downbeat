@@ -31,7 +31,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     let visibility = &function.vis;
     let is = |attribute: &&syn::Attribute, names: &[&str]| names.iter().any(|name| attribute.path().is_ident(name));
     let conditions: Vec<_> = function.attrs.iter().filter(|a| is(a, &["cfg"])).collect();
-    let handle_attributes: Vec<_> = function.attrs.iter().filter(|a| is(a, &["doc", "allow", "deprecated"])).collect();
+    let handle_attributes: Vec<_> =
+        function.attrs.iter().filter(|a| is(a, &["doc", "allow", "expect", "deprecated"])).collect();
     let name = arguments.name.as_ref().map_or_else(|| handle.to_string(), syn::LitStr::value);
     let input_type = signature.input.clone().unwrap_or_else(|| syn::parse_quote!(()));
     let output_type = &signature.output;
@@ -39,7 +40,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     let mut call = function.clone();
     call.sig.ident = format_ident!("call");
     call.vis = syn::Visibility::Inherited;
-    call.attrs.retain(|attribute| !is(&attribute, &["doc", "cfg", "deprecated"]));
+    call.attrs.retain(|attribute| !is(&attribute, &["doc", "cfg", "expect", "deprecated"]));
     // The macro fixes the signature (the input by value), and a task no pipeline names leaves its
     // function unused; `check` reports that instead.
     call.attrs.push(syn::parse_quote!(#[allow(
@@ -53,7 +54,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     let marker_impls = marker_impls(handle, &conditions, signature.dry_run);
     let erased = function_parts(&function, &signature, &input_type, output_type);
     let runs_with = runs_with(handle, signature.state.as_ref());
-    let parents = parents_impl(handle, &conditions, &output_type, &name);
+    let parents = parents_impl(handle, &conditions, output_type, &name);
 
     let documentation = format!("The `{name}` task. Refer to it by this handle in pipelines.");
     Ok(quote! {
@@ -104,13 +105,13 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
 fn parents_impl(
     handle: &syn::Ident,
     conditions: &[&syn::Attribute],
-    output_type: &impl quote::ToTokens,
+    output_type: &Type,
     name: &impl quote::ToTokens,
 ) -> TokenStream {
     // A child that takes no input follows any task without `.map(|_| ())`. Skipped when the
     // output is `()`, which the impl above already covers, also when a macro passed it wrapped in
     // a group or parentheses; an alias of `()` would clash, a rare corner left to `.map`.
-    let is_unit = syn::parse2::<Type>(output_type.to_token_stream()).is_ok_and(|output| is_unit_type(&output));
+    let is_unit = is_unit_type(output_type);
     let ignored = (!is_unit).then(|| {
         quote! {
             #(#conditions)*

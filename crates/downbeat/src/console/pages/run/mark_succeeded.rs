@@ -15,9 +15,9 @@ use crate::console::components::{csrf_field, heading};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act};
 use crate::console::forms::input::FieldErrors;
-use crate::console::forms::shape_form::{ShapeForm, shape_controls};
+use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::{Error, runs, tasks};
+use crate::operations::{Error, runs};
 use crate::rpc::types::MarkSucceededRequest;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -75,8 +75,11 @@ async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResu
 async fn output_form_of(page: &Page, run: Uuid) -> Result<(String, ShapeForm), Error> {
     let ops = page.ops();
     let view = runs::run(ops, run).await?;
-    let task = tasks::task(ops, &view.task).await?;
-    Ok((title(&view), ShapeForm::output(&task, view.output.as_ref())))
+    let task = ops
+        .registry()
+        .task(&view.task)
+        .ok_or_else(|| Error::NotFound(format!("there is no task named {}", view.task)))?;
+    Ok((title(&view), ShapeForm::from_shape(Side::Output, task.spec.output_shape(), view.output.as_ref())))
 }
 
 fn output_form(page: &Page, run: Uuid, form: &ShapeForm, errors: &FieldErrors, note: &str) -> Markup {

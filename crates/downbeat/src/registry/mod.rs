@@ -190,6 +190,12 @@ impl Registry {
         for problem in definition.settings.timing_problems() {
             problems.add("settings", problem);
         }
+        if let Some(link) = &definition.log_link
+            && !link.starts_with("http://")
+            && !link.starts_with("https://")
+        {
+            problems.add("log_link", "must start with http:// or https://");
+        }
 
         if !problems.0.is_empty() {
             let mut list: Vec<Problem> = problems.0.into_iter().collect();

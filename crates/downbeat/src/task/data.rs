@@ -76,7 +76,7 @@ impl Shape {
             let required: Vec<&str> = self
                 .fields
                 .iter()
-                .filter(|field| !field.type_name.starts_with("Option<"))
+                .filter(|field| generic_inner(&field.type_name.replace(' ', ""), "Option").is_none())
                 .map(|field| field.name.as_str())
                 .collect();
             serde_json::json!({ "type": "object", "properties": properties, "required": required })
@@ -111,17 +111,24 @@ impl FieldShape {
     }
 }
 
+/// Extracts the inner type of `Option<T>`, `std::option::Option<T>`, `Vec<T>`, `std::vec::Vec<T>`,
+/// etc. from a whitespace-stripped Rust type name.
+fn generic_inner<'a>(name: &'a str, wrapper: &str) -> Option<&'a str> {
+    let (outer, rest) = name.split_once('<')?;
+    let inner = rest.strip_suffix('>')?;
+    (outer.rsplit("::").next() == Some(wrapper)).then_some(inner)
+}
+
 /// The JSON Schema of a Rust type, written as `type_name` gives it. The console's forms read type
 /// names the same way (`console/forms/input.rs`).
 fn schema_of(type_name: &str) -> Value {
     use serde_json::json;
     let name = type_name.replace(' ', "");
-    let inner = |prefix: &str| name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix('>')).map(str::to_owned);
-    if let Some(inner) = inner("Option<") {
-        return json!({ "anyOf": [schema_of(&inner), { "type": "null" }] });
+    if let Some(inner) = generic_inner(&name, "Option") {
+        return json!({ "anyOf": [schema_of(inner), { "type": "null" }] });
     }
-    if let Some(inner) = inner("Vec<") {
-        return json!({ "type": "array", "items": schema_of(&inner) });
+    if let Some(inner) = generic_inner(&name, "Vec") {
+        return json!({ "type": "array", "items": schema_of(inner) });
     }
     match ScalarType::of(&name) {
         Some(ScalarType::Unit) => json!({ "type": "null" }),

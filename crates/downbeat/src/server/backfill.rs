@@ -14,55 +14,56 @@ use crate::store::backfills::{self, BackfillRow};
 use crate::store::runs::{self, Created, NewRun, Place};
 use crate::task::KeyedInput;
 
-/// Moves every running backfill one step, when its current date has finished.
+/// Moves every running backfill one step, when its current date has finished, each in its own
+/// transaction so one backfill's date rule never holds locks for the others.
 pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    let ids = backfills::running_ids(pool).await?;
+    for id in ids {
+        drive_one(pool, registry, id).await?;
+    }
+    Ok(())
+}
+
+async fn drive_one(pool: &PgPool, registry: &Registry, backfill_id: i64) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
-    let backfills = backfills::lock_running(&mut transaction).await?;
-    for backfill in backfills {
-        if let Some(chain) = backfill.current_chain_id {
-            if runs::chain_unfinished(&mut *transaction, chain).await? {
-                continue;
-            }
-            let failed = backfills::failure_in_chain(&mut transaction, chain).await?;
-            if let Some(failed) = failed
-                && !backfill.continue_on_failure
-            {
-                let reason =
-                    reasons::backfill_stopped_at(backfill.reached.pred_opt().unwrap_or(backfill.reached), &failed);
-                backfills::finish(&mut transaction, backfill.backfill_id, BackfillState::Failed, &reason).await?;
-                continue;
-            }
+    let Some(backfill) = backfills::lock_one(&mut transaction, backfill_id).await? else {
+        return Ok(());
+    };
+    if let Some(chain) = backfill.current_chain_id {
+        if runs::chain_unfinished(&mut *transaction, chain).await? {
+            return Ok(());
         }
-        // A savepoint per backfill: one that fails part way leaves nothing behind, and the others
-        // still go ahead in this transaction.
-        let mut savepoint = sqlx::Acquire::begin(&mut transaction).await?;
-        let next = start_next_date(&mut savepoint, registry, &backfill).await;
-        match next {
-            Ok(Some((chain, date))) => {
-                backfills::started_date(&mut savepoint, backfill.backfill_id, chain, date.succ_opt().unwrap_or(date))
-                    .await?;
-                savepoint.commit().await?;
-            }
-            Ok(None) => {
-                savepoint.commit().await?;
-                backfills::finish(
-                    &mut transaction,
-                    backfill.backfill_id,
-                    BackfillState::Done,
-                    &reasons::backfill_done(),
-                )
+        let failed = backfills::failure_in_chain(&mut transaction, chain).await?;
+        if let Some(failed) = failed
+            && !backfill.continue_on_failure
+        {
+            let reason = reasons::backfill_stopped_at(backfill.reached.pred_opt().unwrap_or(backfill.reached), &failed);
+            backfills::finish(&mut transaction, backfill.backfill_id, BackfillState::Failed, &reason).await?;
+            return transaction.commit().await;
+        }
+    }
+    let mut savepoint = sqlx::Acquire::begin(&mut transaction).await?;
+    let next = start_next_date(&mut savepoint, registry, &backfill).await;
+    match next {
+        Ok(Some((chain, date))) => {
+            backfills::started_date(&mut savepoint, backfill.backfill_id, chain, date.succ_opt().unwrap_or(date))
                 .await?;
-            }
-            Err(error) => {
-                savepoint.rollback().await?;
-                backfills::finish(
-                    &mut transaction,
-                    backfill.backfill_id,
-                    BackfillState::Failed,
-                    &reasons::backfill_failed(&error),
-                )
+            savepoint.commit().await?;
+        }
+        Ok(None) => {
+            savepoint.commit().await?;
+            backfills::finish(&mut transaction, backfill.backfill_id, BackfillState::Done, &reasons::backfill_done())
                 .await?;
-            }
+        }
+        Err(error) => {
+            savepoint.rollback().await?;
+            backfills::finish(
+                &mut transaction,
+                backfill.backfill_id,
+                BackfillState::Failed,
+                &reasons::backfill_failed(&error),
+            )
+            .await?;
         }
     }
     transaction.commit().await

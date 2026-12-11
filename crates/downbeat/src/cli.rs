@@ -437,8 +437,22 @@ async fn serve<S>(
         let worker = crate::worker::serve(store.pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
         roles.spawn(async move { Ok(worker.await?) });
     }
+    let mut first_error = None;
     while let Some(ended) = roles.join_next().await {
-        ended??;
+        let outcome = match ended {
+            Ok(Ok(())) => continue,
+            Ok(Err(error)) => error,
+            Err(join) => ProcessError::from(join),
+        };
+        if first_error.is_none() {
+            first_error = Some(outcome);
+            shutdown.stop_claiming.cancel();
+            shutdown.stop_running.cancel();
+            stop_server.cancel();
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
     }
     Ok(ExitCode::SUCCESS)
 }

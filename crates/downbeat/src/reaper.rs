@@ -191,12 +191,11 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
     }
     transaction.commit().await?;
     for (row, ending, lost_worker) in to_end {
-        let ended = sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
-        if let Some(worker) = lost_worker
-            && ended
-        {
-            let result = report_lost(sweep.pool, &row, worker).await;
-            sweep.note(&format!("reporting the lost worker of run {}", row.run_id), result);
+        if let Some(worker) = lost_worker {
+            let result = end_and_report_lost(sweep.pool, sweep.registry, &row, ending, worker).await;
+            sweep.note(&format!("ending and reporting the lost worker of run {}", row.run_id), result);
+        } else {
+            sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
         }
     }
     Ok(next)
@@ -272,11 +271,25 @@ async fn take_back_one(
     audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None).await
 }
 
-/// Records the `WorkerLost` event of a run that the loss ended.
-async fn report_lost(pool: &PgPool, row: &LostRow, worker: String) -> sqlx::Result<()> {
-    let mut connection = pool.acquire().await?;
-    let event = Event::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
-    audit::event(&mut connection, &event, Some(&row.task_name), Some(row.run_id), None).await
+/// Ends a lost run and records its `WorkerLost` event in one transaction so a crash cannot lose
+/// the alert after moving the run to history.
+async fn end_and_report_lost(
+    pool: &PgPool,
+    registry: &Registry,
+    row: &LostRow,
+    ending: Ending,
+    worker: String,
+) -> sqlx::Result<()> {
+    let mut transaction = pool.begin().await?;
+    let Some(chain) = ending::lock_chain(&mut transaction, row.chain_id).await? else {
+        return Ok(());
+    };
+    let ended = ending::end_locked(&mut transaction, registry, row.run_id, row.fence, &ending, chain).await?;
+    if ended.is_some() {
+        let event = Event::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+        audit::event(&mut transaction, &event, Some(&row.task_name), Some(row.run_id), None).await?;
+    }
+    transaction.commit().await
 }
 
 /// Queued runs past their expiry, whether or not their function was called before, each saying

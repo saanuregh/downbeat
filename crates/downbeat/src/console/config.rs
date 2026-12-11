@@ -122,6 +122,16 @@ impl Config {
         };
         let public_url = url::Url::parse(&url)
             .map_err(|error| Error::Refused(format!("{} {url} is not a URL: {error}", env::CONSOLE_URL)))?;
+        if public_url.query().is_some()
+            || public_url.fragment().is_some()
+            || !public_url.username().is_empty()
+            || public_url.password().is_some()
+        {
+            return Err(Error::Refused(format!(
+                "{} must not carry a query, fragment or credentials",
+                env::CONSOLE_URL
+            )));
+        }
         let loopback = public_url.host_str().is_some_and(|host| {
             host == "localhost"
                 || host

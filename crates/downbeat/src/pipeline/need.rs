@@ -2,7 +2,6 @@
 //! nothing; it is checked before the function is first called, and a run whose need is not met is
 //! skipped.
 
-use std::marker::PhantomData;
 use std::time::Duration;
 
 use crate::task::Task;
@@ -18,20 +17,20 @@ pub(crate) enum NeedTest {
 }
 
 /// A need with its types erased.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct NeedSpec {
     pub(crate) task: &'static str,
     pub(crate) test: NeedTest,
 }
 
-/// A need of the task `For` on another task. Made by `task.done_within(…)` or
-/// `task.done_on_same_date()`; `For` is the task given to `.needs(…)`.
-pub struct Need<For> {
+/// A need on another task, made by `task.done_within(…)` or `task.done_on_same_date()` and passed
+/// to `.needs(…)`. Reusable across tasks.
+#[derive(Clone, Copy)]
+pub struct Need {
     pub(crate) spec: NeedSpec,
-    needing: PhantomData<fn(For)>,
 }
 
-impl<For> std::fmt::Debug for Need<For> {
+impl std::fmt::Debug for Need {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Need").field("task", &self.spec.task).finish()
     }
@@ -40,17 +39,17 @@ impl<For> std::fmt::Debug for Need<For> {
 /// The needs another task can have on a task: `task.done_within(…)` and `task.done_on_same_date()`.
 pub trait NeedOn: Task {
     /// Met when this task has succeeded within this long. Only for a task that takes no input.
-    fn done_within<For: Task>(self, within: Duration) -> Need<For>
+    fn done_within(self, within: Duration) -> Need
     where
         Self: Task<Input = ()>,
     {
-        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneWithin(within) }, needing: PhantomData }
+        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneWithin(within) } }
     }
 
     /// Met when this task has succeeded for the needing run's date, or when that date is not one of
     /// this task's dates.
-    fn done_on_same_date<For: Task>(self) -> Need<For> {
-        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneOnSameDate }, needing: PhantomData }
+    fn done_on_same_date(self) -> Need {
+        Need { spec: NeedSpec { task: Self::NAME, test: NeedTest::DoneOnSameDate } }
     }
 }
 

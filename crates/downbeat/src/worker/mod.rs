@@ -9,6 +9,7 @@ mod lease;
 mod prepare;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
@@ -44,6 +45,7 @@ pub(crate) struct WorkerContext {
     pub(crate) build: String,
     pub(crate) spawner: Spawner,
     pub(crate) shutdown: Shutdown,
+    pub(crate) reporting_unreachable: Arc<AtomicBool>,
     tasks: Vec<String>,
 }
 
@@ -91,6 +93,7 @@ pub(crate) async fn serve(
         build: build_id(),
         spawner: Spawner::new(),
         shutdown: shutdown.clone(),
+        reporting_unreachable: Arc::new(AtomicBool::new(false)),
         registry,
     });
     warn_of_unused_queues(&context.registry, &queues);

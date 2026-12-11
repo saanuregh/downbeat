@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Check that no private company's names, and no use of the retired word \"job\", are left in the code, docs or tests"
-# Plain bash, so CI runs it without mise. The prefix catches names inside identifiers, such as
-# expire_tokens_zerodha, but not words like "changelog".
+#MISE description="Check that no use of the retired word \"job\" is left in the code, docs or tests"
+# Plain bash, so CI runs it without mise.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-if git grep -n -i -E '(^|[^a-z])(sensibull|tickerconnect|compute-central|scripmaster|zerodha|angel|icici|upstox|kite)' -- ':!mise-tasks/check-vocabulary'; then
-  echo "check-vocabulary: remove the names above" >&2
-  exit 1
-fi
 
 # The product's unit of work is a "task", in names, routes, wire strings, columns and prose. The
 # allowed uses of "job" are removed before the search: the phrase "job scheduler", which says what

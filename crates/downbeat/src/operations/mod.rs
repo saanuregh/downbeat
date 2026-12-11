@@ -42,6 +42,11 @@ impl Operations {
     pub(crate) fn new(pool: PgPool, registry: Arc<Registry>) -> Operations {
         Operations { pool, registry }
     }
+
+    #[cfg(feature = "console")]
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
 }
 
 /// Who acts, as the audit and a run they start record them.

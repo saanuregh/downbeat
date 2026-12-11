@@ -77,25 +77,26 @@ impl ShapeForm {
         ShapeForm::of(Side::Input, &task.input_shape, earlier)
     }
 
-    /// The form for `task`'s output, filled from `earlier` when given.
-    pub(crate) fn output(task: &TaskView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Output, &task.output_shape, earlier)
-    }
-
-    fn of(side: Side, shape: &Value, earlier: Option<&Value>) -> ShapeForm {
-        let controls = match serde_json::from_value::<Shape>(shape.clone()) {
-            Err(_) => Controls::Json(earlier.map_or_else(String::new, Value::to_string)),
-            Ok(shape) if shape.type_name == "()" => Controls::None,
-            Ok(shape) => {
-                let fields = input::fields(&shape, earlier);
-                if fields.is_empty() {
-                    Controls::Json(earlier.filter(|value| !value.is_null()).map_or_else(String::new, Value::to_string))
-                } else {
-                    Controls::Fields(fields)
-                }
+    /// The form for a static in-memory `Shape`, avoiding `Shape -> Value -> Shape` round-trips.
+    pub(crate) fn from_shape(side: Side, shape: &Shape, earlier: Option<&Value>) -> ShapeForm {
+        let controls = if shape.type_name == "()" {
+            Controls::None
+        } else {
+            let fields = input::fields(shape, earlier);
+            if fields.is_empty() {
+                Controls::Json(earlier.filter(|value| !value.is_null()).map_or_else(String::new, Value::to_string))
+            } else {
+                Controls::Fields(fields)
             }
         };
         ShapeForm { side, controls }
+    }
+
+    fn of(side: Side, shape: &Value, earlier: Option<&Value>) -> ShapeForm {
+        match serde_json::from_value::<Shape>(shape.clone()) {
+            Ok(shape) => ShapeForm::from_shape(side, &shape, earlier),
+            Err(_) => ShapeForm { side, controls: Controls::Json(earlier.map_or_else(String::new, Value::to_string)) },
+        }
     }
 
     /// Whether the form has no controls, for a task that takes or returns nothing.

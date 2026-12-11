@@ -225,22 +225,29 @@ pub(crate) async fn function(
                 }
                 Some(message) => {
                     if let Err(reason) = answer(child, lease, message, &mut has_checkpoint).await {
-                        child.process.kill();
+                        kill_and_reap(child).await;
                         return (CallEnding::Stopped(reason), Vec::new());
                     }
                 }
                 None => return (with_latest(stop, has_checkpoint, None), Vec::new()),
             },
             reason = lease_lost(&mut lease.stop) => {
-                child.process.kill();
+                kill_and_reap(child).await;
                 return (CallEnding::Stopped(reason), Vec::new());
             }
             () = sleep_until(grace) => {
-                child.process.kill();
+                kill_and_reap(child).await;
                 return (with_latest(stop, has_checkpoint, None), Vec::new());
             }
         }
     }
+}
+
+/// Kills the child process group and waits briefly for it to exit so a requeued run never overlaps
+/// with a process still tearing down.
+async fn kill_and_reap(child: &mut ChildHandle) {
+    child.process.kill();
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.process.wait()).await;
 }
 
 /// Handles what a running function sends besides its ending, and notes a checkpoint it stores. Its

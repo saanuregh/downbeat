@@ -12,7 +12,6 @@ use crate::definition::Definition;
 use crate::operations::start::Idempotency;
 use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
-use crate::starting;
 use crate::store::Store;
 use crate::task::{Started, SupportsDryRun, Task};
 
@@ -20,7 +19,6 @@ use crate::task::{Started, SupportsDryRun, Task};
 #[derive(Clone)]
 pub struct InAppClient {
     operations: Operations,
-    registry: Arc<Registry>,
 }
 
 impl fmt::Debug for InAppClient {
@@ -40,7 +38,18 @@ impl InAppClient {
         let registry = Registry::build_or_explain(definition())?;
         let store = Store::connect(database_url, 4, registry.migrations).await?;
         let registry = Arc::new(registry);
-        Ok(InAppClient { operations: Operations::new(store.pool, Arc::clone(&registry)), registry })
+        Ok(InAppClient { operations: Operations::new(store.pool, registry) })
+    }
+
+    /// Builds an `InAppClient` around an existing Postgres connection pool without opening a
+    /// separate pool or running migrations.
+    ///
+    /// # Errors
+    ///
+    /// When the definition has problems `check` would report.
+    pub fn from_pool<S>(definition: fn() -> Definition<S>, pool: sqlx::PgPool) -> Result<InAppClient, Error> {
+        let registry = Arc::new(Registry::build_or_explain(definition())?);
+        Ok(InAppClient { operations: Operations::new(pool, registry) })
     }
 
     /// Start a task. Await the result, optionally after setting the start's options, such as
@@ -122,10 +131,6 @@ impl<'a, J> IntoFuture for InAppStart<'a, J> {
                 message: "the task's input could not be written as JSON".to_owned(),
                 source: Some(error),
             })?;
-            // The refusals `Error` names by variant are checked first, so a caller can match them;
-            // `operations::start` then applies every check the RPC applies.
-            let task = client.registry.task(name).ok_or_else(|| Error::UnknownTask(name.to_owned()))?;
-            starting::refuse_dry_run(task, request.dry_run)?;
             let actor = actor.unwrap_or_else(|| "app".to_owned());
             // Keys are unique per actor name, as they always were for in-app starts.
             let idempotency = key.map(|key| Idempotency { scope: actor.clone(), key });

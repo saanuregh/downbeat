@@ -17,12 +17,12 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
         ops.registry.tasks.values().map(|task| task.spec.limits.queue.name().to_owned()).collect();
     names.sort();
     names.dedup();
-    let workers = workers::running(&ops.pool).await?;
-    let mut paused_queues = views::active_pauses_of_kind(&ops.pool, PauseKind::Queue, &names).await?;
-    // The reasons come from each queue's longest-waiting runs, so the list stays bounded however
-    // long a queue grows.
-    let sample = queues::longest_waiting(&ops.pool, &names).await?;
-    let running = queues::running_counts(&ops.pool, &names).await?;
+    let (workers, mut paused_queues, sample, running) = tokio::try_join!(
+        workers::running(&ops.pool),
+        views::active_pauses_of_kind(&ops.pool, PauseKind::Queue, &names),
+        queues::longest_waiting(&ops.pool, &names),
+        queues::running_counts(&ops.pool, &names),
+    )?;
     let mut queued_in: HashMap<String, (i64, DateTime<Utc>)> = HashMap::new();
     for QueuedRun { run, queued_in_queue } in &sample {
         queued_in

@@ -297,24 +297,42 @@ impl<'a> CallFacts<'a> {
 /// The run was stopped because no heartbeat succeeded for a whole lease. Nothing can be written
 /// now; the reaper takes the run back, and `on_event` hears of it once the database is back.
 pub(super) fn unreachable(context: &WorkerContext, run: &RunRow) -> Decision {
+    use std::sync::atomic::Ordering;
     tracing::error!(run_id = %run.run_id, "no heartbeat succeeded for a whole lease; the run was stopped");
-    tokio::spawn(report_unreachable(context.pool.clone(), context.id.clone()));
+    if !context.reporting_unreachable.swap(true, Ordering::AcqRel) {
+        let flag = std::sync::Arc::clone(&context.reporting_unreachable);
+        tokio::spawn(report_unreachable(
+            context.pool.clone(),
+            context.id.clone(),
+            context.shutdown.stop_running.clone(),
+            flag,
+        ));
+    }
     Decision::Nothing
 }
 
 /// Tells `on_event` that this worker lost its database for a whole lease, once it can reach the
-/// database again (trying for ten minutes).
-async fn report_unreachable(pool: PgPool, worker: String) {
+/// database again (trying for ten minutes), stopping early on worker shutdown.
+async fn report_unreachable(
+    pool: PgPool,
+    worker: String,
+    stop: tokio_util::sync::CancellationToken,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     for _ in 0..60 {
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::select! {
+            () = stop.cancelled() => break,
+            () = tokio::time::sleep(Duration::from_secs(10)) => {}
+        }
         if let Ok(mut connection) = pool.acquire().await
             && audit::event(&mut connection, &Event::DatabaseUnreachable { worker: worker.clone() }, None, None, None)
                 .await
                 .is_ok()
         {
-            return;
+            break;
         }
     }
+    flag.store(false, std::sync::atomic::Ordering::Release);
 }
 
 #[cfg(test)]

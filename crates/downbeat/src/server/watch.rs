@@ -15,18 +15,27 @@ pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Resu
 async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let watched: Vec<Watched> = registry.tasks.values().filter_map(RegisteredTask::watched).collect();
     let waits = history::waits_for_success(pool, &watched).await?;
+    let mut recovery_candidates: Vec<(&str, DateTime<Utc>)> = Vec::new();
     for (name, task) in &registry.tasks {
         let Some(&wait) = waits.get(*name) else { continue };
         if wait.overdue {
             report_overdue(pool, name, task.spec.limits.queue.name(), wait).await?;
         } else if let Some(last_success) = wait.last_success {
-            report_recovered(pool, name, last_success).await?;
+            recovery_candidates.push((name, last_success));
         }
     }
     // A task told overdue before a deploy switched it off is no longer expected to succeed, so its
     // lapse is closed once, as a success would close it.
+    let now = Utc::now();
     for task in registry.tasks.values().filter(|task| task.off().is_some()) {
-        report_recovered(pool, task.spec.name, Utc::now()).await?;
+        recovery_candidates.push((task.spec.name, now));
+    }
+    let recovering: std::collections::HashSet<String> =
+        audit::told_overdue_batch(pool, &recovery_candidates).await?.into_iter().collect();
+    for (name, since) in recovery_candidates {
+        if recovering.contains(name) {
+            report_recovered_locked(pool, name, since).await?;
+        }
     }
     Ok(())
 }
@@ -43,15 +52,8 @@ async fn report_overdue(pool: &PgPool, task: &str, queue: &str, wait: history::W
     transaction.commit().await
 }
 
-/// Raises `TaskRecovered` once when the task's latest lapse event is `TaskOverdue` and it has
-/// succeeded since. It is read first without the lock, so a task that is not recovering costs one
-/// indexed read, then again under the lock `report_overdue` takes.
-async fn report_recovered(pool: &PgPool, task: &str, last_success: DateTime<Utc>) -> sqlx::Result<()> {
-    let mut connection = pool.acquire().await?;
-    if audit::told_overdue_before(&mut connection, task, last_success).await?.is_none() {
-        return Ok(());
-    }
-    drop(connection);
+/// Raises `TaskRecovered` once under the per-task lapse lock `report_overdue` takes.
+async fn report_recovered_locked(pool: &PgPool, task: &str, last_success: DateTime<Utc>) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
     audit::lock_lapses(&mut transaction, task).await?;
     if let Some(overdue_since) = audit::told_overdue_before(&mut transaction, task, last_success).await? {
