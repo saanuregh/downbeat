@@ -1,7 +1,70 @@
 //! A database of its own for each test, and rows put straight into its tables.
 
-use sqlx::PgPool;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use sqlx::{Connection, PgConnection, PgPool};
+use tokio::sync::{Mutex, OnceCell};
 use uuid::Uuid;
+
+const TEMPLATE_SLOTS: usize = 8;
+static TEMPLATE_DBS: OnceCell<Vec<String>> = OnceCell::const_new();
+static TEMPLATE_LOCKS: [Mutex<()>; TEMPLATE_SLOTS] = [const { Mutex::const_new(()) }; TEMPLATE_SLOTS];
+static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+fn base_url() -> String {
+    std::env::var("TESTS_DATABASE_URL").expect("TESTS_DATABASE_URL is not set; run the tests with mise-tasks/test-rust")
+}
+
+/// Creates and migrates a small pool of template databases per test binary, so `Database::fresh`
+/// clones them in parallel instead of running the full schema migration for every test.
+async fn template_dbs(base: &str) -> &'static [String] {
+    TEMPLATE_DBS
+        .get_or_init(|| async {
+            let mut admin = PgConnection::connect(base).await.expect("the test cluster is reachable");
+            let prefix = format!("downbeat_template_{}", std::process::id());
+            let first = format!("{prefix}_0");
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {first}")))
+                .execute(&mut admin)
+                .await
+                .expect("a template database");
+            let url = base.replacen("/postgres", &format!("/{first}"), 1);
+            downbeat::migrate(&url).await.expect("the template schema is migrated");
+            // Ensure `downbeat::migrate`'s dropped pool has no lingering backend before cloning.
+            loop {
+                sqlx::query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+                )
+                .bind(&first)
+                .execute(&mut admin)
+                .await
+                .unwrap();
+                let remaining: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
+                        .bind(&first)
+                        .fetch_one(&mut admin)
+                        .await
+                        .unwrap();
+                if remaining == 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let mut names = Vec::with_capacity(TEMPLATE_SLOTS);
+            names.push(first.clone());
+            for slot in 1..TEMPLATE_SLOTS {
+                let copy = format!("{prefix}_{slot}");
+                sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {copy} TEMPLATE {first}")))
+                    .execute(&mut admin)
+                    .await
+                    .expect("a template database clone");
+                names.push(copy);
+            }
+            let _ = admin.close().await;
+            names
+        })
+        .await
+        .as_slice()
+}
 
 /// A database of its own for one test, created in the throwaway cluster `mise-tasks/test-rust` starts.
 pub struct Database {
@@ -11,22 +74,35 @@ pub struct Database {
 
 impl Database {
     pub async fn fresh() -> Database {
-        let database = Database::empty().await;
-        downbeat::migrate(&database.url).await.expect("the engine's tables are created");
-        database
+        let base = base_url();
+        let templates = template_dbs(&base).await;
+        let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed) % TEMPLATE_SLOTS;
+        let name = format!("test_{}", Uuid::new_v4().simple());
+        {
+            // Postgres rejects concurrent `CREATE DATABASE ... TEMPLATE` on the same source DB.
+            let _guard = TEMPLATE_LOCKS[slot].lock().await;
+            let mut admin = PgConnection::connect(&base).await.expect("the test cluster is reachable");
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name} TEMPLATE {}", templates[slot])))
+                .execute(&mut admin)
+                .await
+                .expect("a test database from template");
+            let _ = admin.close().await;
+        }
+        let url = base.replacen("/postgres", &format!("/{name}"), 1);
+        let pool = PgPool::connect(&url).await.expect("the test database is reachable");
+        Database { url, pool }
     }
 
     /// A database of its own with nothing in it: no `downbeat` schema.
     pub async fn empty() -> Database {
-        let base = std::env::var("TESTS_DATABASE_URL")
-            .expect("TESTS_DATABASE_URL is not set; run the tests with mise-tasks/test-rust");
-        let admin = PgPool::connect(&base).await.expect("the test cluster is reachable");
+        let base = base_url();
+        let mut admin = PgConnection::connect(&base).await.expect("the test cluster is reachable");
         let name = format!("test_{}", Uuid::new_v4().simple());
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-            .execute(&admin)
+            .execute(&mut admin)
             .await
             .expect("a test database");
-        admin.close().await;
+        let _ = admin.close().await;
         let url = base.replacen("/postgres", &format!("/{name}"), 1);
         let pool = PgPool::connect(&url).await.expect("the test database is reachable");
         Database { url, pool }

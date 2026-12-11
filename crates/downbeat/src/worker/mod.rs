@@ -226,7 +226,7 @@ async fn drive(
 
     // The child is started before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called.
-    let mut child = match ChildHandle::start(&context.spawner).await {
+    let mut child = match ChildHandle::start(&context.spawner, context.registry.settings.child_ready_within).await {
         Ok(child) => child,
         Err(error) => {
             return Decision::child_failed(&format!("the worker could not start a child process ({error})"));

@@ -199,6 +199,10 @@ pub struct Settings {
     pub stop_within: Duration,
     /// How often servers and workers look for work.
     pub poll: Duration,
+    /// How often a server checks watched tasks for overdue runs.
+    pub watch_every: Duration,
+    /// How long a new child process has to build the definition and report ready before it is killed.
+    pub child_ready_within: Duration,
     /// How an `Ok` returned after a shutdown's stop request ends.
     pub ok_after_stop: OkAfterStop,
 }
@@ -217,6 +221,8 @@ impl Settings {
         time_to_stop: Duration::from_secs(10),
         stop_within: Duration::from_secs(30),
         poll: Duration::from_secs(1),
+        watch_every: Duration::from_secs(30),
+        child_ready_within: Duration::from_secs(60),
         ok_after_stop: OkAfterStop::Succeeded,
     };
 
@@ -228,10 +234,15 @@ impl Settings {
         let lease = (self.lease < self.heartbeat * 2)
             .then(|| format!("the lease ({:?}) must be at least two heartbeats ({:?})", self.lease, self.heartbeat));
         // Both pace a loop: a zero interval cannot tick, and a zero sleep spins.
-        let zero = [("heartbeat", self.heartbeat), ("poll", self.poll)]
-            .into_iter()
-            .filter(|(_, every)| every.is_zero())
-            .map(|(name, _)| format!("the {name} must be more than zero"));
+        let zero = [
+            ("heartbeat", self.heartbeat),
+            ("poll", self.poll),
+            ("watch_every", self.watch_every),
+            ("child_ready_within", self.child_ready_within),
+        ]
+        .into_iter()
+        .filter(|(_, every)| every.is_zero())
+        .map(|(name, _)| format!("the {name} must be more than zero"));
         lease.into_iter().chain(zero).collect()
     }
 

@@ -31,7 +31,7 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
         (tick, |context| Box::pin(async move { fire::fire_due(&context.pool, &context.registry).await })),
         (tick, |context| Box::pin(async move { delivery::deliver(&context.pool, &context.registry).await })),
         (tick, |context| Box::pin(async move { backfill::drive(&context.pool, &context.registry).await })),
-        (Duration::from_secs(30), |context| {
+        (registry.settings.watch_every, |context| {
             Box::pin(async move { watch::watch_once(&context.pool, &context.registry).await })
         }),
     ];

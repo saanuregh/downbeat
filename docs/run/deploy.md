@@ -100,6 +100,8 @@ definition.settings(downbeat::Settings {
 | `time_to_stop` | 10 s | How long a function has to stop after it is asked to, before it is killed. A task may set its own ([task settings](../build/limits.md)). In a shutdown it still gets at most this one. |
 | `stop_within` | 30 s | The time the platform allows between SIGTERM and SIGKILL. |
 | `poll` | 1 s | How often servers and worker slots look for work. |
+| `watch_every` | 30 s | How often a server checks watched tasks for overdue runs. |
+| `child_ready_within` | 60 s | How long a new child process has to build the definition and report ready before it is killed. |
 | `ok_after_stop` | `OkAfterStop::Succeeded` | How an `Ok` returned after a shutdown asked the function or program to stop ends: `Succeeded` keeps it; `Stopped` drops it and its output and puts the run back in the queue, as for one that did not stop in time. A timeout or a cancel decides the ending either way. `check` prints it when it is `Stopped`. |
 
 The settings apply to every queue.

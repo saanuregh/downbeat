@@ -155,10 +155,9 @@ async fn a_child_that_is_not_ready_within_a_minute_is_given_up_on() {
     let run = client.start(echo, Text { text: "never called".into() }).await.unwrap().run_id();
     let given_up = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'queued'
-          AND queued_reason LIKE '%did not become ready within a minute%')"
+          AND queued_reason LIKE '%did not become ready within%')"
     );
-    // The run's child takes a minute to be given up on.
-    eventually(&database.pool, &given_up, Duration::from_secs(90)).await;
+    eventually(&database.pool, &given_up, SOON).await;
     let (calls, failures): (i32, i16) = sqlx::query_as("SELECT calls, failures FROM downbeat.run WHERE run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
@@ -392,4 +391,13 @@ async fn a_child_holds_no_database_connection_while_its_function_runs() {
         assert!(!connected.contains(child), "child {child} holds a database connection: {connected:?}");
     }
     assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
+}
+
+#[test]
+fn invalid_child_socket_descriptors_are_rejected_cleanly() {
+    for bad in ["-1", "0", "1", "2", "not-a-fd"] {
+        let (ok, output) = support::e2e_app_with(&[], &[("DOWNBEAT_CHILD_FD", bad)]);
+        assert!(!ok, "DOWNBEAT_CHILD_FD={bad} should fail: {output}");
+        assert!(output.contains("downbeat child:"), "DOWNBEAT_CHILD_FD={bad}: {output}");
+    }
 }

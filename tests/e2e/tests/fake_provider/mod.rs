@@ -6,6 +6,7 @@
 use downbeat_e2e::ScheduleGroup;
 use std::collections::HashMap;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,11 +52,19 @@ pub enum Spoil {
 pub struct Provider {
     pub base: String,
     keys: Arc<Keys>,
+    rotated: Arc<AtomicBool>,
     pub next_email: Arc<Mutex<String>>,
     pub next_spoil: Arc<Mutex<Option<Spoil>>>,
     /// The signature algorithms the discovery document lists.
     listed: Vec<String>,
     pending: Arc<Mutex<HashMap<String, (String, String)>>>,
+}
+
+impl Provider {
+    /// Switches the provider's active signing key and published JWKS to a new key (`k2`).
+    pub fn rotate_key(&self) {
+        self.rotated.store(true, Ordering::SeqCst);
+    }
 }
 
 async fn discovery(State(provider): State<Provider>) -> Json<Value> {
@@ -74,8 +83,10 @@ async fn discovery(State(provider): State<Provider>) -> Json<Value> {
 /// The provider's signing keys, fixed so that no test generates a key. They sign only test tokens,
 /// so committing them is safe.
 struct Keys {
-    /// Signs every token, as `k1`.
+    /// Signs every token initially, as `k1`.
     rsa: CoreRsaPrivateSigningKey,
+    /// Signs tokens after `rotate_key()`, published as `k2`.
+    rotated_rsa: CoreRsaPrivateSigningKey,
     /// Signs the tokens spoiled with [`Spoil::OtherKey`]; never published.
     other_rsa: CoreRsaPrivateSigningKey,
 }
@@ -86,6 +97,7 @@ impl Keys {
             |pem, kid: &str| CoreRsaPrivateSigningKey::from_pem(pem, Some(JsonWebKeyId::new(kid.into()))).unwrap();
         Keys {
             rsa: rsa(include_str!("rsa_test_key.pem"), "k1"),
+            rotated_rsa: rsa(include_str!("other_rsa_test_key.pem"), "k2"),
             other_rsa: rsa(include_str!("other_rsa_test_key.pem"), "k1"),
         }
     }
@@ -94,7 +106,8 @@ impl Keys {
 async fn jwks(State(provider): State<Provider>) -> Json<Value> {
     // No `alg` on the key: it then checks an RS512 token as well as an RS256 one, so only the
     // console's own algorithm check refuses the first.
-    let keys = [provider.keys.rsa.as_verification_key()];
+    let active = if provider.rotated.load(Ordering::SeqCst) { &provider.keys.rotated_rsa } else { &provider.keys.rsa };
+    let keys = [active.as_verification_key()];
     Json(json!({ "keys": keys }))
 }
 
@@ -144,15 +157,18 @@ async fn token(
             claims["exp"] = json!(now - 3600);
         }
     }
-    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": "k1", "typ": "JWT" }).to_string());
+    let rotated = provider.rotated.load(Ordering::SeqCst);
+    let kid = if rotated { "k2" } else { "k1" };
+    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": kid, "typ": "JWT" }).to_string());
     let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
     let signed = format!("{header}.{payload}");
     let message = signed.as_bytes();
     let keys = &provider.keys;
+    let active = if rotated { &keys.rotated_rsa } else { &keys.rsa };
     let signature = match spoil {
-        Some(Spoil::Rs512) => keys.rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512, message).unwrap(),
+        Some(Spoil::Rs512) => active.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512, message).unwrap(),
         Some(Spoil::OtherKey) => keys.other_rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
-        _ => keys.rsa.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
+        _ => active.sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message).unwrap(),
     };
     let id_token = format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature));
     Ok(Json(json!({ "access_token": "access", "token_type": "Bearer", "expires_in": 300, "id_token": id_token })))
@@ -167,6 +183,7 @@ async fn start_provider(listed: &[&str]) -> Provider {
     let provider = Provider {
         base,
         keys: Arc::new(Keys::load()),
+        rotated: Arc::new(AtomicBool::new(false)),
         next_email: Arc::new(Mutex::new(String::new())),
         next_spoil: Arc::default(),
         listed: listed.iter().map(|algorithm| (*algorithm).to_owned()).collect(),

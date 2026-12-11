@@ -54,7 +54,7 @@ pub async fn finished_or_explain(
             unfinished(pool, run_id).await,
             explain()
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -72,7 +72,7 @@ pub async fn finished_task(pool: &PgPool, task: &str, within: Duration) -> Finis
             return row;
         }
         assert!(tokio::time::Instant::now() < deadline, "no run of {task} finished within {within:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -85,7 +85,7 @@ pub async fn eventually(pool: &PgPool, sql: &str, within: Duration) {
             return;
         }
         assert!(tokio::time::Instant::now() < deadline, "`{sql}` did not hold within {within:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -105,7 +105,7 @@ pub async fn delivered(path: &std::path::Path, within: Duration) -> String {
             return text;
         }
         assert!(tokio::time::Instant::now() < deadline, "{} was not delivered within {within:?}", path.display());
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -114,7 +114,7 @@ pub async fn until_answers(url: &str) {
     let deadline = tokio::time::Instant::now() + super::SOON;
     while reqwest::get(url).await.is_err() {
         assert!(tokio::time::Instant::now() < deadline, "{url} did not come up");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

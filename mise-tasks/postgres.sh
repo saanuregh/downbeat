@@ -9,12 +9,14 @@ postgres_image=docker.io/library/postgres:18.7
 read -r -a postgres_options <<<"${DEV_PG_OPTIONS:-}"
 if [ -n "${DEV_PG_ON_DISK:-}" ]; then
   postgres_data=(--volume /var/lib/postgresql)
+  postgres_fast=()
 else
   postgres_data=(--tmpfs /var/lib/postgresql)
+  postgres_fast=(-c synchronous_commit=off -c full_page_writes=off)
 fi
 postgres_container="$(podman run --detach --rm "${postgres_data[@]}" --shm-size 256m \
   --publish 127.0.0.1::5432 --env POSTGRES_USER=downbeat --env POSTGRES_HOST_AUTH_METHOD=trust \
-  "$postgres_image" -c max_connections=400 -c fsync=off "${postgres_options[@]}")"
+  "$postgres_image" -c max_connections=400 -c fsync=off "${postgres_fast[@]}" "${postgres_options[@]}")"
 stop_postgres() {
   podman rm --force --volumes --time 0 "$postgres_container" >/dev/null 2>&1 || true
 }

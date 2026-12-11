@@ -57,6 +57,7 @@ const REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60)
 struct Discovered {
     metadata: CoreProviderMetadata,
     fetched_at: std::time::Instant,
+    refreshed_on_failure_at: Option<std::time::Instant>,
 }
 
 /// The identity provider, discovered at start and refreshed periodically or on key rotation, and
@@ -86,7 +87,11 @@ impl Provider {
         let http = ProviderHttp::new().map_err(|error| discovery(error.into()))?;
         let metadata = fetch_metadata(&sign_in.issuer, &http).await.map_err(discovery)?;
         Ok(Provider {
-            discovered: tokio::sync::RwLock::new(Discovered { metadata, fetched_at: std::time::Instant::now() }),
+            discovered: tokio::sync::RwLock::new(Discovered {
+                metadata,
+                fetched_at: std::time::Instant::now(),
+                refreshed_on_failure_at: None,
+            }),
             http,
             config,
         })
@@ -101,19 +106,34 @@ impl Provider {
     async fn client(&self) -> Result<Client, Refusal> {
         let stale = self.discovered.read().await.fetched_at.elapsed() >= METADATA_TTL;
         if stale {
-            let _ = self.refresh(METADATA_TTL).await;
+            let _ = self.refresh_if_stale().await;
         }
         let metadata = self.discovered.read().await.metadata.clone();
         self.client_from(metadata)
     }
 
-    /// Re-fetches discovery metadata (and its JWKS) if at least `min_age` has passed since the
-    /// last fetch, returning `true` when new metadata was stored.
-    async fn refresh(&self, min_age: std::time::Duration) -> bool {
+    /// Re-fetches discovery metadata (and its JWKS) once [`METADATA_TTL`] has elapsed.
+    async fn refresh_if_stale(&self) -> bool {
         let mut guard = self.discovered.write().await;
-        if guard.fetched_at.elapsed() < min_age {
+        if guard.fetched_at.elapsed() < METADATA_TTL {
             return false;
         }
+        self.fetch_into(&mut guard).await
+    }
+
+    /// Re-fetches discovery metadata after a token verification failure, rate-limited by
+    /// [`REFRESH_COOLDOWN`] between on-demand refreshes so a key rotation right after startup still
+    /// refreshes immediately while repeated bad tokens cannot hammer the provider.
+    async fn refresh_on_failure(&self) -> bool {
+        let mut guard = self.discovered.write().await;
+        if guard.refreshed_on_failure_at.is_some_and(|at| at.elapsed() < REFRESH_COOLDOWN) {
+            return false;
+        }
+        guard.refreshed_on_failure_at = Some(std::time::Instant::now());
+        self.fetch_into(&mut guard).await
+    }
+
+    async fn fetch_into(&self, guard: &mut Discovered) -> bool {
         match fetch_metadata(&self.config.sign_in.issuer, &self.http).await {
             Ok(metadata) => {
                 guard.metadata = metadata;
@@ -347,7 +367,7 @@ async fn sign_in(
     let claims = match id_token.claims(&verifier, &nonce) {
         Ok(claims) => claims.clone(),
         Err(first_error) => {
-            if provider.refresh(REFRESH_COOLDOWN).await {
+            if provider.refresh_on_failure().await {
                 let refreshed = provider.client().await?;
                 let verifier = refreshed.id_token_verifier().set_allowed_algs([ACCEPTED_ALGORITHM]);
                 id_token

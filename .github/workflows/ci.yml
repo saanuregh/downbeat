@@ -20,6 +20,8 @@ jobs:
       # Reads the version and components from rust-toolchain.toml.
       - uses: actions-rust-lang/setup-rust-toolchain@v2
 
+      - uses: Swatinem/rust-cache@v2
+
       # The same checks as `mise run check`.
       - name: Check
         run: mise-tasks/check

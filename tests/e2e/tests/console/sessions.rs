@@ -246,3 +246,15 @@ async fn the_server_refuses_to_serve_the_console_without_a_64_byte_cookie_key() 
     assert!(log.contains("DOWNBEAT_COOKIE_KEY is not base64"), "{log}");
     assert!(!log.contains("at all!"), "the error shows the secret");
 }
+
+#[tokio::test]
+async fn signing_in_after_the_provider_rotates_its_signing_key_refreshes_jwks_and_succeeds() {
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, BY_DOMAIN).await;
+    let first = signed_in(&provider, &console.base, "asha@example.com").await;
+    assert_eq!(overview(&console.base, &first).await.0, 200);
+
+    provider.rotate_key();
+    let second = signed_in(&provider, &console.base, "ben@example.com").await;
+    assert_eq!(overview(&console.base, &second).await.0, 200);
+}

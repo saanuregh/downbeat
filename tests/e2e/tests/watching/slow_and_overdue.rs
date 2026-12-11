@@ -185,6 +185,26 @@ async fn the_slow_threshold_is_at_least_one_second() {
     assert!(slow(&rpc, past).await.0);
 }
 
+/// Shifts all history and audit timestamps backwards by `seconds`, standing for elapsed wall-clock time.
+async fn age_records(pool: &PgPool, seconds: f64) {
+    sqlx::query(
+        "UPDATE downbeat.run_history
+            SET created_at = created_at - make_interval(secs => $1),
+                started_at = started_at - make_interval(secs => $1),
+                finished_at = finished_at - make_interval(secs => $1),
+                marked_at = marked_at - make_interval(secs => $1)",
+    )
+    .bind(seconds)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE downbeat.audit SET at = at - make_interval(secs => $1)")
+        .bind(seconds)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// 16.4: a task that has never run is never overdue; one that never succeeded is, from its first run.
 #[tokio::test]
 async fn overdue_counts_from_the_first_run_when_nothing_succeeded() {
@@ -196,7 +216,7 @@ async fn overdue_counts_from_the_first_run_when_nothing_succeeded() {
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "its first run is recent");
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    age_records(&database.pool, 3.0).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
     let told = events(&database.pool, "task_overdue", "expected_often").await;
@@ -217,7 +237,10 @@ async fn a_scheduled_task_that_never_ran_is_overdue_from_its_schedules_registrat
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "its schedule was registered just now");
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    sqlx::query("UPDATE downbeat.schedule_state SET registered_at = registered_at - interval '3 seconds'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition()).await.unwrap();
     watch(&database.pool).await;
     let told = events(&database.pool, "task_overdue", task).await;
@@ -234,7 +257,7 @@ async fn overdue_is_told_once_per_lapse() {
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "it succeeded recently");
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    age_records(&database.pool, 3.0).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
     let told = events(&database.pool, "task_overdue", "expected_often").await;
@@ -246,7 +269,7 @@ async fn overdue_is_told_once_per_lapse() {
     watch(&database.pool).await;
     assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1, "it just succeeded");
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    age_records(&database.pool, 3.0).await;
     watch(&database.pool).await;
     watch(&database.pool).await;
     assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
@@ -353,7 +376,7 @@ async fn a_lapse_after_a_marked_success_is_told() {
     watch(&database.pool).await;
     assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1, "it was just marked");
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    age_records(&database.pool, 3.0).await;
     watch(&database.pool).await;
     assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
 }
@@ -394,7 +417,7 @@ async fn an_overdue_task_that_succeeds_again_is_told_recovered_once() {
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_recovered", "expected_often").await.is_empty(), "never overdue");
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    age_records(&database.pool, 3.0).await;
     watch(&database.pool).await;
     let overdue = events(&database.pool, "task_overdue", "expected_often").await;
     assert_eq!(overdue.len(), 1, "{overdue:?}");
@@ -415,7 +438,7 @@ async fn an_overdue_task_that_succeeds_again_is_told_recovered_once() {
     let since: chrono::DateTime<chrono::Utc> = serde_json::from_value(recovered[0]["overdue_since"].clone()).unwrap();
     assert_eq!(since, told_at);
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    age_records(&database.pool, 3.0).await;
     watch(&database.pool).await;
     assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 2, "a new lapse");
     assert_eq!(events(&database.pool, "task_recovered", "expected_often").await.len(), 1, "not yet recovered");

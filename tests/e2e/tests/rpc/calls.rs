@@ -336,3 +336,54 @@ async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
     let unauthenticated = (Code::Application, Some(ErrorCode::Unauthenticated));
     assert_eq!(refusal(&refused), unauthenticated, "another key is refused: {refused}");
 }
+
+#[tokio::test]
+async fn concurrent_runs_get_under_a_tiny_connection_pool_does_not_deadlock() {
+    let database = Database::fresh().await;
+    let (key, hash) = support::rpc::new_key();
+    let api_keys = format!("caller={hash}");
+    let listen = format!("127.0.0.1:{}", support::free_port());
+    let _app = support::App::with_env(
+        &database,
+        &["server", "worker"],
+        downbeat_e2e::ScheduleGroup::Base,
+        &[
+            ("DOWNBEAT_QUEUES", "default=1"),
+            ("DOWNBEAT_CONNECTIONS", "2"),
+            ("DOWNBEAT_LISTEN", &listen),
+            ("DOWNBEAT_API_KEYS", &api_keys),
+        ],
+    );
+    let base = format!("http://{listen}");
+    support::wait_until_up(&base).await;
+    let client = Client::new(&base, key);
+    let started: Started = client
+        .call_as(Request::TasksStart {
+            name: "echo".into(),
+            request: start_echo("pool-stress"),
+            idempotency_key: None,
+            preview: false,
+        })
+        .await
+        .unwrap();
+    let run_id = started.run_id();
+    support::finished(&database.pool, run_id, support::SOON).await;
+
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let client = client.clone();
+        calls.spawn(async move { client.call_as::<RunView>(Request::RunsGet { id: run_id }).await });
+    }
+    let all = tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        let mut count = 0;
+        while let Some(result) = calls.join_next().await {
+            let view = result.unwrap().unwrap();
+            assert_eq!(view.run_id, run_id);
+            count += 1;
+        }
+        count
+    })
+    .await
+    .expect("concurrent runs.get timed out — possible connection-pool self-deadlock");
+    assert_eq!(all, 20);
+}

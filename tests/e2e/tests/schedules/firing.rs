@@ -55,13 +55,14 @@ pub(super) fn ago(minutes: i64) -> DateTime<Utc> {
 }
 
 /// The latest ten-minute mark, the latest occurrence of the schedules that fire every ten
-/// minutes. Waits first when now is within twenty seconds of a mark, so a test that fires soon
-/// after, even on a loaded machine, sees the same latest occurrence.
+/// minutes. Waits briefly only when now is within a few seconds of a mark, so a test that fires
+/// soon after sees the same latest occurrence.
 async fn latest_mark() -> DateTime<Utc> {
     let now = Utc::now();
     let into = i64::from(now.minute() % 10) * 60 + i64::from(now.second());
-    if !(20..=580).contains(&into) {
-        tokio::time::sleep(std::time::Duration::from_secs(41)).await;
+    if !(2..=595).contains(&into) {
+        let wait = u64::try_from((602 - into).rem_euclid(600)).unwrap().max(1);
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
     let now = Utc::now();
     let into = i64::from(now.minute() % 10) * 60 + i64::from(now.second());

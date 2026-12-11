@@ -202,6 +202,8 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
             // Leaves one second to drain, after the grace and five seconds to release runs.
             stop_within: Duration::from_secs(7),
             poll: Duration::from_millis(200),
+            watch_every: Duration::from_secs(1),
+            child_ready_within: Duration::from_secs(2),
             // `tests/lifecycle/grace.rs` sets E2E_OK_AFTER_STOP_STOPPED to hand an `Ok` at shutdown to the stop.
             ok_after_stop: if std::env::var_os(OK_AFTER_STOP_STOPPED).is_some() {
                 OkAfterStop::Stopped

@@ -101,10 +101,16 @@ async fn children_are_the_first_to_go_when_memory_runs_out_and_die_with_their_wo
     }
 
     app.kill();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let alive: Vec<&u32> =
-        children.iter().filter(|child| std::path::Path::new(&format!("/proc/{child}")).exists()).collect();
-    assert!(alive.is_empty(), "children outlived their worker: {alive:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let alive: Vec<&u32> =
+            children.iter().filter(|child| std::path::Path::new(&format!("/proc/{child}")).exists()).collect();
+        if alive.is_empty() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "children outlived their worker: {alive:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]

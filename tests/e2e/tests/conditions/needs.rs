@@ -43,7 +43,11 @@ async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
     assert_eq!(finished(&database.pool, succeeded, SOON).await.status, "succeeded");
     assert_eq!(outcome(3).await, ("succeeded".to_owned(), None), "a success within four seconds meets it");
 
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    sqlx::query("UPDATE downbeat.run_history SET finished_at = finished_at - interval '10 seconds' WHERE run_id = $1")
+        .bind(succeeded)
+        .execute(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(outcome(4).await, unmet, "the success is now older than the window");
 }
 

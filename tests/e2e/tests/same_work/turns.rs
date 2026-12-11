@@ -386,3 +386,78 @@ async fn a_retry_waits_while_another_date_s_try_of_the_same_input_runs() {
         "the retry started at {retried_at}, before the other date's try ended at {second_ended}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_starts_of_the_same_work_deduplicate_to_one_run() {
+    let database = Database::fresh().await;
+    database.hold("echo").await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+
+    let mut starts = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let client = client.clone();
+        starts.spawn(async move { client.start(echo, Text { text: "same-work".into() }).await.unwrap() });
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut created = 0usize;
+    let mut joined = 0usize;
+    while let Some(result) = starts.join_next().await {
+        match result.unwrap() {
+            downbeat::Started::New(id) => {
+                ids.insert(id);
+                created += 1;
+            }
+            downbeat::Started::Joined(id) => {
+                ids.insert(id);
+                joined += 1;
+            }
+            other @ downbeat::Started::Repeated(_) => panic!("unexpected start outcome: {other:?}"),
+        }
+    }
+    assert_eq!(ids.len(), 1, "all 16 concurrent starts must resolve to one run: {ids:?}");
+    assert_eq!((created, joined), (1, 15));
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'echo'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_runs_in_the_same_turn_never_overlap() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app =
+        App::with_env(&database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=4")]);
+    let dir = std::env::temp_dir().join(format!("turn-stress-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut runs = Vec::new();
+    for n in 0..6 {
+        let file = dir.join(format!("file-{n}"));
+        std::fs::write(&file, "ready").unwrap();
+        let id = client
+            .start(waits_its_turn_for_file, InLane { lane: "shared-lane".into(), text: file.display().to_string() })
+            .await
+            .unwrap()
+            .run_id();
+        runs.push(id);
+    }
+    for run in &runs {
+        let done = finished(&database.pool, *run, SOON).await;
+        assert_eq!(done.status, "succeeded", "{}", done.reason);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT started_at, finished_at FROM downbeat.run_history
+          WHERE task_name = 'waits_its_turn_for_file' ORDER BY started_at",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(spans.len(), 6);
+    spans.sort_by_key(|(start, _)| *start);
+    for pair in spans.windows(2) {
+        assert!(pair[1].0 >= pair[0].1, "two runs in the same lane overlapped: {:?} and {:?}", pair[0], pair[1]);
+    }
+}
