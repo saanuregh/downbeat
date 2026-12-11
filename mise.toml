@@ -7,8 +7,8 @@ min_version = "2026.11.0"
 idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
-"aqua:koalaman/shellcheck" = "0.11.0"
-"aqua:rhysd/actionlint" = "1.7.12"
+"aqua:koalaman/shellcheck" = "0.11"
+"aqua:rhysd/actionlint" = "1.7"
 
 [tasks.fmt]
 description = "Format the Rust code"

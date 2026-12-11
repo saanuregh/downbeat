@@ -20,7 +20,7 @@ mod warnings;
 use std::any::TypeId;
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 pub use crate::rpc::types::Started;

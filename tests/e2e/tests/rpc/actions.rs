@@ -201,7 +201,7 @@ async fn concurrent_retries_with_one_idempotency_key_create_one_run() {
             preview: false,
         })
     });
-    let results = futures::future::join_all(attempts).await;
+    let results = futures_util::future::join_all(attempts).await;
     let ids: std::collections::BTreeSet<_> = results.into_iter().map(|result| result.unwrap().run_id()).collect();
     assert_eq!(ids.len(), 1, "{ids:?}");
 }

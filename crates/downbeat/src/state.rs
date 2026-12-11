@@ -6,7 +6,7 @@ use std::any::type_name;
 use std::fmt::Display;
 use std::future::Future;
 
-use futures::future::BoxFuture;
+use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
 
 use crate::task::TaskError;

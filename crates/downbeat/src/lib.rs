@@ -160,7 +160,7 @@ pub mod __private {
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
     pub use crate::time::parse_time;
     pub use chrono::{NaiveDate, NaiveTime};
-    pub use futures::future::BoxFuture;
+    pub use futures_util::future::BoxFuture;
     pub use inventory;
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;

@@ -367,7 +367,7 @@ fn keyed(task: &RegisteredTask, input: Value) -> KeyedInput {
 
 /// Answers a question the record answers at once.
 pub(super) fn answered<T>(question: impl Future<Output = Result<T, Infallible>>) -> T {
-    futures::FutureExt::now_or_never(question).expect("the record answers at once").unwrap_or_else(never)
+    futures_util::FutureExt::now_or_never(question).expect("the record answers at once").unwrap_or_else(never)
 }
 
 pub(super) fn never<T>(never: Infallible) -> T {

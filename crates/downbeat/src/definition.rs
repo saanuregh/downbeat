@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use futures::future::BoxFuture;
+use futures_util::future::BoxFuture;
 
 use crate::events::EventDelivery;
 use crate::pipeline::Pipeline;

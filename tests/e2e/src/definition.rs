@@ -108,17 +108,19 @@ pub struct AppState {
 impl AppState {
     /// Builds the state, as the engine does on a task's first use of it in a process: counted, and
     /// recorded or failed as `E2E_STATE_BUILDS_DIR` and `E2E_STATE_FAILS` ask.
-    async fn build() -> Result<AppState, String> {
+    fn build() -> std::future::Ready<Result<AppState, String>> {
         let count = STATE_BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
         let built_in = std::process::id();
         if let Some(dir) = std::env::var_os(STATE_BUILDS_DIR) {
             let file = std::path::Path::new(&dir).join(format!("built-{built_in}-{count}"));
-            tokio::fs::write(file, "").await.map_err(|error| error.to_string())?;
+            if let Err(error) = std::fs::write(file, "") {
+                return std::future::ready(Err(error.to_string()));
+            }
         }
-        match std::env::var(STATE_FAILS) {
+        std::future::ready(match std::env::var(STATE_FAILS) {
             Ok(text) => Err(text),
             Err(_) => Ok(AppState { built_in }),
-        }
+        })
     }
 }
 
