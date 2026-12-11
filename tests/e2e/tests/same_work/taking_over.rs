@@ -174,18 +174,18 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, end_of_the_day) = today_s_window();
 
-    fire_today(pool, "waits_for_the_evening").await;
+    fire_today(pool, "at_midnight_without_a_window").await;
     let (run, _, _, waits, expires_at) = the_window_run(pool).await;
-    assert!(waits && expires_at.is_none(), "the first schedule's run waits for the evening and never expires");
+    assert!(!waits && expires_at.is_none(), "the first schedule's run may start now and never expires");
     fire_today(pool, "starts_by_the_evening").await;
 
     let (taken, schedule, due_at, waits, expires_at) = the_window_run(pool).await;
     assert_eq!(taken, run, "the second schedule's occurrence joined the queued run");
     assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"), "the run is the later occurrence's");
     assert_eq!(due_at, midnight);
-    assert!(!waits, "it starts as the later schedule says, without waiting for the evening");
+    assert!(!waits, "it still may start now");
     assert_eq!(expires_at, Some(end_of_the_day), "and expires at the later schedule's start_by");
-    let earlier = ("waits_for_the_evening".to_owned(), midnight, run, "taken_over".to_owned());
+    let earlier = ("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned());
     assert_eq!(no_runs(pool).await, vec![earlier], "only the earlier occurrence made no run");
 
     // Finished, the run is on the calendar under the occurrence it now belongs to.
@@ -196,7 +196,7 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
         let entry = calendar.entries.iter().find(|entry| entry.schedule == schedule && entry.at == midnight);
         entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{schedule}: {calendar:?}"))
     };
-    let earlier = became("waits_for_the_evening");
+    let earlier = became("at_midnight_without_a_window");
     assert_eq!((earlier.run_id, earlier.status), (run, RunStatus::Skipped), "{earlier:?}");
     assert!(
         earlier.reason.contains("starts_by_the_evening") && earlier.reason.contains("00:00"),
@@ -305,57 +305,6 @@ async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
     assert_eq!(no_runs(pool).await, vec![joined]);
 }
 
-/// The run's earliest start.
-async fn run_at(pool: &PgPool, run: Uuid) -> DateTime<Utc> {
-    sqlx::query_scalar("SELECT run_at FROM downbeat.run WHERE run_id = $1").bind(run).fetch_one(pool).await.unwrap()
-}
-
-// Rule 5.2: a take-over does not make a run that may already start wait again. A person's start
-// joined a run waiting for its schedule's `not_before` and ended the wait; a later occurrence that
-// takes the run over gives it its schedule, due time and expiry, but not its start.
-#[tokio::test]
-async fn a_take_over_keeps_the_start_a_person_s_join_brought_forward() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    measure::register_schedules(pool, firing()).await.unwrap();
-    let (midnight, end_of_the_day) = today_s_window();
-    fire_today(pool, "waits_for_the_evening").await;
-    let (run, _, _, waits, _) = the_window_run(pool).await;
-    assert!(waits, "the run waits for the evening");
-    let client = InAppClient::connect(firing, &database.url).await.unwrap();
-    let started = client
-        .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
-        .for_date(midnight.date_naive())
-        .await
-        .unwrap()
-        .run_id();
-    assert_eq!(started, run, "the person's start joined the scheduled run");
-    let (.., waits, _) = the_window_run(pool).await;
-    assert!(!waits, "and ended its wait");
-    let started_at = run_at(pool, run).await;
-    // The join made the run due when the person started it; as if that were before the later
-    // occurrence was due.
-    sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
-        .bind(run)
-        .bind(midnight)
-        .execute(pool)
-        .await
-        .unwrap();
-
-    fire_today(pool, "starts_by_the_evening").await;
-    let (taken, schedule, due_at, waits, expires_at) = the_window_run(pool).await;
-    assert_eq!(
-        (taken, schedule.as_deref(), due_at, expires_at),
-        (run, Some("starts_by_the_evening"), midnight, Some(end_of_the_day)),
-        "the later occurrence took the run over"
-    );
-    assert!(!waits, "it still may start now");
-    let now_at = run_at(pool, run).await;
-    assert!(now_at <= started_at, "its start is not later than the person's: {now_at}, was {started_at}");
-    let earlier = ("waits_for_the_evening".to_owned(), midnight, run, "taken_over".to_owned());
-    assert_eq!(no_runs(pool).await, vec![earlier]);
-}
-
 /// Waits until this many statements of this test's database wait for a lock.
 async fn waiting_for_a_lock(pool: &PgPool, count: i64) {
     let waiting = format!(
@@ -374,7 +323,7 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, _) = today_s_window();
-    fire_today(pool, "waits_for_the_evening").await;
+    fire_today(pool, "at_midnight_without_a_window").await;
     let (run, ..) = the_window_run(pool).await;
 
     // Each firing pass locks the due schedules it fires, so the second pass gets only the schedule
@@ -413,7 +362,7 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
     let between = if last == one { other } else { one };
     let mut expected = vec![
         (between.to_owned(), midnight, run, "taken_over".to_owned()),
-        ("waits_for_the_evening".to_owned(), midnight, run, "taken_over".to_owned()),
+        ("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned()),
     ];
     expected.sort();
     assert_eq!(no_runs(pool).await, expected, "each occurrence before the last made no run, once");

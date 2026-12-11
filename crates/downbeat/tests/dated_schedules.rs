@@ -1,7 +1,8 @@
 //! A task's schedules fire only on the task's own dates; a schedule may pick the date before, and
 //! with an `.on` rule may run only on the day after one of the task's dates or only on its rule's
 //! dates; a dates rule that takes the input is asked with the input each schedule gives. A
-//! schedule's own window sets when each run it makes may start and by when.
+//! schedule's own window sets by when each run it makes may start; the task's `not_before` holds a
+//! run that fires too early.
 
 use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, Utc};
 use downbeat::prelude::*;
@@ -213,6 +214,11 @@ fn prices_published(date: NaiveDate) -> NaiveDateTime {
     date.and_time(time!("07:00"))
 }
 
+/// 09:00 on the date, a local time.
+fn prices_stale(date: NaiveDate) -> NaiveDateTime {
+    date.and_time(time!("09:00"))
+}
+
 #[task]
 async fn close_books(_run: Run, market: String) -> TaskResult<()> {
     let _ = market;
@@ -239,8 +245,9 @@ fn windows(pipeline: &mut Pipeline) {
     );
     pipeline
         .task(load_prices)
-        .schedule(daily_at(time!("06:00")).named("load_early").not_before(prices_published))
-        .schedule(daily_at(time!("08:00")).named("load_late").not_before(prices_published));
+        .not_before(prices_published)
+        .schedule(daily_at(time!("06:00")).named("load_early").start_by(prices_stale))
+        .schedule(daily_at(time!("08:00")).named("load_late"));
     pipeline
         .task(sync_quotes)
         .schedule(every(30.minutes()).named("sync_often"))
@@ -260,24 +267,51 @@ fn a_schedule_s_start_by_is_the_expiry_of_each_run_it_makes() {
         .unwrap()
         .into_iter()
         .filter(|firing| firing.schedule == "confirm_from_the_bucket")
-        .map(|firing| (firing.occurrence.local().time(), firing.not_before, firing.expires_at, firing.expires_quietly))
+        .map(|firing| (firing.occurrence.local().time(), firing.waits_for, firing.expires_at, firing.expires_quietly))
         .collect();
     let deadline = Some(kolkata(friday, time!("19:00")));
     assert_eq!(firings, [(time!("17:05"), None, deadline, true), (time!("18:05"), None, deadline, true)]);
 }
 
 #[test]
-fn a_schedule_s_not_before_moves_its_run_s_earliest_start_and_only_later() {
+fn a_run_before_its_task_s_not_before_waits_for_it_within_both_windows() {
     let schedules = Schedules::of(definition()).unwrap();
     let friday = downbeat::date!("2026-11-27");
     let day = schedules.of_task(load_prices).day(friday).unwrap();
-    let starts: Vec<_> = day.iter().map(|firing| (firing.schedule.as_str(), firing.not_before)).collect();
+    let starts: Vec<_> = day
+        .iter()
+        .map(|firing| {
+            (firing.schedule.as_str(), firing.earliest_start, firing.latest_start, firing.waits_for.as_deref())
+        })
+        .collect();
+    let saturday = friday.succ_opt().unwrap();
     assert_eq!(
         starts,
-        [("load_early", Some(kolkata(friday, time!("07:00")))), ("load_late", None)],
-        "an occurrence after the not_before starts when it fires"
+        [
+            (
+                "load_early",
+                Some(kolkata(friday, time!("07:00"))),
+                Some(kolkata(friday, time!("09:00"))),
+                Some("prices_published")
+            ),
+            ("load_late", Some(kolkata(friday, time!("08:00"))), Some(kolkata(saturday, time!("08:00"))), None),
+        ],
+        "the earlier run waits for the task's not_before and must start by its schedule's start_by; the later one \
+         starts when it fires and has the task's start_within"
     );
-    assert!(day.iter().all(|firing| firing.expires_at.is_none() && !firing.expires_quietly), "{day:#?}");
+    assert!(!day[1].expires_quietly && day[1].expires_at.is_none(), "{day:#?}");
+
+    let printed = downbeat::testing::day(definition(), friday).unwrap();
+    assert!(
+        printed.contains(
+            "\n06:00  load_early: load_prices for 2026-11-27, may start 07:00 until 09:00, waits 1h for prices_published\n"
+        ),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("\n08:00  load_late: load_prices for 2026-11-27, may start 08:00 until 2026-11-28 08:00\n"),
+        "{printed}"
+    );
 }
 
 #[test]
@@ -287,7 +321,8 @@ fn an_every_schedule_s_runs_expire_quietly_one_interval_after_they_are_due_unles
     let day = schedules.of_task(sync_quotes).day(friday).unwrap();
     let often = day.iter().find(|firing| firing.schedule == "sync_often").unwrap();
     assert_eq!(often.expires_at, Some(often.occurrence.at() + chrono::TimeDelta::minutes(30)));
-    assert!(often.expires_quietly && often.not_before.is_none(), "{often:?}");
+    assert!(often.expires_quietly && often.waits_for.is_none(), "{often:?}");
+    assert_eq!(often.latest_start, often.expires_at, "its start_within is shorter than the task's");
     let hourly = day.iter().find(|firing| firing.schedule == "sync_hourly").unwrap();
     assert_eq!(hourly.expires_at, Some(hourly.occurrence.at() + chrono::TimeDelta::hours(3)), "its start_within");
     assert!(hourly.expires_quietly, "an every schedule's runs always expire quietly");

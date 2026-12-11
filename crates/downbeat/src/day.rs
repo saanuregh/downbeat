@@ -81,47 +81,29 @@ fn of_schedule(registry: &Registry, compiled: &CompiledSchedule, date: NaiveDate
     firings.iter().map(|firing| item(firing, run_line(registry, compiled, date, firing))).collect()
 }
 
-/// What one occurrence comes to: the task, the date its run is for and when the run may start, or
+/// What one occurrence comes to: the task, the date its run is for, when the run may start and,
+/// when its task's `not_before` holds it past the occurrence, how long it waits and for what; or
 /// why it makes no run.
 fn run_line(registry: &Registry, compiled: &CompiledSchedule, date: NaiveDate, firing: &Firing) -> String {
     let task = compiled.task;
-    let (Some(for_date), None) = (firing.for_date, &firing.skipped) else {
+    let (Some(for_date), None, Some(earliest)) = (firing.for_date, &firing.skipped, firing.earliest_start) else {
         let reason = firing.skipped.as_deref().unwrap_or("no date");
         return format!("{task} makes no run: {reason}");
     };
     let zone = registry.zone;
-    match window(registry, compiled, firing, for_date) {
-        Ok((earliest, Some(latest))) => format!(
+    let mut line = match firing.latest_start {
+        Some(latest) => format!(
             "{task} for {for_date}, may start {} until {}",
             time_on(earliest, date, zone),
             time_on(latest, date, zone)
         ),
-        Ok((earliest, None)) => format!("{task} for {for_date}, may start from {}", time_on(earliest, date, zone)),
-        Err(error) => format!("{task} for {for_date}: {error}"),
+        None => format!("{task} for {for_date}, may start from {}", time_on(earliest, date, zone)),
+    };
+    if let Some(function) = &firing.waits_for {
+        let wait = (earliest - firing.occurrence.at).to_std().unwrap_or_default();
+        write!(line, ", waits {} for {function}", format_duration(wait)).ok();
     }
-}
-
-/// The run's earliest and latest start: the later of the occurrence and both `not_before`s, the
-/// schedule's and the entry's, and the earliest latest start of the two windows, the entry's
-/// `start_within` counted from the occurrence.
-fn window(
-    registry: &Registry,
-    compiled: &CompiledSchedule,
-    firing: &Firing,
-    for_date: NaiveDate,
-) -> Result<(DateTime<Utc>, Option<DateTime<Utc>>), String> {
-    let task = registry.task_of(compiled)?;
-    let entry = task
-        .window(for_date, Some(&compiled.input), registry.zone)?
-        .with_start_within(firing.occurrence.at, task.spec.limits.start_within);
-    let earliest = [Some(firing.occurrence.at), firing.not_before, entry.not_before.map(|bound| bound.at)]
-        .into_iter()
-        .flatten()
-        .max()
-        .unwrap_or(firing.occurrence.at);
-    let entry_latest = entry.latest_start(registry.longest_call(task, None)).map(|latest| latest.at);
-    let latest = [firing.expires_at, entry_latest].into_iter().flatten().min();
-    Ok((earliest, latest))
+    line
 }
 
 /// The tasks a run of `task` can lead to through links, on one indented line, when there are any.

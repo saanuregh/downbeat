@@ -16,11 +16,11 @@ use serde_json::Value;
 
 use crate::task::TaskData;
 
-pub(crate) use on::OnRule;
+pub(crate) use on::{OnRule, Replacement, ReplacementSpec};
 pub use rule::{DateRule, TimeFunction, WindowTime};
 pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time, instant_of};
-pub(crate) use times::{CompiledSchedule, DayPlan, Times};
-pub(crate) use window::{RunWindow, ScheduleWindow};
+pub(crate) use times::{CompiledSchedule, DayPlan, ScheduleRole, Times};
+pub(crate) use window::ScheduleWindow;
 
 /// Fire every day at one wall-clock time, `daily_at(time!("07:33"))`, or at each of a list,
 /// `daily_at([time!("07:33"), time!("16:00")])`. A list may be an array, a `Vec` or a slice, so
@@ -159,8 +159,7 @@ pub(crate) struct ScheduleSpec {
     /// Each `.for_previous_date()` and `.for_latest_date()`, in the order given; `check` refuses
     /// more than one.
     pub(crate) date_pickers: Vec<DatePicker>,
-    /// From `.not_before(…)`, `.start_by(…)`, `.finish_by(…)`, `.start_within(…)` and
-    /// `.expire_quietly()`.
+    /// From `.start_by(…)`, `.finish_by(…)`, `.start_within(…)` and `.expire_quietly()`.
     pub(crate) window: ScheduleWindow,
     /// Each setting given again after it was set, such as a second `.on(…)`, which would replace
     /// the first; `check` refuses them.
@@ -294,18 +293,6 @@ impl<I> Schedule<I> {
     #[must_use]
     pub fn unless_already_done(mut self) -> Self {
         self.spec.unless_already_done = true;
-        self
-    }
-
-    /// A run this schedule makes for a date waits until the time this named function gives for
-    /// the date: the run is created when the schedule fires and starts no earlier than that. It
-    /// binds only this schedule's runs; the entry's `not_before` binds every run, so the later of
-    /// the two holds. A function of the date, or of the date and the schedule's input, as the
-    /// entry's [`not_before`](crate::TaskBuilder::not_before) takes. Default: no wait.
-    #[must_use]
-    pub fn not_before<F: TimeFunction<I, M>, M>(mut self, function: F) -> Self {
-        let function = erase_time(function, "not_before function", crate::pipeline::rule_name::<F>());
-        set_once(&mut self.spec.window.not_before, function, ".not_before", &mut self.spec.given_twice);
         self
     }
 

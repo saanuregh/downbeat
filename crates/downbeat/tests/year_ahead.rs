@@ -2,8 +2,8 @@
 //! functions over the year from today, and reports a rule or time function that panics, a schedule
 //! input its task does not accept, a date whose `start_by` is not after its `not_before`, and a date
 //! whose `finish_by` leaves less than one call of the task after its `not_before`, whether the entry
-//! or the schedule sets them, and a daily time past the latest start, or whose run's `start_within`
-//! ends before its `not_before`, on every date it fires. A task no
+//! or the schedule sets the latest start, and a daily time past the latest start, or whose run's
+//! `start_within` ends before its `not_before`, on every date it fires. A task no
 //! schedule starts has its `dates` rule and time functions called for each day of the year too,
 //! leaving out those that read the input, which only a schedule knows. Building a definition, as
 //! every role does, never runs the pass.
@@ -132,9 +132,10 @@ fn troubles(pipeline: &mut Pipeline) {
         .task(confirms_too_late)
         .schedule(daily_at([time!("09:00"), time!("19:00")]).named("bucket_check").start_by(closes_at_five_pm));
     pipeline.task(entry_closes_first).start_by(closes_at_five_pm).schedule(daily_at(time!("19:00")));
-    pipeline.task(schedule_window_backwards).schedule(
-        daily_at(time!("09:00")).named("backwards_by_schedule").not_before(opens_at_six_pm).start_by(closes_at_five_pm),
-    );
+    pipeline
+        .task(schedule_window_backwards)
+        .not_before(opens_at_six_pm)
+        .schedule(daily_at(time!("09:00")).named("backwards_by_schedule").start_by(closes_at_five_pm));
 }
 
 fn definition() -> Definition {
@@ -259,7 +260,7 @@ fn the_year_pass_reports_a_daily_time_past_the_latest_start_on_every_date() {
 }
 
 #[test]
-fn the_year_pass_reports_a_schedule_s_start_by_not_after_its_not_before() {
+fn the_year_pass_reports_a_schedule_s_start_by_not_after_its_task_s_not_before() {
     let problems = problems();
     let line = problems.iter().find(|problem| problem.starts_with("backwards_by_schedule: "));
     let line = line.unwrap_or_else(|| panic!("{problems:#?}"));

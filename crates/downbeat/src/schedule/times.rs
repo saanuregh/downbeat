@@ -7,13 +7,24 @@ use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDel
 use chrono_tz::Tz;
 use serde_json::Value;
 
-use super::{DatePicker, Occurrence, OnRule, ScheduleWindow};
+use super::{DatePicker, Occurrence, OnRule, Replacement, ScheduleWindow};
 
 /// A schedule's times, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Times {
     DailyAt(Vec<NaiveTime>),
     Every { interval: Duration },
+}
+
+/// How a schedule came onto its entry: with `.schedule(…)`, or as a replacement with
+/// `.instead_on(rule, …)`. A replacement never replaces another replacement.
+#[derive(Clone)]
+pub(crate) enum ScheduleRole {
+    /// Added with `.schedule(…)`: it makes no run on a date one of its entry's `.instead_on` rules
+    /// is true for. Each rule is listed with the schedules it adds, in the order written.
+    Usual { replaced_by: Vec<Replacement> },
+    /// Added with `.instead_on(rule, …)`: it runs only on the dates `rule` is true for.
+    Replacement { instead_on: OnRule },
 }
 
 /// A schedule ready to fire.
@@ -27,6 +38,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) input: Value,
     /// Its `.on(…)` rule; without one, it runs on every date.
     pub(crate) on: Option<OnRule>,
+    /// Whether it is a replacement schedule, or one its entry's replacements may replace.
+    pub(crate) role: ScheduleRole,
     /// `.unless_already_done()`: an occurrence whose work already succeeded for its date makes no run.
     pub(crate) unless_already_done: bool,
     /// `.for_previous_date()` or `.for_latest_date()`: the run's date comes from the task's `dates`
@@ -36,8 +49,8 @@ pub(crate) struct CompiledSchedule {
     pub(crate) window: ScheduleWindow,
 }
 
-/// What happens on one date, after dated overrides, the schedule's `.on` rule, and for a schedule
-/// that picks no date its task's dates rule.
+/// What happens on one date, after dated overrides, the schedule's `.on` rule, its replacements,
+/// and for a schedule that picks no date its task's dates rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DayPlan {
     Normal,
@@ -157,6 +170,7 @@ mod tests {
             zone,
             input: Value::Null,
             on: None,
+            role: ScheduleRole::Usual { replaced_by: Vec::new() },
             unless_already_done: false,
             date_picker: None,
             window: ScheduleWindow::default(),

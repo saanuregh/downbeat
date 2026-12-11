@@ -157,7 +157,8 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
 14. `check` and `testing::check` alone, after building, must run the year-ahead pass: from today in
     the definition's zone, every occurrence of each schedule for 366 days (`daily_at`) or 7 days
     (`every`, at most 100,000 occurrences per schedule) is decided as firing decides it, calling its
-    `.on` rule, its task's `dates` rule and, on each date a run is for, its task's time functions.
+    `.on` rule, its entry's `.instead_on` rules, its task's `dates` rule and, on each date a run is
+    for, its task's time functions.
     A task that is off (rule 1.2j) is left out: it never runs. The `dates` rule and time functions
     of each task no schedule starts are called for each of the 366 days, leaving out a task whose
     `dates` rule reads the input and each time function that reads it, because a link, a person or
@@ -166,16 +167,20 @@ Modules: `task/`, `definition.rs`, `registry/`, `check.rs`, `year_ahead.rs`, `en
     (or that task) and the date; on a schedule input its task's `accepts` rule rejects; and on a
     date of a run whose latest start is not after its `not_before` (rule 6.9b), counting
     `finish_by` less one call of the task's own timeout and time to stop, naming both functions,
-    with a scheduled run's window the entry's narrowed by its schedule's (rule 8.11); and on a
-    `daily_at` time that is after its run's latest start, from the `start_by` and `finish_by` of
-    the entry and the schedule, on every date it fires in the window, because it can never start a
-    run, naming the time and the function; and on a `daily_at` time whose due time plus its
-    `start_within` (the shorter of the schedule's and the entry's) is not after its run's
-    `not_before` (the later of the entry's and the schedule's) on every date it fires in the
-    window, because the sweep expires a queued run past its `start_within` whatever it waits for
-    (rule 4.5), naming the time, the `not_before` function, the `start_within` and one such date.
+    with a scheduled run's latest start the entry's narrowed by its schedule's (rule 8.11); and
+    on a `daily_at` time that is after its run's latest start, from the `start_by` and
+    `finish_by` of the entry and the schedule, on every date it fires in the window, because it
+    can never start a run, naming the time and the function; and on a `daily_at` time whose due
+    time plus its `start_within` (the shorter of the schedule's and the entry's) is not after its
+    entry's `not_before` on every date it fires in the window, because the sweep expires a queued
+    run past its `start_within` whatever it waits for (rule 4.5), naming the time, the
+    `not_before` function, the `start_within` and one such date.
     An `every` schedule is left out, because its runs before the `not_before` are meant to expire
-    quietly while the later ones run. The schedule's own time functions are called as its
+    quietly while the later ones run. They must fail on the first of the 366 days two `.instead_on`
+    rules of one entry are true for, naming the task, the date and the rules, because both
+    replacements would run (rule 8.2) and which one the product meant cannot be told; this check
+    runs here rather than when the registry is built, so a later overlap cannot keep a role from
+    starting. The schedule's own time functions are called as its
     task's are. They must warn, not fail, about a
     schedule whose runs' date (from its `.for_previous_date()` or `.for_latest_date()`) its task's
     `dates` rule turns off on every occurrence of the window, because a task whose dates begin later
@@ -337,25 +342,24 @@ hashes are equal. Every run has a date (rule 1.9).
    stores a queued run's prepared hash must clear the mark when another covered run with
    `calls = 0` is already that work, so both run.
 2. Creating a covered run of the same work as a covered run with `calls = 0` must instead *join*
-   that run, in the one statement that creates a run and, for a run that begins a chain, its
-   chain: the existing run's `priority` becomes the greater of the two, its `due_at` the later,
-   its `expires_at` the later, or null when either is null, and its `run_at` the earlier, with
-   the reason for waiting of the request that gave it, so a start that joins a run waiting for a
-   later start, such as its schedule's `not_before` (rule 8.11), ends the wait. No run and no
-   chain is created. One join differs: a scheduled request that joins a run `started_by =
-   schedule` whose `status` is still `queued`, from another schedule or its own, and whose
-   `due_at` is not earlier than the run's, *takes it over*. The run keeps the greater `priority`
-   and takes the request's `schedule`, `due_at` and `expires_at`, null when the request has none,
-   because the run then belongs to the later occurrence on the calendar and follows that
-   schedule's window, quiet setting and `.unless_already_done()`. A request due earlier than the
-   run joins it as above, because catching up after downtime may fire an earlier occurrence after
-   a later one, and the run must not move back to it. The run takes the request's `run_at`, with
-   its reason for waiting, only while its own `run_at` is still to come, decided on the locked
-   row; a run that may already start keeps its `run_at` and reason, because a take-over must not undo
-   a person's start that joined the run and ended its wait. It happens in the firing
-   transaction, with the run's row locked from the upsert until the transaction ends, so two
-   schedules firing at once take the run over one after the other. A run already claimed is
-   joined as above: its worker prepares it from the values it read.
+   that run, in the one statement that creates a run and, for a run that begins a chain, its chain:
+   the existing run's `priority` becomes the greater of the two, its `due_at` the later, its
+   `expires_at` the later, or null when either is null, and its `run_at` the earlier, with the
+   reason for waiting of the request that gave it, so a start that joins a run waiting for a later
+   start ends the wait. No run and no chain is created. One join differs: a scheduled request that
+   joins a run `started_by = schedule` whose `status` is still `queued`, from another schedule or
+   its own, and whose `due_at` is not earlier than the run's, *takes it over*. The run keeps the
+   greater `priority` and takes the request's `schedule`, `due_at` and `expires_at`, null when the
+   request has none, because the run then belongs to the later occurrence on the calendar and
+   follows that schedule's window, quiet setting and `.unless_already_done()`. A request due earlier
+   than the run joins it as above, because catching up after downtime may fire an earlier occurrence
+   after a later one, and the run must not move back to it. The run takes the request's `run_at`,
+   the time it fires, with no reason for waiting, only while its own `run_at` is still to come,
+   decided on the locked row, because a take-over ends a wait as a join does and must never move a
+   run's start later. It happens in the firing transaction, with the run's row locked from the
+   upsert until the transaction ends, so two schedules firing at once take the run over one after
+   the other. A run already claimed is joined as above: its worker prepares it from the values it
+   read.
 3. Rule 1 covers: runs created by a schedule; and runs started by a person or a program,
    unless the request is *deliberate*.
 4. A request is deliberate when it sets any of `even_if_queued`, `dry_run`, `without_children`,
@@ -607,17 +611,18 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 
 1. A date's plan is, in order of precedence: the dated override for that schedule and date
    (`off`); else, for a schedule of a task that is not off (rule 1.2j), `Off` when the schedule's
-   `.on` rule is false for the date; else, for a schedule with no date picker of a task with a
+   own rules turn the date off (rule 8.2); else, for a schedule with no date picker of a task with a
    dates rule, `Off` when the task's dates rule, asked with the schedule's input, is false for
    the date, with the reason "<date> is not one of <rule>", because the run would only be
    skipped; else the normal times. A schedule
    with a date picker is not planned by its task's dates, because its runs are for another date.
-   The `.on` rule plans dates because it reads only the date, so `next_due_at` skips the dates it
-   is false for.
+   The `.on` and `.instead_on` rules plan dates because they read only the date, so `next_due_at`
+   skips the dates they turn off.
 2. A schedule of a task that is off (rule 1.2j) makes no run and its rules are not called; the
    calendar and `schedules` give the reason. Otherwise each planned occurrence must be decided in
    this order: the schedule's `.on` rule, a named function of the occurrence's local date, where
-   false means no run with the reason "<date> is not one of <rule>"; then the task's dates rule,
+   false means no run with the reason "<date> is not one of <rule>"; then its replacements (below);
+   then the task's dates rule,
    asked with the schedule's input, on the date the run would be for (the date the schedule's
    picker gives, else the occurrence's date), where an off date means no run with the reason
    "<date> is not one of <rule>". Building the
@@ -636,6 +641,26 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
    per schedule, because rules that skip almost everything must not make a list call unbounded;
    with none in that bound, there is none. A rule that panics fails the schedule's firing (rule
    8.10).
+
+   An entry's `.instead_on(rule, schedules)` adds replacement schedules, and `rule` is a named
+   function of the occurrence's local date. On a date `rule` is true for, every schedule the entry
+   adds with `.schedule` makes no run, with the reason "<date> is one of <rule>: <replacement>
+   runs instead" (each replacement of that rule named, joined with "and"); its own `.on` rule is
+   asked first. When two rules of the entry are true for the date, the reason names the first
+   written, and the replacements of both run (`check` refuses it, rule 1.14). A replacement
+   schedule makes no run on a date `rule` is false for, with the reason "<date> is not one of
+   <rule>", and is never replaced, because a replacement is the entry's last word on its dates. It
+   takes nothing from the schedules it replaces (window, input, `.unless_already_done()`), because
+   it is written whole; its default name is `<task>_on_<rule>`. One function holds this order of
+   a schedule's own rules (`.on`, then the replacements) for planning a date and for deciding an
+   occurrence, so the calendar and Run now give the same reason. A dated override or a pause of a
+   replacement does not bring back the schedules it replaces. Building the registry must refuse an
+   `.instead_on` rule that is not a named function, because the reason names it; an
+   `.instead_on` that adds no schedule on an entry that has one, because there is no form for "no
+   run on these days" and an `Option` that is `None` in one deployment would otherwise silently
+   drop the rule's dates; an `.instead_on` on an entry with no `.schedule`, because it replaces
+   nothing; a second schedule under one rule with no name; and a replacement with its own `.on`,
+   because its rule says its dates.
 3. `daily_at`: each listed time on the date.
 4. `every(i)`: from local midnight, every `i` of elapsed time, while before the next local
    midnight.
@@ -670,20 +695,21 @@ Modules: `schedule/` (with `schedule/plan.rs`), `server/fire.rs`, `server/backfi
 10. When firing one schedule returns an error, only its savepoint must be rolled back; its
     `next_due_at` must become now + 60 seconds and a `ScheduleFailed` event recorded. Other
     schedules fire.
-11. A schedule's window (`.not_before`, `.start_by`, `.finish_by`, `.start_within`,
-    `.expire_quietly`) binds only the runs it creates, and is stored on each when it is created,
-    because the claim and the expiry sweep already hold every run to `run_at` and `expires_at`
-    with no further read. For the run's date `d` (the occurrence's, or its picker's), with the
-    schedule's input: `due_at` = the occurrence; `run_at` = the schedule's `not_before(d)` when it
-    is after the occurrence, else the time the run is created; `expires_at` = the earliest of
-    `start_by(d)`, `finish_by(d)` less the task's timeout and time to stop, and the occurrence plus
-    `start_within`, or null when the schedule sets none. A time function's `None` sets no bound;
-    one that panics fails the firing (rule 8.10), naming the function and the schedule. An `every`
-    schedule defaults to `start_within` one interval and `expire_quietly`, because by then its next
-    run is due; `.start_within` overrides the first, and quiet has no opposite. A date's latest
+11. A schedule's window (`.start_by`, `.finish_by`, `.start_within`, `.expire_quietly`) binds
+    only the runs it creates, and is stored on each when it is created, because the expiry sweep
+    already holds every run to `expires_at` with no further read. A schedule has no `not_before`,
+    because another time on some days is a replacement schedule (rule 8.2), which keeps a wait out
+    of every scheduled run. For the run's date `d` (the occurrence's, or its picker's), with the
+    schedule's input: `due_at` = the occurrence; `run_at` = the time the run is created;
+    `expires_at` = the earliest of `start_by(d)`, `finish_by(d)` less the task's timeout and time
+    to stop, and the occurrence plus `start_within`, or null when the schedule sets none. A time
+    function's `None` sets no bound; one that panics fails the firing (rule 8.10), naming the
+    function and the schedule. An `every` schedule defaults to `start_within` one interval and
+    `expire_quietly`, because by then its next run is due; `.start_within` overrides the first,
+    and quiet has no opposite. A date's latest
     start by its task's `start_by` and `finish_by` (rule 6.9), and the entry's `not_before`, hold
     for every run of the date, however started, because a deadline of the work's own date must not
-    depend on which start made the run; a scheduled run so keeps the later `not_before` and the
+    depend on which start made the run; a scheduled run so keeps the entry's `not_before` and the
     earliest latest start of the two. A start with `ignore_conditions`, or in a forced chain, skips
     the entry's window, not the stored one. Building the registry must refuse a schedule time
     function that is not a named function, and any schedule setting given twice (`.on` included),
@@ -701,8 +727,8 @@ statement:
     `<times>|None|None|<zone>`: `DailyAt([09:00:00])` or
     `Every { interval: 600s, window: None }`, two literal `None` fields, then the zone, such as
     `DailyAt([09:00:00])|None|None|UTC`. This text must not change for unchanged times, because a
-    changed hash starts every schedule again from now on deploy. A schedule's `.on` rule, date
-    picker and window are not in it, because they move no occurrence: a changed rule decides from
+    changed hash starts every schedule again from now on deploy. A schedule's `.on` rule, its
+    entry's `.instead_on` rules, its date picker and its window are not in it, because they move no occurrence: a changed rule decides from
     the next occurrence, and a changed window applies to the next run the schedule creates.
 
 **Overrides.**
@@ -1052,8 +1078,9 @@ Modules: `server/http.rs` (listener and routes), `rpc/` (`server.rs`, `api_keys.
    outside its set (written by a newer server) reads as `unknown`, because during a rolling
    deploy an older server reads what a newer one wrote. Running a
    schedule now must take the schedule's input, decoded as firing decodes it; ask the schedule's
-   `.on` rule about an occurrence at the database's now in the definition's zone, and refuse a date
-   it is false for as `conflict` with the rule's reason, preview included, because the person can start the task
+   own rules (its `.on` rule, then its replacements, rule 8.2) about an occurrence at the
+   database's now in the definition's zone, and refuse a date they turn off as `conflict` with
+   their reason, preview included, because the person can start the task
    itself with a date; refuse an `input` in the request (`bad_input`); answer `not_found` for a
    schedule not registered here and `rule_failed` for a rule that panics; ignore dated overrides
    and a pause of the schedule; take the date the schedule picks, else the

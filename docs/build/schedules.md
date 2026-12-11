@@ -1,8 +1,8 @@
 # Schedules
 
 For product developers saying when tasks start. It covers `daily_at` and `every`, helpers that
-build schedules, trying until the work is done, a schedule's rule, zones, special days, a
-schedule's own window, late occurrences, pausing, deployments with different schedules, and where
+build schedules, trying until the work is done, a schedule's rule, zones, special days and
+replacement schedules, a schedule's own window, late occurrences, pausing, deployments with different schedules, and where
 deploys are covered.
 
 Two words used here, with the rest in the [glossary](../reference/glossary.md):
@@ -40,7 +40,7 @@ fire only on its dates, and a run started any other way for a date that does not
 | `.on(rule)` | Fire only on the local dates a named function, `fn(NaiveDate) -> bool`, is true for; see [deciding each occurrence](#deciding-each-occurrence). | Every date |
 | `.for_previous_date()` or `.for_latest_date()` | Make each run for one of the task's own dates, picked from its dates rule; see [picking the run's date](#picking-the-runs-date). | The occurrence's date |
 | `.unless_already_done()` | The schedule's times within a date are tries at one piece of work: once it has succeeded for the date, the later times make no run; see [trying until the work is done](#trying-until-the-work-is-done). | Every occurrence runs |
-| `.not_before(f)`, `.start_by(f)`, `.finish_by(f)`, `.start_within(d)`, `.expire_quietly()` | The entry's window words, binding only this schedule's runs; see [a schedule's own window](#a-schedules-own-window). | None, except `every`'s defaults |
+| `.start_by(f)`, `.finish_by(f)`, `.start_within(d)`, `.expire_quietly()` | The entry's latest-start words, binding only this schedule's runs; see [a schedule's own window](#a-schedules-own-window). | None, except `every`'s defaults |
 
 ### Several schedules for one task
 
@@ -56,11 +56,10 @@ pipeline
 When an occurrence asks for work whose run from an earlier occurrence, of this schedule or
 another, is still queued, that run becomes the later occurrence's: it takes its due time, its
 [window](#a-schedules-own-window), its quiet setting and its `.unless_already_done()`, and keeps the
-higher priority. A run that may already start, such as one a person's start joined, keeps its
-start, so it does not wait again. The calendar shows the earlier occurrence as skipped, naming the
-later one. Once a worker has claimed the run, when a person, a program or a link started it, or
-when the asking occurrence is due earlier than the run, as when catching up after downtime, the
-occurrence joins it as any request does ([the same work](pipelines.md#the-same-work-is-done-once)).
+higher priority. The calendar shows the earlier occurrence as skipped, naming the later one. Once
+a worker has claimed the run, when a person, a program or a link started it, or when the asking
+occurrence is due earlier than the run, as when catching up after downtime, the occurrence joins
+it as any request does ([the same work](pipelines.md#the-same-work-is-done-once)).
 
 `.schedule(…)` takes one schedule, or a list, an array or an `Option` of them, and adds each. For
 one schedule per input, such as one per account, build the list in a loop or a `map`, and name
@@ -100,7 +99,8 @@ A list of clock times often stands in for something else. Say what you mean:
 | "Run after that other task" | `.after(task)`, not a time a few minutes later |
 | "Try at these times until it works for the day" | `daily_at([time!("17:15"), time!("18:15")]).unless_already_done()`, and the task returns `not_ready`, `skip` or an error, never `Ok`, when it did nothing |
 | "Try again an hour after a failure, whenever the date becomes ready" | `daily_at(time!("17:15"))`, and `.retries(1).retry_after(1.hours())` on the task; a [`.finish_by(…)`](dated-tasks.md#when-a-dates-run-may-start) on the task bounds the retry |
-| "Not before the market closes" | `.not_before(market_close)` on the task, a [time function](dated-tasks.md#when-a-dates-run-may-start), not a later time on the schedule |
+| "Never before the market closes" | `.not_before(market_close)` on the task, a [time function](dated-tasks.md#when-a-dates-run-may-start). It is a floor: a check that holds a start too early for the date's data, not the time the schedule runs. Schedule the task at or after it |
+| "At another time on some days, such as a late session" | A [replacement schedule](#a-replacement-schedule) on the entry, `.instead_on(late_close_days, daily_at(time!("20:25")))`, not a `not_before` the run waits for |
 | "Worthless once the market opens" | `.start_by(market_open)` on the task |
 | "These times are worth trying only until 19:00; other starts may run later" | `.start_by(deadline)` on the [schedule](#a-schedules-own-window) |
 
@@ -132,10 +132,8 @@ pipeline
 - A run of the same work still queued when a later time fires becomes that time's run
   ([several schedules](#several-schedules-for-one-task)); one already claimed is joined, as any
   request for queued work is ([the same work](pipelines.md#the-same-work-is-done-once)). Either
-  way the times make one run, and if it fails, neither tries again. So on a date whose
-  [`not_before`](dated-tasks.md#when-a-dates-run-may-start) comes after several of the times, such
-  as a late session's, those times make one run. To try
-  again after a failure whenever the date becomes ready, use `retries` and `retry_after` instead.
+  way the times make one run, and if it fails, neither tries again. To try again after a failure
+  whenever the date becomes ready, use `retries` and `retry_after` instead.
 - Adding `.unless_already_done()` to a schedule does not start it again from now, because its times did not
   change.
 - With `every`, it checks every interval until the work is done. To wait for something outside the
@@ -174,10 +172,12 @@ How an occurrence is decided, in order:
 
 1. a [dated override](#a-dated-override-at-runtime) turns its date off;
 2. the schedule's `.on` rule is false for its date: no run;
-3. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the date
+3. a [replacement schedule](#a-replacement-schedule) replaces it on its date: no run; or, for a
+   replacement schedule, its `.instead_on` rule is false for its date: no run;
+4. the task's [dates rule](dated-tasks.md#a-tasks-dates), on the date the run would be for (the date
    [`.for_previous_date()` or `.for_latest_date()`](#picking-the-runs-date) picks, or the
    occurrence's date): a date it is false for has no run;
-4. with [`.unless_already_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
+5. with [`.unless_already_done()`](#trying-until-the-work-is-done), the same work already succeeded for that
    date: no run.
 
 - The rule runs on the server, sometimes inside the transaction that fires the schedule. It must be
@@ -273,9 +273,10 @@ Wall-clock times are resolved in the zone and stored in UTC:
 
 ## Special days
 
-Two layers handle days that differ from the usual:
+Three ways handle days that differ from the usual:
 
-- the task's **dates rule** in code, for what your product's calendar knows;
+- the task's **dates rule** in code, for the dates your product's calendar says the task has;
+- a **replacement schedule** in code, for the days the task runs at other times;
 - a **dated override** at runtime, for a day nobody put in the calendar.
 
 Put the calendar on the task with `.dates(rule)` on its pipeline entry. It is the one rule every start obeys (a
@@ -284,6 +285,61 @@ fire on a date it is false for. It returns `bool`, may take the task's input, su
 and works whether or not the function reads its date; see
 [a task's dates](dated-tasks.md#a-tasks-dates). A schedule's [rule](#deciding-each-occurrence) limits only
 that schedule.
+
+### A replacement schedule
+
+`.instead_on(rule, schedules)` on a pipeline entry, beside `.schedule(…)`, says "on these days, at
+these times instead". On a local date the named `rule` is true for, the replacement's schedules run
+and every schedule the entry adds with `.schedule(…)` makes no run.
+
+```rust
+/// The trading days the exchange holds an evening session and closes late.
+fn late_close_days(date: NaiveDate) -> bool {
+    date == date!("2026-11-09")
+}
+
+fn after_close(pipeline: &mut Pipeline<Market>) {
+    pipeline
+        .task(daily_report)
+        .dates(trading_days)
+        .schedule(daily_at(time!("17:00")).unless_already_done())
+        .instead_on(late_close_days, daily_at(time!("20:25")).unless_already_done());
+}
+```
+
+On 2026-11-09 the 17:00 occurrence makes no run, with the reason "2026-11-09 is one of
+late_close_days: daily_report_on_late_close_days runs instead", and the 20:25 one runs. On every
+other date, the 17:00 one runs and the 20:25 one makes no run, as a false
+[`.on` rule](#deciding-each-occurrence) says. `check` prints them as `daily at 17:00, unless
+already done, except on late_close_days` and `daily at 20:25, instead on late_close_days, unless
+already done`.
+
+- The rule is a named function of the occurrence's local date, as `.on` takes. `schedules` is what
+  `.schedule(…)` takes: one schedule, or a list, an array or an `Option` of them.
+- A replacement is written whole. It takes nothing from the schedules it replaces: no window, no
+  input and no `.unless_already_done()`. The entry's own settings, such as its dates rule and its
+  window, bind its runs as they bind every run.
+- A replacement never replaces another replacement. When two rules of one entry are true on one
+  date, both replacements run, and `check` refuses the definition (below).
+- A replacement's default name is `<task>_on_<rule>`, such as `daily_report_on_late_close_days`,
+  and a second schedule under one rule needs `.named(…)`. Renaming the rule renames the schedules
+  that take its name, so a pause or a dated override on one of them no longer applies, and its
+  runs' history names the old schedule. Give a replacement whose name must survive a rename its
+  own name with `.named(…)`.
+- A schedule's own `.on` rule is asked before its replacements: on a date it is false for, its
+  reason is the `.on` rule's.
+- Turning a replacement off for a date, with a dated override or a pause, does not bring back the
+  schedules it replaces. [Run now](../operate/actions.md#run-now) on a replaced schedule is refused
+  with the reason, as on a date its `.on` rule is false for. Starts by hand, links and backfills do
+  not ask the rule.
+- The rule is called wherever an `.on` rule is: by the server, the calendar, Run now, `check`,
+  `<binary> schedules`, `<binary> day` and the test kit.
+- `check` refuses an `.instead_on` whose rule is not a named function; one that adds no schedule,
+  such as an `Option` that is `None` in this deployment, on an entry that has a schedule, since
+  the rule's dates would then have no scheduled run (add the `.instead_on` only where it has one);
+  one on an entry with no `.schedule(…)`, since it replaces nothing; a replacement with its own
+  `.on`, since its rule says its dates; and, in its year-ahead pass, a date two rules of one entry
+  are true for.
 
 ### A dated override, at runtime
 
@@ -295,8 +351,10 @@ For a given schedule and date, the first of these that applies wins:
 
 1. a dated override;
 2. the schedule's `.on` rule being false for the date;
-3. for a schedule that picks no date, the task's dates rule turning the date off;
-4. the normal times, each occurrence then [decided](#deciding-each-occurrence) by the task's dates
+3. a replacement schedule replacing it on the date, or, for a replacement schedule, its
+   `.instead_on` rule being false for the date;
+4. for a schedule that picks no date, the task's dates rule turning the date off;
+5. the normal times, each occurrence then [decided](#deciding-each-occurrence) by the task's dates
    rule on the date its run is for.
 
 - An override only turns a date off. To run a task at another time, start it with `wait_until`.
@@ -309,11 +367,10 @@ For a given schedule and date, the first of these that applies wins:
 ## A schedule's own window
 
 The entry's [window](dated-tasks.md#when-a-dates-run-may-start) binds every run of the task, however
-it starts. A schedule can narrow it for the runs it makes, with the entry's words:
+it starts. A schedule can narrow its latest start for the runs it makes, with the entry's words:
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `.not_before(f)` | Its run for a date waits until this time. | No wait |
 | `.start_by(f)` | No try of its run starts after this time. | None |
 | `.finish_by(f)` | A try of its run starts only while the task's timeout and time to stop still fit before this time. | None |
 | `.start_within(d)` | No try of its run starts later than this after the occurrence was due. | None; one interval for `every` |
@@ -344,35 +401,38 @@ window and alerts when it expires.
 - A time function is the same kind the entry takes: a named function of the run's date, or of the
   date and the schedule's input. The run's date is the occurrence's, or the one the schedule
   [picks](#picking-the-runs-date). `None` sets no bound for that date.
-- The schedule's part is stored on the run when the schedule fires, because the claim and the
-  server's sweep already hold every run to them. The run starts no earlier than the later of the
-  occurrence and the schedule's `not_before`. It expires at the earliest of the schedule's
+- The schedule's part is stored on the run when the schedule fires, because the server's sweep
+  already holds every run to it. The run expires at the earliest of the schedule's
   `start_by`, its `finish_by` less one try (the task's timeout and time to stop), and the
   occurrence plus its `start_within`. A run past its expiry is never started; the server ends it
   `expired`.
-- The entry's window is still checked before each try, so the later `not_before` and the earlier
+- The entry's window is still checked before each try, so the entry's `not_before` and the earlier
   latest start hold. A start with `ignore_conditions` skips the entry's window, not the
   schedule's.
+- A schedule has no `.not_before`. The entry's `not_before` is a floor: a check that holds a start
+  too early for the date's data, not a way to move a schedule, so set each schedule's times at or
+  after it. For another time on some days, give the entry a
+  [replacement schedule](#a-replacement-schedule). `<binary> day` and the test kit's `Firing`
+  (`waits_for`) show a scheduled run that would wait.
 - Whether an expiry needs attention is decided by the schedule the run names. A run started by a
   person, a program, a link or a backfill names none, so only the entry's `.expire_quietly()`
   counts for it. A queued run a later occurrence took over names that occurrence's schedule, and
   has that schedule's window ([several schedules](#several-schedules-for-one-task)).
-- A start that joins a run waiting for its schedule's `not_before` starts it at once
-  ([the same work](pipelines.md#the-same-work-is-done-once)).
 - An `every` schedule defaults to `.start_within` its interval and expires quietly, because by then
   its next run is due. `.start_within(d)` on it sets another limit. Its runs cannot be made to
   alert on expiry.
 - A time function that panics fails the schedule's firing, which is tried again a minute later, as
   a panicking `.on` rule does. The other schedules fire as usual.
 - `check` refuses a time function that is not a named function, a setting given twice (`.on`
-  too), a latest start not after the `not_before` (entry and schedule together) on a date it
-  samples, a daily time that is past the latest start on every sampled date it fires, since
-  it can never start a run, and a daily time whose `start_within` ends before its `not_before` on
-  every sampled date it fires, since the server expires a run that waits that long. The tools print each schedule's window, an `every` schedule's
-  defaults included.
+  too), a latest start (entry and schedule together) not after the entry's `not_before` on a date
+  it samples, a daily time that is past the latest start on every sampled date it fires, since it
+  can never start a run, and a daily time whose `start_within` ends before the entry's
+  `not_before` on every sampled date it fires, since the server expires a run that waits that
+  long. The tools print each schedule's window, an `every` schedule's defaults included.
 - Changing a schedule's window does not start it again from now, because its times did not change.
-- `<binary> day <YYYY-MM-DD>` prints a date's timeline: each occurrence with its run's window, or
-  why it makes no run ([command line](../reference/cli.md#day)).
+- `<binary> day <YYYY-MM-DD>` prints a date's timeline: each occurrence with its run's window and,
+  when the entry's `not_before` holds the run, how long it waits and for what; or why it makes no
+  run ([command line](../reference/cli.md#day)).
 
 ## Late and missed occurrences
 
@@ -390,7 +450,7 @@ How long an occurrence stays worth running is its schedule's [own window](#a-sch
 
 - When a schedule has missed several occurrences, only **one** runs. Firing walks them from the
   newest back, passes over each that has no run (a dated override, a date the `.on` rule is false
-  for, a date the task's dates rule turns off), and stops at the first that runs, which runs, or
+  for, a date a replacement schedule replaces, a date the task's dates rule turns off), and stops at the first that runs, which runs, or
   at the first whose run would already have expired, which does not.
 - The others the rule would have run are dropped. Those more than ten seconds late, and an expired
   one where the walk stopped, are reported to `on_event` as `OccurrencesDropped`, with the count.

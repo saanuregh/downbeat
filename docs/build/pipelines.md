@@ -35,6 +35,7 @@ definition.pipeline("market_hours", market_hours);
 | What starts the task, or holds it back | Written as |
 | --- | --- |
 | A schedule | `.schedule(…)` with one schedule, such as `daily_at(…)` or `every(…)`, or a list of them; see [Schedules](schedules.md) |
+| Other times on some days | `.instead_on(rule, schedules)`, a named `fn(NaiveDate) -> bool`; see [a replacement schedule](schedules.md#a-replacement-schedule) |
 | Another task succeeding | `.after(parent)`, and `.or_after(other)` for each other link |
 | A test of what one link's parents handed over | `.after(parent.when(rule))`, a named `fn(&Output) -> bool` |
 | Another task having done its part | `.needs(task.done_within(…))`, `.needs(task.done_on_same_date())` |

@@ -107,6 +107,25 @@ pub fn only_the_31st(date: NaiveDate) -> bool {
     chrono::Datelike::day(&date) == 31
 }
 
+/// Started at midnight by its schedule, and on odd days by its replacement schedule instead.
+#[task]
+pub async fn replaced_on_odd_days(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// True on every date, so `always_replaced`'s replacement schedule replaces its schedule on every
+/// date.
+pub fn every_date(_date: NaiveDate) -> bool {
+    true
+}
+
+/// Its schedule is replaced on every date; its dates rule turns every date off, so neither
+/// schedule ever makes a run.
+#[task]
+pub async fn always_replaced(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     let at_three = || daily_at(time!("03:00"));
     let midnight = || daily_at(time!("00:00"));
@@ -159,12 +178,12 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
                 midnight().with_input(downbeat::date!("2030-01-02")).named("even_days").on(is_even_day),
             ),
         );
-    // Each makes a run at midnight whose window the schedule sets: one waits for the end of the
-    // day, two must start by then, one of them quietly, and one must start a second after
-    // midnight, which a test that catches it up later has missed.
+    // Each makes a run at midnight whose window the schedule sets: one sets none, two must start
+    // by the end of the day, one of them quietly, and one must start a second after midnight,
+    // which a test that catches it up later has missed.
     pipeline
         .task(has_a_schedule_window)
-        .schedule(schedules.when_in(FIRING, midnight().named("waits_for_the_evening").not_before(end_of_the_day)))
+        .schedule(schedules.when_in(FIRING, midnight().named("at_midnight_without_a_window")))
         .schedule(schedules.when_in(FIRING, midnight().named("starts_by_the_evening").start_by(end_of_the_day)))
         .schedule(schedules.when_in(
             FIRING,
@@ -173,4 +192,14 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedule(schedules.when_in(FIRING, midnight().named("starts_by_midnight").start_by(a_second_after_midnight)));
     // Its task has only the 31sts, so a backfill over a range has few dates.
     pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
+    // A replacement needs a schedule to replace, so both are added only in the groups that have
+    // them; `check` refuses an `.instead_on` on an entry with no schedule.
+    let replaced = pipeline.task(replaced_on_odd_days);
+    if FIRING.contains(&schedules) {
+        replaced.schedule(midnight()).instead_on(is_odd_day, midnight());
+    }
+    let always = pipeline.task(always_replaced).dates(never_a_date);
+    if RULES.contains(&schedules) {
+        always.schedule(at_three()).instead_on(every_date, at_three());
+    }
 }

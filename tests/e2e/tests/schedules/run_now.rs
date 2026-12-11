@@ -6,8 +6,8 @@ use crate::support;
 
 use chrono::{NaiveDate, Utc};
 use downbeat::rpc::types::{
-    AuditEntry, Done, ErrorCode, OverrideRequest, Page, PageRequest, PauseKind, Preview, RunView, RunsQuery,
-    ScheduleView, StartRequest, Started,
+    AuditEntry, CalendarDay, Done, ErrorCode, OverrideRequest, Page, PageRequest, PauseKind, Preview, RunView,
+    RunsQuery, ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::ScheduleGroup;
@@ -206,6 +206,42 @@ async fn a_rule_that_skips_refuses_run_now_and_its_preview_with_the_reason() {
         assert!(message.contains("start the task itself"), "{refused}");
     }
     let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("never_on_the_clock"))).await;
+    assert!(runs.items.is_empty(), "nothing started");
+}
+
+// Spec 14.7: a replaced schedule refuses Run now as a false `.on` rule does, with the reason the
+// calendar shows for the day, since one helper decides both.
+#[tokio::test]
+async fn a_replaced_schedule_refuses_run_now_with_the_calendar_s_reason() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+
+    let today = Utc::now().date_naive();
+    let refused = rpc.refused(run_now_call("always_replaced", StartRequest::default())).await;
+    let call = Request::SchedulesRunNow {
+        name: "always_replaced".into(),
+        request: StartRequest::default(),
+        idempotency_key: None,
+        preview: true,
+    };
+    let previewed = rpc.refused(call).await;
+
+    // Tomorrow too, in case midnight passed during the calls.
+    let mut expected = Vec::new();
+    for date in [today, today.succ_opt().unwrap()] {
+        let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;
+        let off = calendar.days_off.into_iter().find(|off| off.schedule == "always_replaced").expect("the day is off");
+        expected.push(format!(
+            "schedule always_replaced's rule skips an occurrence now: {}. To run always_replaced anyway, start the task itself.",
+            off.reason
+        ));
+    }
+    for refused in [refused, previewed] {
+        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
+        let message = refusal_message(&refused);
+        assert!(expected.iter().any(|reason| reason == message), "{refused} is not one of {expected:#?}");
+    }
+    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("always_replaced"))).await;
     assert!(runs.items.is_empty(), "nothing started");
 }
 

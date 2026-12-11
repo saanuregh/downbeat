@@ -62,10 +62,50 @@ fn a_day_lists_every_occurrence_in_time_order() {
         printed.contains("\n       then build_candles, day_digest, day_report, export_csv, refresh_cache\n"),
         "a fetch's chain: {printed}"
     );
+    assert!(
+        printed.contains(
+            "17:00  settle_trades_north: settle_trades for 2026-11-23, may start 17:00 until 2026-11-24 17:00\n"
+        ),
+        "a run that may start when it fires does not wait: {printed}"
+    );
 
     let saturday = testing::day(definition_for(Deployment::Production), date(2026, 11, 21)).unwrap();
     assert!(
         saturday.contains("09:15  fetch_prices: fetch_prices makes no run: 2026-11-21 is not one of trading_days\n"),
         "{saturday}"
+    );
+}
+
+#[test]
+fn a_task_on_a_late_close_day_says_which_of_its_schedules_runs() {
+    let late = task_on("clear_intraday_quotes", date(2026, 11, 9), None);
+    assert!(
+        late.contains(
+            "\n    2026-11-09 is one of late_close_days: clear_intraday_quotes_on_late_close_days runs instead\n"
+        ),
+        "the normal schedule is replaced: {late}"
+    );
+    assert!(late.contains("\n    2026-11-09 is one of late_close_days\n"), "the replacement runs: {late}");
+    let usual = task_on("clear_intraday_quotes", date(2026, 11, 10), None);
+    assert!(usual.contains("\n    2026-11-10 is not one of late_close_days\n"), "only the normal one runs: {usual}");
+    assert!(!usual.contains("runs instead"), "{usual}");
+}
+
+#[test]
+fn a_late_close_day_lists_the_replaced_time_with_the_replacement_that_runs_instead() {
+    let printed = testing::day(definition_for(Deployment::Production), date(2026, 11, 9)).unwrap();
+    assert!(
+        printed.contains(
+            "16:00  clear_intraday_quotes: clear_intraday_quotes makes no run: 2026-11-09 is one of late_close_days: \
+             clear_intraday_quotes_on_late_close_days runs instead\n"
+        ),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(
+            "19:45  clear_intraday_quotes_on_late_close_days: clear_intraday_quotes for 2026-11-09, may start 19:45 until \
+             2026-11-10 19:45\n"
+        ),
+        "{printed}"
     );
 }

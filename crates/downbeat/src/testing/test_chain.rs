@@ -46,7 +46,7 @@ struct Runs {
 pub struct Waiting {
     /// The run's task.
     pub task: &'static str,
-    /// When it is decided again: its date's `not_before`, or the earliest start its schedule stored.
+    /// When it is decided again: its date's `not_before`.
     pub until: DateTime<Utc>,
     /// Why it waits, as the engine words it.
     pub reason: String,

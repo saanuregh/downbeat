@@ -80,8 +80,12 @@ history and audit; see [`<binary> start`](../reference/cli.md#start).
 input, as an occurrence now would, such as one broker's read for today.
 
 - The schedule's [`.on` rule](../build/schedules.md#deciding-each-occurrence) is asked about
-  today's date. When it is false, Run now and its preview are refused with the rule's reason
-  (`conflict`); to run the task anyway, use **Start** on the task. Otherwise the run is for the
+  today's date, then its entry's [`.instead_on` rules](../build/schedules.md#a-replacement-schedule).
+  When the `.on` rule is false, or a replacement schedule replaces it today, Run now and its
+  preview are refused with the reason, such as `2026-11-09 is one of late_close_days:
+  daily_report_on_late_close_days runs instead` (`conflict`); to run the task anyway, use
+  **Start** on the task, or Run now on the replacement. A replacement schedule is refused the same
+  way on a date its rule is false for. Otherwise the run is for the
   date the schedule picks, or today's, and starts at once.
 - The preview shows the input.
 - Today being off for the schedule by a dated override does not hold it back,

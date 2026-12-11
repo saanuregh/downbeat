@@ -367,7 +367,6 @@ fn a_time_function_written_as_a_closure_is_reported() {
 fn schedule_window_by_closures(pipeline: &mut Pipeline) {
     pipeline.task(plain).schedule(
         daily_at(time!("07:00"))
-            .not_before(|date: NaiveDate| date.and_time(time!("06:00")))
             .start_by(|date: NaiveDate| date.and_time(time!("20:00")))
             .finish_by(|date: NaiveDate| date.and_time(time!("21:00"))),
     );
@@ -382,7 +381,6 @@ fn schedule_window_by_functions(pipeline: &mut Pipeline) {
 #[test]
 fn a_schedule_s_time_function_written_as_a_closure_is_reported() {
     let problems = problems_of(&[("p", schedule_window_by_closures)]);
-    assert_reported(&problems, "plain: its not_before function is a closure; write it as a named function");
     assert_reported(&problems, "plain: its start_by function is a closure; write it as a named function");
     assert_reported(&problems, "plain: its finish_by function is a closure; write it as a named function");
     let problems = problems_of(&[("p", schedule_window_by_functions)]);

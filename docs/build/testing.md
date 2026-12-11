@@ -119,9 +119,9 @@ instant:
 | --- | --- |
 | `Schedules::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. |
 | `.names()` | The definition's schedules, sorted. |
-| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [`.on` rule](schedules.md#deciding-each-occurrence) is called, and the task's dates rule asked about the run's date. On a date the `.on` rule is false for, each of the day's times is listed with the rule's reason. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `skipped`, the reason when the occurrence has no run (`None` when it runs); `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones; and what the schedule's [own window](schedules.md#a-schedules-own-window) stores on the run: `not_before`, when the run waits past its occurrence, `expires_at`, and `expires_quietly`, whether an expiry would need no attention. The entry's window is checked again before each try, so it is not in them. |
+| `.day(date)` | Every occurrence of every schedule on a local date, sorted by instant and then schedule name, each decided as firing decides it: the schedule's [`.on` rule](schedules.md#deciding-each-occurrence) and its entry's [`.instead_on` rules](schedules.md#a-replacement-schedule) are called, and the task's dates rule asked about the run's date. On a date the `.on` rule is false for, or a replacement schedule replaces, each of the day's times is listed with the reason. Each `Firing` has the `schedule`, `task`, `occurrence`, `input` and `for_date`; `skipped`, the reason when the occurrence has no run (`None` when it runs); `repeats`, true for an `every(…)` schedule, so a test can summarise frequent ones; what the schedule's [own window](schedules.md#a-schedules-own-window) stores on the run: `expires_at`, and `expires_quietly`, whether an expiry would need no attention; and when the run may start, from both windows: `earliest_start`, the later of the occurrence and the task's [`not_before`](dated-tasks.md#when-a-dates-run-may-start), `latest_start`, the earliest latest start of the two windows (the task's `start_within` counted from the occurrence), and `waits_for`, the name of the `not_before` function when it holds the run past its occurrence (`None` when the run may start as it fires). Each of the three is `None` when there is no run. |
 | `.on(schedule, date)` | The occurrences on a local date that run. Dated overrides live in the database and are not applied. |
-| `.next_after(schedule, instant)` | The first of the schedule's times after an instant, on a date its `.on` rule is true for and, for a schedule that picks no date, one of its task's dates. |
+| `.next_after(schedule, instant)` | The first of the schedule's times after an instant, on a date its `.on` rule is true for, no replacement replaces it on and, for a schedule that picks no date, one of its task's dates. |
 | `.next(schedule, after, n)` | The next `n` occurrences after an instant that run, each a `Firing` decided as `.day` decides it, with its `for_date`. It looks as far ahead as the console's [next run](schedules.md#deciding-each-occurrence), so it returns fewer for a schedule that runs less often. |
 | `.of_task(task)` | The same questions about one task's schedules, named by the task itself: `.names()`, `.day(date)`, `.on(date)` (every one of its schedules' runs, by time) and `.next(after, n)` (the first `n` runs of any of them). Name a schedule only to ask about one of several. |
 | `.between(schedule, after, until)` | What a server that was down in between would find missed, planned as `.next_after` plans, before each is decided. |
@@ -149,7 +149,7 @@ The methods that name a schedule fail with `ScheduleLookup`:
 | Variant | When |
 | --- | --- |
 | `Unknown` | No schedule has the name. |
-| `Failed` | Its rule or time function, or its task's dates rule, panicked, or the input does not fit the dates rule. |
+| `Failed` | Its rule or time function, or its task's dates rule or time function, panicked, or the input does not fit the dates rule. |
 
 So a typo in a test fails, instead of looking like a schedule that is off.
 
@@ -189,7 +189,7 @@ assert!(reason.starts_with("Skipped: what fetch_prices handed over is unchanged"
 | `ChainTest::of(definition())` | Builds the definition as a role would, or fails with `check`'s problems. The clock starts at the real time. |
 | `.clock_at(time)` | Moves the clock: a local time (`NaiveDateTime`) in the definition's zone, or an instant. Every chain reads it. |
 | `.start(task, date)`, `.start_with(task, date, &input)` | A chain a person starts for the date, at the clock's time; `start_with` for a task that takes an input. A start the engine would refuse (the task is off, or the input does not fit) panics. |
-| `.fire(schedule, at)` | The chain the schedule's occurrence at `at` starts, decided as firing decides it: its `.on` rule, its date picker, its task's `dates` rule and `.unless_already_done()`, with its window stored on the run. The clock moves to `at`. |
+| `.fire(schedule, at)` | The chain the schedule's occurrence at `at` starts, decided as firing decides it: its `.on` rule, its entry's `.instead_on` rules, its date picker, its task's `dates` rule and `.unless_already_done()`, with its window stored on the run. The clock moves to `at`. |
 | `.followers_of(task)` | The tasks linked directly after the task, sorted by name. |
 | `.leads_to(task)` | Every task a run of it can lead to, nearest first. |
 
@@ -198,7 +198,7 @@ assert!(reason.starts_with("Skipped: what fetch_prices handed over is unchanged"
 | `.succeeds(task, &output)` | The task's run succeeds with this output, at the clock's time. Each follower one of whose links has every parent succeeded in the chain gets a run, decided at once: its link's `.when`, `.map` or `.with_input`, its `dates` rule and window, `accepts`, `latest_date_only`, needs and `.when_changed()`. |
 | `.skips(task)`, `.fails(task)` | The task's run ends skipped, or failed with its retries spent. As in the engine, a follower starts only when every parent of its link succeeded, so neither starts one. |
 | `.ready()` | The tasks whose runs would start a try now. |
-| `.waiting()` | Each run that waits, as a `Waiting` with its `task`, the time it waits `until` (its date's `not_before`, or the earliest start its schedule stored) and the `reason`. |
+| `.waiting()` | Each run that waits, as a `Waiting` with its `task`, the time it waits `until` (its date's `not_before`) and the `reason`. |
 | `.why_not(task)` | Why the task does not run: the reason its run was skipped, expired or failed before its function was called, or why it waits; why its occurrence made no run; or, for a task with no run in the chain, the parent it waits for or how that parent ended. `None` when its run is ready, or the test ended it. |
 | `.input_of(task)` | The input its run gets, typed; `None` without a run, or when the input could not be built, as after a false `.when` rule. |
 
@@ -243,33 +243,39 @@ the fix, on:
   with `time!`), a schedule's time function written as anything but a named function, and a
   schedule setting given twice, such as `.on` or `.start_by`, where the second would replace the
   first;
+- a [replacement schedule](schedules.md#a-replacement-schedule) that cannot do what it says: an
+  `.instead_on` rule written as anything but a named function, an `.instead_on` that adds no
+  schedule on an entry that has one, an `.instead_on` on an entry with no `.schedule(…)`, a
+  second schedule under one rule with no name, and a replacement with its own `.on`;
 - settings whose shutdown steps do not fit in `stop_within`, a lease shorter than two heartbeats,
   or a zero `poll` or `heartbeat`.
 
 Once the definition builds, `check` runs its year-ahead pass. From today in the definition's zone,
-it decides every occurrence of each schedule as firing would, calling the schedule's `.on` rule
-and time functions and its task's `dates` rule and time functions: 366 days of a `daily_at` schedule, and 7 days of an `every` schedule, at most
+it decides every occurrence of each schedule as firing would, calling the schedule's `.on` rule,
+its entry's `.instead_on` rules and time functions and its task's `dates` rule and time functions: 366 days of a `daily_at` schedule, and 7 days of an `every` schedule, at most
 100,000 occurrences. It also calls the `dates` rule of each task no schedule starts for each of
 the 366 days, because a link, a person or a program can start it for any date; a rule that reads
 the task's input is left out, because no input is known yet. It fails, naming the schedule or that
 task, on:
 
-- an `.on` rule, `dates` rule or time function that panics, with the date;
+- an `.on` rule, `.instead_on` rule, `dates` rule or time function that panics, with the date;
+- a date two `.instead_on` rules of one entry are both true for, so both replacements would run.
+  The problem names the task, the date and the rules;
 - a schedule's `.input` that its task's `accepts` rule rejects, so every run it creates would be
   skipped;
 - a date whose `start_by` is not after its `not_before`, or whose `finish_by` leaves less than one
   call of the task (its timeout and time to stop) after its `not_before`, so every run for the date
   would wait and then expire. The problem names both time functions. For a schedule's runs, the
-  window is the entry's narrowed by the schedule's, and the problem names the schedule;
+  latest start is the entry's narrowed by the schedule's, and the problem names the schedule;
 - a `daily_at` time that is past its runs' latest start (the earlier `start_by`, or `finish_by`
   less one try, of the entry and the schedule) on every date it fires, so it can never start a
   run. The problem names the time and the time function;
 - a `daily_at` time whose run's `start_within` (the shorter of the schedule's and the entry's)
-  ends before its `not_before` (the later of the entry's and the schedule's) on every date it
-  fires, such as `daily_at(time!("09:00"))` on an entry with a 16:00 `not_before` and
-  `.start_within(1.hours())`, so the server expires every run while it waits. The problem names
-  the time, the `not_before` function, the `start_within` and one such date. An `every` schedule
-  is left out: its runs before the `not_before` expire quietly by design.
+  ends before the entry's `not_before` on every date it fires, such as `daily_at(time!("09:00"))`
+  on an entry with a 16:00 `not_before` and `.start_within(1.hours())`, so the server expires
+  every run while it waits. The problem names the time, the `not_before` function, the
+  `start_within` and one such date. An `every` schedule is left out: its runs before the
+  `not_before` expire quietly by design.
 
 Only `check` runs the pass: a role builds the definition without it.
 

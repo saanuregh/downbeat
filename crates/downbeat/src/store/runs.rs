@@ -200,8 +200,8 @@ pub(crate) struct TakenFrom {
 ///
 /// A scheduled request due no earlier than a run a schedule started, while that run is still
 /// queued, takes it over instead: a second statement gives the run the request's schedule, due time
-/// and expiry, and its earliest start and reason for waiting unless the run may already start, and
-/// the answer names the occurrence the run was for. The first statement leaves that run's due time
+/// and expiry, and moves a run still waiting to start now, ending its wait (a scheduled request
+/// never waits), and the answer names the occurrence the run was for. The first statement leaves that run's due time
 /// as it was, so it returns it, and its row lock holds until the transaction ends, so no other
 /// firing or claim sees the run between the two statements.
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
@@ -289,8 +289,8 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     let Some(schedule) = taken_from else {
         return Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain, taken_from: None });
     };
-    // A run that may already start, as after a person's start joined it, keeps its start and its
-    // reason for waiting: the take-over must not make it wait again.
+    // A run that may already start keeps its start and its reason for waiting: the take-over must
+    // never move a run's start later.
     sqlx::query(
         "UPDATE downbeat.run
             SET schedule = $2, due_at = COALESCE($3, $4, now()), expires_at = $5,

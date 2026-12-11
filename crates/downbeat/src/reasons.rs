@@ -73,12 +73,24 @@ pub(crate) fn not_one_of(date: NaiveDate, rule: &str) -> String {
     format!("{date} is not one of {rule}")
 }
 
+/// An occurrence on `date`, a date its entry's `.instead_on` rule `rule` is true for, so these
+/// replacement schedules run instead.
+pub(crate) fn replaced(date: NaiveDate, rule: &str, replacements: &[String]) -> String {
+    let (runs, names) = match replacements {
+        [] => ("runs", "nothing".to_owned()),
+        [one] => ("runs", one.clone()),
+        [first @ .., last] => ("run", format!("{} and {last}", first.join(", "))),
+    };
+    format!("{date} is one of {rule}: {names} {runs} instead")
+}
+
 /// A run for `date`, a date the task's `dates` rule, `rule`, is false for.
 pub(crate) fn date_off(date: NaiveDate, rule: &str) -> String {
     format!("Skipped: {}.", not_one_of(date, rule))
 }
 
-/// Why Run now on schedule `schedule` is refused: its rule skips an occurrence now, for `reason`.
+/// Why Run now on schedule `schedule` is refused: its rule, or a replacement's, skips an occurrence
+/// now, for `reason`.
 pub(crate) fn run_now_skipped(schedule: &str, reason: &str, task: &str) -> String {
     format!(
         "schedule {schedule}'s rule skips an occurrence now: {reason}. To run {task} anyway, start the task itself."

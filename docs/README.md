@@ -12,7 +12,7 @@ Every page, grouped by reader. Each page opens with who it is for and what it gi
 | [Dates](build/dated-tasks.md) | The date every run is for, tasks that do one day's work, a task's `dates` rule, its time functions and the date helpers. |
 | [Running programs](build/program-tasks.md) | Running another program as one step of a task, or as a task's whole work. |
 | [Pipelines](build/pipelines.md) | Links, joins, chains, branches with `.when`, needs, `.with_input`, named `.map` functions, `.when_changed()`, and the same-work rules. |
-| [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.on`), picking a run's date, special days, zones, different deployments, late occurrences. |
+| [Schedules](build/schedules.md) | `daily_at`, `every`, a schedule's rule (`.on`), picking a run's date, special days and replacement schedules (`.instead_on`), zones, different deployments, late occurrences. |
 | [Testing](build/testing.md) | Testing tasks, schedules and chains without a database, and `check`. |
 
 ## Run: operators deploying the product

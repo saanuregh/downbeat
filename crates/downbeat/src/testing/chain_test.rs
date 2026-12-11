@@ -103,11 +103,12 @@ impl ChainTest {
     }
 
     /// The chain the occurrence of `schedule` at `at` starts, as firing starts it: the schedule's
-    /// `.on` rule, its date picker and its task's `dates` rule decide whether it makes a run and
-    /// for which date, `.unless_already_done()` asks the record, and the schedule's window is
-    /// stored on the run. `at` is a local time in the definition's zone or an instant, as
-    /// [`ChainTest::clock_at`] takes it, and the clock moves to it, as the server fires the
-    /// occurrence then.
+    /// `.on` rule, its entry's `.instead_on` rules (a replaced occurrence makes no run, and a
+    /// replacement schedule makes one only on its rule's dates), its date picker and its task's
+    /// `dates` rule decide whether it makes a run and for which date, `.unless_already_done()`
+    /// asks the record, and the schedule's window is stored on the run. `at` is a local time in
+    /// the definition's zone or an instant, as [`ChainTest::clock_at`] takes it, and the clock
+    /// moves to it, as the server fires the occurrence then.
     /// Dated overrides and pauses live in the database and are not applied, and a run already
     /// queued for the same work is not joined.
     ///
@@ -308,15 +309,15 @@ fn firing(shared: &Shared, schedule: &str, at: DateTime<Utc>) -> Fired {
     {
         return Fired::NoRun { date: for_date, task, reason: reasons::already_done(by) };
     }
-    let window = plan::run_window(registry, compiled, &occurrence, for_date).unwrap_or_else(|error| failed(error));
+    let expires_at = plan::run_expiry(registry, compiled, &occurrence, for_date).unwrap_or_else(|error| failed(error));
     let run = NewRun {
         task,
         started_by: StartedBy::Schedule,
         schedule: Some(compiled.name.clone()),
         input: Some(input),
         due_at: occurrence.at,
-        run_at: window.not_before.unwrap_or(shared.clock),
-        expires_at: window.expires_at,
+        run_at: shared.clock,
+        expires_at,
     };
     Fired::Run { date: for_date, run }
 }

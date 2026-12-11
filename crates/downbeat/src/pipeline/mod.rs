@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::schedule::{DateRule, Schedule, ScheduleSpec, TimeFunction};
+use crate::schedule::{DateRule, OnRule, ReplacementSpec, Schedule, ScheduleSpec, TimeFunction};
 use crate::state::LazyState;
 use crate::task::{Backoff, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
 
@@ -40,7 +40,10 @@ impl<S> std::fmt::Debug for Pipeline<S> {
 /// One task in a pipeline, with its triggers and conditions, types erased.
 pub(crate) struct Entry {
     pub(crate) task: TaskSpec,
+    /// Its schedules from `.schedule(…)`, in the order written.
     pub(crate) schedules: Vec<ScheduleSpec>,
+    /// Each `.instead_on(rule, schedules)`, in the order written.
+    pub(crate) replacements: Vec<ReplacementSpec>,
     /// Its links, in the order written: `.after`, then each `.or_after`.
     pub(crate) links: Vec<LinkSpec>,
     pub(crate) needs: Vec<NeedSpec>,
@@ -57,6 +60,7 @@ impl<S> Pipeline<S> {
         self.entries.push(Entry {
             task: J::spec(&self.state),
             schedules: Vec::new(),
+            replacements: Vec::new(),
             links: Vec::new(),
             needs: Vec::new(),
         });
@@ -104,6 +108,24 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     /// must supply the task's input, and every schedule after a task's first needs a name.
     pub fn schedule(self, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self {
         self.entry.schedules.extend(schedules.into_iter().map(|schedule| schedule.spec));
+        self
+    }
+
+    /// On the local dates `rule` is true for, start the task at these replacement schedules' times
+    /// instead: every schedule added with `.schedule(…)` makes no run on such a date, with the
+    /// reason `<date> is one of <rule>: <replacement> runs instead`. `rule` is a named function of
+    /// the occurrence's local date, as [`Schedule::on`] takes; `schedules` is what `.schedule(…)`
+    /// takes. A replacement is written whole: it takes nothing from the schedules it replaces, and
+    /// never replaces another replacement. Its default name is `<task>_on_<rule>`, so renaming
+    /// the rule renames it; a second schedule under one rule needs `.named(…)`. `check` refuses a
+    /// rule that is not a named function, an `.instead_on` that adds no schedule or replaces none,
+    /// a replacement with its own `.on`, and two rules of one entry true on one date.
+    pub fn instead_on<R>(self, rule: R, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self
+    where
+        R: Fn(chrono::NaiveDate) -> bool + Copy + Send + Sync + 'static,
+    {
+        let schedules = schedules.into_iter().map(|schedule| schedule.spec).collect();
+        self.entry.replacements.push(ReplacementSpec { rule: OnRule::new(rule), schedules });
         self
     }
 

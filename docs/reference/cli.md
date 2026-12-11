@@ -60,7 +60,9 @@ error and do not fail it. It needs no database. What it reports is in [Testing](
 ## `schedules`
 
 Prints each schedule's next runs, walking forward through its
-[rule](../build/schedules.md#deciding-each-occurrence) and its task's `dates` rule from now. Each
+[rule](../build/schedules.md#deciding-each-occurrence), its entry's
+[`.instead_on` rules](../build/schedules.md#a-replacement-schedule) and its task's `dates` rule
+from now. Each
 line is a run's local time in the definition's zone and the date the run is for. It needs no database, so dated overrides and pauses are not
 applied; a note on standard error says so. A schedule with no run within 1,000 occurrences or 400
 days prints `none soon`, and one whose task is
@@ -130,8 +132,11 @@ read an entry's rules without tracing its functions:
   another day shows its date), `finish by 19:05 (f); a try must start by 18:34:50` (the deadline
   less one try, its timeout and time to stop), `start within 1d of when the run is due`, then `an
   expired run alerts` or `expires quietly`;
-- what starts it: each schedule as `check` prints it, then its input, whether its `.on` rule holds
-  for the date, and its own time functions resolved for the date; each link as `check` prints it;
+- what starts it: each schedule as `check` prints it, then its input, whether its own rules let it
+  run on the date, in the order firing asks them (its `.on` rule, then whether a
+  [replacement schedule](../build/schedules.md#a-replacement-schedule) replaces it, or, for a
+  replacement, whether its rule is true), and its own time functions resolved for the date; each
+  link as `check` prints it;
 - what it then starts: each follower with its link's words, then `further downstream:` and every
   task further along its chains;
 - how a try runs, as `check` prints its limits.
@@ -176,16 +181,23 @@ local date, in the definition's zone, in time order. It needs no database, so da
 pauses are not applied; a note on standard error says so.
 
 - Each line has the time, the schedule's name, the task, the date the run is for, and when the run
-  may start: from the latest of the occurrence and both `not_before`s (the entry's and the
-  schedule's) until the earliest latest start of the two windows, the entry's `start_within`
-  counted from the occurrence. A time on another day shows its date.
+  may start: from the later of the occurrence and the entry's `not_before` until the earliest
+  latest start of the two windows, the entry's `start_within` counted from the occurrence. A time
+  on another day shows its date.
+- A run the entry's `not_before` holds past its occurrence ends with how long it waits and the
+  function it waits for, such as `waits 30m for books_closed`. A scheduled run should not wait: to
+  run at another time on some days, give the entry a
+  [replacement schedule](../build/schedules.md#a-replacement-schedule).
 - An occurrence that makes no run says why, in the engine's words, such as `2026-11-21 is not one
-  of trading_days`.
+  of trading_days`, or, for one a [replacement schedule](../build/schedules.md#a-replacement-schedule)
+  replaces, `2026-11-09 is one of late_close_days: clear_intraday_quotes_on_late_close_days runs
+  instead`.
 - Under an occurrence that makes a run, an indented `then` line lists every task its chain can
   reach.
 - An `every` schedule is one line: its interval, how many runs, and its first and last occurrence
   of the day.
-- A schedule whose rule or time function panics prints `cannot say:` and the error in its place,
+- A schedule whose rule or time function, or its task's time function, panics prints `cannot say:`
+  and the error in its place,
   and `day` then exits with failure.
 
 ```text
@@ -198,7 +210,7 @@ $ market day 2026-11-23
        then publish_summary
 09:15  fetch_prices: fetch_prices for 2026-11-23, may start 09:15 until 09:45
        then build_candles, day_digest, day_report, export_csv, refresh_cache
-17:00  settle_trades_south: settle_trades for 2026-11-23, may start 17:30 until 2026-11-24 17:00
+17:00  settle_trades_south: settle_trades for 2026-11-23, may start 17:30 until 2026-11-24 17:00, waits 30m for books_closed
 ```
 
 Some lines are left out above. In a test, `downbeat::testing::day(definition, date)` and

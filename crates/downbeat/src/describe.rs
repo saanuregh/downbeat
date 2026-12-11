@@ -6,13 +6,14 @@ use std::fmt::Write as _;
 use crate::definition::OkAfterStop;
 use crate::pipeline::{LinkInput, LinkSpec, NeedTest};
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, DatePicker, Times};
+use crate::schedule::{CompiledSchedule, DatePicker, ScheduleRole, Times};
 use crate::units::format_duration;
 
-/// A schedule in words: `Asia/Kolkata daily at 17:00, on weekdays, unless already done`, then which
-/// date its runs are for when it picks it, then its own window: `not before f`, `start by f`,
-/// `finish by f`, `start within 6h` and `expires quietly`, an `every` schedule's defaults included,
-/// since its entry does not show them.
+/// A schedule in words: `Asia/Kolkata daily at 17:00, on weekdays, unless already done`, with
+/// `instead on r` after the times of a replacement schedule and `except on r` after `unless already
+/// done` on a schedule that replacements replace, then which date its runs are for when it picks
+/// it, then its own window: `start by f`, `finish by f`, `start within 6h` and `expires quietly`,
+/// an `every` schedule's defaults included, since its entry does not show them.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => {
@@ -22,13 +23,21 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
     };
     let on = schedule.on.as_ref().map_or_default(|rule| format!(", on {}", rule.name));
+    let (instead_on, except_on) = match &schedule.role {
+        ScheduleRole::Replacement { instead_on } => (format!(", instead on {}", instead_on.name), String::new()),
+        ScheduleRole::Usual { replaced_by } if replaced_by.is_empty() => (String::new(), String::new()),
+        ScheduleRole::Usual { replaced_by } => {
+            let rules: Vec<&str> = replaced_by.iter().map(|replacement| replacement.rule.name).collect();
+            (String::new(), format!(", except on {}", rules.join(" or ")))
+        }
+    };
     let unless_already_done = if schedule.unless_already_done { ", unless already done" } else { "" };
     let date_picker = match schedule.date_picker {
         None => "",
         Some(DatePicker::PreviousDate) => ", for the task's latest date before that day",
         Some(DatePicker::LatestDate) => ", for the task's latest date up to that day",
     };
-    let mut text = format!("{} {times}{on}{unless_already_done}{date_picker}", schedule.zone);
+    let mut text = format!("{} {times}{on}{instead_on}{unless_already_done}{except_on}{date_picker}", schedule.zone);
     let window = &schedule.window;
     for (setting, function) in window.functions() {
         write!(text, ", {} {}", setting.replace('_', " "), function.name).ok();
@@ -147,6 +156,7 @@ mod tests {
             zone: chrono_tz::Asia::Kolkata,
             input: serde_json::Value::Null,
             on: None,
+            role: crate::schedule::ScheduleRole::Usual { replaced_by: Vec::new() },
             unless_already_done: false,
             date_picker: None,
             window: crate::schedule::ScheduleWindow::default(),

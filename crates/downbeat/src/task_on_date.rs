@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use crate::dates::Window;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, TimeFn};
+use crate::schedule::plan::own_rules_off;
+use crate::schedule::{CompiledSchedule, ScheduleRole, TimeFn};
 use crate::units::format_duration;
 
 /// What `tasks <task> --date <date>` prints: whether the date is one of the task's, its window,
@@ -126,21 +127,27 @@ fn started_by(registry: &Registry, task: &RegisteredTask, date: NaiveDate) -> Ve
     lines
 }
 
-/// A schedule on `date`: its input, whether its `.on` rule holds for the date when the schedule
-/// fires for its own date, and its own time functions resolved for the date with its input.
+/// A schedule on `date`: its input, whether its own rules let it run on the date when the schedule
+/// fires for its own date ([`own_rules_off`]: its `.on` rule, then its replacements, as firing
+/// decides), and its own time functions resolved for the date with its input.
 fn schedule_on(compiled: &CompiledSchedule, date: NaiveDate) -> Vec<String> {
     let mut lines = Vec::new();
     if !compiled.input.is_null() {
         lines.push(format!("with input {}", compiled.input));
     }
-    if let Some(on) = &compiled.on
-        && compiled.date_picker.is_none()
-    {
-        lines.push(match on.off_reason(&compiled.name, date) {
-            Ok(Some(reason)) => reason,
-            Ok(None) => format!("{date} is one of {}", on.name),
-            Err(error) => error,
-        });
+    if compiled.date_picker.is_none() {
+        let runs_on = match &compiled.role {
+            ScheduleRole::Replacement { instead_on } => Some(instead_on.name),
+            ScheduleRole::Usual { .. } => None,
+        };
+        match own_rules_off(compiled, date) {
+            Ok(Some((reason, _))) => lines.push(reason),
+            Ok(None) => {
+                let rules = compiled.on.as_ref().map(|on| on.name).into_iter().chain(runs_on);
+                lines.extend(rules.map(|rule| format!("{date} is one of {rule}")));
+            }
+            Err(error) => lines.push(error),
+        }
     }
     for (setting, function) in compiled.window.functions() {
         let setting = setting.replace('_', " ");

@@ -3,7 +3,7 @@
 use chrono_tz::Tz;
 use serde_json::Value;
 
-use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
+use super::{CompiledSchedule, OnRule, ScheduleForm, ScheduleRole, ScheduleSpec, Times};
 use crate::registry::Problems;
 
 /// The schedule's name: its own or the task's.
@@ -11,11 +11,17 @@ pub(crate) fn name_of(spec: &ScheduleSpec, task: &str) -> String {
     spec.name.clone().unwrap_or_else(|| task.to_owned())
 }
 
+/// A replacement schedule's name: its own, or `<task>_on_<rule>`.
+pub(crate) fn replacement_name_of(spec: &ScheduleSpec, task: &str, rule: &OnRule) -> String {
+    spec.name.clone().unwrap_or_else(|| format!("{task}_on_{}", rule.name))
+}
+
 /// The schedule ready to fire; each problem with it goes to `problems`.
 pub(crate) fn compile(
     name: &str,
     task: &'static str,
     spec: ScheduleSpec,
+    role: ScheduleRole,
     zone: Tz,
     problems: &mut Problems,
 ) -> CompiledSchedule {
@@ -60,6 +66,7 @@ pub(crate) fn compile(
         zone,
         input,
         on: spec.on,
+        role,
         unless_already_done: spec.unless_already_done,
         date_picker: spec.date_pickers.first().copied(),
         window,

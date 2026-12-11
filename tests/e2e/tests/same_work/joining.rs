@@ -112,27 +112,37 @@ async fn a_plain_request_that_joins_keeps_the_higher_priority_and_the_later_due_
 
 // Rule 5.2: a start that joins a run waiting for a later start ends the wait.
 #[tokio::test]
-async fn a_start_that_joins_a_scheduled_run_waiting_for_its_schedule_s_not_before_brings_it_forward() {
+async fn a_start_that_joins_a_scheduled_run_waiting_for_a_later_start_brings_it_forward() {
     let database = Database::fresh().await;
     let firing = || definition_for(ScheduleGroup::Firing);
     downbeat::measure::register_schedules(&database.pool, firing()).await.unwrap();
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'waits_for_the_evening'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'at_midnight_without_a_window'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     sqlx::query(
         "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 day'
-          WHERE schedule = 'waits_for_the_evening'",
+          WHERE schedule = 'at_midnight_without_a_window'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
     downbeat::measure::fire_due_schedules(&database.pool, firing()).await.unwrap();
+    // As a worker leaves a run it sent back to wait for its date's not_before.
+    sqlx::query(
+        "UPDATE downbeat.run SET run_at = now() + interval '1 hour', queued_because = 'scheduled_later'
+          WHERE task_name = 'has_a_schedule_window'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let waiting =
         "SELECT run_id, run_at > now(), queued_because FROM downbeat.run WHERE task_name = 'has_a_schedule_window'";
     let (run, later, because): (Uuid, bool, Option<String>) =
         sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
-    assert!(later, "the run waits for its schedule's not_before");
+    assert!(later, "the run waits");
     assert_eq!(because.as_deref(), Some("scheduled_later"));
 
     let client = InAppClient::connect(firing, &database.url).await.unwrap();

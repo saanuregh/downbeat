@@ -51,9 +51,9 @@ pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::
     Ok(warnings(registry).into_iter().chain(found.warnings).collect())
 }
 
-/// `schedules --next n`: each schedule's next `n` runs after now, through its `.on` rule and its task's
-/// dates rule, from the definition alone. Dated overrides and pauses are in the database, so they
-/// are not applied. Fails when a rule fails.
+/// `schedules --next n`: each schedule's next `n` runs after now, through its `.on` rule, its
+/// entry's `.instead_on` rules and its task's dates rule, from the definition alone. Dated
+/// overrides and pauses are in the database, so they are not applied. Fails when a rule fails.
 pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCode, ProcessError> {
     use crate::schedule::plan;
     let registry = Registry::build_or_explain(definition)?;

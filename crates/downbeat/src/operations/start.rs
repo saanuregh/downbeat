@@ -60,9 +60,10 @@ pub(crate) async fn start(
 }
 
 /// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
-/// `.on` rule is asked, and a date it is false for is refused with the rule's reason, since the
-/// person can start the task itself instead. A run is for the date the schedule picks, or the
-/// occurrence's own. Dated overrides do not hold it back; the preview says when today is off.
+/// own rules are asked (its `.on` rule, then its replacements), and a date they turn off is refused
+/// with their reason, since the person can start the task itself instead. A run is for the date
+/// the schedule picks, or the occurrence's own. Dated overrides do not hold it back; the preview
+/// says when today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
     actor: &Actor,

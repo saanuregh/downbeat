@@ -132,7 +132,7 @@ async fn fire(
 /// another scheduled occurrence's, due no later than this one, and has not been claimed, this
 /// occurrence takes it over instead, and the earlier occurrence is the one recorded. For a `.unless_already_done()` schedule, work
 /// that has already succeeded for the date makes no run. The schedule's own window is stored on
-/// the run: its `not_before` as the run's earliest start, and its latest start as the run's expiry.
+/// the run: its latest start as the run's expiry.
 async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
@@ -151,15 +151,14 @@ async fn create_run(
         }
     }
     let limits = &task.spec.limits;
-    let window = plan::run_window(registry, schedule, occurrence, for_date)?;
+    let expires_at = plan::run_expiry(registry, schedule, occurrence, for_date)?;
     let run = NewRun {
         turn_key: Some(turn_key(schedule.task, limits, for_date, &input_hash, turn_value.as_deref())),
         input: Some(input),
         input_hash: Some(input_hash),
         joins_queued_work: true,
         due_at: Some(occurrence.at),
-        not_before: window.not_before,
-        expires_at: window.expires_at,
+        expires_at,
         schedule: Some(schedule.name.clone()),
         ..NewRun::new(
             schedule.task,

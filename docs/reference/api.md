@@ -109,9 +109,10 @@ For example:
   `not_accepted`. `ignore_conditions` runs it anyway. A preview says each.
 - `StartRequest`'s options are described in [start options](#start-options).
 - `schedules.run_now` starts the schedule's task with the schedule's input, for an occurrence at
-  the database's now, in the definition's zone. The schedule's `.on` rule is asked about that
-  occurrence's date: a date it is false for is `conflict`, with the rule's reason, and the preview
-  is refused the same way; a run is for the date the schedule picks, or the occurrence's, and
+  the database's now, in the definition's zone. The schedule's `.on` rule, then its entry's
+  [`.instead_on` rules](../build/schedules.md#a-replacement-schedule), are asked about that
+  occurrence's date: a date the `.on` rule is false for, or a replacement replaces, is `conflict`,
+  with the reason, and the preview is refused the same way; a run is for the date the schedule picks, or the occurrence's, and
   starts at once. An `input` in its request is
   `bad_input`; a schedule the server's definition does not have is `not_found`; a rule that panics
   is `rule_failed`. Dated overrides and a pause of the schedule do not hold it back; the task's

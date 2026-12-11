@@ -1,6 +1,7 @@
 //! Schedule rules (spec section 8, rules 2 and 8): a date the `.on` rule is false for leaves no run
-//! and shows on the calendar; catching up passes over skips; only occurrences the rule would run are
-//! reported dropped. Firing is driven one
+//! and shows on the calendar; a replacement schedule runs instead of the schedule it replaces, which
+//! shows on the calendar naming it; catching up passes over skips; only occurrences the rule would
+//! run are reported dropped. Firing is driven one
 //! engine step at a time with the `Firing` schedule group; the tests read stored facts, never the
 //! wall clock, since the midnights they fire may be any day's.
 
@@ -14,7 +15,7 @@ use downbeat_e2e::scheduling_tasks::is_odd_day;
 use sqlx::PgPool;
 use support::rpc::local_rpc_in;
 
-use super::firing::{ago, due_only, events, fire, instant, registered};
+use super::firing::{ago, due_only, events, fire, instant, registered, turn_off};
 
 /// The occurrences a schedule fired, oldest first: each created a run, or joined one with the same
 /// work (`odd_days` and `even_days` start the same task with the same input).
@@ -105,20 +106,75 @@ async fn the_dropped_count_leaves_out_the_occurrences_the_rule_skips() {
     fire(pool).await;
 
     for odd in [true, false] {
-        let schedule = parity_schedule(odd);
-        let ran = due_times(pool, schedule).await[0];
-        // Every midnight after the watermark and before the one that ran.
-        let missed: Vec<NaiveDate> = (watermark.date_naive().succ_opt().unwrap().iter_days())
-            .take_while(|date| *date < ran.date_naive())
-            .collect();
-        let would_run: Vec<NaiveDate> = missed.iter().copied().filter(|date| runs_on(odd, *date)).collect();
-        assert!(would_run.len() < missed.len(), "{schedule}: some missed midnights are skipped: {missed:?}");
-        let dropped = events(pool, schedule, "occurrences_dropped").await;
-        assert_eq!(dropped.len(), 1, "{schedule}: {dropped:?}");
-        assert_eq!(dropped[0]["count"], would_run.len(), "{schedule}: {}", dropped[0]);
-        assert_eq!(dropped[0]["at_least"], false, "{schedule}: {}", dropped[0]);
-        let midnight = |date: &NaiveDate| date.and_time(NaiveTime::MIN).and_utc();
-        assert_eq!(instant(&dropped[0]["first"]), midnight(&would_run[0]), "{schedule}");
-        assert_eq!(instant(&dropped[0]["last"]), midnight(would_run.last().unwrap()), "{schedule}");
+        assert_ran_only_on_its_days(pool, parity_schedule(odd), odd, watermark).await;
     }
+}
+
+/// That `schedule`, a midnight schedule fired once since `watermark` more than a few days ago, ran
+/// at a midnight of its days (odd ones when `odd`), and dropped only the missed midnights of its
+/// days before it.
+async fn assert_ran_only_on_its_days(pool: &PgPool, schedule: &str, odd: bool, watermark: DateTime<Utc>) {
+    let due = due_times(pool, schedule).await;
+    assert_eq!(due.len(), 1, "{schedule}: only one occurrence runs: {due:?}");
+    let ran = due[0];
+    assert!(runs_on(odd, ran.date_naive()), "{schedule} ran {ran} on a date it makes no run");
+    // Every midnight after the watermark and before the one that ran.
+    let missed: Vec<NaiveDate> =
+        (watermark.date_naive().succ_opt().unwrap().iter_days()).take_while(|date| *date < ran.date_naive()).collect();
+    let would_run: Vec<NaiveDate> = missed.iter().copied().filter(|date| runs_on(odd, *date)).collect();
+    assert!(would_run.len() < missed.len(), "{schedule}: some missed midnights are skipped: {missed:?}");
+    let dropped = events(pool, schedule, "occurrences_dropped").await;
+    assert_eq!(dropped.len(), 1, "{schedule}: {dropped:?}");
+    assert_eq!(dropped[0]["count"], would_run.len(), "{schedule}: {}", dropped[0]);
+    assert_eq!(dropped[0]["at_least"], false, "{schedule}: {}", dropped[0]);
+    let midnight = |date: &NaiveDate| date.and_time(NaiveTime::MIN).and_utc();
+    assert_eq!(instant(&dropped[0]["first"]), midnight(&would_run[0]), "{schedule}");
+    assert_eq!(instant(&dropped[0]["last"]), midnight(would_run.last().unwrap()), "{schedule}");
+}
+
+/// `replaced_on_odd_days`'s schedule and its replacement on odd days.
+const REPLACED: &str = "replaced_on_odd_days";
+const REPLACEMENT: &str = "replaced_on_odd_days_on_is_odd_day";
+
+// Spec 8.1 and 8.2: on a date a replacement rule is true for, the entry's schedule makes no run and
+// the replacement does; on the other dates, the other way round.
+#[tokio::test]
+async fn a_replaced_occurrence_makes_no_run_and_its_replacement_runs_instead() {
+    let database = registered().await;
+    let pool = &database.pool;
+    let watermark = ago(6 * 24 * 60 + 30);
+    due_only(pool, &[REPLACED, REPLACEMENT], watermark).await;
+    fire(pool).await;
+
+    assert_ran_only_on_its_days(pool, REPLACED, false, watermark).await;
+    assert_ran_only_on_its_days(pool, REPLACEMENT, true, watermark).await;
+}
+
+#[tokio::test]
+async fn turning_a_replacement_off_does_not_bring_back_the_schedule_it_replaces() {
+    let database = registered().await;
+    let pool = &database.pool;
+    let watermark = ago(6 * 24 * 60 + 30);
+    let dates: Vec<NaiveDate> = watermark.date_naive().iter_days().take(8).collect();
+    turn_off(pool, REPLACEMENT, &dates).await;
+    due_only(pool, &[REPLACED, REPLACEMENT], watermark).await;
+    fire(pool).await;
+
+    assert!(due_times(pool, REPLACEMENT).await.is_empty(), "the replacement is off on every date");
+    assert_ran_only_on_its_days(pool, REPLACED, false, watermark).await;
+}
+
+#[tokio::test]
+async fn the_calendar_shows_a_replaced_day_as_off_naming_the_replacement() {
+    let database = support::Database::fresh().await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+
+    let day = downbeat::date!("2030-01-07");
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
+
+    let off = calendar.days_off.iter().find(|off| off.schedule == "always_replaced").expect("the day is off");
+    assert_eq!(off.reason, "2030-01-07 is one of every_date: always_replaced_on_every_date runs instead");
+    let replacement = calendar.days_off.iter().find(|off| off.schedule == "always_replaced_on_every_date");
+    let replacement = replacement.expect("the replacement's run date is off too");
+    assert_eq!(replacement.reason, "2030-01-07 is not one of never_a_date", "the task's dates rule still holds");
 }

@@ -3,7 +3,7 @@
 //! It shows joins and `.map` on links, a `dates` rule with `not_before` and `start_by` times, a
 //! follower with a `dates` rule of its own, a task that only cares about the newest date, a task
 //! run twice for one date, and the other forms a schedule can take: in another zone, on days of
-//! the month, in production only, slower in dev.
+//! the month, at another time on special days, in production only, slower in dev.
 
 use downbeat::chrono::{Datelike as _, Days, NaiveDateTime, Timelike};
 use downbeat::prelude::*;
@@ -110,6 +110,11 @@ async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// The trading days the exchange holds an evening session and closes late, such as a festival's.
+fn late_close_days(date: NaiveDate) -> bool {
+    date == downbeat::date!("2026-11-09")
+}
+
 /// Invoices go out on the 1st and the 15th.
 fn invoice_days(date: NaiveDate) -> bool {
     matches!(date.day(), 1 | 15)
@@ -152,5 +157,10 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         Deployment::Production => polls.schedule(every(1.minutes())),
         Deployment::Dev => polls.schedule(every(15.minutes()).named("poll_feed_dev")),
     };
-    pipeline.task(clear_intraday_quotes).dates(trading_days).schedule(daily_at(time!("16:00")));
+    // On a late-close day the quotes are still coming in at 16:00, so they are cleared later.
+    pipeline
+        .task(clear_intraday_quotes)
+        .dates(trading_days)
+        .schedule(daily_at(time!("16:00")))
+        .instead_on(late_close_days, daily_at(time!("19:45")));
 }

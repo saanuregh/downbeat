@@ -1,14 +1,11 @@
 //! A schedule's own window (spec section 5, rule 7): stored on each run it makes when it fires, as
-//! the run's earliest start and expiry, with the `Firing` schedule group. A run that expires alerts
+//! the run's expiry, with the `Firing` schedule group. A run that expires alerts
 //! unless its entry or the schedule that made it says `.expire_quietly()`.
-
-use crate::support;
 
 use chrono::{DateTime, NaiveTime, Utc};
 use downbeat::{InAppClient, measure};
 use downbeat_e2e::scheduling_tasks::has_a_schedule_window;
 use sqlx::PgPool;
-use support::Database;
 use uuid::Uuid;
 
 use super::firing::{due_only, events, fire, firing, registered};
@@ -65,24 +62,6 @@ async fn a_run_past_its_schedule_s_start_by_expires_and_alerts_unless_that_sched
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
     let by_hand = client.start(has_a_schedule_window, ()).await.unwrap().run_id();
     assert_eq!(expire(pool, by_hand).await, ("expired".to_owned(), false));
-}
-
-#[tokio::test]
-async fn a_run_waits_for_its_schedule_s_not_before_and_keeps_its_due_time() {
-    let database = Database::fresh().await;
-    measure::register_schedules(&database.pool, firing()).await.unwrap();
-    let today = Utc::now().date_naive();
-
-    let (run, due_at, expires_at) = fire_today(&database.pool, "waits_for_the_evening").await;
-    let (run_at, queued_because): (DateTime<Utc>, Option<String>) =
-        sqlx::query_as("SELECT run_at, queued_because FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(run_at, today.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap()).and_utc());
-    assert_eq!(queued_because.as_deref(), Some("scheduled_later"));
-    assert_eq!((due_at, expires_at), (today.and_time(NaiveTime::MIN).and_utc(), None), "no expiry of its own");
 }
 
 #[tokio::test]

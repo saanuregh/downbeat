@@ -1,16 +1,16 @@
 //! What a schedule does on a date, and with each occurrence. Planning a date looks at dated
-//! overrides, then the schedule's `.on` rule, then, for a schedule that picks no date, the task's
-//! dates rule, so the engine's next due time skips dates none of them runs on. Each occurrence is
-//! then decided when it fires ([`decide`]): the `.on` rule again, the date its run is for, then the
-//! task's dates rule on that date. The lists and the previews walk forward through both
-//! ([`next_runs`]).
+//! overrides, then the schedule's own rules ([`own_rules_off`]: its `.on` rule, then its
+//! replacements), then, for a schedule that picks no date, the task's dates rule, so the engine's
+//! next due time skips dates none of them runs on. Each occurrence is then decided when it fires
+//! ([`decide`]): the schedule's own rules again, the date its run is for, then the task's dates rule
+//! on that date. The lists and the previews walk forward through both ([`next_runs`]).
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::times::{dates_covering, day_before};
-use super::{CompiledSchedule, DayPlan, Occurrence, RunWindow, Times};
+use super::{CompiledSchedule, DayPlan, Occurrence, ScheduleRole, Times};
 use crate::registry::{RegisteredTask, Registry};
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -25,18 +25,22 @@ pub(crate) struct ScheduleOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlanSource {
     Normal,
-    /// The schedule's `.on` rule, whose reason names it.
+    /// The schedule's `.on` rule, or a replacement schedule's `.instead_on` rule, whose reason
+    /// names it.
     ScheduleRule,
+    /// One of its entry's `.instead_on` rules, true for the date, whose reason names it and the
+    /// replacement schedules that run instead.
+    Replaced,
     /// The task's `dates` rule, which every start obeys; the reason names it.
     TaskDates,
     Override,
 }
 
-/// The plan for one date: off by a dated override; off on a date the schedule's `.on` rule is
-/// false for; for a schedule that picks no date, off on a date its task's dates rule turns off,
-/// since that is the date its runs would be for. A schedule that picks its runs' date has its
-/// task's dates asked about when each occurrence is decided. A task that is off is planned as
-/// normal and none of its rules is called: each occurrence is then decided as off.
+/// The plan for one date: off by a dated override; off on a date the schedule's own rules turn off
+/// ([`own_rules_off`]); for a schedule that picks no date, off on a date its task's dates rule
+/// turns off, since that is the date its runs would be for. A schedule that picks its runs' date
+/// has its task's dates asked about when each occurrence is decided. A task that is off is planned
+/// as normal and none of its rules is called: each occurrence is then decided as off.
 pub(crate) fn plan_for(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -49,10 +53,8 @@ pub(crate) fn plan_for(
     let Some(task) = registry.task(schedule.task).filter(|task| task.off().is_none()) else {
         return Ok((DayPlan::Normal, PlanSource::Normal));
     };
-    if let Some(on) = &schedule.on
-        && let Some(reason) = on.off_reason(&schedule.name, date)?
-    {
-        return Ok((DayPlan::Off(reason), PlanSource::ScheduleRule));
+    if let Some((reason, source)) = own_rules_off(schedule, date)? {
+        return Ok((DayPlan::Off(reason), source));
     }
     if schedule.date_picker.is_none()
         && let Some(rule) = task.date_off_by(date, Some(&schedule.input))?
@@ -62,12 +64,47 @@ pub(crate) fn plan_for(
     Ok((DayPlan::Normal, PlanSource::Normal))
 }
 
+/// Why the schedule's own rules give it no run on `date`, an occurrence's local date, with what
+/// said so; `None` when they let it run. The one place for their order, which planning a date and
+/// deciding an occurrence both ask, so the calendar and a run's decision give the same reason:
+/// its `.on` rule; then, for a replacement schedule, its `.instead_on` rule being false; for any
+/// other, the first of its entry's `.instead_on` rules that is true, whose replacements run
+/// instead. A replacement is never replaced. An error is a rule that failed or panicked.
+pub(crate) fn own_rules_off(
+    schedule: &CompiledSchedule,
+    date: NaiveDate,
+) -> Result<Option<(String, PlanSource)>, String> {
+    if let Some(on) = &schedule.on
+        && let Some(reason) = on.off_reason(&schedule.name, date)?
+    {
+        return Ok(Some((reason, PlanSource::ScheduleRule)));
+    }
+    match &schedule.role {
+        ScheduleRole::Replacement { instead_on } => {
+            let what = format!("the .instead_on rule {} of schedule {}", instead_on.name, schedule.name);
+            let runs = instead_on.is_true(&what, date)?;
+            Ok((!runs).then(|| (crate::reasons::not_one_of(date, instead_on.name), PlanSource::ScheduleRule)))
+        }
+        ScheduleRole::Usual { replaced_by } => {
+            for replacement in replaced_by {
+                let what = format!("the .instead_on rule {} of task {}", replacement.rule.name, schedule.task);
+                if replacement.rule.is_true(&what, date)? {
+                    let reason = crate::reasons::replaced(date, replacement.rule.name, &replacement.schedules);
+                    return Ok(Some((reason, PlanSource::Replaced)));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// What one planned occurrence comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Decision {
     /// A run, for this date.
     Run { for_date: NaiveDate },
-    /// No run: the schedule's `.on` rule is false for the occurrence's date; why, in words.
+    /// No run: the schedule's own rules turn the occurrence's date off ([`own_rules_off`]); why, in
+    /// words.
     Skipped(String),
     /// No run: the task's dates rule, named `rule`, is false for `date`, the date the run would be
     /// for.
@@ -93,8 +130,8 @@ impl Decision {
 }
 
 /// The schedule asked about an occurrence, before its task's dates: [`Decision::Skipped`] on a
-/// date its `.on` rule is false for, else a run for the date its picker gives from the task's
-/// dates rule, or the occurrence's own date. Firing and Run now both
+/// date its own rules turn off ([`own_rules_off`]), else a run for the date its picker gives from
+/// the task's dates rule, or the occurrence's own date. Firing and Run now both
 /// ask this way; each then decides what a date its task does not have means. An error is a rule
 /// that failed or panicked.
 pub(crate) fn ask(
@@ -102,9 +139,7 @@ pub(crate) fn ask(
     task: &RegisteredTask,
     occurrence: &Occurrence,
 ) -> Result<Decision, String> {
-    if let Some(on) = &schedule.on
-        && let Some(reason) = on.off_reason(&schedule.name, occurrence.date)?
-    {
+    if let Some((reason, _)) = own_rules_off(schedule, occurrence.date)? {
         return Ok(Decision::Skipped(reason));
     }
     Ok(Decision::Run { for_date: run_date(schedule, task, occurrence)? })
@@ -336,16 +371,16 @@ pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
     format!("{times}|None|None|{}", schedule.zone)
 }
 
-/// What the schedule's window sets on the run `occurrence` makes for `for_date`
-/// ([`CompiledSchedule::run_window`]), a try of its task lasting its timeout and time to stop.
-pub(crate) fn run_window(
+/// The expiry the schedule's window stores on the run `occurrence` makes for `for_date`
+/// ([`CompiledSchedule::run_expiry`]), a try of its task lasting its timeout and time to stop.
+pub(crate) fn run_expiry(
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
     for_date: NaiveDate,
-) -> Result<RunWindow, String> {
+) -> Result<Option<DateTime<Utc>>, String> {
     let task = registry.task_of(schedule)?;
-    schedule.run_window(occurrence, for_date, registry.longest_call(task, None))
+    schedule.run_expiry(occurrence, for_date, registry.longest_call(task, None))
 }
 
 /// When the run `occurrence` would make expires by its schedule's window, for the date it would be
@@ -356,7 +391,7 @@ pub(crate) fn expires_at(
     occurrence: &Occurrence,
 ) -> Result<Option<DateTime<Utc>>, String> {
     let date = run_date(schedule, registry.task_of(schedule)?, occurrence)?;
-    Ok(run_window(registry, schedule, occurrence, date)?.expires_at)
+    run_expiry(registry, schedule, occurrence, date)
 }
 
 #[cfg(test)]

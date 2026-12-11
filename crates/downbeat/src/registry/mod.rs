@@ -7,16 +7,17 @@ use chrono_tz::Tz;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::pipeline::{Entry, LinkInput, LinkSpec, NeedSpec, Pipeline, unnamed};
-use crate::schedule::CompiledSchedule;
-use crate::schedule::compile;
+use crate::schedule::{CompiledSchedule, ScheduleRole};
 use crate::store::history::Watched;
 use crate::store::runs::Timeout;
 use crate::task::{ProgramEnv, TaskSpec};
 
 mod checks;
 mod dates;
+mod schedules;
 
 use checks::check_graph;
+use schedules::{add_schedule, replacements};
 
 /// A task with everything the pipelines say about it.
 pub(crate) struct RegisteredTask {
@@ -333,36 +334,25 @@ fn register(
         }
     }
     let mut names = Vec::new();
-    for (index, schedule) in entry.schedules.into_iter().enumerate() {
-        let name = compile::name_of(&schedule, task_name);
-        if index > 0 && schedule.name.is_none() {
-            problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
-        }
-        if !schedule.date_pickers.is_empty() && entry.task.dates.is_none() {
-            problems.add(
-                &name,
-                format!(
-                    "{} needs a dates rule on {task_name}, which it picks each run's date from; add .dates(…)",
-                    schedule.date_pickers[0].method()
-                ),
-            );
-        }
-        if schedule.date_pickers.len() > 1 {
-            let pickers: Vec<&str> = schedule.date_pickers.iter().map(|picker| picker.method()).collect();
-            problems.add(&name, format!("it picks its runs' date twice, with {}; keep one", pickers.join(" and ")));
-        }
-        if let Some(is) = schedule.on.as_ref().and_then(|rule| unnamed(rule.name)) {
-            problems.add(&name, format!("its .on rule is {is}; write it as a named function"));
-        }
-        for (setting, function) in schedule.window.functions() {
-            if let Some(is) = unnamed(function.name) {
-                problems.add(&name, format!("its {setting} function is {is}; write it as a named function"));
+    let (replaced_by, replacements) =
+        replacements(task_name, entry.replacements, !entry.schedules.is_empty(), problems);
+    let usual: Vec<_> = entry
+        .schedules
+        .into_iter()
+        .enumerate()
+        .map(|(index, schedule)| {
+            if index > 0 && schedule.name.is_none() {
+                problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
             }
-        }
-        for method in &schedule.given_twice {
-            problems.add(&name, format!("{method} is given twice, and the second would replace the first; keep one"));
-        }
-        let compiled = compile::compile(&name, task_name, schedule, zone, problems);
+            (
+                crate::schedule::compile::name_of(&schedule, task_name),
+                schedule,
+                ScheduleRole::Usual { replaced_by: replaced_by.clone() },
+            )
+        })
+        .collect();
+    for (name, schedule, role) in usual.into_iter().chain(replacements) {
+        let compiled = add_schedule(&name, &entry.task, schedule, role, zone, problems);
         if schedules.insert(name.clone(), compiled).is_some() {
             problems.add(&name, "two schedules have this name");
         }
