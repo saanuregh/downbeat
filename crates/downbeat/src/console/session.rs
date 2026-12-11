@@ -37,8 +37,8 @@ pub(crate) const CSRF_FIELD: &str = "csrf";
 /// The stand-in person of `DOWNBEAT_LOCAL` mode.
 pub(crate) const LOCAL_EMAIL: &str = "local@localhost";
 
-const HX_REQUEST: HeaderName = HeaderName::from_static("hx-request");
-const HX_REDIRECT: HeaderName = HeaderName::from_static("hx-redirect");
+const PARTIAL_HEADER: HeaderName = HeaderName::from_static("x-downbeat-partial");
+const REDIRECT_HEADER: HeaderName = HeaderName::from_static("x-downbeat-redirect");
 
 /// Who is signed in, for the page being answered.
 #[derive(Debug, Clone)]
@@ -80,9 +80,9 @@ fn seconds(duration: std::time::Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// Whether `headers` came from an htmx request (`HX-Request: true`).
-pub(crate) fn hx_request(headers: &HeaderMap) -> bool {
-    headers.get(&HX_REQUEST).and_then(|value| value.to_str().ok()) == Some("true")
+/// Whether `headers` came from a live-section refresh (`X-Downbeat-Partial: 1`).
+pub(crate) fn is_partial(headers: &HeaderMap) -> bool {
+    headers.get(&PARTIAL_HEADER).and_then(|value| value.to_str().ok()) == Some("1")
 }
 
 /// Constant-time check that a posted CSRF token matches the session's token.
@@ -161,9 +161,9 @@ pub(super) fn send_header(key: &Key, config: &Config, session: &SessionCookie) -
 }
 
 /// Wraps every console page: finds who is signed in, or sends the browser to sign in and come
-/// back (through `HX-Redirect` for an htmx request); refuses a POST without the session's CSRF
-/// token (parsing [`Fields`] once and attaching it to extensions); and sends the session again
-/// when its `last_used_at` is a minute old, so the idle limit counts from the last use.
+/// back (through `X-Downbeat-Redirect` for a live refresh); refuses a POST without the session's
+/// CSRF token (parsing [`Fields`] once and attaching it to extensions); and sends the session
+/// again when its `last_used_at` is a minute old, so the idle limit counts from the last use.
 pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Request, next: Next) -> Response {
     let (session, renewed_cookie) = match &console.access {
         Access::Local { csrf_token } => {
@@ -174,11 +174,11 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
             else {
                 let target = sign_in_address(request.method(), request.uri());
                 // A live section's refresh would follow a redirect in the background, and sign-in
-                // would then replace the sign-in cookie of one in progress in another tab; htmx
-                // instead loads this address as the whole page.
-                if hx_request(request.headers()) {
+                // would then replace the sign-in cookie of one in progress in another tab; the
+                // script instead loads this address as the whole page.
+                if is_partial(request.headers()) {
                     let header = HeaderValue::from_str(&target).expect("sign-in target is valid ASCII");
-                    return ([(HX_REDIRECT, header)], "").into_response();
+                    return ([(REDIRECT_HEADER, header)], "").into_response();
                 }
                 return Redirect::to(&target).into_response();
             };

@@ -87,15 +87,19 @@ async fn without_a_session_a_page_sends_the_browser_to_sign_in_and_back() {
 }
 
 #[tokio::test]
-async fn without_a_session_a_live_refresh_has_htmx_load_sign_in_as_the_whole_page() {
+async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in() {
     let database = Database::fresh().await;
     let (_provider, console) = setup(&database, BY_DOMAIN).await;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let refresh =
-        http.get(format!("{}/runs?status=failed", console.base)).header("hx-request", "true").send().await.unwrap();
+    let refresh = http
+        .get(format!("{}/runs?status=failed", console.base))
+        .header("x-downbeat-partial", "1")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(refresh.status(), 200, "no redirect for the background fetch to follow");
     assert!(refresh.headers().get("location").is_none());
-    assert_eq!(refresh.headers()["hx-redirect"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
+    assert_eq!(refresh.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
     assert!(
         set_cookies(&refresh, SIGN_IN).is_empty(),
         "a sign-in in progress in another tab keeps its cookie until the page itself goes to sign in"

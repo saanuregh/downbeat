@@ -1,5 +1,5 @@
 //! The runs, run and chain screens in `DOWNBEAT_LOCAL` mode, read and used as a person does: the list
-//! filters and pages in the database, a live section answers htmx with itself alone, and every
+//! filters and pages in the database, a live section answers a partial refresh with itself alone, and every
 //! action on a run or chain previews without writing, applies on confirm as `local@localhost`,
 //! and shows a refusal when the run's state does not allow it.
 
@@ -83,7 +83,7 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
     let first = console.page("/runs?task=echo").await;
     assert_eq!(first.texts("run-row").len(), 50, "one page of runs");
     assert!(first.texts("run-task").iter().all(|task| task == "echo"), "only echo's runs");
-    assert!(first.attribute("[data-test=\"runs\"]", "hx-get").is_some(), "queued runs keep the list live");
+    assert!(first.attribute("[data-test=\"runs\"]", "data-live-url").is_some(), "queued runs keep the list live");
     assert_eq!(first.attribute("#filter-task", "value").as_deref(), Some("echo"), "the form shows the filter");
     let next = first.attribute("[data-test=\"pager-next\"]", "href").expect("a next page");
     assert!(next.starts_with("/runs?task=echo&cursor="), "{next}");
@@ -100,7 +100,10 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
 
     let failed = console.page("/runs?status=failed").await;
     assert_eq!(failed.text("runs-table").as_deref(), Some("No runs match these filters."));
-    assert!(failed.attribute("[data-test=\"runs\"]", "hx-get").is_none(), "nothing unfinished, nothing to refresh");
+    assert!(
+        failed.attribute("[data-test=\"runs\"]", "data-live-url").is_none(),
+        "nothing unfinished, nothing to refresh"
+    );
 
     let misspelt = console.get("/runs?status=faild").await;
     assert_eq!(misspelt.status, 400);
@@ -109,7 +112,7 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
 }
 
 #[tokio::test]
-async fn a_live_section_answers_htmx_with_the_page_alone() {
+async fn a_live_section_answers_a_partial_refresh_with_the_page_alone() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;
     let rpc = local_rpc_without_worker(&database).await;
@@ -121,12 +124,12 @@ async fn a_live_section_answers_htmx_with_the_page_alone() {
         [("/runs".to_owned(), "runs"), (format!("/runs/{run}"), "run"), (format!("/chains/{chain}"), "chain")]
     {
         let page = console.page(&path).await;
-        assert_eq!(page.attribute(&format!("#{section}"), "hx-get").as_deref(), Some(path.as_str()), "{path}");
+        assert_eq!(page.attribute(&format!("#{section}"), "data-live-url").as_deref(), Some(path.as_str()), "{path}");
         assert_eq!(page.text("live").as_deref(), Some("· live"), "{path}");
 
         let fragment = reqwest::Client::new()
             .get(format!("{}{path}", console.base))
-            .header("HX-Request", "true")
+            .header("X-Downbeat-Partial", "1")
             .send()
             .await
             .unwrap();

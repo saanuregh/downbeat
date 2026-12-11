@@ -155,16 +155,16 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     seed_queued(&database, "echo", 1).await;
     let fragment = reqwest::Client::new()
         .get(format!("{}/queues", console.base))
-        .header("HX-Request", "true")
+        .header("X-Downbeat-Partial", "1")
         .send()
         .await
         .unwrap()
         .text()
         .await
         .unwrap();
-    assert!(!fragment.contains("<header"), "htmx gets the page without its frame");
+    assert!(!fragment.contains("<header"), "a partial refresh gets the page without its frame");
     let fragment = scraper::Html::parse_fragment(&fragment);
-    let section = scraper::Selector::parse("section[data-test=queues][hx-get=\"/queues\"]").unwrap();
+    let section = scraper::Selector::parse("section[data-test=queues][data-live-url=\"/queues\"]").unwrap();
     assert!(fragment.select(&section).next().is_some(), "the live section refreshes while work waits");
     let queued = scraper::Selector::parse("[data-test=queued]").unwrap();
     let queued: Vec<String> = fragment.select(&queued).map(|element| element.text().collect()).collect();

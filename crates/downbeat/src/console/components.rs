@@ -94,21 +94,17 @@ pub(crate) fn pager(address: &str, next_cursor: Option<&str>) -> Markup {
 /// The query parameter a paged list reads its cursor from.
 pub(crate) const CURSOR: &str = "cursor";
 
-/// A part of a page that shows unfinished work: while `unfinished`, the browser fetches the same
-/// page every five seconds and swaps in this section's new copy (`hx-select`), which stops the
-/// refresh once nothing in it is unfinished. The layout answers such a request with the page
-/// alone, without its frame. `id` must be unique on the page; it is also the `data-test` hook.
+/// A part of a page that shows unfinished work: while `unfinished`, `live.js` fetches the same
+/// page every five seconds and swaps in this section's new copy by `id`, which stops the refresh
+/// once nothing in it is unfinished. The layout answers such a request with the page alone,
+/// without its frame. `id` must be unique on the page; it is also the `data-test` hook.
 pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Render) -> Markup {
-    let select = unfinished.then(|| format!("#{id}"));
     html! {
         section
             id=(id)
             data-test=(id)
             class=[unfinished.then_some("live-section")]
-            hx-get=[unfinished.then_some(address)]
-            hx-trigger=[unfinished.then_some("every 5s")]
-            hx-select=[select.as_deref()]
-            hx-swap=[unfinished.then_some("outerHTML")]
+            data-live-url=[unfinished.then_some(address)]
         {
             (content)
         }

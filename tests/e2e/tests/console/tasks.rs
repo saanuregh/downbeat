@@ -1,5 +1,5 @@
 //! The overview, tasks and task screens of the console, read and used as a person does in `DOWNBEAT_LOCAL`
-//! mode: each renders, its live section answers an htmx refresh with the page alone, and each
+//! mode: each renders, its live section answers a partial refresh with the page alone, and each
 //! action (start, run a schedule now, pause and resume a task or a schedule, backfill) previews
 //! what it would do without writing anything, then on confirm applies as the person and moves on.
 
@@ -41,11 +41,11 @@ fn effects(page: &Page) -> String {
     page.text("effects").unwrap_or_else(|| panic!("a preview lists its effects:\n{}", page.html.html()))
 }
 
-/// A page as htmx asks for it to refresh a live section.
+/// A page as `live.js` asks for it to refresh a live section.
 async fn refresh(console: &Console, path: &str) -> String {
     let response = reqwest::Client::new()
         .get(format!("{}{path}", console.base))
-        .header("HX-Request", "true")
+        .header("X-Downbeat-Partial", "1")
         .send()
         .await
         .unwrap();
@@ -75,7 +75,7 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     let queued = overview.attribute("[data-test=queued-count]", "href");
     assert_eq!(queued.as_deref(), Some("/runs?status=queued"), "a count leads to what it counts");
     assert_eq!(overview.text("live").as_deref(), Some("· live"));
-    assert_eq!(overview.attribute("#overview", "hx-trigger").as_deref(), Some("every 5s"));
+    assert_eq!(overview.attribute("#overview", "data-live-url").as_deref(), Some("/"));
     assert_eq!(overview.text("paused").as_deref(), Some("Nothing is paused."));
 
     let fragment = refresh(&console, "/").await;
@@ -92,15 +92,15 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert_eq!(task.text("heading").as_deref(), Some("on_its_own_queue"));
     assert!(task.text("subtitle").unwrap().starts_with("On queue quick"), "{:?}", task.text("subtitle"));
     assert_eq!(task.texts("started-by"), ["local@localhost"]);
-    assert_eq!(task.attribute("#task-activity", "hx-get").as_deref(), Some("/tasks/on_its_own_queue"));
+    assert_eq!(task.attribute("#task-activity", "data-live-url").as_deref(), Some("/tasks/on_its_own_queue"));
     let start = task.attribute("#task-activity [data-test=start]", "id");
-    assert_eq!(start.as_deref(), Some("start"), "an id lets htmx keep the button focused across a refresh");
+    assert_eq!(start.as_deref(), Some("start"), "an id lets live.js keep the button focused across a refresh");
     let fragment = refresh(&console, "/tasks/on_its_own_queue").await;
     assert!(fragment.contains(r#"id="task-activity""#) && !fragment.contains("<html"), "{fragment}");
 
     let idle = console.page("/tasks/echo").await;
     assert_eq!(idle.text("runs-table").as_deref(), Some("No runs yet."));
-    assert_eq!(idle.attribute("#task-activity", "hx-get"), None, "nothing unfinished, so no refresh");
+    assert_eq!(idle.attribute("#task-activity", "data-live-url"), None, "nothing unfinished, so no refresh");
     assert_eq!(console.get("/tasks/no_such_task").await.status, 404);
 }
 

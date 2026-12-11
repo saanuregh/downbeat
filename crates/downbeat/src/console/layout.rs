@@ -1,22 +1,22 @@
 //! The frame around every console page: the document head, the top bar with the sections and the
 //! signed-in person, and the error and not-found pages.
 //!
-//! A request from htmx (`HX-Request`), which only a live section's refresh sends, is answered
-//! with the page alone, without the frame: the section picks its own new copy out of it
-//! (`hx-select`, see [`components::live`](super::components::live)).
+//! A live-section refresh (`X-Downbeat-Partial: 1`) is answered with the page alone, without the
+//! frame: `live.js` picks its section's new copy out of it by `id` (see
+//! [`components::live`](super::components::live)).
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Markup, html};
 
-use super::assets::{htmx_url, style_url};
+use super::assets::{live_url, style_url};
 use super::components::{csrf_field, failure};
 use super::{PageCtx, PageErrorKind, Section};
 
-/// Wraps `body` in the console's document shell (or returns `body` alone for an htmx request) with
+/// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
 /// `status`.
 pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode, body: Markup) -> Response {
-    let markup = if ctx.hx_request {
+    let markup = if ctx.partial {
         body
     } else {
         let title = current.map_or_else(|| "downbeat".to_owned(), |section| format!("{} · downbeat", section.title()));
@@ -27,13 +27,11 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode,
                 head {
                     meta charset="utf-8";
                     meta name="viewport" content="width=device-width, initial-scale=1";
-                    // No inline styles or `eval`: the console's CSP allows neither.
-                    meta name="htmx-config" content=r#"{"includeIndicatorStyles":false,"allowEval":false}"#;
                     // For scripts and tests that post a form they did not read from a page.
                     meta name="csrf-token" content=(person.csrf_token.as_str());
                     title { (title) }
                     link rel="stylesheet" href=(style_url());
-                    script src=(htmx_url()) defer {}
+                    script src=(live_url()) defer {}
                 }
                 body {
                     header.top {

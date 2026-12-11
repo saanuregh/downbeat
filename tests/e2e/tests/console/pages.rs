@@ -91,10 +91,10 @@ async fn every_answer_carries_a_strict_content_policy() {
     }
     let page = console.page("/").await;
     let script = page.attribute("script", "src").unwrap();
-    assert!(script.starts_with("/assets/htmx.min.js?v="), "{script}");
-    let htmx = reqwest::get(format!("{}{script}", console.base)).await.unwrap();
-    assert_eq!(htmx.headers()["cache-control"], "public, max-age=31536000, immutable");
-    assert!(htmx.text().await.unwrap().starts_with("var htmx="), "the vendored htmx");
+    assert!(script.starts_with("/assets/live.js?v="), "{script}");
+    let live_js = reqwest::get(format!("{}{script}", console.base)).await.unwrap();
+    assert_eq!(live_js.headers()["cache-control"], "public, max-age=31536000, immutable");
+    assert!(live_js.text().await.unwrap().contains("X-Downbeat-Partial"), "the console live-refresh script");
 }
 
 #[tokio::test]

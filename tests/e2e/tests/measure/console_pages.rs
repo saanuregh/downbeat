@@ -47,11 +47,12 @@ async fn console_pages_over_a_month_of_history() {
         })
         .await;
     }
-    // `DOWNBEAT_LOCAL` needs no session, so a plain client stands in for htmx.
-    let htmx = reqwest::Client::new();
+    // `DOWNBEAT_LOCAL` needs no session, so a plain client stands in for `live.js`.
+    let client = reqwest::Client::new();
     for path in ["/", "/queues", "/runs"] {
-        measure_calls(&database, &format!("GET {path} as an htmx refresh, {history}"), 50, async || {
-            let response = htmx.get(format!("{}{path}", rpc.base)).header("HX-Request", "true").send().await.unwrap();
+        measure_calls(&database, &format!("GET {path} as a live refresh, {history}"), 50, async || {
+            let response =
+                client.get(format!("{}{path}", rpc.base)).header("X-Downbeat-Partial", "1").send().await.unwrap();
             assert_eq!(response.status(), 200);
             response.bytes().await.unwrap();
         })

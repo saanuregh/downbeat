@@ -95,7 +95,7 @@ fn router(state: Arc<Console>) -> Router {
         .layer(middleware::from_fn_with_state(Arc::clone(&state), session::signed_in));
     Router::new()
         .route("/assets/style.css", get(assets::style))
-        .route("/assets/htmx.min.js", get(assets::htmx))
+        .route("/assets/live.js", get(assets::live))
         .route("/auth/sign-in", get(sign_in::login))
         .route("/auth/callback", get(sign_in::callback))
         .route("/auth/sign-out", post(sign_in::logout))
@@ -129,7 +129,7 @@ pub(crate) struct PageCtx {
     pub(crate) console: Arc<Console>,
     pub(crate) session: Session,
     pub(crate) address: String,
-    pub(crate) hx_request: bool,
+    pub(crate) partial: bool,
 }
 
 impl PageCtx {
@@ -150,8 +150,8 @@ impl FromRequestParts<Arc<Console>> for PageCtx {
             parts.extensions.get::<Session>().cloned().ok_or(StatusCode::INTERNAL_SERVER_ERROR).map(|session| {
                 let address =
                     parts.uri.path_and_query().map_or_else(|| "/".to_owned(), |path| path.as_str().to_owned());
-                let hx_request = session::hx_request(&parts.headers);
-                PageCtx { console: Arc::clone(state), session, address, hx_request }
+                let partial = session::is_partial(&parts.headers);
+                PageCtx { console: Arc::clone(state), session, address, partial }
             });
         std::future::ready(result)
     }

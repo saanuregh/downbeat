@@ -178,7 +178,7 @@ message broker; [Performance](performance.md#at-scale) measures how far that goe
 | `console/layout.rs`, `console/components.rs` | The frame, error pages, and the pieces every page uses. |
 | `console/forms/` | Posted forms: the preview-then-confirm flow, and confirm-then-act for an operation with no preview (`action.rs`), the start form built from a task's input shape (`input.rs`, `shape_form.rs`), and the pause form (`pause.rs`). |
 | `console/pages/` | One file (or folder) per screen, each registering its pages and actions. |
-| `console/assets.rs`, `console/assets/` | The stylesheet and htmx, built into the binary; htmx's licence beside it, and its release and hash checked by a test. |
+| `console/assets.rs`, `console/assets/` | The stylesheet and `live.js` (live-section polling), built into the binary and served with content-hashed URLs. |
 
 ### `crates/downbeat-client`
 

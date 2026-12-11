@@ -39,7 +39,6 @@ mise run check
 | `mise run demo` | Run the example product, with its console, locally, with a throwaway database and no sign-in. |
 | `mise run measure` | Measure the engine's hot paths in a release build, against Postgres with its data on disk and `fsync=on` ([hot paths](docs/engine/performance.md#hot-paths)). |
 | `mise run measure-scale` | Measure the engine at increasing scale, in a release build ([at scale](docs/engine/performance.md#at-scale)). |
-| `mise run vendor-htmx <version> <sha256>` | Replace the console's copy of htmx with a release, refusing a download whose SHA-256 differs; a test then checks the file against the recorded hash. |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) does not use mise. It installs its own
 tools and runs `mise-tasks/check` directly; its runners have no actionlint, so that one step is

@@ -13,7 +13,7 @@ cargo clippy -p downbeat-client --all-targets -- -D warnings
 cargo clippy -p downbeat --all-targets -- -D warnings
 cargo clippy -p downbeat --no-default-features --all-targets -- -D warnings
 cargo test -q -p downbeat-client
-shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh mise-tasks/vendor-htmx
+shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh
 # mise installs actionlint; CI's runners do not have it, and GitHub reads the workflow itself.
 if command -v actionlint >/dev/null; then
   actionlint

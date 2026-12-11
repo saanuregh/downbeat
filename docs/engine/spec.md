@@ -1176,12 +1176,13 @@ operations as the RPC.
 6. Times are shown and read in the definition's zone, and every page says which zone that is. A
    date and time typed without an offset is read in that zone.
 7. Pages answer with `Content-Security-Policy: default-src 'self'; script-src 'self';
-   style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'`,
-   `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, and load no script but
-   the vendored htmx.
+   style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none';
+   base-uri 'none'`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, and
+   load no script but the built-in `live.js`.
 8. A live section re-fetches its page every 5 seconds while it shows unfinished work; on an
-   `HX-Request` the page answers that section without the frame. An `HX-Request` without a
-   valid session is answered with `HX-Redirect` to the sign-in page, so the whole page moves.
+   `X-Downbeat-Partial: 1` request the page answers that section without the frame. A partial
+   request without a valid session is answered with `X-Downbeat-Redirect` to the sign-in page, so
+   the whole page moves.
 9. `DOWNBEAT_LOCAL` must listen on a loopback address only, must act as the stand-in person
    `local@localhost` without sign-in, and must answer console pages only to requests whose `Host`
    is `127.0.0.1`, `localhost` or `[::1]` with its port.

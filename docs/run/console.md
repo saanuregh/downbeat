@@ -7,8 +7,8 @@ The console is part of the server. A server with `DOWNBEAT_LISTEN` serves it on 
 beside the API and the health checks, when `DOWNBEAT_CONSOLE_URL` is set or with
 `DOWNBEAT_LOCAL=true`. There is nothing else to install.
 
-- The pages are rendered on the server as plain HTML. The only script is a vendored copy of htmx,
-  which refreshes the live parts of a page.
+- The pages are rendered on the server as plain HTML. The only script is a small built-in
+  `live.js` (~50 lines, no dependencies), which refreshes the live parts of a page.
 - The console calls the same operations as the [API](../reference/api.md), so it shows and does
   what the API does.
 - It keeps no tables of its own: a session is an encrypted cookie, and the audit names each person
