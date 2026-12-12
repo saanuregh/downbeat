@@ -128,9 +128,12 @@ cargo run -- run-once nightly_report --for-date 2026-11-19
 
 - `TestRun::new(my_task)` to call a task function in-process and assert on its result, progress,
   checkpoints, and warnings.
-- `testing::check(definition)` to run the same checks as `<binary> check` inside `cargo test`.
+- `testing::check(definition)` and `testing::check_from(definition, today)` to run the same checks
+  as `<binary> check` inside `cargo test` (pinned to `today` for deterministic tests).
 - `testing::Schedules` and `testing::ChainTest` to test schedule dates, windows, links, and
   conditions without Postgres.
+- `testing::Simulator` to run full clock-driven simulations across days, holidays, DST changes,
+  outages, retries, overrides, pauses, backfills, and overdue alerts without Postgres.
 
 See [`crates/downbeat/examples/market/tests.rs`](../crates/downbeat/examples/market/tests.rs) for
 complete examples.

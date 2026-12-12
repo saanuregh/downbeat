@@ -526,7 +526,7 @@ mod tests {
 
         // Tue Nov 24 16:01 succeeded; Wed Nov 25 runs late at 18:00.
         let tue_ok = local(zone, 2026, 11, 24, 16, 1);
-        // At 18:02, `raw_deadline` (18:01) passed, but `longest_call` slack (5m + 10s stop grace) protects the running job.
+        // At 18:02, `raw_deadline` (18:01) passed, but `longest_call` slack (5m + 10s stop grace) protects the running task.
         assert!(!is_overdue(&registry, task, 26.hours(), tue_ok, local(zone, 2026, 11, 25, 18, 2), &[], &none, false));
         // By 18:06, slack has elapsed -> overdue.
         assert!(is_overdue(&registry, task, 26.hours(), tue_ok, local(zone, 2026, 11, 25, 18, 6), &[], &none, false));

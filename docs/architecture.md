@@ -54,7 +54,7 @@ flowchart LR
 | --- | --- |
 | Public API & CLI | `lib.rs`, `definition.rs`, `cli.rs`, `env.rs`, `in_app_client.rs` |
 | Authoring & validation | `task/`, `pipeline/`, `schedule/`, `dates.rs`, `registry/`, `year_ahead.rs` |
-| Conditions & evaluation | `evaluate.rs`, `conditions.rs`, `reasons.rs` |
+| Conditions & evaluation | `evaluate.rs`, `conditions.rs`, `overdue.rs`, `reasons.rs` |
 | Worker & child execution | `worker/`, `child_process/`, `process.rs`, `program_runner.rs` |
 | Server loops & reaper | `server/`, `reaper.rs`, `periodic.rs` |
 | Database & migrations | `store/` (`migrate.rs`, `claim.rs`, `ending.rs`, `cancel.rs`, `runs.rs`, `history.rs`), `migrations/` |
