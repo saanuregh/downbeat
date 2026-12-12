@@ -189,7 +189,10 @@ CREATE TABLE downbeat.schedule_state (
     -- A hash of the schedule's times as last registered; a change starts it again from now.
     times_hash         text NOT NULL DEFAULT '',
     -- When a server first registered the schedule: a task that has never run is overdue from here.
-    registered_at      timestamptz NOT NULL DEFAULT now()
+    registered_at      timestamptz NOT NULL DEFAULT now(),
+    -- The build that last computed `next_due_at`, so a newer build wakes stale plans without
+    -- moving `watermark`.
+    planned_build      text NOT NULL DEFAULT ''
 );
 -- Finding due schedules on every server poll without scanning the whole table.
 CREATE INDEX schedule_state_next_due ON downbeat.schedule_state (next_due_at) WHERE next_due_at IS NOT NULL;

@@ -121,8 +121,9 @@ impl Simulator {
     }
 
     /// Builds a simulator starting at `start` that never invokes `LazyState<S>` or real task
-    /// bodies by default. Tasks with `Output = ()` succeed automatically; tasks with non-unit
-    /// output require [`Self::stub`] or [`Self::use_real`].
+    /// bodies by default. Tasks with `Output = ()` or non-unit outputs that no downstream link
+    /// reads succeed automatically; tasks whose non-unit output is consumed by a downstream link
+    /// require [`Self::stub`] or [`Self::use_real`].
     ///
     /// # Errors
     ///

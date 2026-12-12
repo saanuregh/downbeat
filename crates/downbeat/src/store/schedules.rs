@@ -11,7 +11,7 @@ use uuid::Uuid;
 /// A new active schedule starts from now (an off task's schedule stays dormant with `next_due_at`
 /// null). A schedule absent for ten minutes while other schedules kept registering starts fresh
 /// from now, as does one after a full outage past seven days. Startup (`refresh_due`) and build
-/// changes (`planned_build IS DISTINCT FROM $4`) wake stale `next_due_at` values without moving
+/// changes (`planned_build <> $4`) wake stale `next_due_at` values without moving
 /// the watermark. One statement for every schedule: thousands of schedules register in one round
 /// trip.
 pub(crate) async fn register(
@@ -49,7 +49,7 @@ pub(crate) async fn register(
             next_due_at = CASE
                 WHEN excluded.next_due_at IS NULL THEN NULL
                 WHEN schedule_state.times_hash <> excluded.times_hash THEN now()
-                WHEN $5 OR schedule_state.planned_build IS DISTINCT FROM $4
+                WHEN $5 OR schedule_state.planned_build <> $4
                 THEN COALESCE(LEAST(schedule_state.next_due_at, now()), now())
                 ELSE schedule_state.next_due_at END,
             planned_build = CASE

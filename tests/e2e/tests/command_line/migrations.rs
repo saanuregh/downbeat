@@ -94,27 +94,3 @@ async fn migrate_reports_a_database_it_cannot_reach() {
     let source = std::error::Error::source(database).expect("the database library's error is kept");
     assert_eq!(source.to_string(), database.to_string());
 }
-
-#[tokio::test]
-async fn schedule_planned_build_migration_is_applied_and_non_breaking() {
-    let database = Database::fresh().await;
-    let applied: Vec<(i32, String, bool)> =
-        sqlx::query_as("SELECT version, name, breaking FROM downbeat.migration ORDER BY version")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
-    assert!(
-        applied.contains(&(2, "schedule_planned_build".to_owned(), false)),
-        "migration 2 recorded as non-breaking: {applied:?}"
-    );
-    let has_column: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'downbeat' AND table_name = 'schedule_state' AND column_name = 'planned_build'
-         )",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert!(has_column);
-}

@@ -19,6 +19,7 @@ use crate::child_process::{cap_text, ending_of, panic_message};
 use crate::conditions::{self, Fate, RunFacts};
 use crate::evaluate::{self, HandedOver};
 use crate::events::Event;
+use crate::pipeline::LinkInput;
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::rpc::types::{FailedBecause, PauseKind, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
@@ -29,6 +30,18 @@ use crate::task::{Run, RunLink};
 use crate::worker::{CallEnding, Decision, DecisionEnv, decide_date_rule_failed, decide_pure};
 
 impl Simulator {
+    fn output_consumed_by_child(&self, task_name: &str) -> bool {
+        self.registry.tasks.values().any(|child| {
+            child.links.iter().any(|link| {
+                link.parents.contains(&task_name)
+                    && (link.when.is_some()
+                        || link.when_changed.is_some()
+                        || matches!(link.input, LinkInput::Mapped(_))
+                        || (matches!(link.input, LinkInput::HandedOver) && child.spec.takes_input))
+            })
+        })
+    }
+
     pub(super) fn is_paused_for(&self, task: &str, queue: &str) -> bool {
         !self.pauses.is_empty()
             && self.pauses.keys().any(|(kind, name)| match kind {
@@ -302,8 +315,8 @@ impl Simulator {
             (CallEnding::Ended(ending_of(out.result)), out.warnings)
         } else if self.stubbed_default && !self.real_tasks.contains(task_name.as_str()) {
             assert!(
-                task.spec.output_shape().type_name == "()",
-                "Simulator::stubbed ran task `{task_name}` which has a non-unit output; \
+                task.spec.output_shape().type_name == "()" || !self.output_consumed_by_child(&task_name),
+                "Simulator::stubbed ran task `{task_name}` whose non-unit output is read by a downstream link; \
                  register a stub with `sim.stub({task_name}, ...)` or enable real execution with `sim.use_real({task_name})`"
             );
             (CallEnding::Ended(ChildEnding::Output(Value::Null)), Vec::new())
