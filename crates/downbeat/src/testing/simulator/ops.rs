@@ -13,6 +13,7 @@ use super::engine::{ActiveBackfill, ActivePause, ChainState, EnqueueOutcome, New
 use super::types::{BackfillState, Pause, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, SimRunStatus};
 use crate::events::Event;
 use crate::reasons;
+use crate::registry::RegisteredTask;
 use crate::rpc::types::{QueuedBecause, StartedBy};
 use crate::schedule::{WindowTime, instant_of, plan};
 use crate::starting::turn_key;
@@ -129,10 +130,7 @@ impl<'a, J: Task> SimStart<'a, J> {
     /// Returns [`SimError`] if the task is unknown, switched off, does not support dry runs,
     /// fails input validation, or its date rule fails.
     pub fn send(self) -> Result<Started, SimError> {
-        let task = self.sim.registry.task(J::NAME).ok_or_else(|| SimError::UnknownTask(J::NAME.to_owned()))?;
-        if let Some(reason) = task.off() {
-            return Err(SimError::TaskOff(reasons::off(task.spec.name, reason)));
-        }
+        let task = self.sim.active_task(J::NAME)?;
         if !task.can_run(self.dry_run) {
             return Err(SimError::NoDryRun(task.spec.name.to_owned()));
         }
@@ -151,36 +149,27 @@ impl<'a, J: Task> SimStart<'a, J> {
             || self.wait_until.is_some()
             || self.timeout_override.is_some();
         let turn = turn_key(J::NAME, limits, for_date, &hash, turn_value.as_deref());
-        let new = NewSimRun {
-            task: J::NAME,
-            queue: limits.queue.name().to_owned(),
-            priority: self.priority.unwrap_or(limits.priority),
-            for_date,
-            started_by: if self.actor.is_some() { StartedBy::Person } else { StartedBy::Client },
-            actor: self.actor,
-            schedule: None,
-            input: Some(input),
-            input_hash: Some(hash),
-            turn_key: Some(turn),
-            joins_queued_work: !deliberate,
-            due_at: self.wait_until.unwrap_or(self.sim.now),
-            run_at: self.wait_until.unwrap_or(self.sim.now),
-            expires_at: None,
-            dry_run: self.dry_run,
-            ignore_conditions: self.ignore_conditions,
-            without_children: self.without_children,
-            timeout_override: self.timeout_override,
-            queued_because: self.wait_until.map(|_| QueuedBecause::ScheduledLater),
-            queued_reason: self.wait_until.map(reasons::queued_until),
-            chain_id: None,
-            parents: Vec::new(),
-            backfill_id: None,
-        };
-        let outcome = self.sim.enqueue_run(new, false);
-        Ok(match outcome {
-            EnqueueOutcome::Created { run_id, .. } => Started::New(run_id),
-            EnqueueOutcome::Joined { run_id, .. } => Started::Joined(run_id),
-        })
+        let started_by = if self.actor.is_some() { StartedBy::Person } else { StartedBy::Client };
+        let mut new = NewSimRun::for_task(task, for_date, started_by, self.sim.now);
+        if let Some(priority) = self.priority {
+            new.priority = priority;
+        }
+        new.actor = self.actor;
+        new.input = Some(input);
+        new.input_hash = Some(hash);
+        new.turn_key = Some(turn);
+        new.joins_queued_work = !deliberate;
+        if let Some(wait_until) = self.wait_until {
+            new.due_at = wait_until;
+            new.run_at = wait_until;
+            new.queued_because = Some(QueuedBecause::ScheduledLater);
+            new.queued_reason = Some(reasons::queued_until(wait_until));
+        }
+        new.dry_run = self.dry_run;
+        new.ignore_conditions = self.ignore_conditions;
+        new.without_children = self.without_children;
+        new.timeout_override = self.timeout_override;
+        Ok(self.sim.enqueue_run(new, false).into_started())
     }
 }
 
@@ -224,11 +213,7 @@ impl<'a> SimRunNow<'a> {
             .get(&self.schedule)
             .cloned()
             .ok_or_else(|| SimError::UnknownSchedule(self.schedule.clone()))?;
-        let task =
-            self.sim.registry.task(schedule.task).ok_or_else(|| SimError::UnknownTask(schedule.task.to_owned()))?;
-        if let Some(reason) = task.off() {
-            return Err(SimError::TaskOff(reasons::off(task.spec.name, reason)));
-        }
+        let task = self.sim.active_task(schedule.task)?;
         let KeyedInput { input, hash, turn_value } =
             task.spec.keyed(schedule.input.clone(), false).map_err(SimError::BadInput)?;
         let for_date = if let Some(date) = self.for_date {
@@ -242,36 +227,15 @@ impl<'a> SimRunNow<'a> {
         };
         let limits = &task.spec.limits;
         let turn = turn_key(schedule.task, limits, for_date, &hash, turn_value.as_deref());
-        let new = NewSimRun {
-            task: schedule.task,
-            queue: limits.queue.name().to_owned(),
-            priority: limits.priority,
-            for_date,
-            started_by: StartedBy::Person,
-            actor: Some("simulator".to_owned()),
-            schedule: Some(schedule.name),
-            input: Some(input),
-            input_hash: Some(hash),
-            turn_key: Some(turn),
-            joins_queued_work: !self.ignore_conditions,
-            due_at: self.sim.now,
-            run_at: self.sim.now,
-            expires_at: None,
-            dry_run: false,
-            ignore_conditions: self.ignore_conditions,
-            without_children: false,
-            timeout_override: None,
-            queued_because: None,
-            queued_reason: None,
-            chain_id: None,
-            parents: Vec::new(),
-            backfill_id: None,
-        };
-        let outcome = self.sim.enqueue_run(new, false);
-        Ok(match outcome {
-            EnqueueOutcome::Created { run_id, .. } => Started::New(run_id),
-            EnqueueOutcome::Joined { run_id, .. } => Started::Joined(run_id),
-        })
+        let mut new = NewSimRun::for_task(task, for_date, StartedBy::Person, self.sim.now);
+        new.actor = Some("simulator".to_owned());
+        new.schedule = Some(schedule.name);
+        new.input = Some(input);
+        new.input_hash = Some(hash);
+        new.turn_key = Some(turn);
+        new.joins_queued_work = !self.ignore_conditions;
+        new.ignore_conditions = self.ignore_conditions;
+        Ok(self.sim.enqueue_run(new, false).into_started())
     }
 }
 
@@ -321,10 +285,7 @@ impl<'a, J: Task> SimBackfill<'a, J> {
     /// Returns [`SimError`] if the task or schedule is unknown, switched off, input fails
     /// validation, a date rule fails, or no dates match.
     pub fn send(self) -> Result<i64, SimError> {
-        let task = self.sim.registry.task(J::NAME).ok_or_else(|| SimError::UnknownTask(J::NAME.to_owned()))?;
-        if let Some(reason) = task.off() {
-            return Err(SimError::TaskOff(reasons::off(task.spec.name, reason)));
-        }
+        let task = self.sim.active_task(J::NAME)?;
         let schedule = match &self.schedule {
             Some(name) => Some(
                 self.sim
@@ -379,6 +340,14 @@ impl<'a, J: Task> SimBackfill<'a, J> {
 }
 
 impl Simulator {
+    fn active_task(&self, name: &str) -> Result<&RegisteredTask, SimError> {
+        let task = self.registry.task(name).ok_or_else(|| SimError::UnknownTask(name.to_owned()))?;
+        if let Some(reason) = task.off() {
+            return Err(SimError::TaskOff(reasons::off(task.spec.name, reason)));
+        }
+        Ok(task)
+    }
+
     /// Starts a task manually, mirroring [`crate::InAppClient::start`].
     pub fn start<J: Task>(&mut self, _task: J, input: J::Input) -> SimStart<'_, J> {
         SimStart::new(self, input)
@@ -536,7 +505,6 @@ impl Simulator {
             joins_queued_work: new.joins_queued_work,
             timeout_override: new.timeout_override,
             seq,
-            prepared: false,
             waiting_turn_blocked: false,
         });
         EnqueueOutcome::Created { run_id, chain_id }
@@ -564,7 +532,7 @@ impl Simulator {
         if existing.queued_because != Some(QueuedBecause::ScheduledLater) && new.run_at < existing.run_at {
             existing.run_at = new.run_at;
             existing.queued_because = new.queued_because;
-            existing.queued_reason_set(new.queued_reason.clone());
+            existing.reason.clone_from(&new.queued_reason);
         }
         let candidate_takeover = new.started_by == StartedBy::Schedule
             && existing.started_by == StartedBy::Schedule
@@ -598,11 +566,5 @@ impl Simulator {
         taken_by: Option<(String, DateTime<Utc>)>,
     ) {
         self.no_runs.push(SimNoRun { schedule, due_at, run_id, at: self.now, because, taken_by });
-    }
-}
-
-impl SimRun {
-    fn queued_reason_set(&mut self, reason: Option<String>) {
-        self.reason = reason;
     }
 }

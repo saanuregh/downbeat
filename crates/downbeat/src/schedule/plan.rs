@@ -267,16 +267,12 @@ pub(crate) fn catch_up_between(
                 caught_up.runs = Some((first, for_date));
             }
             found = true;
-            for occurrence in occurrences {
-                if until - occurrence.at <= REPORT_DROPPED_AFTER {
-                    continue;
-                }
-                if counted >= MOST_CALLS_PER_FIRING {
-                    caught_up.dropped_at_least = true;
-                    return Ok(caught_up);
-                }
-                counted += 1;
-                caught_up.dropped.push(occurrence);
+            if push_dropped(
+                &mut caught_up,
+                &mut counted,
+                occurrences.filter(|occurrence| until - occurrence.at > REPORT_DROPPED_AFTER),
+            ) {
+                return Ok(caught_up);
             }
             continue;
         }
@@ -296,15 +292,8 @@ pub(crate) fn catch_up_between(
         }
         match decide(registry, schedule, &first) {
             Ok(decision) if decision.runs() => {
-                counted += 1;
-                caught_up.dropped.push(first);
-                for occurrence in reported {
-                    if counted >= MOST_CALLS_PER_FIRING {
-                        caught_up.dropped_at_least = true;
-                        return Ok(caught_up);
-                    }
-                    counted += 1;
-                    caught_up.dropped.push(occurrence);
+                if push_dropped(&mut caught_up, &mut counted, std::iter::once(first).chain(reported)) {
+                    return Ok(caught_up);
                 }
             }
             Ok(_) => {
@@ -316,6 +305,20 @@ pub(crate) fn catch_up_between(
         }
     }
     Ok(caught_up)
+}
+
+/// Appends dropped occurrences up to [`MOST_CALLS_PER_FIRING`], returning `true` if the cap was
+/// reached.
+fn push_dropped(caught_up: &mut CaughtUp, counted: &mut usize, occurrences: impl Iterator<Item = Occurrence>) -> bool {
+    for occurrence in occurrences {
+        if *counted >= MOST_CALLS_PER_FIRING {
+            caught_up.dropped_at_least = true;
+            return true;
+        }
+        *counted += 1;
+        caught_up.dropped.push(occurrence);
+    }
+    false
 }
 
 /// Every occurrence after `after` and at or before `until`.

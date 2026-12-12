@@ -18,7 +18,7 @@ use crate::rpc::types::{PauseKind, QueuedBecause, StartedBy};
 use crate::schedule::plan;
 use crate::starting::turn_key;
 use crate::store::runs::Timeout;
-use crate::task::{KeyedInput, Outcome, ProgramSpec, TaskError};
+use crate::task::{KeyedInput, Outcome, ProgramSpec, Started, TaskError};
 use crate::worker::CallEnding;
 
 /// Guard against runaway zero-duration loops at a single simulated instant.
@@ -94,9 +94,67 @@ pub(super) struct NewSimRun {
     pub(super) backfill_id: Option<i64>,
 }
 
+impl NewSimRun {
+    pub(super) fn for_task(
+        task: &RegisteredTask,
+        for_date: NaiveDate,
+        started_by: StartedBy,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let limits = &task.spec.limits;
+        NewSimRun {
+            task: task.spec.name,
+            queue: limits.queue.name().to_owned(),
+            priority: limits.priority,
+            for_date,
+            started_by,
+            actor: None,
+            schedule: None,
+            input: None,
+            input_hash: None,
+            turn_key: None,
+            joins_queued_work: true,
+            due_at: now,
+            run_at: now,
+            expires_at: None,
+            dry_run: false,
+            ignore_conditions: false,
+            without_children: false,
+            timeout_override: None,
+            queued_because: None,
+            queued_reason: None,
+            chain_id: None,
+            parents: Vec::new(),
+            backfill_id: None,
+        }
+    }
+}
+
 pub(super) enum EnqueueOutcome {
     Created { run_id: Uuid, chain_id: Uuid },
     Joined { run_id: Uuid, taken_from: Option<(String, DateTime<Utc>)> },
+}
+
+impl EnqueueOutcome {
+    pub(super) fn into_started(self) -> Started {
+        match self {
+            EnqueueOutcome::Created { run_id, .. } => Started::New(run_id),
+            EnqueueOutcome::Joined { run_id, .. } => Started::Joined(run_id),
+        }
+    }
+}
+
+pub(super) fn done_for(runs: &[SimRun], task: &str, input_hash: &str, date: NaiveDate) -> Option<Uuid> {
+    runs.iter()
+        .filter(|r| {
+            !r.dry_run
+                && r.status == SimRunStatus::Succeeded
+                && r.task == task
+                && r.for_date == date
+                && r.input_hash.as_deref() == Some(input_hash)
+        })
+        .max_by_key(|r| (r.finished_at, r.seq))
+        .map(|r| r.run_id)
 }
 
 pub(super) struct StubCallOutput {
@@ -147,33 +205,7 @@ impl Simulator {
     /// Runs the discrete-event loop from `self.now` up to `target` (inclusive).
     pub(super) async fn step_to(&mut self, target: DateTime<Utc>) {
         assert!(target >= self.now, "simulator clock cannot move backwards ({target} < {})", self.now);
-        let mut same_instant_steps = 0_usize;
-        let mut last_instant = self.now;
-        loop {
-            if self.process_at_now().await {
-                if self.now == last_instant {
-                    same_instant_steps += 1;
-                    assert!(
-                        same_instant_steps < MAX_SAME_INSTANT_STEPS,
-                        "simulator exceeded {MAX_SAME_INSTANT_STEPS} transitions at {} (possible zero-duration retry loop)",
-                        self.now
-                    );
-                } else {
-                    last_instant = self.now;
-                    same_instant_steps = 0;
-                }
-                continue;
-            }
-            let Some(next) = self.next_event_time(target) else {
-                self.now = target;
-                return;
-            };
-            self.now = next;
-            if self.now != last_instant {
-                last_instant = self.now;
-                same_instant_steps = 0;
-            }
-        }
+        self.run_until(target, |_| false).await;
     }
 
     /// Processes all ready work at `self.now` without advancing the clock.
@@ -190,37 +222,34 @@ impl Simulator {
     }
 
     /// Advances discrete events until `predicate(self)` returns true or `limit` elapses.
-    pub(super) async fn step_until(&mut self, mut predicate: impl FnMut(&Simulator) -> bool, limit: Duration) -> bool {
+    pub(super) async fn step_until(&mut self, predicate: impl FnMut(&Simulator) -> bool, limit: Duration) -> bool {
         let deadline = self.now + TimeDelta::from_std(limit).unwrap_or(TimeDelta::MAX);
+        self.run_until(deadline, predicate).await
+    }
+
+    async fn run_until(&mut self, deadline: DateTime<Utc>, mut predicate: impl FnMut(&Simulator) -> bool) -> bool {
         let mut same_instant_steps = 0_usize;
-        let mut last_instant = self.now;
         loop {
             if predicate(self) {
                 return true;
             }
             if self.process_at_now().await {
-                if self.now == last_instant {
-                    same_instant_steps += 1;
-                    assert!(
-                        same_instant_steps < MAX_SAME_INSTANT_STEPS,
-                        "simulator exceeded {MAX_SAME_INSTANT_STEPS} transitions at {}",
-                        self.now
-                    );
-                } else {
-                    last_instant = self.now;
-                    same_instant_steps = 0;
-                }
+                same_instant_steps += 1;
+                assert!(
+                    same_instant_steps < MAX_SAME_INSTANT_STEPS,
+                    "simulator exceeded {MAX_SAME_INSTANT_STEPS} transitions at {} (possible zero-duration retry loop)",
+                    self.now
+                );
                 continue;
             }
             let Some(next) = self.next_event_time(deadline) else {
                 self.now = deadline;
                 return predicate(self);
             };
-            self.now = next;
-            if self.now != last_instant {
-                last_instant = self.now;
+            if next != self.now {
                 same_instant_steps = 0;
             }
+            self.now = next;
         }
     }
 
@@ -274,12 +303,7 @@ impl Simulator {
         }
         if self.workers_online {
             for (idx, run) in self.runs.iter().enumerate() {
-                if run.status == SimRunStatus::Queued
-                    && !run.waiting_turn_blocked
-                    && !self.is_run_paused(run)
-                    && self.queue_has_slot(&run.queue)
-                    && self.turn_free_for_claim(idx, run)
-                {
+                if self.is_claimable(idx, run) {
                     consider(run.run_at);
                 }
             }
@@ -438,18 +462,7 @@ impl Simulator {
         let task = self.registry.task_of(schedule)?;
         let KeyedInput { input, hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
         if schedule.unless_already_done
-            && let Some(done_id) = self
-                .runs
-                .iter()
-                .filter(|r| {
-                    !r.dry_run
-                        && r.status == SimRunStatus::Succeeded
-                        && r.task == schedule.task
-                        && r.for_date == for_date
-                        && r.input_hash.as_deref() == Some(hash.as_str())
-                })
-                .max_by_key(|r| (r.finished_at, r.seq))
-                .map(|r| r.run_id)
+            && let Some(done_id) = done_for(&self.runs, schedule.task, &hash, for_date)
         {
             self.record_no_run(schedule.name.clone(), occurrence.at, done_id, SimNoRunBecause::AlreadyDone, None);
             return Ok(());
@@ -457,31 +470,13 @@ impl Simulator {
         let limits = &task.spec.limits;
         let expires_at = plan::run_expiry(&self.registry, schedule, occurrence, for_date)?;
         let incoming_quiet = self.registry.expires_quietly(schedule.task, Some(&schedule.name));
-        let new = NewSimRun {
-            task: schedule.task,
-            queue: limits.queue.name().to_owned(),
-            priority: limits.priority,
-            for_date,
-            started_by: StartedBy::Schedule,
-            actor: None,
-            schedule: Some(schedule.name.clone()),
-            input: Some(input),
-            input_hash: Some(hash.clone()),
-            turn_key: Some(turn_key(schedule.task, limits, for_date, &hash, turn_value.as_deref())),
-            joins_queued_work: true,
-            due_at: occurrence.at,
-            run_at: self.now,
-            expires_at,
-            dry_run: false,
-            ignore_conditions: false,
-            without_children: false,
-            timeout_override: None,
-            queued_because: None,
-            queued_reason: None,
-            chain_id: None,
-            parents: Vec::new(),
-            backfill_id: None,
-        };
+        let mut new = NewSimRun::for_task(task, for_date, StartedBy::Schedule, self.now);
+        new.schedule = Some(schedule.name.clone());
+        new.input = Some(input);
+        new.turn_key = Some(turn_key(schedule.task, limits, for_date, &hash, turn_value.as_deref()));
+        new.input_hash = Some(hash);
+        new.due_at = occurrence.at;
+        new.expires_at = expires_at;
         if let EnqueueOutcome::Joined { run_id, taken_from } = self.enqueue_run(new, incoming_quiet) {
             match taken_from {
                 Some((earlier, due_at)) if earlier == schedule.name && due_at == occurrence.at => {}
@@ -550,31 +545,13 @@ impl Simulator {
                 continue;
             };
             let limits = &task.spec.limits;
-            let new = NewSimRun {
-                task: task_name,
-                queue: limits.queue.name().to_owned(),
-                priority: limits.priority,
-                for_date: date,
-                started_by: StartedBy::Backfill,
-                actor: None,
-                schedule,
-                input: Some(input),
-                input_hash: Some(hash.clone()),
-                turn_key: Some(turn_key(task_name, limits, date, &hash, turn_value.as_deref())),
-                joins_queued_work: false,
-                due_at: self.now,
-                run_at: self.now,
-                expires_at: None,
-                dry_run: false,
-                ignore_conditions: false,
-                without_children: false,
-                timeout_override: None,
-                queued_because: None,
-                queued_reason: None,
-                chain_id: None,
-                parents: Vec::new(),
-                backfill_id: Some(bf_id),
-            };
+            let mut new = NewSimRun::for_task(task, date, StartedBy::Backfill, self.now);
+            new.schedule = schedule;
+            new.input = Some(input);
+            new.turn_key = Some(turn_key(task_name, limits, date, &hash, turn_value.as_deref()));
+            new.input_hash = Some(hash);
+            new.joins_queued_work = false;
+            new.backfill_id = Some(bf_id);
             if let EnqueueOutcome::Created { chain_id, .. } = self.enqueue_run(new, false) {
                 self.backfills[idx].current_chain_id = Some(chain_id);
             }
@@ -614,29 +591,43 @@ impl Simulator {
         Some((since, last_success))
     }
 
+    fn paused_schedules(&self) -> HashSet<&str> {
+        self.pauses.keys().filter(|(kind, _)| *kind == PauseKind::Schedule).map(|(_, name)| name.as_str()).collect()
+    }
+
     pub(super) fn is_task_overdue(&self, task: &RegisteredTask) -> bool {
         let Some(every) = task.spec.limits.expect_success_every else { return false };
         let Some((since, _)) = self.wait_for_task(task) else { return false };
-        let task_quiet = self.pauses.contains_key(&(PauseKind::All, String::new()))
-            || self.pauses.contains_key(&(PauseKind::Queue, task.spec.limits.queue.name().to_owned()))
-            || self.pauses.contains_key(&(PauseKind::Task, task.spec.name.to_owned()));
-        let paused_schedules: HashSet<String> =
-            self.pauses.keys().filter(|(kind, _)| *kind == PauseKind::Schedule).map(|(_, name)| name.clone()).collect();
-        overdue::is_overdue(
-            &self.registry,
-            task,
-            every,
-            since,
-            self.now,
-            &self.overrides,
-            &paused_schedules,
-            task_quiet,
-        )
+        let paused_schedules = self.paused_schedules();
+        self.is_task_overdue_with(task, every, since, &paused_schedules)
+    }
+
+    fn is_task_overdue_with(
+        &self,
+        task: &RegisteredTask,
+        every: Duration,
+        since: DateTime<Utc>,
+        paused_schedules: &HashSet<&str>,
+    ) -> bool {
+        let task_quiet = self.is_paused_for(task.spec.name, task.spec.limits.queue.name());
+        overdue::is_overdue(&self.registry, task, every, since, self.now, &self.overrides, paused_schedules, task_quiet)
     }
 
     fn run_watch(&mut self) {
-        let mut names: Vec<&'static str> = self.registry.tasks.keys().copied().collect();
+        let mut names: Vec<&'static str> = self
+            .registry
+            .tasks
+            .values()
+            .filter(|task| task.off().is_some() || task.spec.limits.expect_success_every.is_some())
+            .map(|task| task.spec.name)
+            .collect();
         names.sort_unstable();
+        let paused_schedules: HashSet<&str> = self
+            .pauses
+            .keys()
+            .filter(|(kind, _)| *kind == PauseKind::Schedule)
+            .map(|(_, name)| name.as_str())
+            .collect();
         for name in names {
             let Some(task) = self.registry.task(name) else { continue };
             if task.off().is_some() {
@@ -648,11 +639,9 @@ impl Simulator {
                 }
                 continue;
             }
-            if task.spec.limits.expect_success_every.is_none() {
-                continue;
-            }
+            let Some(every) = task.spec.limits.expect_success_every else { continue };
             let Some((since, last_success)) = self.wait_for_task(task) else { continue };
-            if self.is_task_overdue(task) {
+            if self.is_task_overdue_with(task, every, since, &paused_schedules) {
                 let already_told = self.overdue_lapses.get(name).is_some_and(|told_at| *told_at > since);
                 if !already_told {
                     self.overdue_lapses.insert(name.to_owned(), self.now);

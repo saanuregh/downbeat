@@ -203,18 +203,7 @@ impl Simulator {
                         };
                     }
                 };
-                let mut ctx = StubContext {
-                    for_date: run.for_date,
-                    input: &input,
-                    attempt: run.failures + 1,
-                    now,
-                    due_at: run.due_at,
-                    dry_run: run.dry_run,
-                    last_checkpoint: run.checkpoints.last(),
-                    warnings: Vec::new(),
-                    progress: Vec::new(),
-                    checkpoints: Vec::new(),
-                };
+                let mut ctx = StubContext::new(run, now, &input);
                 let result = handler(&mut ctx).and_then(|output| {
                     serde_json::to_value(output).map_err(|e| TaskError::msg(format!("encoding output failed: {e}")))
                 });
@@ -267,18 +256,7 @@ impl Simulator {
                 let Ok(input) = serde_json::from_value::<J::Input>(raw_input.clone()) else {
                     return Duration::ZERO;
                 };
-                let ctx = StubContext {
-                    for_date: run.for_date,
-                    input: &input,
-                    attempt: run.failures + 1,
-                    now,
-                    due_at: run.due_at,
-                    dry_run: run.dry_run,
-                    last_checkpoint: run.checkpoints.last(),
-                    warnings: Vec::new(),
-                    progress: Vec::new(),
-                    checkpoints: Vec::new(),
-                };
+                let ctx = StubContext::new(run, now, &input);
                 handler(&ctx)
             }),
         );

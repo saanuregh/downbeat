@@ -77,7 +77,22 @@ pub struct StubContext<'a, I> {
     pub(super) checkpoints: Vec<Value>,
 }
 
-impl<I> StubContext<'_, I> {
+impl<'a, I> StubContext<'a, I> {
+    pub(super) fn new(run: &'a SimRun, now: DateTime<Utc>, input: &'a I) -> Self {
+        StubContext {
+            for_date: run.for_date,
+            input,
+            attempt: run.failures + 1,
+            now,
+            due_at: run.due_at,
+            dry_run: run.dry_run,
+            last_checkpoint: run.checkpoints.last(),
+            warnings: Vec::new(),
+            progress: Vec::new(),
+            checkpoints: Vec::new(),
+        }
+    }
+
     /// Returns the last checkpoint saved by an earlier attempt of this run, decoded as `T`.
     #[must_use]
     pub fn last_checkpoint<T: DeserializeOwned>(&self) -> Option<T> {
@@ -233,7 +248,6 @@ pub struct SimRun {
     pub(super) joins_queued_work: bool,
     pub(super) timeout_override: Option<crate::store::runs::Timeout>,
     pub(super) seq: u64,
-    pub(super) prepared: bool,
     pub(super) waiting_turn_blocked: bool,
 }
 

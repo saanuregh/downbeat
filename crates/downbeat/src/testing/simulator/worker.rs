@@ -14,10 +14,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::Simulator;
-use super::engine::{ChainState, InFlightCall, NewSimRun, ProgramHandler};
+use super::engine::{ChainState, InFlightCall, NewSimRun, ProgramHandler, done_for};
 use super::types::{SimEvent, SimRun, SimRunStatus};
 use crate::child_process::protocol::ChildEnding;
-use crate::child_process::{cap_text, ending_of};
+use crate::child_process::{cap_text, ending_of, panic_message};
 use crate::conditions::{self, Fate, History, RunFacts};
 use crate::evaluate::{self, HandedOver};
 use crate::events::Event;
@@ -108,18 +108,7 @@ impl History for SimHistory<'_> {
         input_hash: &str,
         date: NaiveDate,
     ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send {
-        std::future::ready(Ok(self
-            .runs
-            .iter()
-            .filter(|r| {
-                !r.dry_run
-                    && r.status == SimRunStatus::Succeeded
-                    && r.task == task
-                    && r.for_date == date
-                    && r.input_hash.as_deref() == Some(input_hash)
-            })
-            .max_by_key(|r| (r.finished_at, r.seq))
-            .map(|r| r.run_id)))
+        std::future::ready(Ok(done_for(self.runs, task, input_hash, date)))
     }
 
     fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Self::Error>> + Send {
@@ -175,10 +164,22 @@ impl History for SimHistory<'_> {
 }
 
 impl Simulator {
-    pub(super) fn is_run_paused(&self, run: &SimRun) -> bool {
-        self.pauses.contains_key(&(PauseKind::All, String::new()))
-            || self.pauses.contains_key(&(PauseKind::Queue, run.queue.clone()))
-            || self.pauses.contains_key(&(PauseKind::Task, run.task.clone()))
+    pub(super) fn is_paused_for(&self, task: &str, queue: &str) -> bool {
+        !self.pauses.is_empty()
+            && self.pauses.keys().any(|(kind, name)| match kind {
+                PauseKind::All => true,
+                PauseKind::Queue => name == queue,
+                PauseKind::Task => name == task,
+                PauseKind::Schedule => false,
+            })
+    }
+
+    pub(super) fn is_claimable(&self, idx: usize, run: &SimRun) -> bool {
+        run.status == SimRunStatus::Queued
+            && !run.waiting_turn_blocked
+            && !self.is_paused_for(&run.task, &run.queue)
+            && self.queue_has_slot(&run.queue)
+            && self.turn_free_for_claim(idx, run)
     }
 
     pub(super) fn queue_has_slot(&self, queue: &str) -> bool {
@@ -255,14 +256,7 @@ impl Simulator {
             .runs
             .iter()
             .enumerate()
-            .filter(|(idx, r)| {
-                r.status == SimRunStatus::Queued
-                    && r.run_at <= self.now
-                    && !r.waiting_turn_blocked
-                    && !self.is_run_paused(r)
-                    && self.queue_has_slot(&r.queue)
-                    && self.turn_free_for_claim(*idx, r)
-            })
+            .filter(|(idx, r)| r.run_at <= self.now && self.is_claimable(*idx, r))
             .min_by_key(|(_, r)| (std::cmp::Reverse(r.priority), r.run_at, r.seq))
             .map(|(idx, _)| idx);
 
@@ -365,7 +359,6 @@ impl Simulator {
         self.runs[idx].input = Some(prepared.input.clone());
         self.runs[idx].input_hash = Some(prepared.input_hash.clone());
         self.runs[idx].turn_key = Some(turn.clone());
-        self.runs[idx].prepared = true;
 
         let facts = RunFacts {
             for_date: self.runs[idx].for_date,
@@ -472,17 +465,7 @@ impl Simulator {
             let future = (task.spec.body)(run, input);
             let child_ending = match tokio::spawn(future).await {
                 Ok(result) => ending_of(result),
-                Err(join) => {
-                    let msg = match join.try_into_panic() {
-                        Ok(payload) => payload
-                            .downcast_ref::<&str>()
-                            .map(|s| (*s).to_owned())
-                            .or_else(|| payload.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "panic".to_owned()),
-                        Err(e) => e.to_string(),
-                    };
-                    ChildEnding::Panic(cap_text(msg))
-                }
+                Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),
             };
             self.runs[idx].progress.extend(link.progress.lock().expect("progress").drain(..));
             self.runs[idx].checkpoints.extend(link.checkpoints.lock().expect("checkpoints").drain(..));
@@ -568,40 +551,15 @@ impl Simulator {
                 })
                 .collect();
             if let Some(parents) = parent_ids {
-                to_create.push((
-                    child.spec.name,
-                    child.spec.limits.queue.name().to_owned(),
-                    child.spec.limits.priority,
-                    parents,
-                ));
+                to_create.push((child.spec.name, parents));
             }
         }
-        for (task, queue, priority, parents) in to_create {
-            let new = NewSimRun {
-                task,
-                queue,
-                priority,
-                for_date,
-                started_by: StartedBy::Link,
-                actor: None,
-                schedule: None,
-                input: None,
-                input_hash: None,
-                turn_key: None,
-                joins_queued_work: true,
-                due_at: self.now,
-                run_at: self.now,
-                expires_at: None,
-                dry_run,
-                ignore_conditions: false,
-                without_children: false,
-                timeout_override: None,
-                queued_because: None,
-                queued_reason: None,
-                chain_id: Some(chain_id),
-                parents,
-                backfill_id: None,
-            };
+        for (task_name, parents) in to_create {
+            let Some(child) = self.registry.task(task_name) else { continue };
+            let mut new = NewSimRun::for_task(child, for_date, StartedBy::Link, self.now);
+            new.dry_run = dry_run;
+            new.chain_id = Some(chain_id);
+            new.parents = parents;
             self.enqueue_run(new, false);
         }
     }

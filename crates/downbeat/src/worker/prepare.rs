@@ -60,11 +60,16 @@ pub(crate) async fn prepare(
     let prepared = in_worker(&what, lease, deadline, &context.shutdown.stop_running, work).await;
     // A timeout here is a failed call like any other, under `retry_on` and `retries`; a panic
     // fails the run, as a function's panic does.
-    let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) => return Err(decision_of(context, run, &facts, Fate::not_evaluated(error))),
-        Err(unfinished) => return Err(cut_short(context, run, &facts, unfinished)),
+        Ok(Err(error)) => {
+            let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
+            return Err(decision_of(context, run, &facts, Fate::not_evaluated(error)));
+        }
+        Err(unfinished) => {
+            let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
+            return Err(cut_short(context, run, &facts, unfinished));
+        }
     };
 
     let limits = &task.spec.limits;

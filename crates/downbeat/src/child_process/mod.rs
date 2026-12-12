@@ -185,7 +185,7 @@ pub(crate) fn cap_text(text: String) -> String {
     storable_text(text, MAX_VALUE_BYTES)
 }
 
-fn panic_message(join: tokio::task::JoinError) -> String {
+pub(crate) fn panic_message(join: tokio::task::JoinError) -> String {
     match join.try_into_panic() {
         Ok(payload) => payload
             .downcast_ref::<&str>()

@@ -71,19 +71,23 @@ pub(crate) async fn evaluate_db(
         active_pauses.iter().filter(|p| p.kind == PauseKind::Queue).map(|p| p.name.as_str()).collect();
     let paused_tasks: HashSet<&str> =
         active_pauses.iter().filter(|p| p.kind == PauseKind::Task).map(|p| p.name.as_str()).collect();
-    let paused_schedules: HashSet<String> =
-        active_pauses.iter().filter(|p| p.kind == PauseKind::Schedule).map(|p| p.name.clone()).collect();
+    let paused_schedules: HashSet<&str> =
+        active_pauses.iter().filter(|p| p.kind == PauseKind::Schedule).map(|p| p.name.as_str()).collect();
+    candidates.retain(|(task, _, _)| {
+        !paused_tasks.contains(task.spec.name)
+            && !paused_queues.contains(task.spec.limits.queue.name())
+            && (task.schedules.is_empty()
+                || task.schedules.iter().any(|name| !paused_schedules.contains(name.as_str())))
+    });
+    if candidates.is_empty() {
+        return Ok(HashSet::new());
+    }
 
     // Fetch dated overrides only for non-quiet scheduled candidates, bounded to MAX_LOOKBACK_DAYS.
     let mut override_schedules: Vec<&str> = Vec::new();
     let mut range: Option<(NaiveDate, NaiveDate)> = None;
     for (task, _, wait) in &candidates {
-        let task_quiet = paused_tasks.contains(task.spec.name) || paused_queues.contains(task.spec.limits.queue.name());
-        if task_quiet || task.schedules.is_empty() {
-            continue;
-        }
-        let active_any = task.schedules.iter().any(|name| !paused_schedules.contains(name));
-        if !active_any {
+        if task.schedules.is_empty() {
             continue;
         }
         let scan_from = wait.since.max(wait.now - TimeDelta::days(MAX_LOOKBACK_DAYS));
@@ -94,7 +98,7 @@ pub(crate) async fn evaluate_db(
             None => (from_date, to_date),
         });
         for schedule in &task.schedules {
-            if !paused_schedules.contains(schedule) {
+            if !paused_schedules.contains(schedule.as_str()) {
                 override_schedules.push(schedule.as_str());
             }
         }
@@ -111,14 +115,13 @@ pub(crate) async fn evaluate_db(
 
     let mut overdue = HashSet::new();
     for (task, every, wait) in candidates {
-        let task_quiet = paused_tasks.contains(task.spec.name) || paused_queues.contains(task.spec.limits.queue.name());
         let task_overrides: Vec<ScheduleOverride> = task
             .schedules
             .iter()
             .filter_map(|name| overrides_by_schedule.get(name))
             .flat_map(|rows| rows.iter().cloned())
             .collect();
-        if is_overdue(registry, task, every, wait.since, wait.now, &task_overrides, &paused_schedules, task_quiet) {
+        if is_overdue(registry, task, every, wait.since, wait.now, &task_overrides, &paused_schedules, false) {
             overdue.insert(task.spec.name.to_owned());
         }
     }
@@ -137,7 +140,7 @@ pub(crate) fn is_overdue(
     since: DateTime<Utc>,
     now: DateTime<Utc>,
     overrides: &[ScheduleOverride],
-    paused_schedules: &HashSet<String>,
+    paused_schedules: &HashSet<&str>,
     task_quiet: bool,
 ) -> bool {
     if task_quiet || task.off().is_some() {
@@ -421,7 +424,7 @@ mod tests {
         assert!(is_overdue(&registry, task, 26.hours(), thu_ok, local(zone, 2026, 11, 22, 12, 0), &[], &none, false));
 
         // Pausing the schedule silences overdue.
-        let paused = HashSet::from(["daily_report".to_owned()]);
+        let paused = HashSet::from(["daily_report"]);
         assert!(!is_overdue(
             &registry,
             task,
@@ -596,10 +599,10 @@ mod tests {
         let t0 = local(zone, 2026, 11, 23, 10, 0);
         let t1 = t0 + TimeDelta::minutes(12);
 
-        let one_paused = HashSet::from(["sched_a".to_owned()]);
+        let one_paused = HashSet::from(["sched_a"]);
         assert!(is_overdue(&registry, task, 10.minutes(), t0, t1, &[], &one_paused, false));
 
-        let both_paused = HashSet::from(["sched_a".to_owned(), "sched_b".to_owned()]);
+        let both_paused = HashSet::from(["sched_a", "sched_b"]);
         assert!(!is_overdue(&registry, task, 10.minutes(), t0, t1, &[], &both_paused, false));
     }
 }
