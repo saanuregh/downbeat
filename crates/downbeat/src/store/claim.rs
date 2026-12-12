@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use crate::rpc::types::QueuedBecause;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -12,13 +13,15 @@ use super::interval;
 use super::pauses::pause_active;
 use super::runs::{Call, RunRow};
 
-/// A claimed run, with whether its chain's first run was started with `ignore_conditions`, read
-/// in the claim's statement so preparing the run needs no other read.
+/// A claimed run, with whether its chain's first run was started with `ignore_conditions` and the
+/// database's clock at claim time, read in the claim's statement so preparing the run needs no
+/// other read.
 #[derive(Debug, FromRow)]
 pub(crate) struct Claimed {
     #[sqlx(flatten)]
     pub(crate) run: RunRow,
     pub(crate) chain_ignores_conditions: bool,
+    pub(crate) db_now: DateTime<Utc>,
 }
 
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.
@@ -68,7 +71,7 @@ pub(crate) async fn claim(
                  ORDER BY c.priority DESC, c.run_at
                  LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING r.*, (SELECT ch.ignore_conditions FROM downbeat.chain ch WHERE ch.chain_id = r.chain_id)
-                       AS chain_ignores_conditions"
+                       AS chain_ignores_conditions, now() AS db_now"
     ))
     .bind(queue)
     .bind(worker)
@@ -185,6 +188,8 @@ pub(crate) async fn store_checkpoint(pool: &PgPool, held: Held, state: &Value) -
 #[derive(Debug, Clone)]
 pub(crate) struct Requeue {
     pub(crate) delay: Duration,
+    /// When set (e.g. `.not_before`), sets `run_at` to this exact timestamp instead of `now() + delay`.
+    pub(crate) until: Option<DateTime<Utc>>,
     pub(crate) because: QueuedBecause,
     pub(crate) reason: String,
     pub(crate) counts: Counts,
@@ -219,7 +224,7 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     let call = requeue.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
     let done = sqlx::query(
         "UPDATE downbeat.run
-            SET status = 'queued', fence = fence + 1, run_at = now() + $3, lease_owner = NULL, lease_expires_at = NULL,
+            SET status = 'queued', fence = fence + 1, run_at = COALESCE($9, now() + $3), lease_owner = NULL, lease_expires_at = NULL,
                 function_started_at = NULL, queued_because = $4, queued_reason = $5,
                 failures = failures + CASE WHEN $6 THEN 1 ELSE 0 END,
                 interruptions = interruptions + CASE WHEN $7 THEN 1 ELSE 0 END,
@@ -234,6 +239,7 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     .bind(requeue.counts == Counts::Failure)
     .bind(requeue.counts == Counts::Interruption)
     .bind(call)
+    .bind(requeue.until)
     .execute(pool)
     .await?;
     if done.rows_affected() == 1 {

@@ -72,8 +72,12 @@ pub(crate) async fn start(
 ) -> Result<Started, operations::Error> {
     let task = operations::task(registry, &request.task)?;
     refuse_dry_run(task, request.options.dry_run).map_err(|error| operations::Error::BadInput(error.to_string()))?;
+    let now = match request.for_date {
+        Some(_) => Utc::now(),
+        None => crate::store::database_now(pool).await?,
+    };
     let date = registry
-        .start_date(task, request.for_date, Some(&request.input), Utc::now())
+        .start_date(task, request.for_date, Some(&request.input), now)
         .map_err(operations::Error::RuleFailed)?;
     Ok(create_started(pool, task, &request, date).await?)
 }

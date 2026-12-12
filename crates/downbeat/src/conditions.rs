@@ -266,3 +266,79 @@ fn handed_over_the_same(compared: &ComparedHandOver, earlier: Option<&[Value]>) 
 fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
     schedule.and_then(|name| registry.schedules.get(name)).is_some_and(|s| s.unless_already_done)
 }
+
+/// Checks a task's latest start (`start_by`, `finish_by` less the call's longest duration, or
+/// `start_within` after `became_due`) against `now`. Returns `Ok(Some(reason))` if `now` is past
+/// the latest start, `Ok(None)` if the call may still start, or `Err(error)` if a window function
+/// failed. Shared by `worker::prepare::check_latest_start_again` and `testing::Simulator`.
+pub(crate) fn check_latest_start(
+    registry: &Registry,
+    task: &RegisteredTask,
+    for_date: NaiveDate,
+    input: &Value,
+    became_due: DateTime<Utc>,
+    timeout_override: Option<Timeout>,
+    now: DateTime<Utc>,
+) -> Result<Option<String>, String> {
+    let spec = &task.spec;
+    let window = if spec.start_by.is_none() && spec.finish_by.is_none() {
+        crate::dates::Window::default()
+    } else {
+        task.window(for_date, Some(input), registry.zone)?
+    };
+    let window = window.with_start_within(became_due, spec.limits.start_within);
+    match window.latest_start(registry.longest_call(task, timeout_override)) {
+        Some(latest) if now > latest.at => Ok(Some(reasons::past_latest_start(for_date, &latest, registry.zone))),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use chrono::{NaiveTime, TimeDelta};
+
+    use super::*;
+    use crate::Definition;
+    use crate::state::LazyState;
+    use crate::task::{RunsWith, Task, TaskSpec};
+    use crate::units::DurationExt;
+
+    #[derive(Clone, Copy)]
+    struct WindowedTask;
+    impl Task for WindowedTask {
+        type Input = ();
+        type Output = ();
+        const NAME: &'static str = "windowed";
+    }
+    impl RunsWith<()> for WindowedTask {
+        fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
+            TaskSpec::function::<Self>(None, Arc::new(|_, _| Box::pin(async { Ok(Value::Null) })))
+        }
+    }
+
+    fn by_noon(date: NaiveDate) -> chrono::NaiveDateTime {
+        date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
+    }
+
+    #[test]
+    fn check_latest_start_respects_passed_now() {
+        let mut def = Definition::without_state(chrono_tz::UTC);
+        def.pipeline("p", |p| {
+            p.task(WindowedTask).start_by(by_noon).start_within(2.hours());
+        });
+        let registry = Registry::build(def).unwrap();
+        let task = registry.task("windowed").unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let due = date.and_hms_opt(11, 0, 0).unwrap().and_utc();
+
+        assert_eq!(
+            check_latest_start(&registry, task, date, &Value::Null, due, None, due + TimeDelta::minutes(59)),
+            Ok(None)
+        );
+        let expired =
+            check_latest_start(&registry, task, date, &Value::Null, due, None, due + TimeDelta::minutes(61)).unwrap();
+        assert!(expired.is_some(), "past 12:00 start_by expires");
+    }
+}

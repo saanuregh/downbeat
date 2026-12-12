@@ -62,6 +62,7 @@ impl Decision {
     fn child_failed(reason: &str) -> Decision {
         Decision::Requeue(Requeue {
             delay: Duration::from_secs(10),
+            until: None,
             because: QueuedBecause::NoFreeWorker,
             reason: reasons::requeued(reason),
             counts: Counts::Neither,
@@ -180,9 +181,28 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
     }
 }
 
+/// Database-anchored clock captured when a run is claimed, advancing by monotonic time so host
+/// wall-clock skew never affects worker window checks or call timestamps.
+#[derive(Clone, Copy)]
+pub(super) struct DbClock {
+    base: chrono::DateTime<Utc>,
+    since: std::time::Instant,
+}
+
+impl DbClock {
+    fn from_claim(db_now: chrono::DateTime<Utc>) -> Self {
+        DbClock { base: db_now, since: std::time::Instant::now() }
+    }
+
+    pub(super) fn now(self) -> chrono::DateTime<Utc> {
+        self.base + chrono::TimeDelta::from_std(self.since.elapsed()).unwrap_or_default()
+    }
+}
+
 /// Executes one claimed run and records how its turn ended.
 async fn execute(context: &WorkerContext, claimed: Claimed) {
-    let Claimed { run, chain_ignores_conditions } = claimed;
+    let Claimed { run, chain_ignores_conditions, db_now } = claimed;
+    let clock = DbClock::from_claim(db_now);
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
     let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
@@ -196,7 +216,7 @@ async fn execute(context: &WorkerContext, claimed: Claimed) {
         Some(task) if !task.can_run(run.dry_run) => {
             Decision::End(Ending::failed(FailedBecause::BadInput, reasons::cannot_dry_run(task.spec.name)))
         }
-        Some(task) => drive(context, &run, chain_ignores_conditions, task, &mut lease).await,
+        Some(task) => drive(context, &run, chain_ignores_conditions, task, &mut lease, clock).await,
         None => Decision::child_failed("this worker's build does not have the task"),
     };
     drop(lease);
@@ -213,15 +233,18 @@ async fn drive(
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
     lease: &mut Lease,
+    clock: DbClock,
 ) -> Decision {
     let input = if run.has_begun() {
         let input = run.input.clone().unwrap_or(serde_json::Value::Null);
-        if let Err(decision) = prepare::check_latest_start_again(context, run, chain_ignores_conditions, task, &input) {
+        if let Err(decision) =
+            prepare::check_latest_start_again(context, run, chain_ignores_conditions, task, &input, clock)
+        {
             return decision;
         }
         input
     } else {
-        match prepare::prepare(context, run, chain_ignores_conditions, task, lease).await {
+        match prepare::prepare(context, run, chain_ignores_conditions, task, lease, clock).await {
             Ok(input) => input,
             Err(decision) => return decision,
         }
@@ -241,9 +264,9 @@ async fn drive(
         return decision;
     }
 
-    let started_at = Utc::now();
+    let started_at = clock.now();
     let (outcome, warnings) = call::function(context, &mut child, run, task, input, lease).await;
-    decide(context, run, task, outcome, warnings, started_at)
+    decide(context, run, task, outcome, warnings, started_at, clock.now())
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it
@@ -264,6 +287,7 @@ async fn take_turn(context: &WorkerContext, run: &RunRow, task: &RegisteredTask)
 fn waiting_turn(task: &RegisteredTask) -> Decision {
     Decision::Requeue(Requeue {
         delay: Duration::ZERO,
+        until: None,
         because: QueuedBecause::WaitingTurn,
         reason: reasons::waiting_turn(None, task.spec.limits.turn),
         counts: Counts::Neither,

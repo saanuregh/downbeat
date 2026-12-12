@@ -28,22 +28,24 @@ pub(super) fn decide(
     ending: CallEnding,
     warnings: Vec<String>,
     started_at: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
 ) -> Decision {
     if matches!(ending, CallEnding::Stopped(StopReason::Unreachable)) {
         return unreachable(context, run);
     }
-    let env = DecisionEnv { worker: &context.id, build: &context.build, zone: context.registry.zone };
+    let env = DecisionEnv { worker: &context.id, build: &context.build, zone: context.registry.zone, now };
     decide_pure(env, &task.spec.limits, run.failures, run.timeout_override(), ending, warnings, started_at)
 }
 
 #[derive(Clone, Copy)]
-struct DecisionEnv<'a> {
-    worker: &'a str,
-    build: &'a str,
-    zone: chrono_tz::Tz,
+pub(crate) struct DecisionEnv<'a> {
+    pub(crate) worker: &'a str,
+    pub(crate) build: &'a str,
+    pub(crate) zone: chrono_tz::Tz,
+    pub(crate) now: chrono::DateTime<Utc>,
 }
 
-fn decide_pure(
+pub(crate) fn decide_pure(
     env: DecisionEnv<'_>,
     limits: &Limits,
     failures: i16,
@@ -87,9 +89,10 @@ fn decide_call(
                 .with_call(Some(facts.call(CallEnded::Skipped))),
         ),
         CallEnding::Ended(ChildEnding::NotReady(reason)) => {
-            let next = Utc::now() + chrono::TimeDelta::from_std(limits.if_not_ready_wait).unwrap_or_default();
+            let next = env.now + chrono::TimeDelta::from_std(limits.if_not_ready_wait).unwrap_or_default();
             Decision::Requeue(Requeue {
                 delay: limits.if_not_ready_wait,
+                until: None,
                 because: QueuedBecause::NotReady,
                 reason: reasons::not_ready(&reason, next, env.zone),
                 counts: Counts::Neither,
@@ -141,6 +144,7 @@ fn decide_call(
         CallEnding::Stopped(StopReason::Lost | StopReason::Unreachable) => Decision::Nothing,
         CallEnding::Interrupted { has_checkpoint, stopped_with } => Decision::Requeue(Requeue {
             delay: Duration::ZERO,
+            until: None,
             because: QueuedBecause::NoFreeWorker,
             reason: reasons::interrupted(facts.ran_for(), has_checkpoint, stopped_with.as_deref()),
             counts: Counts::Interruption,
@@ -204,14 +208,15 @@ pub(super) struct CallFacts<'a> {
 }
 
 impl<'a> CallFacts<'a> {
-    /// For a call of this run that started at `started_at`.
+    /// For a call of this run that started at `started_at` and ended at `now`.
     pub(super) fn new(
         context: &'a WorkerContext,
         task: &'a RegisteredTask,
         run: &RunRow,
         started_at: chrono::DateTime<Utc>,
+        now: chrono::DateTime<Utc>,
     ) -> CallFacts<'a> {
-        let env = DecisionEnv { worker: &context.id, build: &context.build, zone: context.registry.zone };
+        let env = DecisionEnv { worker: &context.id, build: &context.build, zone: context.registry.zone, now };
         CallFacts::from_parts(env, &task.spec.limits, run.failures, started_at)
     }
 
@@ -229,13 +234,13 @@ impl<'a> CallFacts<'a> {
             worker: self.env.worker.to_owned(),
             build: self.env.build.to_owned(),
             started_at: self.started_at,
-            ended_at: Utc::now(),
+            ended_at: self.env.now,
             ended,
         }
     }
 
     fn ran_for(&self) -> Duration {
-        (Utc::now() - self.started_at).to_std().unwrap_or_default()
+        (self.env.now - self.started_at).to_std().unwrap_or_default()
     }
 
     /// A failed call that never gets another attempt.
@@ -259,9 +264,10 @@ impl<'a> CallFacts<'a> {
         let Some(delay) = limits.wait_before_retry(kind, self.attempt - 1) else {
             return self.fail(failure, final_reason, Some(detail));
         };
-        let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
+        let next = self.env.now + chrono::TimeDelta::from_std(delay).unwrap_or_default();
         Decision::Requeue(Requeue {
             delay,
+            until: None,
             because: QueuedBecause::BackingOff,
             reason: reasons::another_attempt(self.attempt, limits.tries(), &detail, next, self.env.zone),
             counts: Counts::Failure,
@@ -341,7 +347,29 @@ mod tests {
     use crate::task::{Backoff, FailureSet};
 
     fn env() -> DecisionEnv<'static> {
-        DecisionEnv { worker: "w-1", build: "test@1", zone: chrono_tz::UTC }
+        DecisionEnv { worker: "w-1", build: "test@1", zone: chrono_tz::UTC, now: Utc::now() }
+    }
+
+    #[test]
+    fn decide_pure_uses_passed_now_for_not_ready_and_call_ended_at() {
+        let fixed_start =
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 23).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
+        let fixed_now = fixed_start + chrono::TimeDelta::seconds(3);
+        let env = DecisionEnv { worker: "w-1", build: "test@1", zone: chrono_tz::UTC, now: fixed_now };
+        let mut limits = limits_with(2, &[Failure::Error]);
+        limits.if_not_ready_wait = Duration::from_secs(120);
+        let decision = decide_pure(
+            env,
+            &limits,
+            0,
+            None,
+            CallEnding::Ended(ChildEnding::NotReady("feed delayed".into())),
+            Vec::new(),
+            fixed_start,
+        );
+        let Decision::Requeue(requeue) = decision else { panic!("expected Requeue, got {decision:?}") };
+        assert_eq!(requeue.call.as_ref().map(|c| c.ended_at), Some(fixed_now));
+        assert!(requeue.reason.contains("10:02"), "next time uses passed now + 120s: {}", requeue.reason);
     }
 
     fn limits_with(retries: u16, retry_on: &[Failure]) -> Limits {

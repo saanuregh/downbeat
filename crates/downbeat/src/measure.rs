@@ -83,6 +83,7 @@ pub async fn heartbeat(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<
 pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
     let requeue = Requeue {
         delay: Duration::ZERO,
+        until: None,
         because: QueuedBecause::NotReady,
         reason: "Not ready.".to_owned(),
         counts: Counts::Neither,

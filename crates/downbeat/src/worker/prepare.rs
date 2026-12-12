@@ -19,9 +19,8 @@ use uuid::Uuid;
 
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
-use super::{CallFailure, Decision, WorkerContext};
+use super::{CallFailure, DbClock, Decision, WorkerContext};
 use crate::conditions::{self, Fate, History, RunFacts};
-use crate::dates::{LatestStart, Window};
 use crate::evaluate::{self, HandedOver, NotEvaluated};
 use crate::reasons;
 use crate::registry::RegisteredTask;
@@ -41,6 +40,7 @@ pub(crate) async fn prepare(
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
     lease: &mut Lease,
+    clock: DbClock,
 ) -> Result<Value, Decision> {
     let parents = match (task.links.is_empty(), run.started_by) {
         (false, StartedBy::Link) => Some(handed_over(context, run).await?),
@@ -56,14 +56,14 @@ pub(crate) async fn prepare(
         Some(task) => evaluate::evaluate(task, input, parents, ignore_conditions),
         None => Err(NotEvaluated::BadInput(format!("this build has no task named {name}"))),
     };
-    let started_at = chrono::Utc::now();
+    let started_at = clock.now();
     let prepared = in_worker(&what, lease, deadline, &context.shutdown.stop_running, work).await;
     // A timeout here is a failed call like any other, under `retry_on` and `retries`; a panic
     // fails the run, as a function's panic does.
-    let facts = super::CallFacts::new(context, task, run, started_at);
+    let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) => return Err(decision_of(context, run, &facts, Fate::not_evaluated(error), started_at)),
+        Ok(Err(error)) => return Err(decision_of(context, run, &facts, Fate::not_evaluated(error))),
         Err(unfinished) => return Err(cut_short(context, run, &facts, unfinished)),
     };
 
@@ -94,26 +94,22 @@ pub(crate) async fn prepare(
         timeout: run.timeout_override(),
         turn_key: &turn,
     };
-    let now = chrono::Utc::now();
+    let now = clock.now();
     let history = StoreHistory(&context.pool);
     let fate = conditions::decide(&context.registry, task, &run_facts, &prepared, now, &history)
         .await
         .map_err(Decision::database)?;
     match fate {
         Fate::Go => Ok(prepared.input),
-        fate => Err(decision_of(context, run, &facts, fate, now)),
+        fate => {
+            let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
+            Err(decision_of(context, run, &facts, fate))
+        }
     }
 }
 
-/// What to record for a run the conditions, or its preparation's product code, stopped, decided
-/// at `now`.
-fn decision_of(
-    context: &WorkerContext,
-    run: &RunRow,
-    facts: &super::CallFacts<'_>,
-    fate: Fate,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Decision {
+/// What to record for a run the conditions, or its preparation's product code, stopped.
+fn decision_of(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>, fate: Fate) -> Decision {
     match fate {
         Fate::Go => Decision::Nothing,
         Fate::Skipped { because, reason } => Decision::End(Ending::skipped(because, reason)),
@@ -122,7 +118,8 @@ fn decision_of(
             Decision::End(Ending::expired(reason, quietly))
         }
         Fate::WaitsUntil { at, reason } => Decision::Requeue(Requeue {
-            delay: (at - now).to_std().unwrap_or_default(),
+            delay: Duration::ZERO,
+            until: Some(at),
             because: QueuedBecause::ScheduledLater,
             reason,
             counts: Counts::Neither,
@@ -196,6 +193,7 @@ fn cut_short(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>
         // Nothing ran yet: the run goes back at once for the next worker, with nothing counted.
         Unfinished::Shutdown => Decision::Requeue(Requeue {
             delay: std::time::Duration::ZERO,
+            until: None,
             because: QueuedBecause::NoFreeWorker,
             reason: reasons::shut_down_while_preparing(),
             counts: Counts::Neither,
@@ -213,13 +211,6 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
     Ok(HandedOver { tasks, outputs })
 }
 
-/// The end of a run whose latest start, `latest`, has passed.
-fn expired(context: &WorkerContext, run: &RunRow, latest: &LatestStart) -> Decision {
-    let registry = &context.registry;
-    let reason = reasons::past_latest_start(run.for_date, latest, registry.zone);
-    Decision::End(Ending::expired(reason, registry.expires_quietly(&run.task_name, run.schedule.as_deref())))
-}
-
 /// Checks the latest start (the entry's `start_by`, its `finish_by` less the call's timeout and
 /// time to stop, or its `start_within` after the run became due) again before another call of a
 /// run that has begun, which is not prepared again, because no call of a run may start after that
@@ -232,21 +223,29 @@ pub(crate) fn check_latest_start_again(
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
     input: &Value,
+    clock: DbClock,
 ) -> Result<(), Decision> {
     if run.ignore_conditions || chain_ignores_conditions {
         return Ok(());
     }
-    let spec = &task.spec;
-    // Without a `start_by` or `finish_by`, no time function needs calling.
-    let window = if spec.start_by.is_none() && spec.finish_by.is_none() {
-        Window::default()
-    } else {
-        let facts = super::CallFacts::new(context, task, run, chrono::Utc::now());
-        task.window(run.for_date, Some(input), context.registry.zone).map_err(|error| facts.date_rule_failed(&error))?
-    };
-    let window = window.with_start_within(run.became_due(), spec.limits.start_within);
-    match window.latest_start(context.registry.longest_call(task, run.timeout_override())) {
-        Some(latest) if chrono::Utc::now() > latest.at => Err(expired(context, run, &latest)),
-        _ => Ok(()),
+    let now = clock.now();
+    match conditions::check_latest_start(
+        &context.registry,
+        task,
+        run.for_date,
+        input,
+        run.became_due(),
+        run.timeout_override(),
+        now,
+    ) {
+        Ok(Some(reason)) => {
+            let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
+            Err(Decision::End(Ending::expired(reason, quietly)))
+        }
+        Ok(None) => Ok(()),
+        Err(error) => {
+            let facts = super::CallFacts::new(context, task, run, now, clock.now());
+            Err(facts.date_rule_failed(&error))
+        }
     }
 }
