@@ -110,9 +110,11 @@ async fn a_plain_request_that_joins_keeps_the_higher_priority_and_the_later_due_
     assert_eq!(expiry, None, "a request that never expires lifts the expiry");
 }
 
-// Rule 5.2: a start that joins a run waiting for a later start ends the wait.
+// Rule 5.2: a run parked for its task's `.not_before` (`scheduled_later`) keeps its wait when a
+// plain start or another schedule joins it (avoiding claim/re-park churn); `.ignore_conditions()`
+// is deliberate and starts an immediate separate run.
 #[tokio::test]
-async fn a_start_that_joins_a_scheduled_run_waiting_for_a_later_start_brings_it_forward() {
+async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     let database = Database::fresh().await;
     let firing = || definition_for(ScheduleGroup::Firing);
     downbeat::measure::register_schedules(&database.pool, firing()).await.unwrap();
@@ -132,18 +134,21 @@ async fn a_start_that_joins_a_scheduled_run_waiting_for_a_later_start_brings_it_
     downbeat::measure::fire_due_schedules(&database.pool, firing()).await.unwrap();
     // As a worker leaves a run it sent back to wait for its date's not_before.
     sqlx::query(
-        "UPDATE downbeat.run SET run_at = now() + interval '1 hour', queued_because = 'scheduled_later'
+        "UPDATE downbeat.run
+            SET run_at = now() + interval '1 hour', queued_because = 'scheduled_later',
+                queued_reason = 'Waiting until not_before.'
           WHERE task_name = 'has_a_schedule_window'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
-    let waiting =
-        "SELECT run_id, run_at > now(), queued_because FROM downbeat.run WHERE task_name = 'has_a_schedule_window'";
-    let (run, later, because): (Uuid, bool, Option<String>) =
+    let waiting = "SELECT run_id, run_at > now(), queued_because, queued_reason
+                     FROM downbeat.run WHERE task_name = 'has_a_schedule_window' ORDER BY run_id";
+    let (run, later, because, reason): (Uuid, bool, Option<String>, Option<String>) =
         sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
     assert!(later, "the run waits");
     assert_eq!(because.as_deref(), Some("scheduled_later"));
+    assert_eq!(reason.as_deref(), Some("Waiting until not_before."));
 
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
     let joined = client
@@ -152,10 +157,20 @@ async fn a_start_that_joins_a_scheduled_run_waiting_for_a_later_start_brings_it_
         .await
         .unwrap();
     assert_eq!(joined, Started::Joined(run));
-    let (_, later, because): (Uuid, bool, Option<String>) =
+    let (_, later, because, reason): (Uuid, bool, Option<String>, Option<String>) =
         sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
-    assert!(!later, "the start that joined brought it forward");
-    assert_eq!(because, None, "it no longer waits for a later start");
+    assert!(later, "joining a not_before-parked run preserves its run_at");
+    assert_eq!(because.as_deref(), Some("scheduled_later"));
+    assert_eq!(reason.as_deref(), Some("Waiting until not_before."));
+
+    // A deliberate ignore_conditions start bypasses `.not_before` as a separate immediate run.
+    let deliberate = client
+        .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
+        .for_date(Utc::now().date_naive())
+        .ignore_conditions()
+        .await
+        .unwrap();
+    assert!(matches!(deliberate, Started::New(id) if id != run), "{deliberate:?}");
 }
 
 #[tokio::test]

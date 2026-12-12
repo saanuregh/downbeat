@@ -198,13 +198,25 @@ pub(crate) struct TakenFrom {
 /// not change the chain of the run it joins. The run's reference to its chain is checked
 /// at the end of the statement, when the chain row exists.
 ///
-/// A scheduled request due no earlier than a run a schedule started, while that run is still
-/// queued, takes it over instead: a second statement gives the run the request's schedule, due time
-/// and expiry, and moves a run still waiting to start now, ending its wait (a scheduled request
-/// never waits), and the answer names the occurrence the run was for. The first statement leaves that run's due time
-/// as it was, so it returns it, and its row lock holds until the transaction ends, so no other
-/// firing or claim sees the run between the two statements.
+/// Creates a run (and its chain when it starts one), or joins an already-queued run for the same
+/// work (rule 1). Joining keeps the higher priority, widens the expiry (`NULL` or `GREATEST`),
+/// and preserves `run_at` when the queued run is parked for its task's `.not_before`
+/// (`queued_because = 'scheduled_later'`).
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
+    create_with_takeover(connection, run, false, |_| false).await
+}
+
+/// Like [`create`], for scheduled runs that may take over another queued scheduled run due no
+/// later than this one. A take-over updates only `schedule` and `due_at` (never shrinking
+/// `expires_at` or clearing a `scheduled_later` wait), and a quiet schedule (`incoming_quiet`)
+/// never takes over a loud schedule (`!is_quiet(existing)`): it joins instead, keeping the loud
+/// run's schedule and `due_at` intact for the calendar.
+pub(crate) async fn create_with_takeover(
+    connection: &mut PgConnection,
+    run: &NewRun,
+    incoming_quiet: bool,
+    is_quiet: impl FnOnce(&str) -> bool,
+) -> sqlx::Result<Created> {
     let run_id = Uuid::now_v7();
     let (chain_id, parents, new_chain) = match &run.place {
         Place::NewChain { pipeline, backfill_id } => (Uuid::now_v7(), Vec::new(), Some((pipeline, *backfill_id))),
@@ -216,8 +228,8 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     // The take-over test, `$8` being the request's `started_by`, appears twice below because SET
     // and RETURNING cannot share an expression; both read the same locked row. RETURNING cannot
     // read EXCLUDED, so it compares the request's due time as the insert computes it with the run's
-    // updated one, which a take-over leaves as it was and a join by an earlier request leaves at the
-    // run's own, so both give the same answer.
+    // updated one, which a candidate take-over leaves as it was and a join by an earlier request
+    // leaves at the run's own, so both give the same answer.
     let (returned_id, created, returned_chain, taken_from, earlier_due_at): (
         Uuid,
         bool,
@@ -237,10 +249,13 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
                           due_at = CASE WHEN $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
                                              AND r.status = 'queued' AND EXCLUDED.due_at >= r.due_at THEN r.due_at
                                         ELSE GREATEST(r.due_at, EXCLUDED.due_at) END,
-                          run_at = LEAST(r.run_at, EXCLUDED.run_at),
-                          queued_because = CASE WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_because
+                          run_at = CASE WHEN r.queued_because = 'scheduled_later' THEN r.run_at
+                                        ELSE LEAST(r.run_at, EXCLUDED.run_at) END,
+                          queued_because = CASE WHEN r.queued_because = 'scheduled_later' THEN r.queued_because
+                                                WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_because
                                                 ELSE r.queued_because END,
-                          queued_reason = CASE WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_reason
+                          queued_reason = CASE WHEN r.queued_because = 'scheduled_later' THEN r.queued_reason
+                                               WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_reason
                                                ELSE r.queued_reason END,
                           expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
                                             ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
@@ -289,23 +304,18 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
     let Some(schedule) = taken_from else {
         return Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain, taken_from: None });
     };
-    // A run that may already start keeps its start and its reason for waiting: the take-over must
-    // never move a run's start later.
+    if incoming_quiet && !is_quiet(&schedule) {
+        return Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain, taken_from: None });
+    }
     sqlx::query(
         "UPDATE downbeat.run
-            SET schedule = $2, due_at = COALESCE($3, $4, now()), expires_at = $5,
-                run_at = CASE WHEN run_at > now() THEN COALESCE($4, now()) ELSE run_at END,
-                queued_because = CASE WHEN run_at > now() THEN $6 ELSE queued_because END,
-                queued_reason = CASE WHEN run_at > now() THEN $7 ELSE queued_reason END
+            SET schedule = $2, due_at = COALESCE($3, $4, now())
           WHERE run_id = $1",
     )
     .bind(returned_id)
     .bind(&run.schedule)
     .bind(run.due_at)
     .bind(run.not_before)
-    .bind(run.expires_at)
-    .bind(queued_because)
-    .bind(&run.queued_reason)
     .execute(&mut *connection)
     .await?;
     let taken_from = TakenFrom { schedule, due_at: earlier_due_at };

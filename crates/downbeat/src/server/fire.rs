@@ -182,7 +182,12 @@ async fn create_run(
             for_date,
         )
     };
-    let created = runs::create(connection, &run).await.map_err(|error| error.to_string())?;
+    let incoming_quiet = registry.expires_quietly(schedule.task, Some(&schedule.name));
+    let created = runs::create_with_takeover(connection, &run, incoming_quiet, |existing| {
+        registry.expires_quietly(schedule.task, Some(existing))
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     let Created::Joined { run_id, taken_from, .. } = created else { return Ok(()) };
     // The occurrence that made no run: this one, or the earlier one whose run this one took over.
     let ((made_no_run, due_at), because) = match taken_from {

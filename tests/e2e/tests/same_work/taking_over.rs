@@ -56,8 +56,8 @@ async fn expire<S>(pool: &PgPool, definition: downbeat::Definition<S>, run: Uuid
         .unwrap()
 }
 
-// Rule 5.2: a schedule's next occurrence takes over its queued run, keeping the higher priority but
-// not the run's own due time and expiry.
+// Rule 5.2: a schedule's next occurrence takes over its queued run, keeping the higher priority
+// and never shrinking the run's expiry.
 #[tokio::test]
 async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority() {
     let database = Database::fresh().await;
@@ -66,12 +66,13 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fire().await.unwrap();
     let (first, ..) = the_ticker_run(&database.pool).await;
-    sqlx::query(
+    let far_expiry: DateTime<Utc> = sqlx::query_scalar(
         "UPDATE downbeat.run SET priority = 9, due_at = now() - interval '1 hour', expires_at = now() + interval '2 hours'
-          WHERE run_id = $1",
+          WHERE run_id = $1
+        RETURNING expires_at",
     )
     .bind(first)
-    .execute(&database.pool)
+    .fetch_one(&database.pool)
     .await
     .unwrap();
 
@@ -81,7 +82,7 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     assert_eq!((run, priority), (first, 9), "the second occurrence took over the queued run, keeping its priority");
     let second = Utc::now() - chrono::TimeDelta::minutes(1);
     assert!(due_at > second, "the run is due at the second occurrence, not an hour before: {due_at}");
-    assert_eq!(expires_at, Some(due_at + chrono::TimeDelta::seconds(1)), "and expires one interval after it");
+    assert_eq!(expires_at, Some(far_expiry), "take-over never shrinks an existing later expiry");
 }
 
 // Rule 5.2 and 5.5, one schedule: its next occurrence takes over its queued run. The run is due
@@ -172,7 +173,7 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     let database = Database::fresh().await;
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
-    let (midnight, end_of_the_day) = today_s_window();
+    let (midnight, _) = today_s_window();
 
     fire_today(pool, "at_midnight_without_a_window").await;
     let (run, _, _, waits, expires_at) = the_window_run(pool).await;
@@ -184,7 +185,7 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"), "the run is the later occurrence's");
     assert_eq!(due_at, midnight);
     assert!(!waits, "it still may start now");
-    assert_eq!(expires_at, Some(end_of_the_day), "and expires at the later schedule's start_by");
+    assert_eq!(expires_at, None, "take-over widens expiry and never shrinks a durable run");
     let earlier = ("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned());
     assert_eq!(no_runs(pool).await, vec![earlier], "only the earlier occurrence made no run");
 
@@ -207,24 +208,52 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     assert_eq!((later.run_id, later.status), (run, RunStatus::Expired), "{later:?}");
 }
 
-// Rule 5.2: after a take-over, whether the run's expiry needs attention follows the schedule
-// that took it over, quiet or not.
+// Rule 5.2: a loud schedule may take over a quiet run, upgrading alerting, while a quiet schedule
+// joins a loud run without taking it over or silencing its expiry.
 #[tokio::test]
-async fn a_run_taken_over_expires_as_the_later_schedule_says() {
+async fn a_quiet_schedule_joins_a_loud_run_while_a_loud_schedule_takes_over_a_quiet_run() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
+    let (midnight, end_of_the_day) = today_s_window();
 
-    for (first, later, quietly) in [
-        ("starts_by_the_evening_quietly", "starts_by_the_evening", false),
-        ("starts_by_the_evening", "starts_by_the_evening_quietly", true),
-    ] {
-        fire_today(pool, first).await;
-        fire_today(pool, later).await;
-        let (run, schedule, ..) = the_window_run(pool).await;
-        assert_eq!(schedule.as_deref(), Some(later));
-        assert_eq!(expire(pool, firing(), run).await, ("expired".to_owned(), quietly), "{first} then {later}");
-    }
+    // Quiet -> loud: loud takes over.
+    fire_today(pool, "starts_by_the_evening_quietly").await;
+    fire_today(pool, "starts_by_the_evening").await;
+    let (run, schedule, ..) = the_window_run(pool).await;
+    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"));
+    assert_eq!(
+        no_runs(pool).await,
+        vec![("starts_by_the_evening_quietly".to_owned(), midnight, run, "taken_over".to_owned())]
+    );
+    assert_eq!(expire(pool, firing(), run).await, ("expired".to_owned(), false));
+
+    sqlx::query("DELETE FROM downbeat.occurrence_without_run").execute(pool).await.unwrap();
+
+    // Loud -> quiet: quiet joins instead, preserving the loud schedule, its due_at, and its expiry.
+    fire_today(pool, "starts_by_the_evening").await;
+    let (loud_run, _, loud_due_at, _, loud_expiry) = the_window_run(pool).await;
+    assert_eq!((loud_due_at, loud_expiry), (midnight, Some(end_of_the_day)));
+    // Move the loud run's due_at earlier so the quiet occurrence is strictly later.
+    let earlier_due = midnight - chrono::TimeDelta::minutes(5);
+    sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
+        .bind(loud_run)
+        .bind(earlier_due)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    fire_today(pool, "starts_by_the_evening_quietly").await;
+    let (kept_run, schedule, due_at, _, expires_at) = the_window_run(pool).await;
+    assert_eq!(kept_run, loud_run);
+    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"), "loud schedule keeps ownership");
+    assert_eq!(due_at, earlier_due, "loud schedule's due_at stays linked for the calendar");
+    assert_eq!(expires_at, Some(end_of_the_day));
+    assert_eq!(
+        no_runs(pool).await,
+        vec![("starts_by_the_evening_quietly".to_owned(), midnight, loud_run, "joined".to_owned())]
+    );
+    assert_eq!(expire(pool, firing(), loud_run).await, ("expired".to_owned(), false));
 }
 
 // Rule 5.2: a scheduled occurrence that joins a run a person started merges into it as any
@@ -357,13 +386,16 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
 
     let (taken, schedule, ..) = the_window_run(pool).await;
     assert_eq!(taken, run, "one run");
-    let last = schedule.expect("the run names a schedule");
-    assert!([one, other].contains(&last.as_str()), "the run is one of the two later occurrences': {last}");
-    let between = if last == one { other } else { one };
-    let mut expected = vec![
-        (between.to_owned(), midnight, run, "taken_over".to_owned()),
-        ("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned()),
-    ];
-    expected.sort();
-    assert_eq!(no_runs(pool).await, expected, "each occurrence before the last made no run, once");
+    // Under monotonic loud-beats-quiet take-over, the loud schedule always owns the run regardless
+    // of lock order: the quiet schedule is either `taken_over` (if it ran first) or `joined` (if
+    // the loud schedule ran first).
+    assert_eq!(schedule.as_deref(), Some(one), "loud schedule owns the run regardless of arrival order");
+    let recorded = no_runs(pool).await;
+    assert_eq!(recorded.len(), 2, "each other occurrence recorded once: {recorded:?}");
+    assert!(recorded.contains(&("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned())));
+    assert!(
+        recorded.contains(&(other.to_owned(), midnight, run, "joined".to_owned()))
+            || recorded.contains(&(other.to_owned(), midnight, run, "taken_over".to_owned())),
+        "quiet schedule joined or was taken over: {recorded:?}"
+    );
 }
