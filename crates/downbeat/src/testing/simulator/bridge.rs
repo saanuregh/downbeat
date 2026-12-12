@@ -68,8 +68,16 @@ impl RunLink for SimRunLink {
 /// In-memory [`History`] backed by the simulator's runs and chains at `now`.
 pub(super) struct SimHistory<'a> {
     pub(super) runs: &'a [SimRun],
+    pub(super) runs_by_task: &'a HashMap<String, Vec<usize>>,
+    pub(super) run_index_by_id: &'a HashMap<Uuid, usize>,
     pub(super) chains: &'a HashMap<Uuid, ChainState>,
     pub(super) now: DateTime<Utc>,
+}
+
+impl SimHistory<'_> {
+    fn task_indices(&self, task: &str) -> &[usize] {
+        self.runs_by_task.get(task).map_or(&[][..], Vec::as_slice)
+    }
 }
 
 impl History for SimHistory<'_> {
@@ -81,9 +89,10 @@ impl History for SimHistory<'_> {
         date: NaiveDate,
     ) -> impl Future<Output = Result<Option<NaiveDate>, Self::Error>> + Send {
         std::future::ready(Ok(self
-            .runs
+            .task_indices(task)
             .iter()
-            .filter(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.task == task && r.for_date > date)
+            .map(|&i| &self.runs[i])
+            .filter(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.for_date > date)
             .map(|r| r.for_date)
             .max()))
     }
@@ -94,22 +103,23 @@ impl History for SimHistory<'_> {
         input_hash: &str,
         date: NaiveDate,
     ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send {
-        std::future::ready(Ok(done_for(self.runs, task, input_hash, date)))
+        std::future::ready(Ok(done_for(self.runs, self.task_indices(task), input_hash, date)))
     }
 
     fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         std::future::ready(Ok(self
-            .runs
+            .task_indices(task)
             .iter()
-            .any(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.task == task && r.for_date == date)))
+            .rev()
+            .map(|&i| &self.runs[i])
+            .any(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.for_date == date)))
     }
 
     fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         let cutoff = self.now - TimeDelta::from_std(within).unwrap_or(TimeDelta::MAX);
-        std::future::ready(Ok(self.runs.iter().any(|r| {
+        std::future::ready(Ok(self.task_indices(task).iter().rev().map(|&i| &self.runs[i]).any(|r| {
             !r.dry_run
                 && r.status == SimRunStatus::Succeeded
-                && r.task == task
                 && r.finished_at.is_some_and(|at| at >= cutoff)
                 && self.chains.get(&r.chain_id).is_none_or(|c| c.backfill_id.is_none())
         })))
@@ -123,17 +133,17 @@ impl History for SimHistory<'_> {
         parents: &[&str],
     ) -> impl Future<Output = Result<Option<LastSuccess>, Self::Error>> + Send {
         let matched = self
-            .runs
+            .task_indices(task)
             .iter()
+            .map(|&i| &self.runs[i])
             .filter(|r| {
                 !r.dry_run
                     && r.status == SimRunStatus::Succeeded
-                    && r.task == task
                     && r.for_date == date
                     && turn_key.is_none_or(|key| r.turn_key.as_deref() == Some(key))
                     && r.parents.len() == parents.len()
                     && r.parents.iter().zip(parents).all(|(pid, expected)| {
-                        self.runs.iter().find(|p| p.run_id == *pid).is_some_and(|p| p.task == *expected)
+                        self.run_index_by_id.get(pid).is_some_and(|&p_idx| self.runs[p_idx].task == *expected)
                     })
             })
             .max_by_key(|r| (r.finished_at, r.seq));
@@ -143,7 +153,9 @@ impl History for SimHistory<'_> {
         let outputs: Option<Vec<Value>> = run
             .parents
             .iter()
-            .map(|pid| self.runs.iter().find(|p| p.run_id == *pid).map(|p| p.output.clone().unwrap_or(Value::Null)))
+            .map(|pid| {
+                self.run_index_by_id.get(pid).map(|&p_idx| self.runs[p_idx].output.clone().unwrap_or(Value::Null))
+            })
             .collect();
         std::future::ready(Ok(Some(LastSuccess { finished_at: run.finished_at.unwrap_or(self.now), outputs })))
     }

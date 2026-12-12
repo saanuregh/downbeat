@@ -97,7 +97,8 @@ impl Simulator {
         let task = self.registry.task_of(schedule)?;
         let KeyedInput { input, hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
         if schedule.unless_already_done
-            && let Some(done_id) = done_for(&self.runs, schedule.task, &hash, for_date)
+            && let Some(indices) = self.runs_by_task.get(schedule.task)
+            && let Some(done_id) = done_for(&self.runs, indices, &hash, for_date)
         {
             self.record_no_run(schedule.name.clone(), occurrence.at, done_id, SimNoRunBecause::AlreadyDone, None);
             return Ok(());
@@ -135,7 +136,10 @@ impl Simulator {
     pub(super) fn backfill_ready(&self, bf: &ActiveBackfill) -> bool {
         match bf.current_chain_id {
             None => true,
-            Some(chain_id) => !self.runs.iter().any(|r| r.chain_id == chain_id && !r.status.is_finished()),
+            Some(chain_id) => self
+                .runs_by_chain
+                .get(&chain_id)
+                .is_none_or(|indices| !indices.iter().any(|&i| !self.runs[i].status.is_finished())),
         }
     }
 
@@ -146,12 +150,15 @@ impl Simulator {
                 continue;
             }
             if let Some(chain_id) = self.backfills[idx].current_chain_id {
-                if self.runs.iter().any(|r| r.chain_id == chain_id && !r.status.is_finished()) {
+                let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
+                if chain_indices.iter().any(|&i| !self.runs[i].status.is_finished()) {
                     continue;
                 }
-                let chain_failed = self.runs.iter().any(|r| {
-                    r.chain_id == chain_id
-                        && matches!(r.status, SimRunStatus::Failed | SimRunStatus::Expired | SimRunStatus::Cancelled)
+                let chain_failed = chain_indices.iter().any(|&i| {
+                    matches!(
+                        self.runs[i].status,
+                        SimRunStatus::Failed | SimRunStatus::Expired | SimRunStatus::Cancelled
+                    )
                 });
                 self.backfills[idx].current_chain_id = None;
                 if chain_failed && !self.backfills[idx].continue_on_failure {
@@ -196,25 +203,19 @@ impl Simulator {
     }
 
     pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(DateTime<Utc>, Option<DateTime<Utc>>)> {
-        let last_success = self
-            .runs
-            .iter()
-            .filter(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.task == task.spec.name)
-            .filter_map(|r| match (r.finished_at, r.marked_at) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (Some(a), None) | (None, Some(a)) => Some(a),
-                (None, None) => None,
-            })
-            .max();
+        let last_success = self.last_success_by_task.get(task.spec.name).copied();
         let since = if let Some(at) = last_success {
             at
         } else {
-            let from_runs = self
-                .runs
-                .iter()
-                .filter(|r| r.task == task.spec.name)
-                .map(|r| if !r.status.is_finished() && r.calls == 0 { r.run_at } else { r.created_at })
-                .min();
+            let from_runs = self.runs_by_task.get(task.spec.name).and_then(|indices| {
+                indices
+                    .iter()
+                    .map(|&i| {
+                        let r = &self.runs[i];
+                        if !r.status.is_finished() && r.calls == 0 { r.run_at } else { r.created_at }
+                    })
+                    .min()
+            });
             let from_schedules =
                 task.schedules.iter().filter_map(|s| self.schedules.get(s).map(|st| st.registered_at)).min();
             match (from_runs, from_schedules) {

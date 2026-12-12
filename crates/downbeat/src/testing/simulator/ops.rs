@@ -420,7 +420,7 @@ impl Simulator {
     ///
     /// Returns [`SimError::UnknownRun`] or [`SimError::AlreadyFinished`].
     pub fn cancel(&mut self, run_id: Uuid) -> Result<(), SimError> {
-        let index = self.runs.iter().position(|r| r.run_id == run_id).ok_or(SimError::UnknownRun(run_id))?;
+        let index = *self.run_index_by_id.get(&run_id).ok_or(SimError::UnknownRun(run_id))?;
         if self.runs[index].status.is_finished() {
             return Err(SimError::AlreadyFinished(run_id));
         }
@@ -431,6 +431,7 @@ impl Simulator {
         self.runs[index].reason = Some(reasons::cancelled("simulator"));
         let view = self.runs[index].to_view(&self.registry);
         self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
+        self.mark_run_finished(index);
         self.unblock_waiting_turns();
         Ok(())
     }
@@ -442,23 +443,25 @@ impl Simulator {
     ///
     /// Returns [`SimError::UnknownRun`] or [`SimError::BadInput`] if `output` cannot be serialized.
     pub fn mark_succeeded<T: Serialize>(&mut self, run_id: Uuid, output: T) -> Result<(), SimError> {
-        let index = self.runs.iter().position(|r| r.run_id == run_id).ok_or(SimError::UnknownRun(run_id))?;
+        let index = *self.run_index_by_id.get(&run_id).ok_or(SimError::UnknownRun(run_id))?;
         let value = serde_json::to_value(output).map_err(|e| SimError::BadInput(e.to_string()))?;
         self.in_flight.retain(|flight| flight.run_index != index);
-        let (task_name, chain_id, for_date, dry_run, without_children) = {
+        let (task_name, chain_id, for_date, dry_run, without_children, success_at) = {
             let run = &mut self.runs[index];
             run.status = SimRunStatus::Succeeded;
             run.output = Some(value);
             run.marked_at = Some(self.now);
-            run.finished_at.get_or_insert(self.now);
+            let finished = *run.finished_at.get_or_insert(self.now);
             run.queued_because = None;
             run.failed_because = None;
             run.skipped_because = None;
             run.reason = Some("Marked succeeded by simulator.".to_owned());
-            (run.task.clone(), run.chain_id, run.for_date, run.dry_run, run.without_children)
+            (run.task.clone(), run.chain_id, run.for_date, run.dry_run, run.without_children, finished.max(self.now))
         };
         let view = self.runs[index].to_view(&self.registry);
         self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
+        self.mark_run_finished(index);
+        self.record_task_success(&task_name, dry_run, success_at);
         self.unblock_waiting_turns();
         if !without_children {
             self.spawn_children(&task_name, chain_id, for_date, dry_run);
@@ -483,6 +486,7 @@ impl Simulator {
         };
         let seq = self.next_seq;
         self.next_seq += 1;
+        let idx = self.runs.len();
         self.runs.push(SimRun {
             run_id,
             chain_id,
@@ -525,6 +529,10 @@ impl Simulator {
             seq,
             waiting_turn_blocked: false,
         });
+        self.active_run_indices.push(idx);
+        self.run_index_by_id.insert(run_id, idx);
+        self.runs_by_task.entry(new.task.to_owned()).or_default().push(idx);
+        self.runs_by_chain.entry(chain_id).or_default().push(idx);
         EnqueueOutcome::Created { run_id, chain_id }
     }
 
@@ -533,7 +541,8 @@ impl Simulator {
             return None;
         }
         let hash = new.input_hash.as_deref()?;
-        let idx = self.runs.iter().position(|r| {
+        let idx = self.active_run_indices.iter().copied().find(|&i| {
+            let r = &self.runs[i];
             r.calls == 0
                 && r.joins_queued_work
                 && r.status == SimRunStatus::Queued

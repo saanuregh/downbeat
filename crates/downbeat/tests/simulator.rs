@@ -431,3 +431,27 @@ async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
     let sat_id = sim.run_now("parked_daily").send().unwrap().run_id();
     assert_eq!(sim.run(sat_id).unwrap().for_date, date!("2026-11-27"));
 }
+
+#[tokio::test]
+async fn high_frequency_ten_day_simulation_runs_every_tick() {
+    let mut def = Definition::new(chrono_tz::UTC, || async {
+        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
+    });
+    def.pipeline("high_freq", |p| {
+        p.task(fetch_feed);
+        p.task(process_feed);
+        p.task(run_cli);
+        p.task(daily_task).expect_success_every(26.hours()).schedule(daily_at(time!("09:00")).named("daily_watched"));
+        p.task(account_task);
+        p.task(durable_and_frequent).schedule(every(30.seconds()).named("every_30s"));
+        p.task(parked_task);
+        p.task(off_task);
+        p.task(flaky_task);
+    });
+    let mut sim = Simulator::stubbed(def, date!("2026-11-01").and_time(time!("00:00"))).unwrap();
+    sim.run_days(date!("2026-11-01"), 10).await;
+    // Watermark starts at 00:00:00, so ticks run from 00:00:30 through day 10 23:59:30 (28,799).
+    assert_eq!(sim.runs_of(durable_and_frequent).len(), 10 * 2_880 - 1);
+    assert_eq!(sim.runs_of(daily_task).len(), 10);
+    assert!(!sim.is_overdue(daily_task));
+}

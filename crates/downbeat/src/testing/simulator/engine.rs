@@ -136,12 +136,13 @@ impl EnqueueOutcome {
     }
 }
 
-pub(super) fn done_for(runs: &[SimRun], task: &str, input_hash: &str, date: NaiveDate) -> Option<Uuid> {
-    runs.iter()
+pub(super) fn done_for(runs: &[SimRun], task_indices: &[usize], input_hash: &str, date: NaiveDate) -> Option<Uuid> {
+    task_indices
+        .iter()
+        .map(|&idx| &runs[idx])
         .filter(|r| {
             !r.dry_run
                 && r.status == SimRunStatus::Succeeded
-                && r.task == task
                 && r.for_date == date
                 && r.input_hash.as_deref() == Some(input_hash)
         })
@@ -186,10 +187,21 @@ impl Simulator {
         self.next_watch_at = self.next_watch_at.min(self.now);
     }
 
+    pub(super) fn mark_run_finished(&mut self, idx: usize) {
+        self.active_run_indices.retain(|&active| active != idx);
+    }
+
+    pub(super) fn record_task_success(&mut self, task: &str, dry_run: bool, at: DateTime<Utc>) {
+        if dry_run {
+            return;
+        }
+        self.last_success_by_task.entry(task.to_owned()).and_modify(|prev| *prev = (*prev).max(at)).or_insert(at);
+    }
+
     pub(super) fn unblock_waiting_turns(&mut self) {
-        for run in &mut self.runs {
-            if run.status == SimRunStatus::Queued {
-                run.waiting_turn_blocked = false;
+        for &idx in &self.active_run_indices {
+            if self.runs[idx].status == SimRunStatus::Queued {
+                self.runs[idx].waiting_turn_blocked = false;
             }
         }
     }
@@ -266,7 +278,8 @@ impl Simulator {
             }
         }
         if self.server_online || self.workers_online {
-            for run in &self.runs {
+            for &idx in &self.active_run_indices {
+                let run = &self.runs[idx];
                 if run.status != SimRunStatus::Queued {
                     continue;
                 }
@@ -294,7 +307,8 @@ impl Simulator {
             }
         }
         if self.workers_online {
-            for (idx, run) in self.runs.iter().enumerate() {
+            for &idx in &self.active_run_indices {
+                let run = &self.runs[idx];
                 if self.is_claimable(idx, run) {
                     consider(run.run_at);
                 }
@@ -339,20 +353,19 @@ impl Simulator {
     }
 
     fn sweep_expired_runs(&mut self) -> bool {
-        let mut expired_any = false;
-        for idx in 0..self.runs.len() {
-            if self.runs[idx].status != SimRunStatus::Queued {
+        let mut expired: Vec<(usize, String, bool)> = Vec::new();
+        for &idx in &self.active_run_indices {
+            let run = &self.runs[idx];
+            if run.status != SimRunStatus::Queued {
                 continue;
             }
-            let due_at = self.runs[idx].due_at;
-            let expires_at = self.runs[idx].expires_at;
-            let became_due = self.runs[idx].became_due();
-            let task_name = self.runs[idx].task.clone();
-            let schedule = self.runs[idx].schedule.clone();
-            let queued_because = self.runs[idx].queued_because;
+            let due_at = run.due_at;
+            let expires_at = run.expires_at;
+            let became_due = run.became_due();
+            let queued_because = run.queued_because;
             let reason = if let Some(exp) = expires_at.filter(|e| *e <= self.now) {
                 Some(reasons::expired(due_at, exp, self.registry.zone, queued_because))
-            } else if let Some(task) = self.registry.task(&task_name)
+            } else if let Some(task) = self.registry.task(&run.task)
                 && let Ok(delta) = TimeDelta::from_std(task.spec.limits.start_within)
                 && became_due + delta <= self.now
             {
@@ -361,22 +374,26 @@ impl Simulator {
                 None
             };
             if let Some(reason) = reason {
-                let quietly = self.registry.expires_quietly(&task_name, schedule.as_deref());
-                let run = &mut self.runs[idx];
-                run.status = SimRunStatus::Expired;
-                run.finished_at = Some(self.now);
-                run.queued_because = None;
-                run.expired_quietly = quietly;
-                run.reason = Some(reason);
-                let view = run.to_view(&self.registry);
-                self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
-                expired_any = true;
+                let quietly = self.registry.expires_quietly(&run.task, run.schedule.as_deref());
+                expired.push((idx, reason, quietly));
             }
         }
-        if expired_any {
-            self.unblock_waiting_turns();
+        if expired.is_empty() {
+            return false;
         }
-        expired_any
+        for (idx, reason, quietly) in expired {
+            let run = &mut self.runs[idx];
+            run.status = SimRunStatus::Expired;
+            run.finished_at = Some(self.now);
+            run.queued_because = None;
+            run.expired_quietly = quietly;
+            run.reason = Some(reason);
+            let view = run.to_view(&self.registry);
+            self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
+            self.mark_run_finished(idx);
+        }
+        self.unblock_waiting_turns();
+        true
     }
 
     pub(super) fn queue_crash(&mut self, task: &'static str, exit_code: i32) {

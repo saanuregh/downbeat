@@ -48,6 +48,16 @@ pub struct Simulator {
     now: DateTime<Utc>,
     schedules: HashMap<String, ScheduleState>,
     runs: Vec<SimRun>,
+    /// Indices into `runs` for every queued or running run, in creation order.
+    active_run_indices: Vec<usize>,
+    /// O(1) lookup from `run_id` to its index in `runs`.
+    run_index_by_id: HashMap<Uuid, usize>,
+    /// Indices into `runs` per task name, in creation order.
+    runs_by_task: HashMap<String, Vec<usize>>,
+    /// Indices into `runs` per chain id, in creation order.
+    runs_by_chain: HashMap<Uuid, Vec<usize>>,
+    /// Latest non-dry-run success timestamp (`max(finished_at, marked_at)`) per task.
+    last_success_by_task: HashMap<String, DateTime<Utc>>,
     chains: HashMap<Uuid, ChainState>,
     in_flight: Vec<InFlightCall>,
     no_runs: Vec<SimNoRun>,
@@ -155,6 +165,11 @@ impl Simulator {
             now,
             schedules,
             runs: Vec::new(),
+            active_run_indices: Vec::new(),
+            run_index_by_id: HashMap::new(),
+            runs_by_task: HashMap::new(),
+            runs_by_chain: HashMap::new(),
+            last_success_by_task: HashMap::new(),
             chains: HashMap::new(),
             in_flight: Vec::new(),
             no_runs: Vec::new(),
@@ -379,19 +394,19 @@ impl Simulator {
     /// Every run of `task` recorded so far, in creation order.
     #[must_use]
     pub fn runs_of<J: Task>(&self, _task: J) -> Vec<&SimRun> {
-        self.runs.iter().filter(|r| r.task == J::NAME).collect()
+        self.runs_by_task.get(J::NAME).map_or_default(|indices| indices.iter().map(|&idx| &self.runs[idx]).collect())
     }
 
     /// Looks up one run by id.
     #[must_use]
     pub fn run(&self, run_id: Uuid) -> Option<&SimRun> {
-        self.runs.iter().find(|r| r.run_id == run_id)
+        self.run_index_by_id.get(&run_id).map(|&idx| &self.runs[idx])
     }
 
     /// Every queued or running run right now.
     #[must_use]
     pub fn active_runs(&self) -> Vec<&SimRun> {
-        self.runs.iter().filter(|r| !r.status.is_finished()).collect()
+        self.active_run_indices.iter().map(|&idx| &self.runs[idx]).collect()
     }
 
     /// Every scheduled occurrence that produced no run of its own (`Joined`, `TakenOver`, or

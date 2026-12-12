@@ -64,13 +64,18 @@ impl Simulator {
         let Some(&limit) = self.queue_slots.get(queue) else {
             return true;
         };
-        let running = self.runs.iter().filter(|r| r.status == SimRunStatus::Running && r.queue == queue).count();
+        let running = self
+            .active_run_indices
+            .iter()
+            .filter(|&&i| self.runs[i].status == SimRunStatus::Running && self.runs[i].queue == queue)
+            .count();
         running < limit
     }
 
     pub(super) fn turn_free_for_claim(&self, idx: usize, run: &SimRun) -> bool {
         if let Some(turn_key) = &run.turn_key {
-            let held = self.runs.iter().enumerate().any(|(other_idx, other)| {
+            let held = self.active_run_indices.iter().any(|&other_idx| {
+                let other = &self.runs[other_idx];
                 other_idx != idx
                     && !other.status.is_finished()
                     && other.calls > 0
@@ -81,7 +86,8 @@ impl Simulator {
             }
         }
         if let Some(hash) = &run.input_hash {
-            let running_same = self.runs.iter().enumerate().any(|(other_idx, other)| {
+            let running_same = self.active_run_indices.iter().any(|&other_idx| {
+                let other = &self.runs[other_idx];
                 other_idx != idx
                     && other.status == SimRunStatus::Running
                     && other.task == run.task
@@ -131,12 +137,17 @@ impl Simulator {
 
     pub(super) async fn claim_and_run_one(&mut self) -> bool {
         let next_idx = self
-            .runs
+            .active_run_indices
             .iter()
-            .enumerate()
-            .filter(|(idx, r)| r.run_at <= self.now && self.is_claimable(*idx, r))
-            .min_by_key(|(_, r)| (std::cmp::Reverse(r.priority), r.run_at, r.seq))
-            .map(|(idx, _)| idx);
+            .copied()
+            .filter(|&idx| {
+                let r = &self.runs[idx];
+                r.run_at <= self.now && self.is_claimable(idx, r)
+            })
+            .min_by_key(|&idx| {
+                let r = &self.runs[idx];
+                (std::cmp::Reverse(r.priority), r.run_at, r.seq)
+            });
 
         let Some(idx) = next_idx else {
             return false;
@@ -212,7 +223,7 @@ impl Simulator {
             let (tasks, outputs) = self.runs[idx]
                 .parents
                 .iter()
-                .filter_map(|pid| self.runs.iter().find(|r| r.run_id == *pid))
+                .filter_map(|pid| self.run_index_by_id.get(pid).map(|&p_idx| &self.runs[p_idx]))
                 .map(|p| (p.task.clone(), p.output.clone().unwrap_or(Value::Null)))
                 .unzip();
             Some(HandedOver { tasks, outputs })
@@ -249,7 +260,13 @@ impl Simulator {
             timeout: self.runs[idx].timeout_override,
             turn_key: &turn,
         };
-        let history = SimHistory { runs: &self.runs, chains: &self.chains, now: self.now };
+        let history = SimHistory {
+            runs: &self.runs,
+            runs_by_task: &self.runs_by_task,
+            run_index_by_id: &self.run_index_by_id,
+            chains: &self.chains,
+            now: self.now,
+        };
         let Ok(fate) = conditions::decide(&self.registry, task, &facts, &prepared, self.now, &history).await;
         if !matches!(fate, Fate::Go) {
             self.apply_fate(idx, fate);
@@ -401,8 +418,12 @@ impl Simulator {
                 };
                 let view = self.runs[run_idx].to_view(&self.registry);
                 self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
-                if succeeded && !without_children {
-                    self.spawn_children(&task_name, chain_id, for_date, dry_run);
+                self.mark_run_finished(run_idx);
+                if succeeded {
+                    self.record_task_success(&task_name, dry_run, self.now);
+                    if !without_children {
+                        self.spawn_children(&task_name, chain_id, for_date, dry_run);
+                    }
                 }
             }
         }
@@ -410,9 +431,10 @@ impl Simulator {
 
     pub(super) fn spawn_children(&mut self, parent: &str, chain_id: Uuid, for_date: NaiveDate, dry_run: bool) {
         let children: Vec<&RegisteredTask> = self.registry.children_created(parent, dry_run).collect();
+        let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
         let mut to_create = Vec::new();
         for child in children {
-            if self.runs.iter().any(|r| r.chain_id == chain_id && r.task == child.spec.name) {
+            if chain_indices.iter().any(|&i| self.runs[i].task == child.spec.name) {
                 continue;
             }
             let Some(link) = child.links.iter().find(|link| link.parents.contains(&parent)) else {
@@ -422,9 +444,10 @@ impl Simulator {
                 .parents
                 .iter()
                 .map(|p_name| {
-                    self.runs
+                    chain_indices
                         .iter()
-                        .find(|r| r.chain_id == chain_id && r.task == *p_name && r.status == SimRunStatus::Succeeded)
+                        .map(|&i| &self.runs[i])
+                        .find(|r| r.task == *p_name && r.status == SimRunStatus::Succeeded)
                         .map(|r| r.run_id)
                 })
                 .collect();
