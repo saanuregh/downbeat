@@ -101,6 +101,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
     let mut paused_tasks = views::active_pauses_of_kind(&ops.pool, PauseKind::Task, &names).await?;
     let watched: Vec<Watched> = tasks.iter().filter_map(|task| task.watched()).collect();
     let waits = history::waits_for_success(&ops.pool, &watched).await?;
+    let overdue = crate::overdue::evaluate_db(&ops.pool, &ops.registry, tasks, &waits).await?;
     let mut views = Vec::with_capacity(tasks.len());
     for task in tasks {
         let name = task.spec.name;
@@ -121,7 +122,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             next_occurrence: task.schedules.iter().filter_map(|schedule| next.get(schedule)).min().copied(),
             expected_seconds: expected.get(name).map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
             paused: paused_tasks.remove(name),
-            overdue: waits.get(name).is_some_and(|wait| wait.overdue),
+            overdue: overdue.contains(name),
             reads_date: task.spec.reads_date,
             latest_date_only: task.spec.latest_date_only,
             dates: task.spec.dates.as_ref().map(|rule| rule.name.to_owned()),

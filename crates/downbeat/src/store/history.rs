@@ -6,7 +6,6 @@ use std::time::Duration;
 use crate::rpc::types::DateState;
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
-use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;
 
 use super::ending::HistoryRow;
@@ -168,17 +167,15 @@ pub(crate) struct Wait {
     /// registration of one of the task's schedules, whichever came first.
     pub(crate) since: DateTime<Utc>,
     pub(crate) last_success: Option<DateTime<Utc>>,
-    /// Whether the wait is longer than the task allows, by the database's clock.
-    pub(crate) overdue: bool,
+    /// The database's clock when the wait was read.
+    pub(crate) now: DateTime<Utc>,
 }
 
-/// A task `expect_success_every` watches: its name, its schedules and how long
-/// it may go without a success.
+/// A task `expect_success_every` watches: its name and its schedules.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Watched<'a> {
     pub(crate) task: &'a str,
     pub(crate) schedules: &'a [String],
-    pub(crate) every: Duration,
 }
 
 /// The one rule `expect_success_every` is measured by, for the API and for `on_event` alike, read
@@ -194,7 +191,6 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
         return Ok(HashMap::new());
     }
     let tasks: Vec<&str> = watched.iter().map(|watched| watched.task).collect();
-    let limits: Vec<PgInterval> = watched.iter().map(|watched| interval(watched.every)).collect();
     let (schedules, schedule_tasks): (Vec<&str>, Vec<&str>) = watched
         .iter()
         .flat_map(|watched| watched.schedules.iter().map(|schedule| (schedule.as_str(), watched.task)))
@@ -203,8 +199,8 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
     // them from the names given rather than from an average task, which for a table holding one
     // other task's backlog is every row, read by a sequential scan for each watched task.
     let rows: Vec<WaitRow> = sqlx::query_as(
-        "SELECT w.task, waiting.since, success.at AS last_success, waiting.since < now() - w.every AS overdue
-           FROM unnest($1::text[], $2::interval[]) AS w(task, every)
+        "SELECT w.task, waiting.since, success.at AS last_success, now() AS now
+           FROM unnest($1::text[]) AS w(task)
           CROSS JOIN LATERAL (
                 SELECT GREATEST(
                     (SELECT finished_at FROM downbeat.run_history
@@ -225,13 +221,12 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
                             WHERE task_name = w.task AND task_name = ANY($1)
                            UNION ALL
                            SELECT registered_at FROM downbeat.schedule_state
-                            WHERE schedule IN (SELECT o.schedule FROM unnest($3::text[], $4::text[]) AS o(schedule, task)
+                            WHERE schedule IN (SELECT o.schedule FROM unnest($2::text[], $3::text[]) AS o(schedule, task)
                                                 WHERE o.task = w.task)
                          ) runs)) AS since) AS waiting
           WHERE waiting.since IS NOT NULL",
     )
     .bind(&tasks)
-    .bind(&limits)
     .bind(&schedules)
     .bind(&schedule_tasks)
     .fetch_all(pool)

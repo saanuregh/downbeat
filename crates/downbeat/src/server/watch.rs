@@ -15,20 +15,28 @@ pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Resu
 async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let watched: Vec<Watched> = registry.tasks.values().filter_map(RegisteredTask::watched).collect();
     let waits = history::waits_for_success(pool, &watched).await?;
+    let all_tasks: Vec<&RegisteredTask> = registry.tasks.values().collect();
+    let overdue = crate::overdue::evaluate_db(pool, registry, &all_tasks, &waits).await?;
     let mut recovery_candidates: Vec<(&str, DateTime<Utc>)> = Vec::new();
     for (name, task) in &registry.tasks {
         let Some(&wait) = waits.get(*name) else { continue };
-        if wait.overdue {
-            report_overdue(pool, name, task.spec.limits.queue.name(), wait).await?;
+        if overdue.contains(*name) {
+            report_overdue(pool, name, task.spec.limits.queue.name(), &task.schedules, wait).await?;
         } else if let Some(last_success) = wait.last_success {
             recovery_candidates.push((name, last_success));
         }
     }
     // A task told overdue before a deploy switched it off is no longer expected to succeed, so its
     // lapse is closed once, as a success would close it.
-    let now = Utc::now();
-    for task in registry.tasks.values().filter(|task| task.off().is_some()) {
-        recovery_candidates.push((task.spec.name, now));
+    let off_tasks: Vec<&RegisteredTask> = registry.tasks.values().filter(|task| task.off().is_some()).collect();
+    if !off_tasks.is_empty() {
+        let now = match waits.values().next() {
+            Some(wait) => wait.now,
+            None => crate::store::database_now(pool).await?,
+        };
+        for task in off_tasks {
+            recovery_candidates.push((task.spec.name, now));
+        }
     }
     let recovering: std::collections::HashSet<String> =
         audit::told_overdue_batch(pool, &recovery_candidates).await?.into_iter().collect();
@@ -42,10 +50,16 @@ async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
 
 /// Raises `TaskOverdue` once per lapse. The check and the event share a transaction under a lock per
 /// task, so two servers watching at once raise it once between them.
-async fn report_overdue(pool: &PgPool, task: &str, queue: &str, wait: history::Wait) -> sqlx::Result<()> {
+async fn report_overdue(
+    pool: &PgPool,
+    task: &str,
+    queue: &str,
+    schedules: &[String],
+    wait: history::Wait,
+) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
     audit::lock_lapses(&mut transaction, task).await?;
-    if !audit::overdue_quiet(&mut transaction, task, queue, wait.since).await? {
+    if !audit::overdue_quiet(&mut transaction, task, queue, schedules, wait.since).await? {
         let event = Event::TaskOverdue { task: task.to_owned(), last_success: wait.last_success };
         audit::event(&mut transaction, &event, Some(task), None, None).await?;
     }

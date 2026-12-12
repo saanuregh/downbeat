@@ -52,8 +52,8 @@ impl RegisteredTask {
     /// How often it must succeed, when it has an `expect_success_every`; a task that is off never
     /// runs, so it is never watched.
     pub(crate) fn watched(&self) -> Option<Watched<'_>> {
-        let every = self.spec.limits.expect_success_every?;
-        self.off().is_none().then_some(Watched { task: self.spec.name, schedules: &self.schedules, every })
+        self.spec.limits.expect_success_every?;
+        self.off().is_none().then_some(Watched { task: self.spec.name, schedules: &self.schedules })
     }
 
     /// Why the task is off in this deployment, when it is (`.off_if(condition, reason)`).

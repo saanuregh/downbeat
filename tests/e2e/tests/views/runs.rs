@@ -389,11 +389,14 @@ async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
         "its schedule was registered just now"
     );
 
-    // It expects a success every two seconds.
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // Age registered_at by 25 hours so a scheduled 03:00 UTC occurrence has passed without a success.
+    sqlx::query("UPDATE downbeat.schedule_state SET registered_at = registered_at - interval '25 hours'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     let listed =
         rpc.call::<Vec<TaskView>>(Request::TasksList {}).await.into_iter().find(|view| view.name == task).unwrap();
-    assert!(listed.overdue, "two seconds have passed since its schedule was registered");
+    assert!(listed.overdue, "a scheduled occurrence passed since its schedule was registered");
     let single = rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await;
     assert_eq!(
         TaskView { recent_dates: Vec::new(), ..single },

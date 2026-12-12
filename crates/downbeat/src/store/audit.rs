@@ -57,11 +57,12 @@ pub(crate) async fn event(
 }
 
 /// Whether a task's lapse needs no `TaskOverdue` event: it is paused as a run would be (rule 2.5), by
-/// its task, its queue or everything, or it was already told overdue after `since`.
+/// its task, its queue, everything, or all of its schedules, or it was already told overdue after `since`.
 pub(crate) async fn overdue_quiet(
     connection: &mut PgConnection,
     task: &str,
     queue: &str,
+    schedules: &[String],
     since: DateTime<Utc>,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(concat!(
@@ -70,12 +71,21 @@ pub(crate) async fn overdue_quiet(
                            AND ",
         pause_active!(""),
         ")
+             OR (cardinality($4::text[]) > 0
+                 AND NOT EXISTS (
+                     SELECT 1 FROM unnest($4::text[]) AS s(name)
+                      WHERE NOT EXISTS (
+                          SELECT 1 FROM downbeat.pause p
+                           WHERE p.kind = 'schedule' AND p.name = s.name AND ",
+        pause_active!("p."),
+        ")))
              OR EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND task_name = $1 AND schedule IS NULL
                          AND detail->>'event' = 'task_overdue' AND at > $3)"
     ))
     .bind(task)
     .bind(queue)
     .bind(since)
+    .bind(schedules)
     .fetch_one(connection)
     .await
 }

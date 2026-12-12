@@ -224,8 +224,9 @@ async fn overdue_counts_from_the_first_run_when_nothing_succeeded() {
     assert_eq!(told[0]["last_success"], Value::Null);
 }
 
-/// 16.4: a scheduled task that has never run counts from its schedule's first registration, so a
-/// schedule that never fires is told.
+/// 16.4: a scheduled task that has never run counts from its schedule's first registration once a
+/// scheduled occurrence has passed without a success; pausing its schedule or overriding off dates
+/// silences overdue.
 #[tokio::test]
 async fn a_scheduled_task_that_never_ran_is_overdue_from_its_schedules_registration() {
     let database = Database::fresh().await;
@@ -237,10 +238,41 @@ async fn a_scheduled_task_that_never_ran_is_overdue_from_its_schedules_registrat
     watch(&database.pool).await;
     assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "its schedule was registered just now");
 
-    sqlx::query("UPDATE downbeat.schedule_state SET registered_at = registered_at - interval '3 seconds'")
+    // Age registered_at by 25 hours so a 03:00 UTC occurrence has passed without succeeding.
+    sqlx::query("UPDATE downbeat.schedule_state SET registered_at = registered_at - interval '25 hours'")
         .execute(&database.pool)
         .await
         .unwrap();
+
+    // Pausing the task's schedule silences overdue.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note)
+         VALUES ('schedule', 'expected_but_never_fires', 'test', 'held')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    watch(&database.pool).await;
+    assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "schedule pause silences overdue");
+    database.release().await;
+
+    // Turning off both yesterday and today via dated overrides also prevents a false overdue alert.
+    let today = chrono::Utc::now().date_naive();
+    let yesterday = today.pred_opt().unwrap();
+    for date in [yesterday, today] {
+        sqlx::query(
+            "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
+             VALUES ('expected_but_never_fires', $1, 'holiday', 'test')",
+        )
+        .bind(date)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    }
+    watch(&database.pool).await;
+    assert!(events(&database.pool, "task_overdue", task).await.is_empty(), "dated overrides prevent false overdue");
+    sqlx::query("DELETE FROM downbeat.schedule_override").execute(&database.pool).await.unwrap();
+
     downbeat::measure::register_schedules(&database.pool, downbeat_e2e::definition()).await.unwrap();
     watch(&database.pool).await;
     let told = events(&database.pool, "task_overdue", task).await;

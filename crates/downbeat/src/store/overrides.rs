@@ -50,6 +50,26 @@ pub(crate) async fn in_look_ahead(
     .await
 }
 
+/// The overrides of these schedules between `from` and `to` inclusive: one bounded statement for
+/// all schedules, using the `(schedule, date)` unique index.
+pub(crate) async fn in_range(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    from: NaiveDate,
+    to: NaiveDate,
+) -> sqlx::Result<Vec<OverrideRow>> {
+    sqlx::query_as(
+        "SELECT * FROM downbeat.schedule_override
+          WHERE schedule = ANY($1) AND date BETWEEN $2 AND $3
+          ORDER BY schedule, date",
+    )
+    .bind(schedules)
+    .bind(from)
+    .bind(to)
+    .fetch_all(executor)
+    .await
+}
+
 /// The overrides of these schedules on one date.
 pub(crate) async fn on_date(
     executor: impl sqlx::PgExecutor<'_>,

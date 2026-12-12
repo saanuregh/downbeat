@@ -337,8 +337,7 @@ pub async fn expected_often(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Expected to succeed every two seconds, with a schedule that never fires: its dates rule turns
-/// every date off.
+/// Expected to succeed every two seconds, with a daily schedule at 03:00 UTC.
 #[task]
 pub async fn expected_but_never_fires(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -346,11 +345,7 @@ pub async fn expected_but_never_fires(_run: Run) -> TaskResult<()> {
 
 pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
-    pipeline
-        .task(expected_but_never_fires)
-        .dates(never_a_date)
-        .expect_success_every(2.seconds())
-        .schedule(daily_at(time!("03:00")));
+    pipeline.task(expected_but_never_fires).expect_success_every(2.seconds()).schedule(daily_at(time!("03:00")));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.
     pipeline.task(takes_lopsided).schedule(schedules.when_in(
