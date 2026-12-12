@@ -42,6 +42,12 @@ impl<S: Send + Sync + 'static> LazyState<S> {
         });
         LazyState { build, built: OnceCell::new() }
     }
+
+    /// Wraps an already-built state value for in-memory testing (`Simulator::with_state`).
+    pub(crate) fn from_value(value: S) -> Self {
+        let build: Build<S> = Box::new(|| Box::pin(async { Err("pre-built state cannot be rebuilt".to_owned()) }));
+        LazyState { build, built: OnceCell::from(value) }
+    }
 }
 
 impl<S> LazyState<S> {

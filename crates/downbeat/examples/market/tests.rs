@@ -12,6 +12,7 @@ mod batch;
 mod chains;
 mod commands;
 mod reports;
+mod simulation;
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).unwrap()

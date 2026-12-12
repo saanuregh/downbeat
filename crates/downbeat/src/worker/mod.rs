@@ -24,8 +24,10 @@ use crate::store::claim::{self, Claimed, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
 use crate::store::workers;
+pub(crate) use call::CallEnding;
 use child_handle::ChildHandle;
 use decide::{CallFacts, CallFailure, decide, unreachable};
+pub(crate) use decide::{DecisionEnv, decide_pure};
 use lease::Lease;
 
 /// The two phases of stopping: first no new claims, then stop what is running.

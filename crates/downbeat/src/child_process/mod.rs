@@ -162,7 +162,7 @@ fn go(
     });
 }
 
-fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
+pub(crate) fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
     match result {
         Ok(output) => {
             let size = output.to_string().len();
@@ -181,7 +181,7 @@ fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
 
 /// Makes text from product code storable and cuts it to the size of a stored value, so it always
 /// fits in a message to the worker.
-fn cap_text(text: String) -> String {
+pub(crate) fn cap_text(text: String) -> String {
     storable_text(text, MAX_VALUE_BYTES)
 }
 

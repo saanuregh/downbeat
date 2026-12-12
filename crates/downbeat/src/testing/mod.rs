@@ -12,12 +12,17 @@
 
 mod chain_test;
 pub(crate) mod schedules;
+mod simulator;
 pub(crate) mod test_call;
 mod test_chain;
 mod test_run;
 
 pub use chain_test::ChainTest;
 pub use schedules::{Firing, ScheduleLookup, Schedules, TaskSchedules};
+pub use simulator::{
+    BackfillState, Pause, SimBackfill, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, SimRunNow, SimRunStatus,
+    SimStart, Simulator, StubContext,
+};
 pub use test_chain::{TestChain, Waiting};
 pub use test_run::{TestRun, TestState};
 
