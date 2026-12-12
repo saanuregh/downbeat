@@ -98,14 +98,11 @@ async fn fire(
     now: DateTime<Utc>,
     Found { overrides, paused }: Found<'_>,
 ) -> Result<(), String> {
+    if registry.task_of(schedule)?.off().is_some() {
+        return schedules::fired(connection, &schedule.name, now, None).await.map_err(|error| error.to_string());
+    }
     if !paused {
-        let missed = plan::occurrences_between(registry, schedule, overrides, watermark, now)?;
-        let caught_up = plan::catch_up(
-            &missed,
-            now,
-            |occurrence| plan::expires_at(registry, schedule, occurrence),
-            |occurrence| plan::decide(registry, schedule, occurrence),
-        )?;
+        let caught_up = plan::catch_up_between(registry, schedule, overrides, watermark, now)?;
         if let Some((occurrence, for_date)) = &caught_up.runs {
             create_run(connection, registry, schedule, occurrence, *for_date).await?;
         }

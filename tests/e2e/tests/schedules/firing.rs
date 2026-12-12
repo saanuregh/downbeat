@@ -464,3 +464,18 @@ async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
     assert!((10..=12).contains(&unreported), "{last} is {unreported} s before the latest, {latest}: {}", events[0]);
     assert_eq!(events[0]["count"], (last - first).num_seconds() + 1, "{}", events[0]);
 }
+
+#[tokio::test]
+async fn an_off_task_sets_next_due_at_to_null_and_calls_no_rules() {
+    let database = registered().await;
+    let pool = &database.pool;
+    // `switched_off_daily` is on `switched_off` (`.off_if(true, ...)`), whose `.dates` and `.on`
+    // rules panic if called.
+    due_only(pool, &["switched_off_daily"], ago(60 * 48)).await;
+    fire(pool).await;
+
+    assert!(runs(pool, "switched_off_daily").await.is_empty());
+    assert!(events(pool, "switched_off_daily", "schedule_failed").await.is_empty());
+    assert!(events(pool, "switched_off_daily", "occurrences_dropped").await.is_empty());
+    assert_eq!(state(pool, "switched_off_daily").await.1, None, "off task stops waking");
+}

@@ -99,6 +99,56 @@ impl CompiledSchedule {
         let next = resolve(self.zone, date.succ_opt().unwrap_or(date).and_time(NaiveTime::MIN));
         Box::new(steps(midnight, interval, after).take_while(move |at| *at < next))
     }
+
+    /// The schedule's times on one local date strictly after `after` and at or before `until`,
+    /// newest first. An `every` schedule starts from the last step at or before `until` by
+    /// division, so walking backwards over a long outage never materialises the day's ticks.
+    pub(crate) fn occurrences_between_desc(
+        &self,
+        date: NaiveDate,
+        plan: &DayPlan,
+        after: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> impl Iterator<Item = Occurrence> + '_ {
+        let fires = *plan == DayPlan::Normal && until > after;
+        let instants: Box<dyn Iterator<Item = DateTime<Utc>>> = match &self.times {
+            _ if !fires => Box::new(std::iter::empty()),
+            Times::DailyAt(times) => {
+                let mut instants: Vec<DateTime<Utc>> =
+                    times.iter().map(|time| resolve(self.zone, date.and_time(*time))).collect();
+                instants.sort();
+                instants.dedup();
+                instants.retain(|at| *at > after && *at <= until);
+                instants.reverse();
+                Box::new(instants.into_iter())
+            }
+            Times::Every { interval } => self.all_day_desc(date, *interval, after, until),
+        };
+        instants.map(move |at| Occurrence { at, local: at.with_timezone(&self.zone).naive_local(), date })
+    }
+
+    fn all_day_desc(
+        &self,
+        date: NaiveDate,
+        interval: Duration,
+        after: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Box<dyn Iterator<Item = DateTime<Utc>>> {
+        let midnight = resolve(self.zone, date.and_time(NaiveTime::MIN));
+        let next = resolve(self.zone, date.succ_opt().unwrap_or(date).and_time(NaiveTime::MIN));
+        let last_possible = until.min(next - TimeDelta::nanoseconds(1));
+        if last_possible < midnight || last_possible <= after {
+            return Box::new(std::iter::empty());
+        }
+        let step = TimeDelta::from_std(interval.max(Duration::from_secs(1))).unwrap_or(TimeDelta::MAX);
+        let count = nanoseconds(last_possible - midnight) / nanoseconds(step);
+        let start = from_nanoseconds(count * nanoseconds(step))
+            .and_then(|by| midnight.checked_add_signed(by))
+            .filter(|at| *at > after && *at <= until && *at < next);
+        Box::new(std::iter::successors(start, move |at| {
+            at.checked_sub_signed(step).filter(|prev| *prev >= midnight && *prev > after)
+        }))
+    }
 }
 
 /// `first` and each `interval` after it, from the first after `after`. That one is `first` plus a
