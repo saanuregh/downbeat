@@ -204,7 +204,8 @@ impl<'a> SimRunNow<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`SimError`] if the schedule is unknown, its task is off, or a rule fails.
+    /// Returns [`SimError`] if the schedule is unknown, its task is off, the schedule's `.on` or
+    /// `.instead_on` rule skips today, or a rule fails.
     pub fn send(self) -> Result<Started, SimError> {
         let schedule = self
             .sim
@@ -216,14 +217,18 @@ impl<'a> SimRunNow<'a> {
         let task = self.sim.active_task(schedule.task)?;
         let KeyedInput { input, hash, turn_value } =
             task.spec.keyed(schedule.input.clone(), false).map_err(SimError::BadInput)?;
-        let for_date = if let Some(date) = self.for_date {
-            date
-        } else {
-            let occ = crate::schedule::Occurrence::at_instant(self.sim.now, schedule.zone);
-            match plan::ask(&schedule, task, &occ).map_err(SimError::RuleFailed)? {
-                plan::Decision::Run { for_date } => for_date,
-                _ => occ.date,
+        let occ = crate::schedule::Occurrence::at_instant(self.sim.now, schedule.zone);
+        let chosen = match plan::ask(&schedule, task, &occ).map_err(SimError::RuleFailed)? {
+            plan::Decision::Run { for_date } => for_date,
+            no_run => {
+                let reason = no_run.no_run_reason().unwrap_or_default();
+                return Err(SimError::Conflict(reasons::run_now_skipped(&schedule.name, &reason, task.spec.name)));
             }
+        };
+        let for_date = match self.for_date {
+            Some(date) => date,
+            None if task.has_date(chosen, Some(&input)).map_err(SimError::RuleFailed)? => chosen,
+            None => self.sim.registry.default_date(task, Some(&input), self.sim.now).map_err(SimError::RuleFailed)?,
         };
         let limits = &task.spec.limits;
         let turn = turn_key(schedule.task, limits, for_date, &hash, turn_value.as_deref());
@@ -266,7 +271,7 @@ impl<'a, J: Task> SimBackfill<'a, J> {
         self
     }
 
-    /// Restricts dates and input to those of the named schedule.
+    /// Takes input from and records the backfill under the named schedule.
     pub fn for_schedule(mut self, schedule: impl Into<String>) -> Self {
         self.schedule = Some(schedule.into());
         self
@@ -282,19 +287,31 @@ impl<'a, J: Task> SimBackfill<'a, J> {
     ///
     /// # Errors
     ///
-    /// Returns [`SimError`] if the task or schedule is unknown, switched off, input fails
-    /// validation, a date rule fails, or no dates match.
+    /// Returns [`SimError`] if the task or schedule is unknown, the task is switched off or
+    /// latest-date-only, the schedule belongs to another task, input fails validation, a date rule
+    /// fails, or no dates match.
     pub fn send(self) -> Result<i64, SimError> {
         let task = self.sim.active_task(J::NAME)?;
+        if task.spec.latest_date_only {
+            return Err(SimError::BadRequest(format!(
+                "{} runs for its latest date only, so it cannot be backfilled",
+                J::NAME
+            )));
+        }
         let schedule = match &self.schedule {
-            Some(name) => Some(
-                self.sim
+            Some(name) => {
+                let found = self
+                    .sim
                     .registry
                     .schedules
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| SimError::UnknownSchedule(name.clone()))?,
-            ),
+                    .ok_or_else(|| SimError::UnknownSchedule(name.clone()))?;
+                if found.task != J::NAME {
+                    return Err(SimError::BadRequest(format!("{name} is not one of {}'s schedules", J::NAME)));
+                }
+                Some(found)
+            }
             None => None,
         };
         let raw_input = match self.input {
@@ -306,11 +323,6 @@ impl<'a, J: Task> SimBackfill<'a, J> {
         let (start, end) = (*self.dates.start(), *self.dates.end());
         if start <= end {
             for date in start.iter_days().take_while(|d| *d <= end) {
-                if let Some(schedule) = &schedule
-                    && plan::own_rules_off(schedule, date).map_err(SimError::RuleFailed)?.is_some()
-                {
-                    continue;
-                }
                 if !task.has_date(date, Some(&input)).map_err(SimError::RuleFailed)? {
                     continue;
                 }
@@ -433,18 +445,24 @@ impl Simulator {
         let index = self.runs.iter().position(|r| r.run_id == run_id).ok_or(SimError::UnknownRun(run_id))?;
         let value = serde_json::to_value(output).map_err(|e| SimError::BadInput(e.to_string()))?;
         self.in_flight.retain(|flight| flight.run_index != index);
-        let run = &mut self.runs[index];
-        run.status = SimRunStatus::Succeeded;
-        run.output = Some(value);
-        run.marked_at = Some(self.now);
-        run.finished_at.get_or_insert(self.now);
-        run.queued_because = None;
-        run.failed_because = None;
-        run.skipped_because = None;
-        run.reason = Some("Marked succeeded by simulator.".to_owned());
-        let view = run.to_view(&self.registry);
+        let (task_name, chain_id, for_date, dry_run, without_children) = {
+            let run = &mut self.runs[index];
+            run.status = SimRunStatus::Succeeded;
+            run.output = Some(value);
+            run.marked_at = Some(self.now);
+            run.finished_at.get_or_insert(self.now);
+            run.queued_because = None;
+            run.failed_because = None;
+            run.skipped_because = None;
+            run.reason = Some("Marked succeeded by simulator.".to_owned());
+            (run.task.clone(), run.chain_id, run.for_date, run.dry_run, run.without_children)
+        };
+        let view = self.runs[index].to_view(&self.registry);
         self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
         self.unblock_waiting_turns();
+        if !without_children {
+            self.spawn_children(&task_name, chain_id, for_date, dry_run);
+        }
         Ok(())
     }
 

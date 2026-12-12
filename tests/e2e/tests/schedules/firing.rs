@@ -482,6 +482,21 @@ async fn an_off_task_sets_next_due_at_to_null_and_calls_no_rules() {
     assert!(events(pool, "switched_off_daily", "schedule_failed").await.is_empty());
     assert!(events(pool, "switched_off_daily", "occurrences_dropped").await.is_empty());
     assert_eq!(state(pool, "switched_off_daily").await.1, None, "off task stops waking");
+
+    // Re-registering while off also advances `watermark` to `now()`, so re-enabling the task in
+    // a later deploy never fires stale occurrences from the disabled period.
+    let stale_watermark = ago(60 * 48);
+    sqlx::query("UPDATE downbeat.schedule_state SET watermark = $1 WHERE schedule = 'switched_off_daily'")
+        .bind(stale_watermark)
+        .execute(pool)
+        .await
+        .unwrap();
+    register(pool).await;
+    assert!(
+        close_to(seconds_from_now(pool, "switched_off_daily", "watermark").await, 0.0),
+        "register advances watermark for off tasks"
+    );
+    assert_eq!(state(pool, "switched_off_daily").await.1, None);
 }
 
 #[tokio::test]

@@ -190,18 +190,13 @@ pub(crate) struct TakenFrom {
     pub(crate) due_at: DateTime<Utc>,
 }
 
-/// Creates a run, applying rule 1 of "the same work is done once" in the same statement: a request
-/// that joins queued work starts it no later than the request would have started, with that
-/// request's reason for waiting, so a start that joins a delayed run ends its delay. A run
-/// that begins a new chain creates the chain in that statement too, only when the run is created,
-/// with the run's `ignore_conditions`: a run that joins queued work leaves no chain behind and does
-/// not change the chain of the run it joins. The run's reference to its chain is checked
-/// at the end of the statement, when the chain row exists.
-///
 /// Creates a run (and its chain when it starts one), or joins an already-queued run for the same
-/// work (rule 1). Joining keeps the higher priority, widens the expiry (`NULL` or `GREATEST`),
-/// and preserves `run_at` when the queued run is parked for its task's `.not_before`
-/// (`queued_because = 'scheduled_later'`).
+/// work (rule 1) in one statement. Joining keeps the higher priority, widens the expiry (`NULL` or
+/// `GREATEST`), preserves `run_at`, `queued_because`, and `queued_reason` when the queued run is
+/// parked for its task's `.not_before` (`queued_because = 'scheduled_later'`), and otherwise
+/// advances `run_at` to start no later than the incoming request. A run that joins queued work
+/// leaves no chain behind and does not change the chain of the run it joins; the chain foreign key
+/// is checked at the end of the statement, when a new chain row exists.
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
     create_with_takeover(connection, run, false, |_| false).await
 }

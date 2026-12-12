@@ -324,8 +324,9 @@ async fn a_paused_task_is_not_told_overdue() {
 #[tokio::test]
 async fn a_task_whose_queue_or_everything_is_paused_is_not_told_overdue() {
     let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
     finished_run(&database.pool, "expected_often", "succeeded", 10.0, 0.1).await;
-    for (kind, name) in [("queue", "default"), ("all", "")] {
+    for (kind, name) in [("queue", "default"), ("all", "all")] {
         sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ($1, $2, 'test', 'held')")
             .bind(kind)
             .bind(name)
@@ -334,6 +335,9 @@ async fn a_task_whose_queue_or_everything_is_paused_is_not_told_overdue() {
             .unwrap();
         watch(&database.pool).await;
         assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "paused by {kind}");
+        let tasks: Vec<downbeat::rpc::types::TaskView> = rpc.call(Request::TasksList {}).await;
+        let view = tasks.iter().find(|t| t.name == "expected_often").unwrap();
+        assert!(!view.overdue, "TaskView.overdue must be false when paused by {kind}");
         database.release().await;
     }
 }

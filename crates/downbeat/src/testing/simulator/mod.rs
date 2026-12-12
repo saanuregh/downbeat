@@ -1,8 +1,10 @@
 //! [`Simulator`]: a deterministic, database-free, clock-driven simulation engine for testing full
 //! downbeat definitions over hours, days, weeks, holidays, DST transitions, and outages.
 
+mod bridge;
 mod engine;
 mod ops;
+mod server;
 mod types;
 mod worker;
 

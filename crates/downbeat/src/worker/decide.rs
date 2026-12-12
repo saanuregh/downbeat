@@ -45,6 +45,16 @@ pub(crate) struct DecisionEnv<'a> {
     pub(crate) now: chrono::DateTime<Utc>,
 }
 
+pub(crate) fn decide_date_rule_failed(
+    env: DecisionEnv<'_>,
+    limits: &Limits,
+    failures: i16,
+    started_at: chrono::DateTime<Utc>,
+    error: &str,
+) -> Decision {
+    CallFacts::from_parts(env, limits, failures, started_at).date_rule_failed(error)
+}
+
 pub(crate) fn decide_pure(
     env: DecisionEnv<'_>,
     limits: &Limits,

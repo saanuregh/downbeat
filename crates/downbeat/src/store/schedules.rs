@@ -31,6 +31,10 @@ pub(crate) async fn register(
            FROM unnest($1::text[], $2::text[], $3::boolean[]) AS s(name, hash, is_off)
          ON CONFLICT (schedule) DO UPDATE SET
             watermark = CASE
+                -- A schedule whose task is switched off advances its watermark so re-enabling it
+                -- later never fires a stale run or drops occurrences from the disabled period.
+                WHEN excluded.next_due_at IS NULL
+                THEN GREATEST(schedule_state.watermark, now())
                 -- A schedule removed while servers kept registering other schedules starts fresh.
                 WHEN schedule_state.last_registered_at < (SELECT latest FROM fleet) - interval '10 minutes'
                 THEN GREATEST(schedule_state.watermark, now())

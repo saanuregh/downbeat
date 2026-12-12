@@ -193,48 +193,6 @@ pub(crate) struct CaughtUp {
     pub(crate) dropped_at_least: bool,
 }
 
-/// Catches up on `missed`, oldest first: walks them newest first, passing over each one with no
-/// run, and stops at the first that runs — running it if unexpired, or dropping it if its expiry
-/// ([`run_expiry`]) is before `now`. `expires_at` is called only for occurrences that `decide`
-/// says would run, so rules of off or skipped occurrences are never invoked. Of the rest, those
-/// more than [`REPORT_DROPPED_AFTER`] old that `decide` says would run are dropped, stopping after
-/// [`MOST_CALLS_PER_FIRING`] calls of its own. A rule that fails while counting leaves that
-/// occurrence out, so counting never keeps the run from being created; the count is then a lower
-/// bound. A time function or rule that fails while walking fails the catch-up.
-#[cfg(test)]
-fn catch_up(
-    missed: &[Occurrence],
-    now: DateTime<Utc>,
-    expires_at: impl Fn(&Occurrence, NaiveDate) -> Result<Option<DateTime<Utc>>, String>,
-    mut decide: impl FnMut(&Occurrence) -> Result<Decision, String>,
-) -> Result<CaughtUp, String> {
-    let mut caught_up = CaughtUp::default();
-    let mut newest_first = missed.iter().rev();
-    for occurrence in newest_first.by_ref() {
-        if let Decision::Run { for_date } = decide(occurrence)? {
-            if expires_at(occurrence, for_date)?.is_some_and(|at| at < now) {
-                caught_up.dropped.push(occurrence.clone());
-            } else {
-                caught_up.runs = Some((occurrence.clone(), for_date));
-            }
-            break;
-        }
-    }
-    let reported = |occurrence: &&Occurrence| now - occurrence.at > REPORT_DROPPED_AFTER;
-    for (calls, occurrence) in newest_first.filter(reported).enumerate() {
-        if calls >= MOST_CALLS_PER_FIRING {
-            caught_up.dropped_at_least = true;
-            break;
-        }
-        match decide(occurrence) {
-            Ok(decision) if decision.runs() => caught_up.dropped.push(occurrence.clone()),
-            Ok(_) => {}
-            Err(_) => caught_up.dropped_at_least = true,
-        }
-    }
-    Ok(caught_up)
-}
-
 /// Catches up on every occurrence of `schedule` in `(after, until]`, walking local dates newest
 /// first so a long outage on a frequent schedule never materialises every missed tick.
 ///
@@ -473,213 +431,171 @@ pub(crate) fn run_expiry(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
 
-    fn at(minutes: i64) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH + TimeDelta::days(20_000) + TimeDelta::minutes(minutes)
-    }
+    use chrono::{Datelike, NaiveTime};
 
-    /// One occurrence a minute, from minute 0 to minute `last`.
-    fn minutes(last: i64) -> Vec<Occurrence> {
-        (0..=last).map(|minute| Occurrence::at_instant(at(minute), chrono_tz::UTC)).collect()
-    }
-
-    fn run() -> Decision {
-        Decision::Run { for_date: at(0).date_naive() }
-    }
-
-    /// Catches up at minute `now` on `missed`, with no expiry, by `rule` of the minute.
-    fn caught_up(missed: &[Occurrence], now: i64, rule: impl Fn(i64) -> bool) -> CaughtUp {
-        let minute = |o: &Occurrence| (o.at - at(0)).num_minutes();
-        catch_up(
-            missed,
-            at(now),
-            |_, _| Ok(None),
-            |o| Ok(if rule(minute(o)) { run() } else { Decision::Skipped("odd".into()) }),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn the_walk_passes_over_skips_to_the_newest_that_runs_and_drops_only_what_the_rule_runs() {
-        let missed = minutes(5);
-        let caught_up = caught_up(&missed, 6, |minute| minute % 2 == 0);
-        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(4)), "minute 5 is skipped");
-        let dropped: Vec<_> = caught_up.dropped.iter().map(|o| o.at).collect();
-        assert_eq!(dropped, [at(2), at(0)], "the skipped minutes 3 and 1 are not dropped");
-        assert!(!caught_up.dropped_at_least);
-    }
-
-    #[test]
-    fn the_walk_stops_at_the_first_expired_occurrence_which_is_dropped_if_the_rule_runs_it() {
-        let missed = minutes(3);
-        let expired_before_2 = |o: &Occurrence, _| Ok((o.at < at(3)).then_some(o.at + TimeDelta::seconds(30)));
-        let decide = |_: &Occurrence| Ok(Decision::Skipped("held".into()));
-        let caught_up = catch_up(&missed, at(3) + TimeDelta::seconds(5), expired_before_2, decide).unwrap();
-        assert_eq!(caught_up, CaughtUp::default(), "a skip at 3, then minute 2 has expired: nothing runs");
-
-        let decide = |o: &Occurrence| Ok(if o.at == at(3) { Decision::Skipped("held".into()) } else { run() });
-        let caught_up = catch_up(&missed, at(3) + TimeDelta::seconds(5), expired_before_2, decide).unwrap();
-        assert_eq!(caught_up.runs, None);
-        assert_eq!(caught_up.dropped.iter().map(|o| o.at).collect::<Vec<_>>(), [at(2), at(1), at(0)]);
-    }
-
-    #[test]
-    fn occurrences_under_ten_seconds_old_are_not_reported_dropped() {
-        let missed = vec![Occurrence::at_instant(at(0), chrono_tz::UTC), Occurrence::at_instant(at(1), chrono_tz::UTC)];
-        let caught_up = caught_up(&missed, 1, |_| true);
-        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(1)));
-        assert_eq!(caught_up.dropped.len(), 1);
-        let close = vec![
-            Occurrence::at_instant(at(1) - TimeDelta::seconds(5), chrono_tz::UTC),
-            Occurrence::at_instant(at(1), chrono_tz::UTC),
-        ];
-        assert!(caught_up_at(&close, at(1)).dropped.is_empty());
-    }
-
-    fn caught_up_at(missed: &[Occurrence], now: DateTime<Utc>) -> CaughtUp {
-        catch_up(missed, now, |_, _| Ok(None), |_| Ok(run())).unwrap()
-    }
-
-    #[test]
-    fn counting_the_dropped_stops_after_a_thousand_rule_calls_and_says_so() {
-        let missed = minutes(1500);
-        let caught_up = caught_up(&missed, 1501, |_| true);
-        assert_eq!(caught_up.dropped.len(), MOST_CALLS_PER_FIRING, "the walk's call is not counted");
-        assert!(caught_up.dropped_at_least);
-        let few = minutes(10);
-        assert!(!caught_up_at(&few, at(11)).dropped_at_least);
-    }
-
-    #[test]
-    fn counting_has_its_own_thousand_calls_after_a_long_walk() {
-        let missed = minutes(1500);
-        let caught_up = caught_up(&missed, 1501, |minute| minute <= 400);
-        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(400)), "1,100 skips walked first");
-        assert_eq!(caught_up.dropped.len(), 400);
-        assert!(!caught_up.dropped_at_least);
-    }
-
-    #[test]
-    fn a_rule_that_fails_while_counting_leaves_that_occurrence_out_and_the_run_still_runs() {
-        let missed = minutes(3);
-        let decide = |o: &Occurrence| if o.at == at(1) { Err("the rule panicked".to_owned()) } else { Ok(run()) };
-        let caught_up = catch_up(&missed, at(4), |_, _| Ok(None), decide).unwrap();
-        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(3)));
-        assert_eq!(caught_up.dropped.iter().map(|o| o.at).collect::<Vec<_>>(), [at(2), at(0)]);
-        assert!(caught_up.dropped_at_least, "the count is a lower bound");
-    }
-
-    #[test]
-    fn a_time_function_that_fails_while_walking_fails_the_catch_up() {
-        let missed = minutes(1);
-        let failed = catch_up(&missed, at(2), |_, _| Err("the start_by panicked".to_owned()), |_| Ok(run()));
-        assert_eq!(failed, Err("the start_by panicked".to_owned()));
-    }
-
-    #[test]
-    fn a_rule_that_fails_fails_the_catch_up() {
-        let missed = minutes(1);
-        let failed = catch_up(&missed, at(2), |_, _| Ok(None), |_| Err("the rule panicked".to_owned()));
-        assert_eq!(failed, Err("the rule panicked".to_owned()));
-    }
+    use super::*;
+    use crate::Definition;
+    use crate::schedule::{Schedule, daily_at, every};
+    use crate::state::LazyState;
+    use crate::task::{RunsWith, Task, TaskSpec};
 
     fn noop_body() -> crate::task::FunctionBody {
         Arc::new(|_, _| Box::pin(async { Ok(serde_json::Value::Null) }))
     }
 
-    #[test]
-    fn catch_up_skips_off_occurrences_without_calling_expires_at() {
-        let missed = minutes(3);
-        let expiry_calls = std::cell::Cell::new(0_usize);
-        let caught_up = catch_up(
-            &missed,
-            at(4),
-            |o, for_date| {
-                expiry_calls.set(expiry_calls.get() + 1);
-                assert_eq!(for_date, o.date);
-                Ok(None)
-            },
-            |o| Ok(if o.at == at(1) { Decision::Run { for_date: o.date } } else { Decision::TaskOff("off".into()) }),
-        )
-        .unwrap();
-        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(at(1)));
-        assert!(caught_up.dropped.is_empty());
-        assert_eq!(expiry_calls.get(), 1, "expires_at must only be called for Decision::Run");
+    #[derive(Clone, Copy)]
+    struct PlanTask;
+    impl Task for PlanTask {
+        type Input = ();
+        type Output = ();
+        const NAME: &'static str = "plan_task";
+    }
+    impl RunsWith<()> for PlanTask {
+        fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
+            TaskSpec::function::<Self>(None, noop_body())
+        }
+    }
+
+    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap().and_hms_opt(hour, minute, second).unwrap().and_utc()
+    }
+
+    fn build(
+        configure: impl Fn(&mut crate::pipeline::Pipeline<()>) + Send + Sync + 'static,
+    ) -> (Registry, CompiledSchedule) {
+        let mut def = Definition::without_state(chrono_tz::UTC);
+        def.pipeline("p", configure);
+        let registry = Registry::build(def).unwrap();
+        let schedule = registry.schedules.values().next().unwrap().clone();
+        (registry, schedule)
+    }
+
+    fn daily_9am() -> Schedule<()> {
+        daily_at(NaiveTime::from_hms_opt(9, 0, 0).unwrap()).named("daily")
+    }
+
+    fn even_day(date: NaiveDate) -> bool {
+        date.day().is_multiple_of(2)
+    }
+
+    fn dropped_ats(caught_up: &CaughtUp) -> Vec<DateTime<Utc>> {
+        caught_up.dropped.iter().map(|o| o.at).collect()
     }
 
     #[test]
-    fn next_after_returns_none_for_off_task_without_calling_rules() {
-        use crate::Definition;
-        use crate::schedule::every;
-        use crate::state::LazyState;
-        use crate::task::{RunsWith, Task, TaskSpec};
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn catch_up_between_skips_off_days_and_drops_only_runnable_older_occurrences() {
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(daily_9am().on(even_day));
+        });
+        let caught_up =
+            catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 8, 0, 0), utc(2026, 6, 7, 10, 0, 0)).unwrap();
+        assert_eq!(caught_up.runs.as_ref().map(|(o, _)| o.at), Some(utc(2026, 6, 6, 9, 0, 0)), "June 7 is odd/skipped");
+        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 4, 9, 0, 0), utc(2026, 6, 2, 9, 0, 0)]);
+        assert!(!caught_up.dropped_at_least);
+    }
 
+    #[test]
+    fn catch_up_between_checks_decide_before_expiry_and_drops_expired_newest() {
+        static EXPIRY_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn start_by_9_05(d: NaiveDate) -> chrono::NaiveDateTime {
+            EXPIRY_CALLS.fetch_add(1, Ordering::SeqCst);
+            d.and_hms_opt(9, 5, 0).unwrap()
+        }
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(daily_9am().on(even_day).start_by(start_by_9_05));
+        });
+        EXPIRY_CALLS.store(0, Ordering::SeqCst);
+        // June 5 is odd (skipped -> must not call start_by); June 4 is even and expired at 09:05.
+        let caught_up =
+            catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 8, 0, 0), utc(2026, 6, 5, 9, 10, 0)).unwrap();
+        assert_eq!(caught_up.runs, None);
+        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 4, 9, 0, 0), utc(2026, 6, 2, 9, 0, 0)]);
+        assert_eq!(EXPIRY_CALLS.load(Ordering::SeqCst), 1, "start_by called only for the runnable date");
+    }
+
+    #[test]
+    fn catch_up_between_ignores_drops_under_ten_seconds_old() {
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(every(Duration::from_secs(5)).named("five_s"));
+        });
+        let after = utc(2026, 6, 1, 9, 0, 0);
+        let until = utc(2026, 6, 1, 9, 0, 10);
+        let caught_up = catch_up_between(&registry, &schedule, &[], after, until).unwrap();
+        assert_eq!(caught_up.runs.map(|(o, _)| o.at), Some(until));
+        assert!(caught_up.dropped.is_empty(), "09:00:05 is only 5s old");
+
+        let until_20 = utc(2026, 6, 1, 9, 0, 20);
+        let caught_up = catch_up_between(&registry, &schedule, &[], after, until_20).unwrap();
+        assert_eq!(caught_up.runs.as_ref().map(|(o, _)| o.at), Some(until_20));
+        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 1, 9, 0, 5)]);
+    }
+
+    #[test]
+    fn catch_up_between_handles_rule_failures_during_walk_and_counting() {
+        fn panic_on_june_2(d: NaiveDate) -> bool {
+            assert!(d.day() != 2, "the rule panicked");
+            true
+        }
+        fn panic_start_by(_: NaiveDate) -> chrono::NaiveDateTime {
+            panic!("the start_by panicked");
+        }
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(daily_9am().on(panic_on_june_2));
+        });
+        // Failing while counting an older day marks `dropped_at_least` without blocking the newest run.
+        let caught_up =
+            catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 0, 0, 0), utc(2026, 6, 4, 10, 0, 0)).unwrap();
+        assert_eq!(caught_up.runs.as_ref().map(|(o, _)| o.at), Some(utc(2026, 6, 4, 9, 0, 0)));
+        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 3, 9, 0, 0), utc(2026, 6, 1, 9, 0, 0)]);
+        assert!(caught_up.dropped_at_least);
+
+        // Failing while walking for the newest runnable occurrence fails the whole catch-up.
+        let failed = catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 10, 0, 0), utc(2026, 6, 2, 10, 0, 0));
+        assert!(failed.is_err());
+
+        // A failing `start_by` on the runnable occurrence fails the catch-up.
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(daily_9am().start_by(panic_start_by));
+        });
+        let failed = catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 0, 0, 0), utc(2026, 6, 1, 10, 0, 0));
+        assert!(failed.is_err());
+    }
+
+    #[test]
+    fn next_after_and_catch_up_between_skip_off_task_without_calling_rules() {
         static CALLED: AtomicBool = AtomicBool::new(false);
         fn panicking_rule(_: NaiveDate) -> bool {
             CALLED.store(true, Ordering::SeqCst);
             panic!("rule must not be called for an off task");
         }
-
-        #[derive(Clone, Copy)]
-        struct OffTask;
-        impl Task for OffTask {
-            type Input = ();
-            type Output = ();
-            const NAME: &'static str = "off_task";
-        }
-        impl RunsWith<()> for OffTask {
-            fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
-                TaskSpec::function::<Self>(None, noop_body())
-            }
-        }
-
-        let mut def = Definition::without_state(chrono_tz::UTC);
-        def.pipeline("p", |p| {
-            p.task(OffTask)
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask)
                 .off_if(true, "disabled here")
                 .dates(panicking_rule)
-                .schedule(every(std::time::Duration::from_secs(60)).named("off_sched").on(panicking_rule));
+                .schedule(every(Duration::from_secs(60)).named("off_sched").on(panicking_rule));
         });
-        let registry = Registry::build(def).unwrap();
-        let schedule = &registry.schedules["off_sched"];
-        assert_eq!(next_after(&registry, schedule, &[], at(0)).unwrap(), None);
-        assert_eq!(catch_up_between(&registry, schedule, &[], at(0), at(10)).unwrap(), CaughtUp::default());
+        let t0 = utc(2026, 6, 1, 9, 0, 0);
+        assert_eq!(next_after(&registry, &schedule, &[], t0).unwrap(), None);
+        assert_eq!(
+            catch_up_between(&registry, &schedule, &[], t0, t0 + TimeDelta::minutes(10)).unwrap(),
+            CaughtUp::default()
+        );
         assert!(!CALLED.load(Ordering::SeqCst));
     }
 
     #[test]
     fn catch_up_between_bounds_memory_on_long_every_outage() {
-        use crate::Definition;
-        use crate::schedule::every;
-        use crate::state::LazyState;
-        use crate::task::{RunsWith, Task, TaskSpec};
-
-        #[derive(Clone, Copy)]
-        struct FastTask;
-        impl Task for FastTask {
-            type Input = ();
-            type Output = ();
-            const NAME: &'static str = "fast_task";
-        }
-        impl RunsWith<()> for FastTask {
-            fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
-                TaskSpec::function::<Self>(None, noop_body())
-            }
-        }
-
-        let mut def = Definition::without_state(chrono_tz::UTC);
-        def.pipeline("p", |p| {
-            p.task(FastTask).schedule(every(std::time::Duration::from_secs(1)).named("every_sec"));
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(every(Duration::from_secs(1)).named("every_sec"));
         });
-        let registry = Registry::build(def).unwrap();
-        let schedule = &registry.schedules["every_sec"];
-        let after = at(0);
+        let after = utc(2026, 6, 1, 0, 0, 0);
         let until = after + TimeDelta::days(7);
-        let caught_up = catch_up_between(&registry, schedule, &[], after, until).unwrap();
-        assert_eq!(caught_up.runs.map(|(o, ..)| o.at), Some(until));
+        let caught_up = catch_up_between(&registry, &schedule, &[], after, until).unwrap();
+        assert_eq!(caught_up.runs.map(|(o, _)| o.at), Some(until));
         assert_eq!(caught_up.dropped.len(), MOST_CALLS_PER_FIRING);
         assert!(caught_up.dropped_at_least);
     }

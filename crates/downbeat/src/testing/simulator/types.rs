@@ -51,7 +51,7 @@ impl Pause {
             Pause::Schedule(name) => (PauseKind::Schedule, name),
             Pause::Task(name) => (PauseKind::Task, name.to_owned()),
             Pause::Queue(name) => (PauseKind::Queue, name),
-            Pause::All => (PauseKind::All, String::new()),
+            Pause::All => (PauseKind::All, "all".to_owned()),
         }
     }
 }
@@ -380,6 +380,12 @@ pub enum SimError {
     /// A date rule or schedule rule failed or panicked.
     #[error("rule failed: {0}")]
     RuleFailed(String),
+    /// The requested operation conflicts with a schedule rule or current state.
+    #[error("{0}")]
+    Conflict(String),
+    /// The request arguments are invalid for this task or schedule.
+    #[error("{0}")]
+    BadRequest(String),
     /// A backfill had an empty date range or no valid dates.
     #[error("backfill has no dates to run")]
     EmptyBackfill,

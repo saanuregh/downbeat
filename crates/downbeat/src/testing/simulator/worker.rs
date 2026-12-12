@@ -1,24 +1,22 @@
-//! Simulated worker execution: in-memory `conditions::History`, claiming with Rule 2 turns and
-//! queue capacity, preparing, executing stubs or real `#[task]` functions, and applying worker
-//! decisions via `worker::decide_pure`.
+//! Simulated worker execution: claiming with Rule 2 turns and queue capacity, preparing,
+//! executing stubs or real `#[task]` functions, and applying worker decisions via
+//! `worker::decide_pure`.
 
-use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono::{NaiveDate, TimeDelta};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::Simulator;
-use super::engine::{ChainState, InFlightCall, NewSimRun, ProgramHandler, done_for};
+use super::bridge::{SimHistory, SimRunLink};
+use super::engine::{InFlightCall, NewSimRun};
 use super::types::{SimEvent, SimRun, SimRunStatus};
 use crate::child_process::protocol::ChildEnding;
 use crate::child_process::{cap_text, ending_of, panic_message};
-use crate::conditions::{self, Fate, History, RunFacts};
+use crate::conditions::{self, Fate, RunFacts};
 use crate::evaluate::{self, HandedOver};
 use crate::events::Event;
 use crate::reasons;
@@ -26,142 +24,9 @@ use crate::registry::RegisteredTask;
 use crate::rpc::types::{FailedBecause, PauseKind, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
-use crate::store::history::LastSuccess;
 use crate::store::runs::Timeout;
-use crate::task::{Outcome, ProgramSpec, Run, RunLink, TaskEnding, TaskError, TaskResult};
-use crate::worker::{CallEnding, Decision, DecisionEnv, decide_pure};
-
-struct SimRunLink {
-    progress: Mutex<Vec<String>>,
-    warnings: Mutex<Vec<String>>,
-    checkpoints: Mutex<Vec<Value>>,
-    programs: Mutex<Vec<ProgramSpec>>,
-    program_handler: Option<ProgramHandler>,
-}
-
-impl RunLink for SimRunLink {
-    fn progress(&self, text: String) {
-        self.progress.lock().expect("sim progress").push(text);
-    }
-
-    fn warn(&self, text: String) {
-        self.warnings.lock().expect("sim warnings").push(text);
-    }
-
-    fn checkpoint(&self, state: Value) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + '_>> {
-        self.checkpoints.lock().expect("sim checkpoints").push(state);
-        Box::pin(async { Ok(()) })
-    }
-
-    fn run_program<'a>(
-        &'a self,
-        run: &'a Run,
-        program: ProgramSpec,
-    ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>> {
-        let result = if run.asked_to_stop() {
-            Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
-        } else {
-            let outcome = self.program_handler.as_ref().map(|handler| handler.lock().expect("sim program")(&program));
-            self.programs.lock().expect("sim programs").push(program.clone());
-            match outcome {
-                None => Err(TaskError::msg(format!(
-                    "simulator does not spawn external programs; register a handler for {} with sim.on_program(...)",
-                    program.program
-                ))),
-                Some(Outcome::Succeeded(())) => Ok(()),
-                Some(Outcome::Skipped(reason)) => Err(TaskError(TaskEnding::Skip(reason))),
-                Some(Outcome::NotReady(reason)) => Err(TaskError(TaskEnding::NotReady(reason))),
-                Some(Outcome::Failed(reason)) => Err(TaskError(TaskEnding::Fail(reason))),
-                Some(Outcome::Stopped(reason)) => Err(TaskError::msg(reason)),
-            }
-        };
-        Box::pin(async move { result })
-    }
-}
-
-/// In-memory `conditions::History` backed by the simulator's runs and chains at `now`.
-struct SimHistory<'a> {
-    runs: &'a [SimRun],
-    chains: &'a HashMap<Uuid, ChainState>,
-    now: DateTime<Utc>,
-}
-
-impl History for SimHistory<'_> {
-    type Error = std::convert::Infallible;
-
-    fn newest_success_after(
-        &self,
-        task: &str,
-        date: NaiveDate,
-    ) -> impl Future<Output = Result<Option<NaiveDate>, Self::Error>> + Send {
-        std::future::ready(Ok(self
-            .runs
-            .iter()
-            .filter(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.task == task && r.for_date > date)
-            .map(|r| r.for_date)
-            .max()))
-    }
-
-    fn done_for(
-        &self,
-        task: &str,
-        input_hash: &str,
-        date: NaiveDate,
-    ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send {
-        std::future::ready(Ok(done_for(self.runs, task, input_hash, date)))
-    }
-
-    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        std::future::ready(Ok(self
-            .runs
-            .iter()
-            .any(|r| !r.dry_run && r.status == SimRunStatus::Succeeded && r.task == task && r.for_date == date)))
-    }
-
-    fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        let cutoff = self.now - TimeDelta::from_std(within).unwrap_or(TimeDelta::MAX);
-        std::future::ready(Ok(self.runs.iter().any(|r| {
-            !r.dry_run
-                && r.status == SimRunStatus::Succeeded
-                && r.task == task
-                && r.finished_at.is_some_and(|at| at >= cutoff)
-                && self.chains.get(&r.chain_id).is_none_or(|c| c.backfill_id.is_none())
-        })))
-    }
-
-    fn last_success_through(
-        &self,
-        task: &str,
-        date: NaiveDate,
-        turn_key: Option<&str>,
-        parents: &[&str],
-    ) -> impl Future<Output = Result<Option<LastSuccess>, Self::Error>> + Send {
-        let matched = self
-            .runs
-            .iter()
-            .filter(|r| {
-                !r.dry_run
-                    && r.status == SimRunStatus::Succeeded
-                    && r.task == task
-                    && r.for_date == date
-                    && turn_key.is_none_or(|key| r.turn_key.as_deref() == Some(key))
-                    && r.parents.len() == parents.len()
-                    && r.parents.iter().zip(parents).all(|(pid, expected)| {
-                        self.runs.iter().find(|p| p.run_id == *pid).is_some_and(|p| p.task == *expected)
-                    })
-            })
-            .max_by_key(|r| (r.finished_at, r.seq));
-        let Some(run) = matched else {
-            return std::future::ready(Ok(None));
-        };
-        let outputs: Option<Vec<Value>> = run
-            .parents
-            .iter()
-            .map(|pid| self.runs.iter().find(|p| p.run_id == *pid).map(|p| p.output.clone().unwrap_or(Value::Null)))
-            .collect();
-        std::future::ready(Ok(Some(LastSuccess { finished_at: run.finished_at.unwrap_or(self.now), outputs })))
-    }
-}
+use crate::task::{Run, RunLink};
+use crate::worker::{CallEnding, Decision, DecisionEnv, decide_date_rule_failed, decide_pure};
 
 impl Simulator {
     pub(super) fn is_paused_for(&self, task: &str, queue: &str) -> bool {
@@ -530,7 +395,7 @@ impl Simulator {
         }
     }
 
-    fn spawn_children(&mut self, parent: &str, chain_id: Uuid, for_date: NaiveDate, dry_run: bool) {
+    pub(super) fn spawn_children(&mut self, parent: &str, chain_id: Uuid, for_date: NaiveDate, dry_run: bool) {
         let children: Vec<&RegisteredTask> = self.registry.children_created(parent, dry_run).collect();
         let mut to_create = Vec::new();
         for child in children {
@@ -557,6 +422,7 @@ impl Simulator {
         for (task_name, parents) in to_create {
             let Some(child) = self.registry.task(task_name) else { continue };
             let mut new = NewSimRun::for_task(child, for_date, StartedBy::Link, self.now);
+            new.joins_queued_work = false;
             new.dry_run = dry_run;
             new.chain_id = Some(chain_id);
             new.parents = parents;
@@ -603,15 +469,7 @@ impl Simulator {
                 let Some(task) = self.registry.task(&task_name) else { return };
                 let failures = i16::try_from(self.runs[idx].failures).unwrap_or(i16::MAX);
                 let env = DecisionEnv { worker: "sim-worker", build: "sim@0", zone: self.registry.zone, now: self.now };
-                let decision = decide_pure(
-                    env,
-                    &task.spec.limits,
-                    failures,
-                    self.runs[idx].timeout_override,
-                    CallEnding::Ended(ChildEnding::Error(reasons::date_rule_failed_detail(&error))),
-                    Vec::new(),
-                    self.now,
-                );
+                let decision = decide_date_rule_failed(env, &task.spec.limits, failures, self.now, &error);
                 self.apply_decision(idx, decision);
             }
         }

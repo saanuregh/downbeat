@@ -47,7 +47,7 @@ pub(crate) async fn evaluate_db(
     }
 
     // Read every relevant pause (all, queue, task, schedule) in one bounded query.
-    let mut asked: Vec<(PauseKind, String)> = vec![(PauseKind::All, String::new())];
+    let mut asked: Vec<(PauseKind, String)> = vec![(PauseKind::All, "all".to_owned())];
     let mut seen_queues: HashSet<&str> = HashSet::new();
     let mut seen_schedules: HashSet<&str> = HashSet::new();
     for (task, _, _) in &candidates {
@@ -83,14 +83,15 @@ pub(crate) async fn evaluate_db(
         return Ok(HashSet::new());
     }
 
-    // Fetch dated overrides only for non-quiet scheduled candidates, bounded to MAX_LOOKBACK_DAYS.
+    // Fetch dated overrides only for non-quiet scheduled candidates, bounded to lookback_days.
     let mut override_schedules: Vec<&str> = Vec::new();
     let mut range: Option<(NaiveDate, NaiveDate)> = None;
-    for (task, _, wait) in &candidates {
+    for (task, every, wait) in &candidates {
         if task.schedules.is_empty() {
             continue;
         }
-        let scan_from = wait.since.max(wait.now - TimeDelta::days(MAX_LOOKBACK_DAYS));
+        let every_delta = TimeDelta::from_std(*every).unwrap_or(TimeDelta::MAX);
+        let scan_from = wait.since.max(wait.now - TimeDelta::days(lookback_days(every_delta)));
         let from_date = scan_from.with_timezone(&registry.zone).date_naive() - TimeDelta::days(2);
         let to_date = wait.now.with_timezone(&registry.zone).date_naive() + TimeDelta::days(2);
         range = Some(match range {
@@ -177,6 +178,10 @@ pub(crate) fn is_overdue(
     }
 }
 
+fn lookback_days(every: TimeDelta) -> i64 {
+    MAX_LOOKBACK_DAYS.max(every.num_days().saturating_add(2))
+}
+
 fn scheduled_overdue(
     registry: &Registry,
     task: &RegisteredTask,
@@ -186,7 +191,7 @@ fn scheduled_overdue(
     now: DateTime<Utc>,
     overrides: &[ScheduleOverride],
 ) -> Result<bool, String> {
-    let scan_from = since.max(now - TimeDelta::days(MAX_LOOKBACK_DAYS));
+    let scan_from = since.max(now - TimeDelta::days(lookback_days(every)));
     let mut first_due: Option<DateTime<Utc>> = None;
     for schedule in active {
         if let Some((occ, _)) = plan::next_runs(registry, schedule, overrides, scan_from, 1)?.into_iter().next()
@@ -234,7 +239,7 @@ fn unscheduled_dated_overdue(
 ) -> bool {
     let first_date = since.with_timezone(&registry.zone).date_naive();
     let last_date = now.with_timezone(&registry.zone).date_naive();
-    let max_days = usize::try_from(MAX_LOOKBACK_DAYS.max(every.num_days() + 2)).unwrap_or(usize::MAX);
+    let max_days = usize::try_from(lookback_days(every)).unwrap_or(usize::MAX);
     let mut active_elapsed = TimeDelta::zero();
     let mut cursor = Some(last_date);
     for _ in 0..max_days {
@@ -357,6 +362,18 @@ mod tests {
         resolve(zone, dt)
     }
 
+    fn check(
+        registry: &Registry,
+        every: Duration,
+        since: DateTime<Utc>,
+        now: DateTime<Utc>,
+        overrides: &[ScheduleOverride],
+        paused: &HashSet<&str>,
+    ) -> bool {
+        let task = registry.task("daily_report").unwrap();
+        is_overdue(registry, task, every, since, now, overrides, paused, false)
+    }
+
     #[test]
     fn daily_report_respects_weekends_holidays_overrides_and_stays_monotonic_on_friday_failure() {
         let zone = chrono_tz::Asia::Kolkata;
@@ -368,17 +385,16 @@ mod tests {
                 .schedule(daily_at(NaiveTime::from_hms_opt(16, 0, 0).unwrap()).named("daily_report"));
         });
         let registry = Registry::build(def).unwrap();
-        let task = registry.task("daily_report").unwrap();
         let none = HashSet::new();
 
         // Fri 2026-11-20 16:01 succeeded.
         let fri_ok = local(zone, 2026, 11, 20, 16, 1);
-        assert!(!is_overdue(&registry, task, 26.hours(), fri_ok, local(zone, 2026, 11, 21, 19, 0), &[], &none, false));
-        assert!(!is_overdue(&registry, task, 26.hours(), fri_ok, local(zone, 2026, 11, 22, 23, 0), &[], &none, false));
+        assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 21, 19, 0), &[], &none));
+        assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 22, 23, 0), &[], &none));
         // Mon 16:05 (while Mon 16:00 run is running): 48h off-time -> deadline Mon 18:01 -> NOT overdue.
-        assert!(!is_overdue(&registry, task, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 16, 5), &[], &none, false));
+        assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 16, 5), &[], &none));
         // Mon 18:02 (if Mon 16:00 failed): OVERDUE!
-        assert!(is_overdue(&registry, task, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 18, 2), &[], &none, false));
+        assert!(check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 18, 2), &[], &none));
 
         // Dated override on Monday turns it into a 3-day weekend -> Tue 18:01 deadline.
         let mon_override = vec![ScheduleOverride {
@@ -386,55 +402,19 @@ mod tests {
             date: NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(),
             note: "holiday".into(),
         }];
-        assert!(!is_overdue(
-            &registry,
-            task,
-            26.hours(),
-            fri_ok,
-            local(zone, 2026, 11, 23, 20, 0),
-            &mon_override,
-            &none,
-            false
-        ));
-        assert!(!is_overdue(
-            &registry,
-            task,
-            26.hours(),
-            fri_ok,
-            local(zone, 2026, 11, 24, 17, 55),
-            &mon_override,
-            &none,
-            false
-        ));
-        assert!(is_overdue(
-            &registry,
-            task,
-            26.hours(),
-            fri_ok,
-            local(zone, 2026, 11, 24, 18, 2),
-            &mon_override,
-            &none,
-            false
-        ));
+        assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 20, 0), &mon_override, &none));
+        assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 24, 17, 55), &mon_override, &none));
+        assert!(check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 24, 18, 2), &mon_override, &none));
 
         // Friday failure stays overdue monotonically all weekend (never flaps to false on Saturday).
         let thu_ok = local(zone, 2026, 11, 19, 16, 1);
-        assert!(is_overdue(&registry, task, 26.hours(), thu_ok, local(zone, 2026, 11, 20, 18, 2), &[], &none, false));
-        assert!(is_overdue(&registry, task, 26.hours(), thu_ok, local(zone, 2026, 11, 21, 12, 0), &[], &none, false));
-        assert!(is_overdue(&registry, task, 26.hours(), thu_ok, local(zone, 2026, 11, 22, 12, 0), &[], &none, false));
+        assert!(check(&registry, 26.hours(), thu_ok, local(zone, 2026, 11, 20, 18, 2), &[], &none));
+        assert!(check(&registry, 26.hours(), thu_ok, local(zone, 2026, 11, 21, 12, 0), &[], &none));
+        assert!(check(&registry, 26.hours(), thu_ok, local(zone, 2026, 11, 22, 12, 0), &[], &none));
 
         // Pausing the schedule silences overdue.
         let paused = HashSet::from(["daily_report"]);
-        assert!(!is_overdue(
-            &registry,
-            task,
-            26.hours(),
-            thu_ok,
-            local(zone, 2026, 11, 21, 12, 0),
-            &[],
-            &paused,
-            false
-        ));
+        assert!(!check(&registry, 26.hours(), thu_ok, local(zone, 2026, 11, 21, 12, 0), &[], &paused));
     }
 
     #[test]
@@ -453,47 +433,19 @@ mod tests {
                 .schedule(daily_at(times).named("fetch_prices"));
         });
         let registry = Registry::build(def).unwrap();
-        let task = registry.task("daily_report").unwrap();
         let none = HashSet::new();
 
         let mon_close = local(zone, 2026, 11, 23, 15, 15);
         // Overnight: not overdue.
-        assert!(!is_overdue(
-            &registry,
-            task,
-            1.hours(),
-            mon_close,
-            local(zone, 2026, 11, 24, 9, 14),
-            &[],
-            &none,
-            false
-        ));
+        assert!(!check(&registry, 1.hours(), mon_close, local(zone, 2026, 11, 24, 9, 14), &[], &none));
         // Tue 09:20 (5 min after open): not overdue (full 1h budget from 09:15 -> 10:15).
-        assert!(!is_overdue(
-            &registry,
-            task,
-            1.hours(),
-            mon_close,
-            local(zone, 2026, 11, 24, 9, 20),
-            &[],
-            &none,
-            false
-        ));
+        assert!(!check(&registry, 1.hours(), mon_close, local(zone, 2026, 11, 24, 9, 20), &[], &none));
         // Tue 10:16 (if open runs all failed): OVERDUE!
-        assert!(is_overdue(
-            &registry,
-            task,
-            1.hours(),
-            mon_close,
-            local(zone, 2026, 11, 24, 10, 16),
-            &[],
-            &none,
-            false
-        ));
+        assert!(check(&registry, 1.hours(), mon_close, local(zone, 2026, 11, 24, 10, 16), &[], &none));
     }
 
     #[test]
-    fn weekly_schedule_does_not_double_count_off_days() {
+    fn weekly_and_multi_year_budgets_do_not_clamp_or_double_count() {
         let zone = chrono_tz::UTC;
         let mut def = Definition::without_state(zone);
         def.pipeline("p", |p| {
@@ -502,13 +454,17 @@ mod tests {
                 .schedule(daily_at(NaiveTime::from_hms_opt(9, 0, 0).unwrap()).named("weekly").on(mondays));
         });
         let registry = Registry::build(def).unwrap();
-        let task = registry.task("daily_report").unwrap();
         let none = HashSet::new();
 
         // Mon Nov 16 09:00 succeeded -> next due Mon Nov 23 09:00 -> deadline Tue Nov 24 09:00.
         let mon1 = local(zone, 2026, 11, 16, 9, 0);
-        assert!(!is_overdue(&registry, task, 8.days(), mon1, local(zone, 2026, 11, 24, 8, 59), &[], &none, false));
-        assert!(is_overdue(&registry, task, 8.days(), mon1, local(zone, 2026, 11, 24, 9, 1), &[], &none, false));
+        assert!(!check(&registry, 8.days(), mon1, local(zone, 2026, 11, 24, 8, 59), &[], &none));
+        assert!(check(&registry, 8.days(), mon1, local(zone, 2026, 11, 24, 9, 1), &[], &none));
+
+        // A budget longer than MAX_LOOKBACK_DAYS (400d) still triggers once elapsed exceeds `every`.
+        let since = local(zone, 2025, 1, 1, 9, 0);
+        assert!(!check(&registry, 450.days(), since, since + TimeDelta::days(449), &[], &none));
+        assert!(check(&registry, 450.days(), since, since + TimeDelta::days(460), &[], &none));
     }
 
     #[test]

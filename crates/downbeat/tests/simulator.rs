@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use downbeat::chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use downbeat::prelude::*;
 use downbeat::rpc::types::QueuedBecause;
-use downbeat::testing::{BackfillState, Pause, SimNoRunBecause, SimRunStatus, Simulator};
+use downbeat::testing::{BackfillState, Pause, SimError, SimNoRunBecause, SimRunStatus, Simulator};
 use downbeat::{Event, Outcome, Started, date};
 
 const HEAVY: Queue = Queue::named("heavy");
@@ -370,4 +370,64 @@ async fn dst_spring_forward_and_queue_slots_with_priority() {
     );
     assert_eq!(sim.run(low).unwrap().skipped_because, None);
     assert_eq!(sim.run(low).unwrap().failed_because, None);
+}
+
+#[tokio::test]
+async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
+    fn wednesday_only(d: NaiveDate) -> bool {
+        d.weekday() == Weekday::Wed
+    }
+
+    let mut def = Definition::new(chrono_tz::UTC, || async {
+        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
+    });
+    def.pipeline("sim_parity", |p| {
+        p.task(fetch_feed);
+        p.task(process_feed);
+        p.task(run_cli);
+        p.task(daily_task);
+        p.task(account_task);
+        p.task(flaky_task)
+            .dates(weekdays)
+            .retries(0)
+            .schedule(daily_at(time!("09:00")).named("flaky_wed").on(wednesday_only));
+        p.task(durable_and_frequent).after(flaky_task);
+        p.task(parked_task).dates(weekdays).schedule(daily_at(time!("10:00")).named("parked_daily"));
+        p.task(off_task);
+    });
+
+    // Monday 2026-11-23: `flaky_wed` is skipped by `.on(wednesday_only)`, so `run_now` returns Conflict.
+    let mut sim = Simulator::stubbed(def, date!("2026-11-23").and_time(time!("08:00"))).unwrap();
+    sim.stub_ok(flaky_task, "ok".to_owned());
+    assert!(matches!(sim.run_now("flaky_wed").send(), Err(SimError::Conflict(_))));
+
+    // `backfill().for_schedule(...)` rejects another task's schedule and ignores `.on` rules.
+    assert!(matches!(
+        sim.backfill(flaky_task, date!("2026-11-23")..=date!("2026-11-25")).for_schedule("parked_daily").send(),
+        Err(SimError::BadRequest(_))
+    ));
+    let bf =
+        sim.backfill(flaky_task, date!("2026-11-23")..=date!("2026-11-25")).for_schedule("flaky_wed").send().unwrap();
+    sim.run_until_idle().await;
+    assert_eq!(sim.backfill_state(bf), BackfillState::Done);
+    let bf_dates: Vec<NaiveDate> = sim.runs_of(flaky_task).into_iter().map(|r| r.for_date).collect();
+    assert_eq!(bf_dates, [date!("2026-11-23"), date!("2026-11-24"), date!("2026-11-25")]);
+
+    // `mark_succeeded` on a failed parent spawns its downstream child in the same chain.
+    sim.stub(flaky_task, |_| Err(TaskError::msg("boom")));
+    let failed_id = sim.start(flaky_task, ()).for_date(date!("2026-11-26")).send().unwrap().run_id();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(failed_id).unwrap().status, SimRunStatus::Failed);
+    let chain_id = sim.run(failed_id).unwrap().chain_id;
+    assert!(!sim.runs_of(durable_and_frequent).iter().any(|r| r.chain_id == chain_id));
+
+    sim.mark_succeeded(failed_id, "marked").unwrap();
+    sim.run_until_idle().await;
+    let child = sim.runs_of(durable_and_frequent).into_iter().find(|r| r.chain_id == chain_id);
+    assert_eq!(child.map(|r| r.status), Some(SimRunStatus::Succeeded), "mark_succeeded spawned downstream child");
+
+    // On Saturday 2026-11-28, `run_now("parked_daily")` (no `.on` rule) falls back to Friday's default_date.
+    sim.advance_to(date!("2026-11-28").and_time(time!("12:00"))).await;
+    let sat_id = sim.run_now("parked_daily").send().unwrap().run_id();
+    assert_eq!(sim.run(sat_id).unwrap().for_date, date!("2026-11-27"));
 }
