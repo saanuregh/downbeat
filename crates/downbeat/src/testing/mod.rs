@@ -70,6 +70,21 @@ pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
     Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
 }
 
+/// What `check` reports for a definition, with its year-ahead pass starting from `today` instead
+/// of the current date: every schedule's rule and its task's `dates` rule called for each
+/// occurrence of the next 366 days from `today` (7 for an `every` schedule), reporting a rule
+/// that panics, a delay that reaches the next occurrence and a schedule input the task's `accepts`
+/// rule rejects.
+///
+/// # Errors
+///
+/// The problems `check` would report.
+pub fn check_from<S>(definition: Definition<S>, today: chrono::NaiveDate) -> Result<Checked, Problems> {
+    let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
+    let warnings = crate::check::look_ahead_from(&registry, today).map_err(|problems| Problems::of_build(&problems))?;
+    Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
+}
+
 /// What `tasks <task> --date <date>` prints for a definition: whether the date is one of the
 /// task's, its window with each time function's name, what starts it and what it then starts.
 /// `input` is the run's input as JSON, as `--input` gives it.

@@ -263,7 +263,8 @@ impl Runs {
         run.parents.iter().filter_map(|id| self.list.iter().find(|parent| parent.id == *id))
     }
 
-    /// Decides again, at the clock's time, every run whose wait has passed.
+    /// Decides again every waiting run whose wait has passed, and expires any waiting or ready run
+    /// whose expiry or latest start has passed by the clock's time.
     fn catch_up(&mut self, shared: &mut Shared) {
         for index in 0..self.list.len() {
             while let RunState::Waiting { until, .. } = self.list[index].state
@@ -271,6 +272,32 @@ impl Runs {
             {
                 self.list[index].state = self.decide(shared, index, until);
             }
+            self.expire_if_past(shared, index, shared.clock);
+        }
+    }
+
+    /// Expires a waiting or ready run whose stored `expires_at` or latest start has passed by
+    /// `now`.
+    fn expire_if_past(&mut self, shared: &Shared, index: usize, now: DateTime<Utc>) {
+        if !matches!(self.list[index].state, RunState::Waiting { .. } | RunState::Ready) {
+            return;
+        }
+        let registry = &shared.registry;
+        let run = &self.list[index];
+        let new = &run.new;
+        if let Some(fate @ Fate::Expired { .. }) =
+            conditions::before_claim(registry, new.due_at, new.run_at, new.expires_at, now)
+        {
+            self.list[index].state = state_of(fate);
+            return;
+        }
+        let task = shared.task(new.task);
+        let input = run.prepared.as_ref().map(|(input, _, _)| input).or(new.input.as_ref()).unwrap_or(&Value::Null);
+        let became_due = new.due_at.max(run.created_at);
+        match conditions::check_latest_start(registry, task, self.date, input, became_due, None, now) {
+            Ok(Some(reason)) => self.list[index].state = state_of(Fate::Expired { reason }),
+            Ok(None) => {}
+            Err(error) => self.list[index].state = state_of(Fate::DateRuleFailed(error)),
         }
     }
 

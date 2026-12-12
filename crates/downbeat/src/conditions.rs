@@ -270,7 +270,8 @@ fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
 /// Checks a task's latest start (`start_by`, `finish_by` less the call's longest duration, or
 /// `start_within` after `became_due`) against `now`. Returns `Ok(Some(reason))` if `now` is past
 /// the latest start, `Ok(None)` if the call may still start, or `Err(error)` if a window function
-/// failed. Shared by `worker::prepare::check_latest_start_again` and `testing::Simulator`.
+/// failed. Shared by `worker::prepare::check_latest_start_again`, `testing::test_chain`, and
+/// `testing::Simulator`.
 pub(crate) fn check_latest_start(
     registry: &Registry,
     task: &RegisteredTask,

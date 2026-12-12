@@ -44,6 +44,15 @@ fn explain(problems: &[crate::registry::Problem]) -> ExitCode {
 /// ([`crate::year_ahead`]), from today in the definition's zone.
 pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::registry::Problem>> {
     let today = chrono::Utc::now().with_timezone(&registry.zone).date_naive();
+    look_ahead_from(registry, today)
+}
+
+/// What `check` finds in a built definition from `today`, a local date in the definition's zone:
+/// every warning, or the year-ahead pass's problems ([`crate::year_ahead`]).
+pub(crate) fn look_ahead_from(
+    registry: &Registry,
+    today: NaiveDate,
+) -> Result<Vec<String>, Vec<crate::registry::Problem>> {
     let found = crate::year_ahead::check(registry, today);
     if !found.problems.is_empty() {
         return Err(found.problems);

@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
 use downbeat::prelude::*;
-use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun};
+use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun, check_from};
 use serde_json::json;
 
 #[task]
@@ -331,4 +331,95 @@ async fn a_test_run_passes_its_dry_run_flag() {
     let real = TestRun::new(preview_payout);
     assert_eq!(preview_payout.test(&real, 4).await, Outcome::Succeeded("payout 4 dry=false".into()));
     assert!(DryRun::from(true).is_on() && !DryRun::from(false).is_on(), "a helper's test makes its own");
+}
+
+fn ten_am(date: NaiveDate) -> chrono::NaiveDateTime {
+    date.and_time(time!("10:00"))
+}
+
+fn panics_on_mid_2030(date: NaiveDate) -> bool {
+    assert_ne!(date, downbeat::date!("2030-06-15"), "boom on 2030-06-15");
+    true
+}
+
+fn custom_definition(zone: chrono_tz::Tz, configure: impl Fn(&mut Pipeline) + Send + Sync + 'static) -> Definition {
+    let mut def = Definition::without_state(zone);
+    def.pipeline("brokers", |pipeline| brokers(pipeline, Deployment::Production));
+    def.pipeline("custom", configure);
+    def
+}
+
+#[test]
+fn chain_test_expires_ready_run_past_expiry() {
+    let def = custom_definition(chrono_tz::Asia::Kolkata, |p| {
+        p.task(upstream)
+            .start_by(ten_am)
+            .schedule(daily_at(time!("09:00")).named("short_morning").start_within(30.minutes()));
+        p.task(after_four);
+    });
+    let test = ChainTest::of(def).unwrap();
+
+    // Schedule run with expires_at (09:30): ready at 09:00, expired once clock reaches 09:30.
+    let scheduled = test.fire("short_morning", monday().and_time(time!("09:00")));
+    assert_eq!(scheduled.ready(), ["upstream"]);
+    test.clock_at(monday().and_time(time!("09:30")));
+    assert_eq!(scheduled.ready(), Vec::<&str>::new());
+    let reason = scheduled.why_not(upstream).expect("scheduled run expired");
+    assert!(reason.starts_with("Expired:"), "{reason}");
+
+    // Manual start without expires_at: ready at 09:00, expired once clock passes 10:00 start_by.
+    test.clock_at(monday().and_time(time!("09:00")));
+    let manual = test.start(upstream, monday());
+    assert_eq!(manual.ready(), ["upstream"]);
+    test.clock_at(monday().and_time(time!("10:01")));
+    assert_eq!(manual.ready(), Vec::<&str>::new());
+    let reason = manual.why_not(upstream).expect("manual run expired past start_by");
+    assert!(reason.starts_with("Expired:"), "{reason}");
+}
+
+#[test]
+fn chain_test_expires_waiting_run_before_not_before_passes() {
+    let def = custom_definition(chrono_tz::Asia::Kolkata, |p| {
+        p.task(upstream);
+        p.task(after_four)
+            .not_before(four_pm)
+            .start_within(1.hours())
+            .schedule(daily_at(time!("09:00")).named("early_schedule").start_within(30.minutes()));
+    });
+    let test = ChainTest::of(def).unwrap();
+
+    // Scheduled run expires at 09:30 (expires_at) while waiting for 16:00 not_before.
+    let scheduled = test.fire("early_schedule", monday().and_time(time!("09:00")));
+    assert_eq!(scheduled.waiting().len(), 1);
+    test.clock_at(monday().and_time(time!("09:30")));
+    assert!(scheduled.waiting().is_empty(), "expired before not_before");
+    assert_eq!(scheduled.ready(), Vec::<&str>::new());
+    let reason = scheduled.why_not(after_four).expect("scheduled run expired while waiting");
+    assert!(reason.starts_with("Expired:"), "{reason}");
+
+    // Manual start expires after 10:00 (start_within = 1h) while waiting for 16:00 not_before.
+    test.clock_at(monday().and_time(time!("09:00")));
+    let manual = test.start(after_four, monday());
+    assert_eq!(manual.waiting().len(), 1);
+    test.clock_at(monday().and_time(time!("10:01")));
+    assert!(manual.waiting().is_empty(), "expired past start_within before not_before");
+    assert_eq!(manual.ready(), Vec::<&str>::new());
+    let reason = manual.why_not(after_four).expect("manual run expired while waiting");
+    assert!(reason.starts_with("Expired:"), "{reason}");
+}
+
+#[test]
+fn check_from_uses_given_date_deterministically() {
+    let make_def = || {
+        custom_definition(chrono_tz::UTC, |p| {
+            p.task(upstream).schedule(daily_at(time!("09:00")).named("mid_2030").on(panics_on_mid_2030));
+            p.task(after_four);
+        })
+    };
+
+    let err = check_from(make_def(), downbeat::date!("2030-01-01")).unwrap_err();
+    assert!(err.lines().iter().any(|line| line.contains("2030-06-15")), "unexpected problems: {err}");
+
+    assert!(check_from(make_def(), downbeat::date!("2030-06-16")).is_ok());
+    assert!(check_from(make_def(), downbeat::date!("2028-01-01")).is_ok());
 }
