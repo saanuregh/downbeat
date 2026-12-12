@@ -22,20 +22,25 @@ use crate::registry::Registry;
 const REGISTER_EVERY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: CancellationToken) -> sqlx::Result<()> {
-    fire::register(&pool, &registry).await?;
+    let build = crate::worker::build_id();
+    fire::register(&pool, &registry, &build, true).await?;
     tracing::info!(schedules = registry.schedules.len(), "server started");
 
     let tick = registry.settings.poll;
     let steps: [(Duration, Step); 5] = [
-        (REGISTER_EVERY, |context| Box::pin(async move { fire::register(&context.pool, &context.registry).await })),
-        (tick, |context| Box::pin(async move { fire::fire_due(&context.pool, &context.registry).await })),
+        (REGISTER_EVERY, |context| {
+            Box::pin(async move { fire::register(&context.pool, &context.registry, &context.build, false).await })
+        }),
+        (tick, |context| {
+            Box::pin(async move { fire::fire_due(&context.pool, &context.registry, &context.build).await })
+        }),
         (tick, |context| Box::pin(async move { delivery::deliver(&context.pool, &context.registry).await })),
         (tick, |context| Box::pin(async move { backfill::drive(&context.pool, &context.registry).await })),
         (registry.settings.watch_every, |context| {
             Box::pin(async move { watch::watch_once(&context.pool, &context.registry).await })
         }),
     ];
-    let context = Arc::new(LoopContext { pool: pool.clone(), registry: Arc::clone(&registry) });
+    let context = Arc::new(LoopContext { pool: pool.clone(), registry: Arc::clone(&registry), build });
     let mut loops = tokio::task::JoinSet::new();
     for (period, step) in steps {
         let context = Arc::clone(&context);
@@ -50,6 +55,7 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
 struct LoopContext {
     pool: PgPool,
     registry: Arc<Registry>,
+    build: String,
 }
 
 type Step = fn(Arc<LoopContext>) -> BoxFuture<'static, sqlx::Result<()>>;

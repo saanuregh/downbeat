@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::rpc::types::StartedBy;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::events::Event;
@@ -23,14 +23,24 @@ use crate::task::KeyedInput;
 /// A schedule whose run could not be created is tried again this much later.
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 
+/// When an active schedule has no occurrence within the 370-day look-ahead (e.g. a Feb 29 date or
+/// a dormant `.instead_on` replacement), re-check once a day instead of storing `NULL` forever.
+const RECHECK_WHEN_NONE: TimeDelta = TimeDelta::hours(24);
+
 /// Records that this server has the definition's schedules ([`schedules::register`]).
-pub(crate) async fn register(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+pub(crate) async fn register(pool: &PgPool, registry: &Registry, build: &str, refresh_due: bool) -> sqlx::Result<()> {
     if registry.schedules.is_empty() {
         return Ok(());
     }
-    let (names, hashes): (Vec<&str>, Vec<String>) =
-        registry.schedules.values().map(|schedule| (schedule.name.as_str(), plan::times_hash(schedule))).unzip();
-    schedules::register(pool, &names, &hashes).await
+    let mut names = Vec::with_capacity(registry.schedules.len());
+    let mut hashes = Vec::with_capacity(registry.schedules.len());
+    let mut is_off = Vec::with_capacity(registry.schedules.len());
+    for schedule in registry.schedules.values() {
+        names.push(schedule.name.as_str());
+        hashes.push(plan::times_hash(schedule));
+        is_off.push(registry.task(schedule.task).is_some_and(|task| task.off().is_some()));
+    }
+    schedules::register(pool, &names, &hashes, &is_off, build, refresh_due).await
 }
 
 /// How many due schedules one transaction locks and fires.
@@ -39,16 +49,22 @@ const BATCH: i64 = 50;
 /// Fires every schedule due when the pass began once, a batch at a time, until a batch comes back
 /// short. A schedule that falls due again during the pass, as one every second does when the pass
 /// takes longer, waits for the next pass, so a pass always ends.
-pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry, build: &str) -> sqlx::Result<()> {
     let names: Vec<String> = registry.schedules.keys().cloned().collect();
     let began = crate::store::database_now(pool).await?;
-    while fire_batch(pool, registry, &names, began).await? == BATCH {}
+    while fire_batch(pool, registry, &names, began, build).await? == BATCH {}
     Ok(())
 }
 
 /// Locks up to a batch of the schedules due by `due_by`, fires each, and commits. Returns how many
 /// it locked.
-async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by: DateTime<Utc>) -> sqlx::Result<i64> {
+async fn fire_batch(
+    pool: &PgPool,
+    registry: &Registry,
+    names: &[String],
+    due_by: DateTime<Utc>,
+    build: &str,
+) -> sqlx::Result<i64> {
     let mut transaction = pool.begin().await?;
     let due = schedules::lock_due(&mut transaction, names, BATCH, due_by).await?;
     if due.is_empty() {
@@ -68,12 +84,12 @@ async fn fire_batch(pool: &PgPool, registry: &Registry, names: &[String], due_by
         let found =
             Found { overrides: overrides.get(&name).map_or(&[], Vec::as_slice), paused: paused.contains(&name) };
         let mut savepoint = transaction.begin().await?;
-        match fire(&mut savepoint, registry, schedule, watermark, now, found).await {
+        match fire(&mut savepoint, registry, schedule, watermark, now, build, found).await {
             Ok(()) => savepoint.commit().await?,
             Err(error) => {
                 savepoint.rollback().await?;
                 tracing::warn!(schedule = name, %error, "a schedule could not fire; trying again in a minute");
-                schedules::due_again_after(&mut transaction, &name, RETRY_FAILED_AFTER).await?;
+                schedules::due_again_after(&mut transaction, &name, RETRY_FAILED_AFTER, build).await?;
                 let event = Event::ScheduleFailed { schedule: name.clone(), error };
                 audit::event(&mut transaction, &event, Some(schedule.task), None, Some(&name)).await?;
             }
@@ -96,10 +112,11 @@ async fn fire(
     schedule: &CompiledSchedule,
     watermark: DateTime<Utc>,
     now: DateTime<Utc>,
+    build: &str,
     Found { overrides, paused }: Found<'_>,
 ) -> Result<(), String> {
     if registry.task_of(schedule)?.off().is_some() {
-        return schedules::fired(connection, &schedule.name, now, None).await.map_err(|error| error.to_string());
+        return schedules::fired(connection, &schedule.name, now, None, build).await.map_err(|error| error.to_string());
     }
     if !paused {
         let caught_up = plan::catch_up_between(registry, schedule, overrides, watermark, now)?;
@@ -120,8 +137,8 @@ async fn fire(
                 .map_err(|error| error.to_string())?;
         }
     }
-    let next = plan::next_after(registry, schedule, overrides, now)?;
-    schedules::fired(connection, &schedule.name, now, next).await.map_err(|error| error.to_string())
+    let next = plan::next_after(registry, schedule, overrides, now)?.or_else(|| Some(now + RECHECK_WHEN_NONE));
+    schedules::fired(connection, &schedule.name, now, next, build).await.map_err(|error| error.to_string())
 }
 
 /// Creates the run for an occurrence, for `for_date`, applying rule 1: a request for work already

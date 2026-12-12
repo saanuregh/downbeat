@@ -228,7 +228,7 @@ async fn after_firing_the_watermark_is_now_and_next_due_at_is_the_next_occurrenc
     assert!(watermark >= before - TimeDelta::seconds(1) && watermark <= after, "{watermark}");
     assert_eq!(next_due_at, Some(latest + TimeDelta::minutes(10)));
     let (_, never) = state(pool, "never_fires").await;
-    assert_eq!(never, None, "a schedule with no occurrence ahead has no next_due_at");
+    assert!(never.is_some(), "an active schedule with no occurrence in 370 days schedules a daily recheck");
 }
 
 // Rule 12, when firing and when registering.
@@ -347,7 +347,11 @@ async fn a_schedule_whose_times_changed_starts_five_seconds_before_now_and_is_du
 
     assert!(close_to(seconds_from_now(pool, "never_fires", "watermark").await, -5.0), "changed");
     assert!(close_to(seconds_from_now(pool, "never_fires", "next_due_at").await, 0.0), "changed");
-    assert_eq!(state(pool, "all_day_every").await, (watermark, None), "unchanged");
+    assert_eq!(state(pool, "all_day_every").await.0, watermark, "unchanged times keep watermark");
+    assert!(
+        close_to(seconds_from_now(pool, "all_day_every", "next_due_at").await, 0.0),
+        "startup registration revives null next_due_at"
+    );
 }
 
 #[tokio::test]
@@ -478,4 +482,99 @@ async fn an_off_task_sets_next_due_at_to_null_and_calls_no_rules() {
     assert!(events(pool, "switched_off_daily", "schedule_failed").await.is_empty());
     assert!(events(pool, "switched_off_daily", "occurrences_dropped").await.is_empty());
     assert_eq!(state(pool, "switched_off_daily").await.1, None, "off task stops waking");
+}
+
+#[tokio::test]
+async fn a_full_outage_over_ten_minutes_catches_up_and_drops_occurrences() {
+    let database = registered().await;
+    let pool = &database.pool;
+    let latest = latest_mark().await;
+    let watermark = latest - TimeDelta::minutes(35);
+    // Every schedule in schedule_state stopped registering 30 minutes ago (a full server/DB outage).
+    sqlx::query(
+        "UPDATE downbeat.schedule_state
+            SET watermark = $1, next_due_at = NULL, last_registered_at = now() - interval '30 minutes'",
+    )
+    .bind(watermark)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    register(pool).await;
+    assert_eq!(state(pool, "every_ten_minutes").await.0, watermark, "full outage preserves watermark");
+    assert!(
+        close_to(seconds_from_now(pool, "every_ten_minutes", "next_due_at").await, 0.0),
+        "startup registration wakes stale next_due_at"
+    );
+
+    due_only(pool, &["every_ten_minutes"], watermark).await;
+    fire(pool).await;
+    assert_eq!(runs(pool, "every_ten_minutes").await, [(latest, Some(latest + TimeDelta::minutes(10)))]);
+    let dropped = events(pool, "every_ten_minutes", "occurrences_dropped").await;
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0]["count"], 3);
+}
+
+#[tokio::test]
+async fn a_full_outage_over_seven_days_resets_watermark() {
+    let database = registered().await;
+    let pool = &database.pool;
+    let old_watermark = ago(60 * 24 * 9);
+    sqlx::query(
+        "UPDATE downbeat.schedule_state
+            SET watermark = $1, last_registered_at = now() - interval '8 days'",
+    )
+    .bind(old_watermark)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    register(pool).await;
+    assert!(
+        close_to(seconds_from_now(pool, "every_ten_minutes", "watermark").await, 0.0),
+        "outage past 7-day cap resets watermark to now"
+    );
+}
+
+#[tokio::test]
+async fn a_dormant_schedule_beyond_lookahead_schedules_recheck_instead_of_null() {
+    let database = registered().await;
+    let pool = &database.pool;
+    due_only(pool, &["never_fires"], ago(60)).await;
+    fire(pool).await;
+    let recheck = seconds_from_now(pool, "never_fires", "next_due_at").await;
+    assert!(
+        recheck.is_some_and(|seconds| (seconds - 86_400.0).abs() < 30.0),
+        "active schedule with no date in 370 days rechecks in 24h, got {recheck:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_build_refreshes_stale_next_due_at_without_moving_watermark() {
+    let database = registered().await;
+    let pool = &database.pool;
+    let watermark = ago(30);
+    let far_future = ago(-60 * 24 * 30);
+    sqlx::query(
+        "UPDATE downbeat.schedule_state
+            SET watermark = $1, next_due_at = $2, planned_build = 'build-v1'
+          WHERE schedule = 'every_ten_minutes'",
+    )
+    .bind(watermark)
+    .bind(far_future)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Same build on a 60-second heartbeat (`refresh_due = false`) preserves the planned `next_due_at`.
+    measure::register_schedules_as_build(pool, firing(), "build-v1", false).await.unwrap();
+    assert_eq!(state(pool, "every_ten_minutes").await, (watermark, Some(far_future)));
+
+    // A newer build on a 60-second heartbeat wakes stale future `next_due_at` without moving watermark.
+    measure::register_schedules_as_build(pool, firing(), "build-v2", false).await.unwrap();
+    assert_eq!(state(pool, "every_ten_minutes").await.0, watermark, "watermark preserved across build change");
+    assert!(
+        close_to(seconds_from_now(pool, "every_ten_minutes", "next_due_at").await, 0.0),
+        "build change pulls stale next_due_at to now"
+    );
 }

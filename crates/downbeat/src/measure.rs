@@ -45,7 +45,8 @@ impl Engine {
 
     /// One pass of firing the due schedules, as the server runs it every `poll`.
     pub async fn fire_due(&self, pool: &PgPool) -> sqlx::Result<()> {
-        crate::server::fire::fire_due(pool, &self.registry).await
+        let build = crate::worker::build_id();
+        crate::server::fire::fire_due(pool, &self.registry, &build).await
     }
 
     /// Ends a claimed run as succeeded, as a worker records a function that returned. False when
@@ -118,16 +119,30 @@ pub async fn prune_old_chains_with_a_pause<S, F: Future<Output = ()>>(
     crate::store::pruning::remove_locked(transaction, &locked).await
 }
 
-/// Registers the definition's schedules, as each server does at start and every minute.
+/// Registers the definition's schedules, as each server does at start.
 pub async fn register_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
-    crate::server::fire::register(pool, &registry).await
+    let build = crate::worker::build_id();
+    crate::server::fire::register(pool, &registry, &build, true).await
+}
+
+/// Registers the definition's schedules as a specific build (startup or 60-second heartbeat), for
+/// tests of rolling-deploy wakeups and failure backoff.
+pub async fn register_schedules_as_build<S>(
+    pool: &PgPool,
+    definition: Definition<S>,
+    build: &str,
+    refresh_due: bool,
+) -> sqlx::Result<()> {
+    let registry = registry(definition)?;
+    crate::server::fire::register(pool, &registry, build, refresh_due).await
 }
 
 /// One pass of firing the definition's due schedules, as the server runs it every `poll`.
 pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
-    crate::server::fire::fire_due(pool, &registry).await
+    let build = crate::worker::build_id();
+    crate::server::fire::fire_due(pool, &registry, &build).await
 }
 
 /// What Postgres plans for each of the daily report's lists of runs between the two days in this

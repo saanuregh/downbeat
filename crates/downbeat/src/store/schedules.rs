@@ -7,27 +7,58 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-/// Records that a server has these schedules, with each one's times hash. A new one starts
-/// from now, and so does one whose times changed or that no server has registered for ten
-/// minutes. One statement for every schedule: thousands of schedules register in one round trip.
-pub(crate) async fn register(pool: &PgPool, names: &[&str], hashes: &[String]) -> sqlx::Result<()> {
+/// Records that a server has these schedules, with each one's times hash, off status, and build.
+/// A new active schedule starts from now (an off task's schedule stays dormant with `next_due_at`
+/// null). A schedule absent for ten minutes while other schedules kept registering starts fresh
+/// from now, as does one after a full outage past seven days. Startup (`refresh_due`) and build
+/// changes (`planned_build IS DISTINCT FROM $4`) wake stale `next_due_at` values without moving
+/// the watermark. One statement for every schedule: thousands of schedules register in one round
+/// trip.
+pub(crate) async fn register(
+    pool: &PgPool,
+    names: &[&str],
+    hashes: &[String],
+    is_off: &[bool],
+    build: &str,
+    refresh_due: bool,
+) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO downbeat.schedule_state (schedule, watermark, next_due_at, times_hash)
-         SELECT name, now(), now(), hash FROM unnest($1::text[], $2::text[]) AS s(name, hash)
+        "WITH fleet AS (
+            SELECT max(last_registered_at) AS latest FROM downbeat.schedule_state
+         )
+         INSERT INTO downbeat.schedule_state (schedule, watermark, next_due_at, times_hash, planned_build)
+         SELECT name, now(), CASE WHEN is_off THEN NULL ELSE now() END, hash, $4
+           FROM unnest($1::text[], $2::text[], $3::boolean[]) AS s(name, hash, is_off)
          ON CONFLICT (schedule) DO UPDATE SET
-            watermark = CASE WHEN schedule_state.last_registered_at < now() - interval '10 minutes'
-                             THEN GREATEST(schedule_state.watermark, now())
-                             -- Changed times start from now, less a few seconds, so builds that
-                             -- alternate during a rolling deploy never skip an occurrence just due.
-                             WHEN schedule_state.times_hash <> excluded.times_hash
-                             THEN GREATEST(schedule_state.watermark, now() - interval '5 seconds')
-                             ELSE schedule_state.watermark END,
-            next_due_at = CASE WHEN schedule_state.times_hash <> excluded.times_hash THEN now() ELSE schedule_state.next_due_at END,
+            watermark = CASE
+                -- A schedule removed while servers kept registering other schedules starts fresh.
+                WHEN schedule_state.last_registered_at < (SELECT latest FROM fleet) - interval '10 minutes'
+                THEN GREATEST(schedule_state.watermark, now())
+                -- Cap catch-up after a week-long outage or a stale database snapshot.
+                WHEN schedule_state.last_registered_at < now() - interval '7 days'
+                THEN GREATEST(schedule_state.watermark, now())
+                -- Changed times start from now, less a few seconds, so builds that alternate
+                -- during a rolling deploy never skip an occurrence just due.
+                WHEN schedule_state.times_hash <> excluded.times_hash
+                THEN GREATEST(schedule_state.watermark, now() - interval '5 seconds')
+                ELSE schedule_state.watermark END,
+            next_due_at = CASE
+                WHEN excluded.next_due_at IS NULL THEN NULL
+                WHEN schedule_state.times_hash <> excluded.times_hash THEN now()
+                WHEN $5 OR schedule_state.planned_build IS DISTINCT FROM $4
+                THEN COALESCE(LEAST(schedule_state.next_due_at, now()), now())
+                ELSE schedule_state.next_due_at END,
+            planned_build = CASE
+                WHEN excluded.next_due_at IS NULL THEN $4
+                ELSE schedule_state.planned_build END,
             times_hash = excluded.times_hash,
             last_registered_at = now()",
     )
     .bind(names)
     .bind(hashes)
+    .bind(is_off)
+    .bind(build)
+    .bind(refresh_due)
     .execute(pool)
     .await?;
     Ok(())
@@ -53,15 +84,18 @@ pub(crate) async fn lock_due(
     .await
 }
 
-/// Makes a schedule due again `after` from now.
+/// Makes a schedule due again `after` from now, recording `build` so the 60-second heartbeat
+/// preserves this backoff instead of waking the schedule early.
 pub(crate) async fn due_again_after(
     connection: &mut PgConnection,
     schedule: &str,
     after: Duration,
+    build: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() + $2 WHERE schedule = $1")
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() + $2, planned_build = $3 WHERE schedule = $1")
         .bind(schedule)
         .bind(super::interval(after))
+        .bind(build)
         .execute(connection)
         .await?;
     Ok(())
@@ -76,19 +110,23 @@ pub(crate) async fn due_now(connection: &mut PgConnection, schedule: &str) -> sq
     Ok(())
 }
 
-/// Records that a schedule has fired up to `now`, and when it is next due.
+/// Records that a schedule has fired up to `now`, when it is next due, and which build planned it.
 pub(crate) async fn fired(
     connection: &mut PgConnection,
     schedule: &str,
     now: DateTime<Utc>,
     next: Option<DateTime<Utc>>,
+    build: &str,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE downbeat.schedule_state SET watermark = GREATEST(watermark, $2), next_due_at = $3 WHERE schedule = $1",
+        "UPDATE downbeat.schedule_state
+            SET watermark = GREATEST(watermark, $2), next_due_at = $3, planned_build = $4
+          WHERE schedule = $1",
     )
     .bind(schedule)
     .bind(now)
     .bind(next)
+    .bind(build)
     .execute(connection)
     .await?;
     Ok(())

@@ -336,7 +336,7 @@ fn rand_suffix() -> u16 {
 }
 
 /// What build this process is: `DOWNBEAT_BUILD` when set, otherwise the binary's name and age.
-fn build_id() -> String {
+pub(crate) fn build_id() -> String {
     if let Ok(build) = std::env::var(crate::env::BUILD) {
         return build;
     }
