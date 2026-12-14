@@ -1,9 +1,8 @@
 //! downbeat: schedule, chain, retry and observe tasks written as typed Rust functions, with
 //! Postgres as the only dependency.
 //!
-//! See the docs in `docs/` for a tour. In short: write each task as a function with
-//! `#[task]`, say when it runs and how in a pipeline function, describe the product in a
-//! [`Definition`], and start it with [`run`].
+//! Write each task as a function with `#[task]`, say when it runs and how in a pipeline function,
+//! describe the product in a [`Definition`], and start it with [`run`].
 
 mod check;
 mod child_process;
