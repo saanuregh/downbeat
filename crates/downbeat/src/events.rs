@@ -14,6 +14,7 @@ use crate::reasons::short;
 /// Something worth knowing about: a finished run, or an event the engine recorded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+#[non_exhaustive]
 // Events are few, and a product matches `Finished(run)` directly; a box would only get in its way.
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
@@ -70,18 +71,6 @@ pub enum Event {
         /// The worker that lost the database.
         worker: String,
     },
-    /// Requests to the REST API of earlier versions were refused: this many since the last report.
-    /// No longer recorded; kept so such events recorded before an upgrade are still delivered.
-    RequestRefused {
-        /// Who sent the requests, when known.
-        caller: Option<String>,
-        /// The HTTP status they were refused with.
-        status: u16,
-        /// How many were refused.
-        count: i64,
-        /// Why they were refused.
-        reason: String,
-    },
 }
 
 impl Event {
@@ -97,7 +86,7 @@ impl Event {
             | Event::OccurrencesDropped { .. }
             | Event::ScheduleFailed { .. }
             | Event::DatabaseUnreachable { .. } => true,
-            Event::TaskRecovered { .. } | Event::RequestRefused { .. } => false,
+            Event::TaskRecovered { .. } => false,
         }
     }
 
@@ -118,9 +107,6 @@ impl Event {
             Event::OccurrencesDropped { schedule, .. } => format!("schedule {schedule} dropped occurrences"),
             Event::ScheduleFailed { schedule, .. } => format!("schedule {schedule} cannot fire"),
             Event::DatabaseUnreachable { .. } => "a worker could not reach the database".to_owned(),
-            Event::RequestRefused { caller, .. } => {
-                format!("the control API refused requests from {}", caller.as_deref().unwrap_or("an unknown caller"))
-            }
         }
     }
 
@@ -150,17 +136,13 @@ impl Event {
             Event::DatabaseUnreachable { worker } => {
                 format!("Worker {worker} could not reach the database and stopped its running functions.")
             }
-            Event::RequestRefused { caller, status, count, reason } => format!(
-                "The control API refused {count} {} from {} with {status}: {reason}",
-                if *count == 1 { "request" } else { "requests" },
-                caller.as_deref().unwrap_or("an unknown caller")
-            ),
         }
     }
 }
 
 /// One delivery of an event: the event and its de-duplication key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EventDelivery {
     /// Stable across repeated deliveries: the run id for [`Event::Finished`] (`<run id>:marked` for
     /// its delivery after being marked as succeeded), the event's record number otherwise.
@@ -221,10 +203,6 @@ mod tests {
             ),
             (Event::ScheduleFailed { schedule: "hourly".into(), error: "boom".into() }, "schedule hourly cannot fire"),
             (Event::DatabaseUnreachable { worker: "w1".into() }, "a worker could not reach the database"),
-            (
-                Event::RequestRefused { caller: Some("cron".into()), status: 401, count: 2, reason: "bad".into() },
-                "the control API refused requests from cron",
-            ),
         ];
         for (event, key) in cases {
             assert_eq!(event.group_key(), key, "{event:?}");
@@ -296,21 +274,6 @@ mod tests {
                 Event::TaskRecovered { task: "nightly".into(), overdue_since: at(4) },
                 false,
                 "nightly has succeeded again after being overdue since 2030-01-02 04:00 UTC.",
-            ),
-            (
-                Event::RequestRefused {
-                    caller: Some("cron".into()),
-                    status: 401,
-                    count: 2,
-                    reason: "bad token".into(),
-                },
-                false,
-                "The control API refused 2 requests from cron with 401: bad token",
-            ),
-            (
-                Event::RequestRefused { caller: None, status: 429, count: 1, reason: "too many".into() },
-                false,
-                "The control API refused 1 request from an unknown caller with 429: too many",
             ),
         ];
         for (event, needs_attention, summary) in cases {

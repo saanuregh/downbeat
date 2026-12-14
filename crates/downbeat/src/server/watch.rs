@@ -3,9 +3,8 @@
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::events::Event;
 use crate::registry::{RegisteredTask, Registry};
-use crate::store::audit;
+use crate::store::audit::{self, StoredEvent};
 use crate::store::history::{self, Watched};
 
 pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
@@ -60,7 +59,7 @@ async fn report_overdue(
     let mut transaction = pool.begin().await?;
     audit::lock_lapses(&mut transaction, task).await?;
     if !audit::overdue_quiet(&mut transaction, task, queue, schedules, wait.since).await? {
-        let event = Event::TaskOverdue { task: task.to_owned(), last_success: wait.last_success };
+        let event = StoredEvent::TaskOverdue { task: task.to_owned(), last_success: wait.last_success };
         audit::event(&mut transaction, &event, Some(task), None, None).await?;
     }
     transaction.commit().await
@@ -71,7 +70,7 @@ async fn report_recovered_locked(pool: &PgPool, task: &str, last_success: DateTi
     let mut transaction = pool.begin().await?;
     audit::lock_lapses(&mut transaction, task).await?;
     if let Some(overdue_since) = audit::told_overdue_before(&mut transaction, task, last_success).await? {
-        let event = Event::TaskRecovered { task: task.to_owned(), overdue_since };
+        let event = StoredEvent::TaskRecovered { task: task.to_owned(), overdue_since };
         audit::event(&mut transaction, &event, Some(task), None, None).await?;
     }
     transaction.commit().await

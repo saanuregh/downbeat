@@ -213,13 +213,10 @@ impl TaskData for Fragile {
     }
 
     fn shape() -> downbeat::Shape {
-        let field = |name: &str| downbeat::FieldShape {
-            name: name.into(),
-            type_name: "String".into(),
-            compared: true,
-            ..downbeat::FieldShape::default()
-        };
-        downbeat::Shape { type_name: "Fragile".into(), fields: vec![field("stage"), field("account")] }
+        downbeat::Shape::with_fields(
+            "Fragile",
+            vec![downbeat::FieldShape::new("stage", "String"), downbeat::FieldShape::new("account", "String")],
+        )
     }
 }
 

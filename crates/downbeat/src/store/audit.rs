@@ -32,10 +32,62 @@ pub(crate) async fn record(
     Ok(())
 }
 
+/// An engine event stored in `downbeat.audit.detail` for delivery to `on_event`.
+///
+/// Kept separate from the public [`Event`] so persisted JSON wire shapes cannot drift with
+/// public API changes and never include non-persisted variants such as [`Event::Finished`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub(crate) enum StoredEvent {
+    WorkerLost {
+        run_id: Uuid,
+        task: String,
+        worker: String,
+    },
+    TaskOverdue {
+        task: String,
+        last_success: Option<DateTime<Utc>>,
+    },
+    TaskRecovered {
+        task: String,
+        overdue_since: DateTime<Utc>,
+    },
+    OccurrencesDropped {
+        schedule: String,
+        count: i64,
+        #[serde(default)]
+        at_least: bool,
+        first: DateTime<Utc>,
+        last: DateTime<Utc>,
+    },
+    ScheduleFailed {
+        schedule: String,
+        error: String,
+    },
+    DatabaseUnreachable {
+        worker: String,
+    },
+}
+
+impl From<StoredEvent> for Event {
+    fn from(event: StoredEvent) -> Self {
+        match event {
+            StoredEvent::WorkerLost { run_id, task, worker } => Event::WorkerLost { run_id, task, worker },
+            StoredEvent::TaskOverdue { task, last_success } => Event::TaskOverdue { task, last_success },
+            StoredEvent::TaskRecovered { task, overdue_since } => Event::TaskRecovered { task, overdue_since },
+            StoredEvent::OccurrencesDropped { schedule, count, at_least, first, last } => {
+                Event::OccurrencesDropped { schedule, count, at_least, first, last }
+            }
+            StoredEvent::ScheduleFailed { schedule, error } => Event::ScheduleFailed { schedule, error },
+            StoredEvent::DatabaseUnreachable { worker } => Event::DatabaseUnreachable { worker },
+        }
+    }
+}
+
 /// Records an event of the engine's own, to be delivered to `on_event`.
 pub(crate) async fn event(
     connection: &mut PgConnection,
-    event: &Event,
+    event: &StoredEvent,
     task: Option<&str>,
     run_id: Option<Uuid>,
     schedule: Option<&str>,
@@ -174,4 +226,103 @@ pub(crate) async fn page(
     .bind(limit)
     .fetch_all(executor)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    use super::*;
+
+    fn at(hour: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2030, 1, 2, hour, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn stored_event_json_tags_and_event_conversion_round_trip() {
+        let run_id = Uuid::from_u128(0xabcd_1234);
+        let cases = [
+            (
+                StoredEvent::WorkerLost { run_id, task: "nightly".into(), worker: "w-1".into() },
+                "worker_lost",
+                Event::WorkerLost { run_id, task: "nightly".into(), worker: "w-1".into() },
+            ),
+            (
+                StoredEvent::TaskOverdue { task: "nightly".into(), last_success: Some(at(3)) },
+                "task_overdue",
+                Event::TaskOverdue { task: "nightly".into(), last_success: Some(at(3)) },
+            ),
+            (
+                StoredEvent::TaskOverdue { task: "nightly".into(), last_success: None },
+                "task_overdue",
+                Event::TaskOverdue { task: "nightly".into(), last_success: None },
+            ),
+            (
+                StoredEvent::TaskRecovered { task: "nightly".into(), overdue_since: at(4) },
+                "task_recovered",
+                Event::TaskRecovered { task: "nightly".into(), overdue_since: at(4) },
+            ),
+            (
+                StoredEvent::OccurrencesDropped {
+                    schedule: "hourly".into(),
+                    count: 3,
+                    at_least: true,
+                    first: at(1),
+                    last: at(3),
+                },
+                "occurrences_dropped",
+                Event::OccurrencesDropped {
+                    schedule: "hourly".into(),
+                    count: 3,
+                    at_least: true,
+                    first: at(1),
+                    last: at(3),
+                },
+            ),
+            (
+                StoredEvent::ScheduleFailed { schedule: "hourly".into(), error: "boom".into() },
+                "schedule_failed",
+                Event::ScheduleFailed { schedule: "hourly".into(), error: "boom".into() },
+            ),
+            (
+                StoredEvent::DatabaseUnreachable { worker: "w-1".into() },
+                "database_unreachable",
+                Event::DatabaseUnreachable { worker: "w-1".into() },
+            ),
+        ];
+
+        for (stored, expected_tag, expected_event) in cases {
+            let json = serde_json::to_value(&stored).expect("serialize StoredEvent");
+            assert_eq!(json["event"], expected_tag, "{json}");
+            let decoded: StoredEvent = serde_json::from_value(json.clone()).expect("deserialize StoredEvent");
+            assert_eq!(decoded, stored, "{json}");
+            assert_eq!(Event::from(decoded), expected_event, "{json}");
+        }
+    }
+
+    #[test]
+    fn stored_event_defaults_at_least_and_rejects_non_persisted_variants() {
+        let legacy = json!({
+            "event": "occurrences_dropped",
+            "schedule": "hourly",
+            "count": 2,
+            "first": at(1),
+            "last": at(2),
+        });
+        let decoded: StoredEvent = serde_json::from_value(legacy).expect("legacy occurrences_dropped decodes");
+        assert_eq!(
+            decoded,
+            StoredEvent::OccurrencesDropped {
+                schedule: "hourly".into(),
+                count: 2,
+                at_least: false,
+                first: at(1),
+                last: at(2),
+            }
+        );
+
+        assert!(serde_json::from_value::<StoredEvent>(json!({ "event": "finished" })).is_err());
+        assert!(serde_json::from_value::<StoredEvent>(json!({ "event": "request_refused" })).is_err());
+    }
 }

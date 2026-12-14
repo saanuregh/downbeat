@@ -2,6 +2,7 @@
 
 /// Why connecting, migrating or starting a task through [`crate::InAppClient`] failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The definition did not build; `check` lists the same problems.
     #[error("the definition has problems; `check` lists them:\n  {}", problems.join("\n  "))]
@@ -36,9 +37,6 @@ pub enum Error {
     /// The task is not in this definition.
     #[error("there is no task named {0}")]
     UnknownTask(String),
-    /// A dry run of a task whose function does not take `dry_run: DryRun`.
-    #[error("{0} does not support dry runs; only a task whose function takes `dry_run: DryRun` can be asked")]
-    NoDryRun(String),
     /// The input could not be written as JSON, or does not fit the task.
     #[error("{message}")]
     Input {

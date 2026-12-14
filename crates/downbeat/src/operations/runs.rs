@@ -211,7 +211,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     };
     let found = task(&ops.registry, &row.task_name)?;
     super::refuse_off(found)?;
-    starting::refuse_dry_run(found, row.dry_run).map_err(|error| Error::BadInput(error.to_string()))?;
+    starting::refuse_dry_run(found, row.dry_run).map_err(Error::BadInput)?;
     if mode == Mode::Preview {
         let chain = chains::flags(&ops.pool, row.chain_id).await?;
         if chain.cancelled {

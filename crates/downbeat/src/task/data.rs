@@ -28,6 +28,7 @@ pub trait TaskData: Serialize + DeserializeOwned + Send + Sync + 'static {
 
 /// The published description of a [`TaskData`] type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Shape {
     /// The Rust type, as written.
     pub type_name: String,
@@ -38,6 +39,7 @@ pub struct Shape {
 
 /// One field of a struct's [`Shape`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct FieldShape {
     /// The field's name as the JSON input spells it.
     pub name: String,
@@ -62,6 +64,11 @@ impl Shape {
     /// The shape of a value with no fields of its own, such as a number or a date.
     pub fn named(type_name: &str) -> Self {
         Shape { type_name: type_name.to_owned(), fields: Vec::new() }
+    }
+
+    /// The shape of a struct with these fields.
+    pub fn with_fields(type_name: impl Into<String>, fields: Vec<FieldShape>) -> Self {
+        Shape { type_name: type_name.into(), fields }
     }
 
     /// A JSON Schema (draft 2020-12) of the value, for a caller in another language or a form.
@@ -89,6 +96,31 @@ impl Shape {
 }
 
 impl FieldShape {
+    /// A compared field with this JSON name and Rust type name, and no enum choices or description.
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>) -> Self {
+        FieldShape {
+            name: name.into(),
+            type_name: type_name.into(),
+            compared: true,
+            values: Vec::new(),
+            list: false,
+            description: None,
+        }
+    }
+
+    /// Used by `#[derive(TaskData)]` to construct a field shape with all its metadata.
+    #[doc(hidden)]
+    pub fn __new(
+        name: String,
+        type_name: String,
+        compared: bool,
+        values: Vec<String>,
+        list: bool,
+        description: Option<String>,
+    ) -> Self {
+        FieldShape { name, type_name, compared, values, list, description }
+    }
+
     /// The field's JSON Schema: its type's, narrowed to its values, with its description.
     fn json_schema(&self) -> Value {
         let mut schema = if self.values.is_empty() {

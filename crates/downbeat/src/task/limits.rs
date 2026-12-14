@@ -243,6 +243,7 @@ impl From<RangeInclusive<Duration>> for Backoff {
 
 /// A kind of failure that may deserve a retry. A panic never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Failure {
     /// The function returned an error, or a program it ran exited with a failure status.
     Error,

@@ -37,6 +37,7 @@ impl std::fmt::Debug for Client {
 
 /// Why a call did not answer a result.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The call did not reach the server, or its answer did not arrive.
     #[error("the server could not be reached")]

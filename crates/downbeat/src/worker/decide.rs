@@ -10,10 +10,9 @@ use super::call::CallEnding;
 use super::lease::StopReason;
 use super::{Decision, WorkerContext};
 use crate::child_process::protocol::ChildEnding;
-use crate::events::Event;
 use crate::reasons;
 use crate::registry::RegisteredTask;
-use crate::store::audit;
+use crate::store::audit::{self, StoredEvent};
 use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
@@ -341,9 +340,15 @@ async fn report_unreachable(
             () = tokio::time::sleep(Duration::from_secs(10)) => {}
         }
         if let Ok(mut connection) = pool.acquire().await
-            && audit::event(&mut connection, &Event::DatabaseUnreachable { worker: worker.clone() }, None, None, None)
-                .await
-                .is_ok()
+            && audit::event(
+                &mut connection,
+                &StoredEvent::DatabaseUnreachable { worker: worker.clone() },
+                None,
+                None,
+                None,
+            )
+            .await
+            .is_ok()
         {
             break;
         }

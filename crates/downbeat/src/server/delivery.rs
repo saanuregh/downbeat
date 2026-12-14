@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use crate::definition::OnEvent;
 use crate::events::{Event, EventDelivery};
 use crate::registry::Registry;
+use crate::store::audit::StoredEvent;
 use crate::store::deliveries::{self, ClaimedRun, EventRow, Events, FinishedRuns, Source};
 
 const BATCH: i64 = 20;
@@ -100,7 +101,7 @@ impl Deliver for FinishedRuns {
 
 impl Deliver for Events {
     async fn call(on_event: &OnEvent, _registry: &Registry, row: EventRow) -> bool {
-        match serde_json::from_value::<Event>(row.detail) {
+        match serde_json::from_value::<StoredEvent>(row.detail).map(Event::from) {
             Err(error) if row.stale => {
                 tracing::error!(
                     audit_id = row.audit_id,

@@ -129,7 +129,7 @@ pub(crate) async fn run_once(
 ) -> Result<ExitCode, ProcessError> {
     let task = found.spec.name;
     crate::starting::refuse_off(found)?;
-    crate::starting::refuse_dry_run(found, dry_run)?;
+    crate::starting::refuse_dry_run(found, dry_run).map_err(ProcessError::Refused)?;
     let input: Value = match input {
         Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
         None => Value::Null,

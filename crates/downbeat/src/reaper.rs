@@ -12,11 +12,10 @@ use sqlx::{Acquire, PgConnection, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::events::Event;
 use crate::periodic::every;
 use crate::reasons;
 use crate::registry::Registry;
-use crate::store::audit;
+use crate::store::audit::{self, StoredEvent};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::{self, Call};
 use crate::store::sweeps::{self, LostRow};
@@ -321,7 +320,7 @@ async fn take_back_one(
     let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
     let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, registry.zone);
     runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
-    let event = Event::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+    let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
     audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None).await
 }
 
@@ -340,7 +339,7 @@ async fn end_and_report_lost(
     };
     let ended = ending::end_locked(&mut transaction, registry, row.run_id, row.fence, &ending, chain).await?;
     if ended.is_some() {
-        let event = Event::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+        let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
         audit::event(&mut transaction, &event, Some(&row.task_name), Some(row.run_id), None).await?;
     }
     transaction.commit().await

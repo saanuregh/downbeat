@@ -162,6 +162,7 @@ pub mod __private {
     pub use chrono::{NaiveDate, NaiveTime};
     pub use futures_util::future::BoxFuture;
     pub use inventory;
+    pub use serde::{Serialize, de::DeserializeOwned};
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;
 

@@ -58,10 +58,16 @@ pub(crate) fn refuse_off(task: &RegisteredTask) -> Result<(), Error> {
     }
 }
 
-/// Refuses a dry run of a task whose function does not take `dry_run: DryRun` with
-/// [`Error::NoDryRun`].
-pub(crate) fn refuse_dry_run(task: &RegisteredTask, dry_run: bool) -> Result<(), Error> {
-    if task.can_run(dry_run) { Ok(()) } else { Err(Error::NoDryRun(task.spec.name.to_owned())) }
+/// Refuses a dry run of a task whose function does not take `dry_run: DryRun`.
+pub(crate) fn refuse_dry_run(task: &RegisteredTask, dry_run: bool) -> Result<(), String> {
+    if task.can_run(dry_run) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} does not support dry runs; only a task whose function takes `dry_run: DryRun` can be asked",
+            task.spec.name
+        ))
+    }
 }
 
 /// Starts a run, or refuses as an operation does: a task not in the definition, a dry run the task does not support, or a `dates` rule that failed.
@@ -71,7 +77,7 @@ pub(crate) async fn start(
     request: CheckedStart,
 ) -> Result<Started, operations::Error> {
     let task = operations::task(registry, &request.task)?;
-    refuse_dry_run(task, request.options.dry_run).map_err(|error| operations::Error::BadInput(error.to_string()))?;
+    refuse_dry_run(task, request.options.dry_run).map_err(operations::Error::BadInput)?;
     let now = match request.for_date {
         Some(_) => Utc::now(),
         None => crate::store::database_now(pool).await?,

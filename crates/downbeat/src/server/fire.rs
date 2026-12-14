@@ -9,15 +9,15 @@ use crate::rpc::types::StartedBy;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use sqlx::{Acquire, PgConnection, PgPool};
 
-use crate::events::Event;
 use crate::registry::Registry;
 use crate::schedule::plan::{self, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::starting::turn_key;
+use crate::store::audit::{self, StoredEvent};
 use crate::store::overrides;
 use crate::store::runs::{self, Created, NewRun, Place, TakenFrom};
 use crate::store::schedules::NoRunBecause;
-use crate::store::{audit, history, pauses, schedules};
+use crate::store::{history, pauses, schedules};
 use crate::task::KeyedInput;
 
 /// A schedule whose run could not be created is tried again this much later.
@@ -90,7 +90,7 @@ async fn fire_batch(
                 savepoint.rollback().await?;
                 tracing::warn!(schedule = name, %error, "a schedule could not fire; trying again in a minute");
                 schedules::due_again_after(&mut transaction, &name, RETRY_FAILED_AFTER, build).await?;
-                let event = Event::ScheduleFailed { schedule: name.clone(), error };
+                let event = StoredEvent::ScheduleFailed { schedule: name.clone(), error };
                 audit::event(&mut transaction, &event, Some(schedule.task), None, Some(&name)).await?;
             }
         }
@@ -125,7 +125,7 @@ async fn fire(
         }
         // Newest first, so the first dropped is the last in the list.
         if let (Some(first), Some(last)) = (caught_up.dropped.last(), caught_up.dropped.first()) {
-            let event = Event::OccurrencesDropped {
+            let event = StoredEvent::OccurrencesDropped {
                 schedule: schedule.name.clone(),
                 count: i64::try_from(caught_up.dropped.len()).unwrap_or(i64::MAX),
                 at_least: caught_up.dropped_at_least,

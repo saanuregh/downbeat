@@ -13,6 +13,7 @@ use crate::task::{ProgramSpec, Queue, Task};
 
 /// What a simulator pause targets: one schedule, one task, one queue, or everything.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Pause {
     /// Stops one schedule from firing (and contributes to `expect_success_every` quieting).
     Schedule(String),
@@ -121,6 +122,7 @@ impl<'a, I> StubContext<'a, I> {
 
 /// The current lifecycle state of a simulated run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SimRunStatus {
     /// Waiting in its queue.
     Queued,
@@ -310,6 +312,7 @@ impl SimRun {
 
 /// Why a scheduled occurrence produced no run of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SimNoRunBecause {
     /// Joined an existing queued run for the same work.
     Joined,
@@ -321,6 +324,7 @@ pub enum SimNoRunBecause {
 
 /// A scheduled occurrence that produced no run of its own (mirroring `occurrence_without_run`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SimNoRun {
     /// The schedule whose occurrence made no run.
     pub schedule: String,
@@ -338,6 +342,7 @@ pub struct SimNoRun {
 
 /// An engine [`Event`] emitted at a simulated instant.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SimEvent {
     /// Simulated instant when the event was recorded.
     pub at: DateTime<Utc>,
@@ -347,6 +352,7 @@ pub struct SimEvent {
 
 /// Status of a simulated ordered backfill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BackfillState {
     /// Still stepping through dates one at a time.
     Running,
@@ -361,6 +367,7 @@ pub enum BackfillState {
 /// Errors returned by [`super::Simulator`] operations (`start`, `run_now`, `backfill`, `cancel`,
 /// `mark_succeeded`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SimError {
     /// No pipeline in the definition names this task.
     #[error("there is no task named {0}")]

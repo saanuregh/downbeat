@@ -161,6 +161,7 @@ impl<E: Display> CallbackResult for Result<(), E> {
 
 /// Whether processes bring the `downbeat` schema up to date when they connect.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Migrations {
     /// Every role and [`crate::InAppClient`] migrates when it connects, under a lock, so processes
     /// starting together are safe.
@@ -174,6 +175,7 @@ pub enum Migrations {
 /// How a function that ends with `Ok` after a worker's shutdown asked it to stop ends.
 /// After a timeout or a cancel, the stop decides whatever it returns, under either.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OkAfterStop {
     /// The `Ok` is kept: the run succeeds with its output.
     #[default]

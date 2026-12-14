@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// A word that is not in its set, read with [`str::parse`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{word}` is not a {}; expected one of {}", spoken(.set), quoted(.expected))]
+#[non_exhaustive]
 pub struct UnknownWord {
     /// The set's name, such as `RunStatus`.
     pub set: &'static str,

@@ -70,14 +70,14 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
             );
             fields.push(quote! {{
                 let choices = #choices;
-                ::downbeat::FieldShape {
-                    name: #read.to_owned(),
-                    type_name: #ty_text.to_owned(),
-                    compared: #compared,
-                    values: choices.values,
-                    list: choices.list,
-                    description: #description,
-                }
+                ::downbeat::FieldShape::__new(
+                    #read.to_owned(),
+                    #ty_text.to_owned(),
+                    #compared,
+                    choices.values,
+                    choices.list,
+                    #description,
+                )
             }});
         }
     } else if let Some(attribute) = input.attrs.iter().find(|a| a.path().is_ident("task_data")) {
@@ -97,7 +97,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
         impl #impl_generics ::downbeat::TaskData for #name #type_generics #where_clause {
             #identity
             fn shape() -> ::downbeat::Shape {
-                ::downbeat::Shape { type_name: #type_name.to_owned(), fields: vec![#(#fields),*] }
+                ::downbeat::Shape::with_fields(#type_name, vec![#(#fields),*])
             }
         }
     })

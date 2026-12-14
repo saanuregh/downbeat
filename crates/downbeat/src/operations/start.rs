@@ -154,7 +154,7 @@ async fn start_asked(
         .spec
         .keyed(input, strict)
         .map_err(|error| Error::BadInput(format!("the input does not match {name}'s input type: {error}")))?;
-    starting::refuse_dry_run(found, request.dry_run).map_err(|error| Error::BadInput(error.to_string()))?;
+    starting::refuse_dry_run(found, request.dry_run).map_err(Error::BadInput)?;
     let options = StartOptions::from_request(request);
     if mode == Mode::Preview {
         let registry = &ops.registry;

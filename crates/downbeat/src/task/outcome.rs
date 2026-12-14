@@ -115,6 +115,7 @@ pub fn fail_without_retry<T>(reason: impl Into<String>) -> TaskResult<T> {
 
 /// What a call of a task function produced, as seen by a test.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome<T> {
     /// The call returned this value.
     Succeeded(T),

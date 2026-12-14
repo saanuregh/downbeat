@@ -42,6 +42,7 @@ pub use task_declaration::TaskDeclaration;
 /// `not_found`) says which, so a caller branches on that word. Two standard codes carry a word too:
 /// `bad_request` with invalid params, and `too_large` with an invalid request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Code {
     /// -32700: the body is not JSON.
     ParseError,

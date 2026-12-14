@@ -41,17 +41,6 @@ impl InAppClient {
         Ok(InAppClient { operations: Operations::new(store.pool, registry) })
     }
 
-    /// Builds an `InAppClient` around an existing Postgres connection pool without opening a
-    /// separate pool or running migrations.
-    ///
-    /// # Errors
-    ///
-    /// When the definition has problems `check` would report.
-    pub fn from_pool<S>(definition: fn() -> Definition<S>, pool: sqlx::PgPool) -> Result<InAppClient, Error> {
-        let registry = Arc::new(Registry::build_or_explain(definition())?);
-        Ok(InAppClient { operations: Operations::new(pool, registry) })
-    }
-
     /// Start a task. Await the result, optionally after setting the start's options, such as
     /// `.priority(…)` or `.wait_until(…)`, and `.actor(…)` or `.idempotency_key(…)`.
     #[allow(clippy::needless_pass_by_value)] // The input is the request's: passing it is handing it over.

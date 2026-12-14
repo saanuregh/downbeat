@@ -239,6 +239,7 @@ fn sort(firings: &mut [Firing]) {
 
 /// One occurrence of one schedule, as [`Schedules::day`] lists it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Firing {
     /// The schedule's name.
     pub schedule: String,
@@ -354,6 +355,7 @@ fn run_start(
 
 /// Why the test kit could not answer for a schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScheduleLookup {
     /// No schedule in the definition has this name.
     Unknown(String),
