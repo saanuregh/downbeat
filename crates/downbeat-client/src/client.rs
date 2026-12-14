@@ -19,6 +19,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The largest response body a client will read from the server (16 MiB).
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Cap upfront buffer allocation from an untrusted `Content-Length` header.
+const MAX_INITIAL_CAPACITY: usize = 64 * 1024;
 
 /// Calls one server's RPC with one caller's key. Cloning it is cheap and shares its connections.
 #[derive(Clone)]
@@ -209,7 +211,7 @@ impl<'a> IntoFuture for ClientStart<'a> {
 async fn read_bounded(mut response: reqwest::Response, status: u16, max_bytes: usize) -> Result<Vec<u8>, Error> {
     let initial = match response.content_length() {
         Some(len) if len > max_bytes as u64 => return Err(Error::NotAnAnswer { status, source: None }),
-        Some(len) => usize::try_from(len).unwrap_or(0),
+        Some(len) => usize::try_from(len).unwrap_or(0).min(MAX_INITIAL_CAPACITY),
         None => 0,
     };
     let mut bytes = Vec::with_capacity(initial);

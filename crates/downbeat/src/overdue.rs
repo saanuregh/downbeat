@@ -1,7 +1,7 @@
 //! Calendar- and schedule-aware evaluation of `expect_success_every`.
 //!
-//! Shared by `server::watch`, `operations::tasks` (`TaskView.overdue`), and `testing::Simulator`
-//! so alerts, API views, and simulations always agree.
+//! Shared by `server::watch`, `operations::tasks` (`TaskView.overdue`), `operations::overview`,
+//! and `testing::Simulator` so alerts, API views, and simulations always agree.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

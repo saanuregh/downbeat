@@ -41,20 +41,30 @@ type Request = (Launch, oneshot::Sender<io::Result<Child>>);
 #[derive(Clone)]
 pub(crate) struct Spawner {
     requests: mpsc::Sender<Request>,
+    /// Serializes `Command::spawn` against leader reaping + initial `WNOHANG` group checks so the
+    /// OS cannot recycle a reaped leader's PID/PGID into a new child before we verify whether any
+    /// reparented member still pins that process group.
+    spawn_gate: Arc<Mutex<()>>,
 }
 
 impl Spawner {
     pub(crate) fn new() -> Spawner {
         let (requests, receiver) = mpsc::channel::<Request>();
+        let spawn_gate = Arc::new(Mutex::new(()));
+        let gate = Arc::clone(&spawn_gate);
         std::thread::Builder::new()
             .name("downbeat-spawner".into())
             .spawn(move || {
                 for (launch, answer) in receiver {
-                    let _ = answer.send(spawn(launch));
+                    let result = {
+                        let _guard = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        spawn(launch)
+                    };
+                    let _ = answer.send(result);
                 }
             })
             .expect("the spawner thread starts");
-        Spawner { requests }
+        Spawner { requests, spawn_gate }
     }
 
     pub(crate) async fn spawn(&self, launch: Launch) -> io::Result<Process> {
@@ -62,7 +72,7 @@ impl Spawner {
         let (answer, receiver) = oneshot::channel();
         self.requests.send((launch, answer)).map_err(|_| io::Error::other("the spawner thread has stopped"))?;
         let child = receiver.await.map_err(|_| io::Error::other("the spawner thread has stopped"))??;
-        Process::watch(child, group)
+        Process::watch(child, group, &self.spawn_gate)
     }
 }
 
@@ -133,12 +143,13 @@ impl Process {
     /// exits, the thread kills the rest of the group before it reaps the leader, so nothing the
     /// process left behind outlives it. When the system refuses that thread, the process is killed
     /// with its group and reaped, so none runs unwatched, and the error returns.
-    fn watch(mut child: Child, group: Group) -> io::Result<Process> {
+    fn watch(mut child: Child, group: Group, spawn_gate: &Arc<Mutex<()>>) -> io::Result<Process> {
         let pid = i32::try_from(child.id()).expect("a process id fits in i32");
         let child_pipes = Pipes { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take() };
         let reaped = Arc::new(Mutex::new(false));
         let (sender, exit) = oneshot::channel();
         let flag = Arc::clone(&reaped);
+        let wait_gate = Arc::clone(spawn_gate);
         let started = std::thread::Builder::new().name(format!("downbeat-wait-{pid}")).spawn(move || {
             // Wait until the child exits without reaping it, so `pid` stays reserved until we hold
             // `flag` and prevent concurrent `signal_group` calls from racing against PID reuse.
@@ -152,11 +163,21 @@ impl Process {
                     libc::killpg(pid, libc::SIGKILL);
                 }
             }
-            let status = child.wait();
-            drop(guard);
-            if group == Group::Own {
-                reap_group(pid);
-            }
+            let status = if group == Group::Own && can_reap_orphans() {
+                let gate = wait_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let status = child.wait();
+                drop(guard);
+                let has_live_member = reap_group_nonblocking(pid);
+                drop(gate);
+                if has_live_member {
+                    reap_group_serialized(pid, &wait_gate);
+                }
+                status
+            } else {
+                let status = child.wait();
+                drop(guard);
+                status
+            };
             let _ = sender.send(status);
         });
         if let Err(error) = started {
@@ -165,9 +186,13 @@ impl Process {
             unsafe {
                 libc::kill(if group == Group::Own { -pid } else { pid }, libc::SIGKILL);
             }
+            let reap_orphans = group == Group::Own && can_reap_orphans();
+            let gate = spawn_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             reap_pid(pid);
-            if group == Group::Own {
-                reap_group(pid);
+            let has_live_member = reap_orphans && reap_group_nonblocking(pid);
+            drop(gate);
+            if has_live_member {
+                reap_group_serialized(pid, spawn_gate);
             }
             return Err(error);
         }
@@ -225,15 +250,57 @@ fn reap_pid(pid: i32) {
     }
 }
 
-/// Reaps any reparented members of process group `pgid` (for when the worker is PID 1 or a
-/// subreaper and a killed child died before reaping its own subprocesses). Touches no other
-/// process group, and returns immediately with `ECHILD` when an init process reaps them.
-fn reap_group(pgid: i32) {
+/// Whether this process can receive reparented orphans (PID 1 or a Linux child subreaper).
+fn can_reap_orphans() -> bool {
+    if std::process::id() == 1 {
+        return true;
+    }
+    let mut subreaper: libc::c_int = 0;
+    // SAFETY: PR_GET_CHILD_SUBREAPER writes a single c_int flag into `subreaper`.
+    unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &raw mut subreaper) == 0 && subreaper != 0 }
+}
+
+/// Reaps any already-exited reparented members of process group `pgid` without blocking.
+///
+/// Returns `true` if at least one live member still exists in `pgid` (which pins `pgid` in the
+/// kernel so it cannot be reused until reaped), and `false` once no members remain (`ECHILD`).
+fn reap_group_nonblocking(pgid: i32) -> bool {
     loop {
-        // SAFETY: waitpid(-pgid, null, 0) waits only for this process's own children in group
-        // `pgid`, writing nowhere.
-        let result = unsafe { libc::waitpid(-pgid, std::ptr::null_mut(), 0) };
-        if result == -1 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+        // SAFETY: waitpid(-pgid, null, WNOHANG) only reaps this process's own exited children in
+        // group `pgid`, writing nowhere.
+        let result = unsafe { libc::waitpid(-pgid, std::ptr::null_mut(), libc::WNOHANG) };
+        if result > 0 {
+            continue;
+        }
+        if result == 0 {
+            return true;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+/// Finishes reaping reparented members of `pgid` after [`reap_group_nonblocking`] confirmed at
+/// least one live member still pins `pgid`, re-checking under `spawn_gate` after each reap so
+/// `Spawner` cannot fork a recycled `pgid` before we observe `ECHILD`.
+fn reap_group_serialized(pgid: i32, spawn_gate: &Mutex<()>) {
+    loop {
+        let reaped = loop {
+            // SAFETY: a live reparented child in `pgid` was observed while `spawn_gate` blocked
+            // new forks, so `pgid` stays pinned until at least one member exits and is reaped.
+            let result = unsafe { libc::waitpid(-pgid, std::ptr::null_mut(), 0) };
+            if result != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break result;
+            }
+        };
+        if reaped == -1 {
+            return;
+        }
+        let gate = spawn_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let has_live_member = reap_group_nonblocking(pgid);
+        drop(gate);
+        if !has_live_member {
             return;
         }
     }

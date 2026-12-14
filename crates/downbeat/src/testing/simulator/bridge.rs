@@ -15,7 +15,8 @@ use super::engine::{ChainState, ProgramHandler, done_for};
 use super::types::{SimRun, SimRunStatus};
 use crate::conditions::History;
 use crate::store::history::LastSuccess;
-use crate::task::{Outcome, ProgramSpec, Run, RunLink, TaskEnding, TaskError, TaskResult};
+use crate::task::{ProgramSpec, Run, RunLink, TaskError, TaskResult};
+use crate::testing::test_run::apply_program_outcome;
 
 pub(super) struct SimRunLink {
     pub(super) progress: Mutex<Vec<String>>,
@@ -48,25 +49,13 @@ impl RunLink for SimRunLink {
             Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
         } else {
             let outcome = self.program_handler.as_ref().map(|handler| handler.lock().expect("sim program")(&program));
-            if matches!(outcome, Some(Outcome::Stopped(_))) {
-                run.cancelled.cancel();
-            }
             self.programs.lock().expect("sim programs").push(program.clone());
             match outcome {
                 None => Err(TaskError::msg(format!(
                     "simulator does not spawn external programs; register a handler for {} with sim.on_program(...)",
                     program.program
                 ))),
-                Some(Outcome::Succeeded(())) => Ok(()),
-                Some(Outcome::Skipped(reason)) => Err(TaskError(TaskEnding::Skip(reason))),
-                Some(Outcome::NotReady(reason)) => Err(TaskError(TaskEnding::NotReady(reason))),
-                Some(Outcome::Failed(message)) => Err(TaskError(TaskEnding::ProgramFailed {
-                    message,
-                    code: None,
-                    signal: None,
-                    stderr_tail: String::new(),
-                })),
-                Some(Outcome::Stopped(reason)) => Err(TaskError::msg(reason)),
+                Some(outcome) => apply_program_outcome(run, outcome),
             }
         };
         Box::pin(async move { result })

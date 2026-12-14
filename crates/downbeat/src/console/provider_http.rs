@@ -16,6 +16,8 @@ const CALL_WITHIN: Duration = Duration::from_secs(30);
 
 /// The largest response body the console will read from the identity provider (1 MiB).
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Cap upfront buffer allocation from an untrusted `Content-Length` header.
+const MAX_INITIAL_CAPACITY: usize = 64 * 1024;
 
 impl ProviderHttp {
     pub(super) fn new(https_only: bool) -> Result<ProviderHttp, reqwest::Error> {
@@ -48,7 +50,7 @@ impl<'c> AsyncHttpClient<'c> for ProviderHttp {
             };
             let initial = match response.content_length() {
                 Some(len) if len > MAX_RESPONSE_BYTES as u64 => return Err(too_large()),
-                Some(len) => usize::try_from(len).unwrap_or(0),
+                Some(len) => usize::try_from(len).unwrap_or(0).min(MAX_INITIAL_CAPACITY),
                 None => 0,
             };
             let mut body = Vec::with_capacity(initial);
