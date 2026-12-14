@@ -5,8 +5,9 @@
 use crate::fake_provider;
 use crate::support;
 
-use crate::support::console::{Console, set_cookies};
+use crate::support::console::{Console, open, seal, set_cookies};
 use fake_provider::{BY_DOMAIN, SESSION, setup, sign_in, sign_in_returning_to};
+use serde_json::json;
 use support::Database;
 
 #[tokio::test]
@@ -76,4 +77,56 @@ async fn a_return_path_off_the_console_is_replaced_by_the_overview() {
         assert_eq!(went_to(path).await, "/", "{path:?}");
     }
     assert_eq!(went_to("/runs?status=failed").await, "/runs?status=failed");
+}
+
+#[tokio::test]
+async fn a_live_refresh_does_not_renew_the_session_idle_timer() {
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, BY_DOMAIN).await;
+    *provider.next_email.lock().unwrap() = "asha@example.com".into();
+    let cookie = sign_in(&console.base).await.unwrap();
+    let session = open(&console.cookie_key, &cookie).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let hour = 3600;
+    let with = |issued_at: i64, last_used_at: i64| {
+        let mut changed = session.clone();
+        changed["issued_at"] = json!(issued_at);
+        changed["last_used_at"] = json!(last_used_at);
+        seal(&console.cookie_key, SESSION, &changed)
+    };
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+    // A stale but still-valid session refreshed via X-Downbeat-Partial: 1 must succeed without
+    // setting a renewed session cookie.
+    let stale = with(now - 12 * hour, now - 11 * hour);
+    let partial = http
+        .get(format!("{}/runs", console.base))
+        .header("cookie", &stale)
+        .header("X-Downbeat-Partial", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), 200);
+    assert!(
+        set_cookies(&partial, SESSION).is_empty(),
+        "a partial refresh must not renew the idle cookie: {:?}",
+        set_cookies(&partial, SESSION)
+    );
+
+    // An idle-expired session refreshed via X-Downbeat-Partial: 1 still gets X-Downbeat-Redirect.
+    let expired = with(now - 14 * hour, now - 13 * hour);
+    let partial_expired = http
+        .get(format!("{}/runs", console.base))
+        .header("cookie", &expired)
+        .header("X-Downbeat-Partial", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial_expired.status(), 200);
+    assert_eq!(partial_expired.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns");
+
+    // A full page request with the same stale cookie still renews last_used_at.
+    let full = http.get(format!("{}/runs", console.base)).header("cookie", &stale).send().await.unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(set_cookies(&full, SESSION).len(), 1, "a full page request renews the stale session");
 }

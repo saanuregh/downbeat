@@ -84,7 +84,7 @@ impl Provider {
             issuer: sign_in.issuer.clone(),
             source,
         };
-        let http = ProviderHttp::new().map_err(|error| discovery(error.into()))?;
+        let http = ProviderHttp::new(!sign_in.issuer_loopback_http).map_err(|error| discovery(error.into()))?;
         let metadata = fetch_metadata(&sign_in.issuer, &http).await.map_err(discovery)?;
         Ok(Provider {
             discovered: tokio::sync::RwLock::new(Discovered {
@@ -536,6 +536,7 @@ mod tests {
     fn an_allowed_domain_in_any_case_or_an_allowed_group_admits() {
         let sign_in = SignIn {
             issuer: "https://id.example.com".to_owned(),
+            issuer_loopback_http: false,
             client_id: "console".to_owned(),
             allowed_domains: vec!["Example.com".to_owned()],
             allowed_groups: vec!["operators".to_owned()],

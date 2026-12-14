@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Request;
@@ -21,6 +22,9 @@ use crate::rpc::api_keys::{self, ApiKeys};
 
 /// The address `DOWNBEAT_LOCAL` listens on when no other is given.
 pub(crate) const LOCAL_LISTEN: &str = "127.0.0.1:7400";
+
+/// How long a single HTTP request may run before the server answers `504 Gateway Timeout`.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Where the server listens, and who may call its RPC.
 #[derive(Debug, Clone)]
@@ -113,11 +117,22 @@ pub(crate) async fn serve(
         let port = listen.port();
         protected = protected.layer(middleware::from_fn(move |request, next| local_host_guard(port, request, next)));
     }
-    let app = health.merge(protected);
+    let app = with_request_timeout(health.merge(protected), REQUEST_TIMEOUT);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { stop.cancelled().await })
         .await
         .map_err(|source| ProcessError::io(format!("serving on {listen}"), source))
+}
+
+fn with_request_timeout(app: Router, timeout: Duration) -> Router {
+    app.layer(middleware::from_fn(move |request, next| request_timeout(timeout, request, next)))
+}
+
+async fn request_timeout(timeout: Duration, request: Request, next: Next) -> Response {
+    match tokio::time::timeout(timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "the request timed out").into_response(),
+    }
 }
 
 async fn local_host_guard(port: u16, request: Request, next: Next) -> Response {
@@ -147,7 +162,13 @@ fn is_this_machine(host: &str, port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_this_machine;
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::routing::get;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::{is_this_machine, with_request_timeout};
 
     #[test]
     fn only_this_machines_own_names_on_its_port_are_answered() {
@@ -157,5 +178,45 @@ mod tests {
         for host in ["attacker.example", "127.0.0.1", "localhost:7401", "[::1]:74000", "localhost:74000", ""] {
             assert!(!is_this_machine(host, 7400), "{host}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_slow_request_times_out_with_504() {
+        async fn get_raw(addr: std::net::SocketAddr, path: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).await.unwrap();
+            buf
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = with_request_timeout(
+            Router::new().route("/fast", get(|| async { "ok" })).route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    "too late"
+                }),
+            ),
+            Duration::from_millis(50),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let fast = get_raw(addr, "/fast").await;
+        assert!(fast.starts_with("HTTP/1.1 200 OK\r\n"), "{fast}");
+        assert!(fast.ends_with("\r\n\r\nok"), "{fast}");
+
+        let slow = tokio::time::timeout(Duration::from_secs(2), get_raw(addr, "/slow"))
+            .await
+            .expect("the timed-out request returns promptly");
+        assert!(slow.starts_with("HTTP/1.1 504 Gateway Timeout\r\n"), "{slow}");
+        assert!(slow.ends_with("\r\n\r\nthe request timed out"), "{slow}");
+
+        server.abort();
     }
 }

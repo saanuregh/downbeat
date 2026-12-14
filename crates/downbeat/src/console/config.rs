@@ -70,6 +70,9 @@ pub(crate) struct Config {
 pub(crate) struct SignIn {
     /// The identity provider's issuer URL; its configuration is discovered from there.
     pub(crate) issuer: String,
+    /// Whether the issuer URL is plain `http` on this machine, so the provider HTTP client allows
+    /// plain HTTP instead of requiring HTTPS.
+    pub(crate) issuer_loopback_http: bool,
     pub(crate) client_id: String,
     /// People with an email in these domains may sign in.
     pub(crate) allowed_domains: Vec<String>,
@@ -120,33 +123,11 @@ impl Config {
                 env::CONSOLE_URL
             )));
         };
-        let public_url = url::Url::parse(&url)
-            .map_err(|error| Error::Refused(format!("{} {url} is not a URL: {error}", env::CONSOLE_URL)))?;
-        if public_url.query().is_some()
-            || public_url.fragment().is_some()
-            || !public_url.username().is_empty()
-            || public_url.password().is_some()
-        {
-            return Err(Error::Refused(format!(
-                "{} must not carry a query, fragment or credentials",
-                env::CONSOLE_URL
-            )));
-        }
-        let loopback = public_url.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
-        let loopback_http = public_url.scheme() == "http" && loopback;
-        if public_url.scheme() != "https" && !loopback_http {
-            return Err(Error::Refused(format!(
-                "{} must be https: the session cookie is only sent over an encrypted connection",
-                env::CONSOLE_URL
-            )));
-        }
+        let loopback_http = check_https_or_loopback_http(
+            &url,
+            env::CONSOLE_URL,
+            "the session cookie is only sent over an encrypted connection",
+        )?;
         let (allowed_domains, allowed_groups) =
             (listed(args.allowed_domains.as_deref()), listed(args.allowed_groups.as_deref()));
         if allowed_domains.is_empty() && allowed_groups.is_empty() {
@@ -160,6 +141,11 @@ impl Config {
             value.ok_or_else(|| Error::Refused(format!("the console needs {variable}, {what}")))
         };
         let issuer = needed(args.oidc_issuer, env::OIDC_ISSUER, "the identity provider's issuer URL")?;
+        let issuer_loopback_http = check_https_or_loopback_http(
+            &issuer,
+            env::OIDC_ISSUER,
+            "sign-in tokens and provider metadata must travel over an encrypted connection",
+        )?;
         let client_id = needed(args.oidc_client_id, env::OIDC_CLIENT_ID, "its client ID at the identity provider")?;
         let not_set =
             |variable: &str| Error::Secret { variable: variable.to_owned(), problem: "is not set".to_owned() };
@@ -169,6 +155,7 @@ impl Config {
             public_url: url.trim_end_matches('/').to_owned(),
             sign_in: SignIn {
                 issuer,
+                issuer_loopback_http,
                 client_id,
                 allowed_domains,
                 allowed_groups,
@@ -181,6 +168,33 @@ impl Config {
             loopback_http,
         }))
     }
+}
+
+/// Checks that `raw` is a URL with no query, fragment, or credentials, and uses `https://` unless
+/// its host is loopback (`localhost`, `127.0.0.1`, `[::1]`). Returns `true` for loopback plain HTTP.
+fn check_https_or_loopback_http(raw: &str, variable: &str, https_reason: &str) -> Result<bool, Error> {
+    let parsed =
+        url::Url::parse(raw).map_err(|error| Error::Refused(format!("{variable} {raw} is not a URL: {error}")))?;
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(Error::Refused(format!("{variable} must not carry a query, fragment or credentials")));
+    }
+    let loopback = parsed.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    let loopback_http = parsed.scheme() == "http" && loopback;
+    if parsed.scheme() != "https" && !loopback_http {
+        return Err(Error::Refused(format!("{variable} must be https: {https_reason}")));
+    }
+    Ok(loopback_http)
 }
 
 /// The items of a comma-separated list, trimmed, without empty ones.
@@ -231,12 +245,12 @@ mod tests {
 
     use super::{Config, Settings};
 
-    /// The console's settings with this URL and these allowed domains and groups, and both secrets.
-    fn read(url: &str, domains: &[&str], groups: &[&str]) -> Result<Config, super::Error> {
+    /// The console's settings with this URL, issuer, allowed domains and groups, and both secrets.
+    fn read_with_issuer(url: &str, issuer: &str, domains: &[&str], groups: &[&str]) -> Result<Config, super::Error> {
         let list = |items: &[&str]| (!items.is_empty()).then(|| items.join(","));
         let args = Settings {
             console_url: Some(url.to_owned()),
-            oidc_issuer: Some("https://id.example.com".to_owned()),
+            oidc_issuer: Some(issuer.to_owned()),
             oidc_client_id: Some("console".to_owned()),
             allowed_domains: list(domains),
             allowed_groups: list(groups),
@@ -246,6 +260,11 @@ mod tests {
         };
         let key = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
         Config::check(args, Some("secret".to_owned()), Some(key)).map(Option::unwrap)
+    }
+
+    /// The console's settings with this URL and these allowed domains and groups, and both secrets.
+    fn read(url: &str, domains: &[&str], groups: &[&str]) -> Result<Config, super::Error> {
+        read_with_issuer(url, "https://id.example.com", domains, groups)
     }
 
     const BY_DOMAIN: &[&str] = &["example.com"];
@@ -275,5 +294,43 @@ mod tests {
         assert!(error.contains("needs DOWNBEAT_ALLOWED_DOMAINS"), "empty items allow no one: {error}");
         let config = read("https://console.example.com", &[], &[" ops ", ""]).unwrap();
         assert_eq!(config.sign_in.allowed_groups, ["ops"]);
+    }
+
+    #[test]
+    fn oidc_issuer_must_be_https_or_http_on_a_loopback_host() {
+        let console = "https://console.example.com";
+        for accepted in [
+            "https://id.example.com",
+            "https://id.example.com/realms/main",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(read_with_issuer(console, accepted, BY_DOMAIN, &[]).is_ok(), "{accepted} is refused");
+        }
+        assert!(
+            !read_with_issuer(console, "https://id.example.com", BY_DOMAIN, &[]).unwrap().sign_in.issuer_loopback_http
+        );
+        assert!(
+            read_with_issuer(console, "http://127.0.0.1:8080", BY_DOMAIN, &[]).unwrap().sign_in.issuer_loopback_http
+        );
+        for refused in ["http://id.example.com", "http://10.0.0.5:8080", "ftp://id.example.com"] {
+            let error = read_with_issuer(console, refused, BY_DOMAIN, &[]).expect_err(refused).to_string();
+            assert!(error.contains("DOWNBEAT_OIDC_ISSUER must be https"), "{refused}: {error}");
+        }
+        for bad_parts in [
+            "https://id.example.com?a=1",
+            "https://id.example.com#frag",
+            "https://user@id.example.com",
+            "https://user:pass@id.example.com",
+        ] {
+            let error = read_with_issuer(console, bad_parts, BY_DOMAIN, &[]).expect_err(bad_parts).to_string();
+            assert!(
+                error.contains("DOWNBEAT_OIDC_ISSUER must not carry a query, fragment or credentials"),
+                "{bad_parts}: {error}"
+            );
+        }
+        let error = read_with_issuer(console, "not a url", BY_DOMAIN, &[]).expect_err("not a url").to_string();
+        assert!(error.contains("DOWNBEAT_OIDC_ISSUER not a url is not a URL"), "{error}");
     }
 }

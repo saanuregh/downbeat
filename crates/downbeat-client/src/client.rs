@@ -17,6 +17,9 @@ use crate::{Code, Request, TaskDeclaration};
 /// caller forever.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The largest response body a client will read from the server (16 MiB).
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Calls one server's RPC with one caller's key. Cloning it is cheap and shares its connections.
 #[derive(Clone)]
 pub struct Client {
@@ -99,13 +102,14 @@ struct ErrorData {
 impl Client {
     /// A client of the server at `base_url` (such as `https://server.example`), calling with
     /// `key`, a key it trusts. The key goes in every call, so the client calls only
-    /// over HTTPS, except to this machine (`http://127.0.0.1:7400`); a call to another host over
-    /// plain HTTP fails as [`Error::Unreachable`]. A call that has not answered after 30 seconds
-    /// fails the same way.
+    /// over HTTPS, except to this machine (`http://127.0.0.1:7400`), and never follows HTTP
+    /// redirects; a call to another host over plain HTTP fails as [`Error::Unreachable`]. A call
+    /// that has not answered after 30 seconds fails the same way.
     pub fn new(base_url: &str, key: impl Into<String>) -> Client {
         let http = reqwest::Client::builder()
             .https_only(!is_this_machine(base_url))
             .timeout(CALL_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("a client with only these settings always builds");
         Client {
@@ -125,7 +129,7 @@ impl Client {
         let response =
             self.http.post(&self.url).bearer_auth(&self.key).json(&body).send().await.map_err(Error::Unreachable)?;
         let status = response.status().as_u16();
-        let bytes = response.bytes().await.map_err(Error::Unreachable)?;
+        let bytes = read_bounded(response, status, MAX_RESPONSE_BYTES).await?;
         let answer: Answer =
             serde_json::from_slice(&bytes).map_err(|source| Error::NotAnAnswer { status, source: Some(source) })?;
         let not_an_answer = || Error::NotAnAnswer { status, source: None };
@@ -198,6 +202,23 @@ impl<'a> IntoFuture for ClientStart<'a> {
             self.client.call_as(request).await
         })
     }
+}
+
+/// Reads a response body up to `max_bytes`, failing with [`Error::NotAnAnswer`] if larger.
+async fn read_bounded(mut response: reqwest::Response, status: u16, max_bytes: usize) -> Result<Vec<u8>, Error> {
+    if response.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err(Error::NotAnAnswer { status, source: None });
+    }
+    let initial =
+        response.content_length().and_then(|len| usize::try_from(len).ok()).map_or(0, |len| len.min(max_bytes));
+    let mut bytes = Vec::with_capacity(initial);
+    while let Some(chunk) = response.chunk().await.map_err(Error::Unreachable)? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(Error::NotAnAnswer { status, source: None });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Whether `base_url` names this machine, where plain HTTP never leaves it.
