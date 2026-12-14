@@ -52,6 +52,30 @@ fn a_disabled_task_is_not_registered() {
 fn every_task(pipeline: &mut Pipeline) {
     pipeline.task(double);
     pipeline.task(old_double);
+    pipeline.task(expect_attributes::expects_lints);
+}
+
+#[deny(unfulfilled_lint_expectations, dead_code, unused_variables)]
+mod expect_attributes {
+    use downbeat::prelude::*;
+
+    #[task]
+    #[expect(unused_variables, reason = "expect stays on the function, not on the empty handle struct")]
+    #[expect(
+        dead_code,
+        reason = "macro default #[allow(dead_code)] is prepended so user #[expect(dead_code)] still fires"
+    )]
+    pub(super) async fn expects_lints(_run: Run, value: u32) -> TaskResult<u32> {
+        fn unused_helper() {}
+        let unused = value;
+        Ok(value)
+    }
+}
+
+#[tokio::test]
+async fn expect_attributes_stay_on_the_function_after_default_allows() {
+    let outcome = expect_attributes::expects_lints.test(&TestRun::new(expect_attributes::expects_lints), 5).await;
+    assert_eq!(outcome, Outcome::Succeeded(5));
 }
 
 /// What `check` prints for a definition that names every task here, as `check` requires.

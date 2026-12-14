@@ -5,83 +5,62 @@ use quote::quote;
 use syn::spanned::Spanned as _;
 use syn::{Data, DeriveInput, Fields};
 
+const TASK_DATA_PLACE: &str = "#[task_data(not_compared)] belongs on a named field of a struct";
+
 pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     let input: DeriveInput = syn::parse2(item)?;
     let name = &input.ident;
-    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+    let mut generics = input.generics.clone();
+    if !generics.params.is_empty() {
+        generics.make_where_clause().predicates.push(syn::parse_quote!(
+            Self: ::downbeat::__private::Serialize
+                + ::downbeat::__private::DeserializeOwned
+                + ::core::marker::Send
+                + ::core::marker::Sync
+                + 'static
+        ));
+    }
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     let type_name = name.to_string();
 
-    let generic_types: Vec<&syn::Ident> = input.generics.type_params().map(|param| &param.ident).collect();
+    let generic_params: Vec<&syn::Ident> = input
+        .generics
+        .type_params()
+        .map(|param| &param.ident)
+        .chain(input.generics.const_params().map(|param| &param.ident))
+        .collect();
     let container = serde_options(&input.attrs);
     // Converted through another type, the struct's fields need not implement serde.
     let converted = container.has_any(&["from", "try_from", "into"]);
+    reject_task_data_attrs(&input.attrs)?;
+
     let mut fields = Vec::new();
     let mut not_compared = Vec::new();
-    if let Data::Struct(data) = &input.data
-        && let Fields::Named(named) = &data.fields
-    {
-        for field in &named.named {
-            let ident = field.ident.as_ref().expect("named field");
-            let options = serde_options(&field.attrs);
-            if let Some(flatten) = options.flatten {
-                return Err(syn::Error::new(
-                    flatten,
-                    "TaskData cannot describe a flattened field; write its fields in this struct",
-                ));
+    match &input.data {
+        Data::Struct(data) => match &data.fields {
+            Fields::Named(named) => {
+                (fields, not_compared) = named_fields(named, &container, converted, &generic_params)?;
             }
-            let rust_name = ident.to_string().trim_start_matches("r#").to_owned();
-            // The names serde writes and reads: the field's own rename, else the struct's rule.
-            let name = |own: &Option<String>, rule: &Option<String>| {
-                own.clone().unwrap_or_else(|| {
-                    rule.as_deref().map_or_else(|| rust_name.clone(), |rule| renamed(rule, &rust_name))
-                })
-            };
-            let written = name(&options.rename.serialize, &container.rename_all.serialize);
-            let read = name(&options.rename.deserialize, &container.rename_all.deserialize);
-            let compared = !has_not_compared(field)?;
-            // A field serde never writes is in no identity, so there is nothing to leave out.
-            if !compared && !options.has_any(&["skip", "skip_serializing"]) {
-                not_compared.push(written);
+            Fields::Unnamed(unnamed) => {
+                for field in &unnamed.unnamed {
+                    reject_task_data_attrs(&field.attrs)?;
+                }
             }
-            // A field serde never reads cannot be sent, so a form must not offer it.
-            if options.has_any(&["skip", "skip_deserializing"]) {
-                continue;
+            Fields::Unit => {}
+        },
+        Data::Enum(data) => {
+            for variant in &data.variants {
+                reject_task_data_attrs(&variant.attrs)?;
+                for field in &variant.fields {
+                    reject_task_data_attrs(&field.attrs)?;
+                }
             }
-            let ty = &field.ty;
-            let ty_text = quote!(#ty).to_string().replace(' ', "");
-            // A field serde skips or reads with the product's own function, or of a generic type,
-            // may have a type without serde code to read values from.
-            let own_way = options.has_any(&[
-                "with",
-                "deserialize_with",
-                "serialize_with",
-                "skip",
-                "skip_deserializing",
-                "skip_serializing",
-            ]);
-            let choices = if converted || own_way || mentions_any(ty, &generic_types) {
-                quote!(::downbeat::__private::Choices::default())
-            } else {
-                quote!(::downbeat::__private::choices::<#ty>())
-            };
-            let description = crate::doc::doc_text(&field.attrs).map_or_else(
-                || quote!(::std::option::Option::None),
-                |text| quote!(::std::option::Option::Some(#text.to_owned())),
-            );
-            fields.push(quote! {{
-                let choices = #choices;
-                ::downbeat::FieldShape::__new(
-                    #read.to_owned(),
-                    #ty_text.to_owned(),
-                    #compared,
-                    choices.values,
-                    choices.list,
-                    #description,
-                )
-            }});
         }
-    } else if let Some(attribute) = input.attrs.iter().find(|a| a.path().is_ident("task_data")) {
-        return Err(syn::Error::new_spanned(attribute, "#[task_data(…)] belongs on a field of a struct"));
+        Data::Union(data) => {
+            for field in &data.fields.named {
+                reject_task_data_attrs(&field.attrs)?;
+            }
+        }
     }
 
     let identity = (!not_compared.is_empty()).then(|| {
@@ -97,10 +76,80 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
         impl #impl_generics ::downbeat::TaskData for #name #type_generics #where_clause {
             #identity
             fn shape() -> ::downbeat::Shape {
-                ::downbeat::Shape::with_fields(#type_name, vec![#(#fields),*])
+                ::downbeat::Shape::with_fields(#type_name, ::std::vec![#(#fields),*])
             }
         }
     })
+}
+
+fn named_fields(
+    named: &syn::FieldsNamed,
+    container: &SerdeOptions,
+    converted: bool,
+    generic_params: &[&syn::Ident],
+) -> syn::Result<(Vec<TokenStream>, Vec<String>)> {
+    let mut fields = Vec::new();
+    let mut not_compared = Vec::new();
+    for field in &named.named {
+        let ident = field.ident.as_ref().expect("named field");
+        let options = serde_options(&field.attrs);
+        if let Some(flatten) = options.flatten {
+            return Err(syn::Error::new(
+                flatten,
+                "TaskData cannot describe a flattened field; write its fields in this struct",
+            ));
+        }
+        let rust_name = ident.to_string().trim_start_matches("r#").to_owned();
+        // The names serde writes and reads: the field's own rename, else the struct's rule.
+        let name = |own: &Option<String>, rule: &Option<String>| {
+            own.clone()
+                .unwrap_or_else(|| rule.as_deref().map_or_else(|| rust_name.clone(), |rule| renamed(rule, &rust_name)))
+        };
+        let written = name(&options.rename.serialize, &container.rename_all.serialize);
+        let read = name(&options.rename.deserialize, &container.rename_all.deserialize);
+        let compared = !has_not_compared(field)?;
+        // A field serde never writes is in no identity, so there is nothing to leave out.
+        if !compared && !options.has_any(&["skip", "skip_serializing"]) {
+            not_compared.push(written);
+        }
+        // A field serde never reads cannot be sent, so a form must not offer it.
+        if options.has_any(&["skip", "skip_deserializing"]) {
+            continue;
+        }
+        let ty = &field.ty;
+        let ty_text = quote!(#ty).to_string().replace(' ', "");
+        // A field serde skips or reads with the product's own function, or of a generic
+        // or non-'static type, may have a type without serde code to read values from.
+        let own_way = options.has_any(&[
+            "with",
+            "deserialize_with",
+            "serialize_with",
+            "skip",
+            "skip_deserializing",
+            "skip_serializing",
+        ]);
+        let choices = if converted || own_way || mentions_any(ty, generic_params) || mentions_non_static_lifetime(ty) {
+            quote!(::downbeat::__private::Choices::default())
+        } else {
+            quote!(::downbeat::__private::choices::<#ty>())
+        };
+        let description = crate::doc::doc_text(&field.attrs).map_or_else(
+            || quote!(::std::option::Option::None),
+            |text| quote!(::std::option::Option::Some(::std::string::String::from(#text))),
+        );
+        fields.push(quote! {{
+            let choices = #choices;
+            ::downbeat::FieldShape::__new(
+                ::std::string::String::from(#read),
+                ::std::string::String::from(#ty_text),
+                #compared,
+                choices.values,
+                choices.list,
+                #description,
+            )
+        }});
+    }
+    Ok((fields, not_compared))
 }
 
 /// A name serde gives one way when written and maybe another when read.
@@ -205,16 +254,56 @@ fn renamed(rule: &str, field: &str) -> String {
     }
 }
 
-/// Whether the type names one of these generic parameters anywhere in it.
-fn mentions_any(ty: &syn::Type, generic_types: &[&syn::Ident]) -> bool {
-    fn walk(tokens: TokenStream, generic_types: &[&syn::Ident]) -> bool {
-        tokens.into_iter().any(|token| match token {
-            proc_macro2::TokenTree::Ident(ident) => generic_types.contains(&&ident),
-            proc_macro2::TokenTree::Group(group) => walk(group.stream(), generic_types),
-            _ => false,
-        })
+/// Whether the type names one of these generic type or const parameters anywhere in it.
+fn mentions_any(ty: &syn::Type, generic_params: &[&syn::Ident]) -> bool {
+    fn walk(tokens: TokenStream, generic_params: &[&syn::Ident]) -> bool {
+        let mut iter = tokens.into_iter().peekable();
+        while let Some(token) = iter.next() {
+            match token {
+                // Skip lifetime identifiers so `'T` does not match a type or const parameter `T`.
+                proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '\'' => {
+                    if matches!(iter.peek(), Some(proc_macro2::TokenTree::Ident(_))) {
+                        iter.next();
+                    }
+                }
+                proc_macro2::TokenTree::Ident(ident) if generic_params.contains(&&ident) => return true,
+                proc_macro2::TokenTree::Group(group) if walk(group.stream(), generic_params) => return true,
+                _ => {}
+            }
+        }
+        false
     }
-    !generic_types.is_empty() && walk(quote!(#ty), generic_types)
+    !generic_params.is_empty() && walk(quote!(#ty), generic_params)
+}
+
+/// Whether the type names any lifetime other than `'static`.
+fn mentions_non_static_lifetime(ty: &syn::Type) -> bool {
+    fn walk(tokens: TokenStream) -> bool {
+        let mut iter = tokens.into_iter().peekable();
+        while let Some(token) = iter.next() {
+            match token {
+                proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '\'' => {
+                    if let Some(proc_macro2::TokenTree::Ident(ident)) = iter.peek() {
+                        if ident != "static" {
+                            return true;
+                        }
+                        iter.next();
+                    }
+                }
+                proc_macro2::TokenTree::Group(group) if walk(group.stream()) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+    walk(quote!(#ty))
+}
+
+fn reject_task_data_attrs(attrs: &[syn::Attribute]) -> syn::Result<()> {
+    if let Some(attribute) = attrs.iter().find(|a| a.path().is_ident("task_data")) {
+        return Err(syn::Error::new_spanned(attribute, TASK_DATA_PLACE));
+    }
+    Ok(())
 }
 
 fn has_not_compared(field: &syn::Field) -> syn::Result<bool> {
@@ -234,7 +323,9 @@ fn has_not_compared(field: &syn::Field) -> syn::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::renamed;
+    use quote::quote;
+
+    use super::{TASK_DATA_PLACE, expand, mentions_any, mentions_non_static_lifetime, renamed};
 
     #[test]
     fn each_rename_all_rule_names_a_field_as_serde_does() {
@@ -252,5 +343,68 @@ mod tests {
             assert_eq!(renamed(rule, "request_id"), expected, "{rule}");
         }
         assert_eq!(renamed("camelCase", "id"), "id");
+    }
+
+    #[test]
+    fn mentions_any_finds_type_and_const_params_without_matching_lifetimes() {
+        let t: syn::Ident = syn::parse_quote!(T);
+        let n: syn::Ident = syn::parse_quote!(N);
+        let params = [&t, &n];
+        assert!(mentions_any(&syn::parse_quote!(Option<T>), &params));
+        assert!(mentions_any(&syn::parse_quote!([u8; N]), &params));
+        assert!(!mentions_any(&syn::parse_quote!(&'T str), &params));
+        assert!(!mentions_any(&syn::parse_quote!(Venue), &params));
+    }
+
+    #[test]
+    fn mentions_non_static_lifetime_ignores_static_and_path_segments() {
+        assert!(mentions_non_static_lifetime(&syn::parse_quote!(&'a str)));
+        assert!(mentions_non_static_lifetime(&syn::parse_quote!(std::borrow::Cow<'a, str>)));
+        assert!(mentions_non_static_lifetime(&syn::parse_quote!(&'_ str)));
+        assert!(!mentions_non_static_lifetime(&syn::parse_quote!(&'static str)));
+        assert!(!mentions_non_static_lifetime(&syn::parse_quote!(a::Venue)));
+    }
+
+    #[test]
+    fn rejects_task_data_attribute_outside_named_struct_fields() {
+        let cases = [
+            quote!(
+                #[task_data(not_compared)]
+                struct S {
+                    x: u32,
+                }
+            ),
+            quote!(
+                #[task_data(not_compared)]
+                struct Unit;
+            ),
+            quote!(
+                struct Tuple(#[task_data(not_compared)] u32);
+            ),
+            quote!(
+                enum E {
+                    #[task_data(not_compared)]
+                    A,
+                }
+            ),
+            quote!(
+                enum E {
+                    A {
+                        #[task_data(not_compared)]
+                        x: u32,
+                    },
+                }
+            ),
+            quote!(
+                enum E {
+                    A(#[task_data(not_compared)] u32),
+                }
+            ),
+            quote!(union U { #[task_data(not_compared)] x: u32 }),
+        ];
+        for case in cases {
+            let err = expand(case.clone()).expect_err(&format!("expected error for {case}"));
+            assert_eq!(err.to_string(), TASK_DATA_PLACE, "for {case}");
+        }
     }
 }

@@ -1,0 +1,5 @@
+error: #[task_data(not_compared)] belongs on a named field of a struct
+ --> tests/compile_fail/task_data_on_enum_field.rs:7:9
+  |
+7 |         #[task_data(not_compared)]
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^

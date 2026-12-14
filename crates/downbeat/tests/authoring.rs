@@ -446,6 +446,72 @@ struct Tagged<T: Serialize + serde::de::DeserializeOwned + Send + Sync + 'static
     exchange: Venue,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct Envelope<T> {
+    payload: T,
+    exchange: Venue,
+}
+
+struct NonSerde;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(bound = "")]
+struct PhantomTagged<T> {
+    marker: std::marker::PhantomData<T>,
+    exchange: Venue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(bound(serialize = "[u8; N]: Serialize", deserialize = "[u8; N]: serde::Deserialize<'de>"))]
+struct FixedBytes<const N: usize> {
+    bytes: [u8; N],
+    exchange: Venue,
+}
+
+mod a {
+    pub(super) use super::Venue;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct Borrowed<'a> {
+    text: std::borrow::Cow<'a, str>,
+    venue: a::Venue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[allow(dead_code)]
+struct BorrowedRef<'a> {
+    #[serde(borrow)]
+    text: &'a str,
+    venue: a::Venue,
+}
+
+mod derive_hygiene {
+    #[allow(unused_macros)]
+    macro_rules! vec {
+        ($($t:tt)*) => {
+            compile_error!("unqualified vec! used by derive")
+        };
+    }
+
+    #[allow(dead_code)]
+    trait ToOwned {
+        fn to_owned(&self) -> !;
+    }
+
+    impl ToOwned for str {
+        fn to_owned(&self) -> ! {
+            unreachable!()
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, downbeat::TaskData)]
+    pub(super) struct Shadowed {
+        /// A field with a doc comment in a shadowed scope.
+        pub(super) count: u32,
+    }
+}
+
 fn field<'a>(shape: &'a Shape, name: &str) -> &'a FieldShape {
     shape.fields.iter().find(|field| field.name == name).unwrap()
 }
@@ -483,6 +549,31 @@ fn a_field_read_its_own_way_or_of_a_generic_type_lists_none() {
     let tagged = Tagged::<Venue>::shape();
     assert!(field(&tagged, "tag").values.is_empty());
     assert_eq!(field(&tagged, "exchange").values, ["nse", "bse"]);
+}
+
+#[test]
+fn generic_task_data_works_for_unbounded_type_const_phantom_and_lifetime_params() {
+    let envelope = Envelope::<u32>::shape();
+    assert!(field(&envelope, "payload").values.is_empty());
+    assert_eq!(field(&envelope, "exchange").values, ["nse", "bse"]);
+
+    let phantom = PhantomTagged::<NonSerde>::shape();
+    assert!(field(&phantom, "marker").values.is_empty());
+    assert_eq!(field(&phantom, "exchange").values, ["nse", "bse"]);
+
+    let fixed = FixedBytes::<4>::shape();
+    assert!(field(&fixed, "bytes").values.is_empty());
+    assert_eq!(field(&fixed, "exchange").values, ["nse", "bse"]);
+
+    let borrowed = Borrowed::<'static>::shape();
+    assert!(field(&borrowed, "text").values.is_empty());
+    assert_eq!(field(&borrowed, "venue").values, ["nse", "bse"]);
+
+    let shadowed = derive_hygiene::Shadowed::shape();
+    assert_eq!(
+        field(&shadowed, "count").description.as_deref(),
+        Some("A field with a doc comment in a shadowed scope.")
+    );
 }
 
 #[test]

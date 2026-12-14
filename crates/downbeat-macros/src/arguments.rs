@@ -1,5 +1,5 @@
-//! The arguments of `#[task(…)]` and `#[program(…)]`: only the task's `name`. Every other setting
-//! is written on the task's pipeline entry, so one block says how, when and where it runs.
+//! The arguments of `#[task(…)]`: only the task's `name`. Every other setting is written on the
+//! task's pipeline entry, so one block says how, when and where it runs.
 
 use proc_macro2::TokenStream;
 use syn::punctuated::Punctuated;
