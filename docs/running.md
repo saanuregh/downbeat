@@ -60,6 +60,10 @@ console variables only to `server`.
   runs back to the queue. Match `Settings::stop_within` to your platform's SIGTERM-to-SIGKILL
   timeout. On an unclean crash (`SIGKILL` or OOM), leased runs wait for `Settings::lease` (default
   3 min) to expire before the reaper re-queues them.
+- **Containers and PID 1**: when a worker runs as PID 1, it reaps killed run process groups itself
+  so interrupted `run_program` subprocesses do not stay zombies. Running containers with an init
+  process (`docker --init`, ECS `initProcessEnabled`, or `tini`) is still recommended for PID 1
+  signal forwarding and any subprocess that starts its own process group.
 - **Migrations**: by default, roles apply pending `downbeat` schema migrations on start under an
   advisory lock. To migrate in a separate deploy step instead, set
   `definition.migrations(Migrations::Manual)` and run `<binary> migrate` before deploying.

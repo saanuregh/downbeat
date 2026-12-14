@@ -154,6 +154,9 @@ impl Process {
             }
             let status = child.wait();
             drop(guard);
+            if group == Group::Own {
+                reap_group(pid);
+            }
             let _ = sender.send(status);
         });
         if let Err(error) = started {
@@ -161,7 +164,10 @@ impl Process {
             // which no other thread waits for, since the waiting thread never started.
             unsafe {
                 libc::kill(if group == Group::Own { -pid } else { pid }, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+            reap_pid(pid);
+            if group == Group::Own {
+                reap_group(pid);
             }
             return Err(error);
         }
@@ -207,6 +213,32 @@ impl Drop for Process {
     }
 }
 
+/// Reaps a single direct child, retrying on `EINTR`.
+fn reap_pid(pid: i32) {
+    loop {
+        // SAFETY: waitpid waits for a direct child we started, writing nowhere.
+        if unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) } != -1
+            || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+        {
+            return;
+        }
+    }
+}
+
+/// Reaps any reparented members of process group `pgid` (for when the worker is PID 1 or a
+/// subreaper and a killed child died before reaping its own subprocesses). Touches no other
+/// process group, and returns immediately with `ECHILD` when an init process reaps them.
+fn reap_group(pgid: i32) {
+    loop {
+        // SAFETY: waitpid(-pgid, null, 0) waits only for this process's own children in group
+        // `pgid`, writing nowhere.
+        let result = unsafe { libc::waitpid(-pgid, std::ptr::null_mut(), 0) };
+        if result == -1 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
 /// Waits until the process exits and leaves it unreaped, so its id stays its own.
 fn wait_without_reaping(pid: i32) -> io::Result<()> {
     let id = libc::id_t::try_from(pid).expect("a process id is positive");
@@ -241,4 +273,81 @@ pub(crate) fn terminate_own_group() {
 pub(crate) fn describe_exit(status: ExitStatus) -> (Option<i32>, Option<i32>) {
     use std::os::unix::process::ExitStatusExt;
     (status.code(), status.signal())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    use super::{Group, Launch, Spawner};
+
+    struct SubreaperGuard;
+
+    impl SubreaperGuard {
+        fn enable() -> Self {
+            // SAFETY: PR_SET_CHILD_SUBREAPER takes a plain integer flag (1 = on).
+            assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0, "PR_SET_CHILD_SUBREAPER failed");
+            Self
+        }
+    }
+
+    impl Drop for SubreaperGuard {
+        fn drop(&mut self) {
+            // SAFETY: restores the test process's subreaper flag to 0.
+            unsafe {
+                libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn killing_a_group_leader_reaps_reparented_members_when_subreaper() {
+        let _subreaper = SubreaperGuard::enable();
+        let spawner = Spawner::new();
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 60 & echo $!; exec sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut process = spawner.spawn(Launch { command, socket: None, group: Group::Own }).await.unwrap();
+        let mut stdout = process.child_pipes.stdout.take().unwrap();
+        let mut line = [0_u8; 32];
+        let mut buf = Vec::new();
+        loop {
+            let n = stdout.read(&mut line).unwrap();
+            assert!(n > 0, "child exited before printing grandchild pid");
+            buf.extend_from_slice(&line[..n]);
+            if buf.contains(&b'\n') {
+                break;
+            }
+        }
+        let grandchild_pid: i32 = String::from_utf8(buf).unwrap().trim().parse().unwrap();
+        let proc_status = format!("/proc/{grandchild_pid}/status");
+        assert!(std::path::Path::new(&proc_status).exists(), "grandchild {grandchild_pid} should be running");
+
+        // Kill the group leader directly so it dies before reaping its own child, forcing the
+        // kernel to reparent the grandchild to this subreaper process (just as PID 1 does).
+        // SAFETY: sending SIGKILL to a direct child we spawned and have not yet reaped.
+        unsafe {
+            libc::kill(process.pid, libc::SIGKILL);
+        }
+        let _ = process.wait().await.unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if !std::path::Path::new(&proc_status).exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let status = std::fs::read_to_string(&proc_status).unwrap_or_default();
+        // Clean up the leaked zombie before panicking so the test process stays tidy.
+        unsafe {
+            libc::waitpid(grandchild_pid, std::ptr::null_mut(), libc::WNOHANG);
+        }
+        panic!("grandchild {grandchild_pid} was not reaped after leader died:\n{status}");
+    }
 }
