@@ -1,5 +1,6 @@
 //! A worker's handle on one child process, which serves one run.
 
+use std::ffi::OsString;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::process::{Command, Stdio};
@@ -10,12 +11,26 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 
 use crate::child_process::protocol::{self, FromChild, ToChild};
-use crate::env::{API_KEY, CHILD_FD, COOKIE_KEY, OIDC_CLIENT_SECRET};
+use crate::env::{BUILD, CHILD_FD, LOG_FORMAT};
 use crate::process::{Group, Launch, Process, Spawner};
 
 /// Bounded IPC buffer from a child to its worker, so a chatty child hits socket backpressure
 /// instead of growing worker memory without bound.
 const CHILD_MESSAGE_BUFFER: usize = 32;
+
+/// `DOWNBEAT_` variables a child process needs; every other `DOWNBEAT_` variable (database URL,
+/// API keys, console secrets, and any future engine setting) is stripped before spawning.
+const ALLOWED_DOWNBEAT_VARS: &[&str] = &[CHILD_FD, LOG_FORMAT, BUILD];
+
+/// Returns the `DOWNBEAT_` variable names from `keys` that a child process must not inherit.
+fn stripped_downbeat_vars(keys: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    keys.into_iter()
+        .filter(|key| {
+            let bytes = key.as_encoded_bytes();
+            bytes.starts_with(b"DOWNBEAT_") && !ALLOWED_DOWNBEAT_VARS.iter().any(|allowed| bytes == allowed.as_bytes())
+        })
+        .collect()
+}
 
 /// A child, killed with its process group when the handle is dropped.
 pub(crate) struct ChildHandle {
@@ -29,15 +44,14 @@ impl ChildHandle {
     pub(crate) async fn start(spawner: &Spawner, ready_within: Duration) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         let mut command = Command::new(std::env::current_exe()?);
-        // Task code has no use for the console's secrets or an operator's API key, so the child does
-        // not inherit them. It can still read the worker's environment through /proc; the docs say
-        // to keep the console apart.
-        command
-            .env(CHILD_FD, "3")
-            .env_remove(COOKIE_KEY)
-            .env_remove(OIDC_CLIENT_SECRET)
-            .env_remove(API_KEY)
-            .stdin(Stdio::null());
+        // Task code has no use for the engine's database URL, API keys, console secrets, or other
+        // engine settings, so the child inherits only the `DOWNBEAT_` variables it needs. It can
+        // still read the worker's environment through /proc; the docs say to keep the console
+        // apart.
+        for key in stripped_downbeat_vars(std::env::vars_os().map(|(key, _)| key)) {
+            command.env_remove(key);
+        }
+        command.env(CHILD_FD, "3").stdin(Stdio::null());
         let process = spawner.spawn(Launch { command, socket: Some(OwnedFd::from(theirs)), group: Group::Own }).await?;
 
         ours.set_nonblocking(true)?;
@@ -74,5 +88,45 @@ impl ChildHandle {
     /// The next message, or `None` once the child has closed its end (it exited or crashed).
     pub(crate) async fn next(&mut self) -> Option<FromChild> {
         self.messages.recv().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::{ALLOWED_DOWNBEAT_VARS, stripped_downbeat_vars};
+    use crate::env;
+
+    #[test]
+    fn strips_all_downbeat_vars_except_allowlist() {
+        let mut keys: Vec<OsString> = env::ALL.iter().map(OsString::from).collect();
+        let non_utf8_downbeat = OsString::from_vec(b"DOWNBEAT_\xff_SECRET".to_vec());
+        keys.extend([
+            OsString::from("DOWNBEAT_FUTURE_SECRET"),
+            non_utf8_downbeat.clone(),
+            OsString::from("PATH"),
+            OsString::from("RUST_LOG"),
+            OsString::from("APP_DATABASE_URL"),
+            OsString::from("DOWNBEAT"),
+            OsString::from("downbeat_database_url"),
+        ]);
+
+        let removed = stripped_downbeat_vars(keys);
+
+        for allowed in ALLOWED_DOWNBEAT_VARS {
+            assert!(!removed.contains(&OsString::from(allowed)), "allowlisted {allowed} was stripped");
+        }
+        for kept in ["PATH", "RUST_LOG", "APP_DATABASE_URL", "DOWNBEAT", "downbeat_database_url"] {
+            assert!(!removed.contains(&OsString::from(kept)), "non-DOWNBEAT_ var {kept} was stripped");
+        }
+        for var in env::ALL {
+            if !ALLOWED_DOWNBEAT_VARS.contains(var) {
+                assert!(removed.contains(&OsString::from(var)), "engine var {var} was not stripped");
+            }
+        }
+        assert!(removed.contains(&OsString::from("DOWNBEAT_FUTURE_SECRET")));
+        assert!(removed.contains(&non_utf8_downbeat));
     }
 }

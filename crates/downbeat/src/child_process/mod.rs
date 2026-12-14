@@ -33,10 +33,20 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
 
 /// Runs the child until the worker closes the socket.
 pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> std::process::ExitCode {
+    // Claim and validate the inherited worker socket synchronously before logging or the Tokio
+    // runtime opens any file descriptors of its own, so `from_raw_fd` cannot collide with runtime
+    // epoll/eventfds or close an unowned descriptor.
+    let socket = match claim_socket(descriptor) {
+        Ok(socket) => socket,
+        Err(error) => {
+            eprintln!("downbeat child: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     // A task's log lines go to standard error, each inside a span that names its run.
     crate::cli::init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
-    match runtime.block_on(serve(definition, descriptor)) {
+    match runtime.block_on(serve(definition, socket)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("downbeat child: {error}");
@@ -45,30 +55,62 @@ pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> st
     }
 }
 
-/// Builds the definition, says it is ready, waits for the run, and serves it. Ends when the worker
-/// closes the socket, which it may do before the run, when the run loses its turn.
-async fn serve<S>(definition: fn() -> Definition<S>, descriptor: &str) -> Result<(), ProcessError> {
+/// Validates the worker's inherited socket descriptor, marks it close-on-exec, takes ownership, and
+/// switches it to non-blocking mode. Must run before logging or the Tokio runtime opens descriptors.
+fn claim_socket(descriptor: &str) -> Result<std::os::unix::net::UnixStream, ProcessError> {
     let descriptor: i32 = descriptor.parse().map_err(|_| ProcessError::Descriptor(descriptor.to_owned()))?;
     if descriptor < 3 {
         return Err(ProcessError::Descriptor(descriptor.to_string()));
     }
     let socket_error = |source| ProcessError::io("the socket to the worker", source);
-    // SAFETY: the worker started this process with its end of a socket pair on this descriptor
-    // (>= 3, never stdin/stdout/stderr or -1), which nothing else in the process owns.
+    let mut domain: libc::c_int = 0;
+    let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>()).expect("c_int fits in socklen_t");
+    // SAFETY: `domain` is an aligned `c_int` of `len` bytes. `getsockopt` queries socket metadata
+    // without taking ownership of or closing `descriptor`.
     #[allow(unsafe_code)]
-    let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    let rc = unsafe {
+        libc::getsockopt(
+            descriptor,
+            libc::SOL_SOCKET,
+            libc::SO_DOMAIN,
+            (&raw mut domain).cast::<libc::c_void>(),
+            &raw mut len,
+        )
+    };
+    if rc == -1 {
+        return Err(socket_error(std::io::Error::last_os_error()));
+    }
+    if usize::try_from(len) != Ok(std::mem::size_of::<libc::c_int>()) || domain != libc::AF_UNIX {
+        return Err(socket_error(std::io::Error::other(format!("descriptor {descriptor} is not a Unix socket"))));
+    }
     // The worker clears close-on-exec to hand the socket over; set it again before running
     // product code, so no subprocess spawned in `definition()` or a program step inherits the
     // socket and can write to the worker.
-    // SAFETY: fcntl only sets a flag on a descriptor this process owns.
+    // SAFETY: `descriptor` was just verified to be an open Unix socket (>= 3) inherited from the
+    // worker before any runtime or threads started; `fcntl` only sets `FD_CLOEXEC` on it.
     #[allow(unsafe_code)]
     if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
         return Err(socket_error(std::io::Error::last_os_error()));
     }
-    let registry = Registry::build_or_explain(definition())?;
-    let registry = Arc::new(registry);
+    // SAFETY: `claim_socket` runs at child startup before logging or Tokio opens descriptors,
+    // `descriptor >= 3` is not stdio, and `getsockopt(SO_DOMAIN)` verified it is an open `AF_UNIX`
+    // socket handed to this process with no other owner.
+    #[allow(unsafe_code)]
+    let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
     let socket = std::os::unix::net::UnixStream::from(owned);
     socket.set_nonblocking(true).map_err(socket_error)?;
+    Ok(socket)
+}
+
+/// Builds the definition, says it is ready, waits for the run, and serves it. Ends when the worker
+/// closes the socket, which it may do before the run, when the run loses its turn.
+async fn serve<S>(
+    definition: fn() -> Definition<S>,
+    socket: std::os::unix::net::UnixStream,
+) -> Result<(), ProcessError> {
+    let socket_error = |source| ProcessError::io("the socket to the worker", source);
+    let registry = Registry::build_or_explain(definition())?;
+    let registry = Arc::new(registry);
     let mut stream = UnixStream::from_std(socket).map_err(socket_error)?;
     protocol::write(&mut stream, &FromChild::Ready).await.map_err(|_| ProcessError::WorkerGone)?;
 
@@ -245,5 +287,83 @@ impl RunLink for ChildLink {
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = crate::task::TaskResult<()>> + Send + 'a>> {
         Box::pin(crate::program_runner::run_step(run, program, &self.registry.program_env, self.time_to_stop))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::{AsRawFd, IntoRawFd};
+
+    use super::claim_socket;
+    use crate::process_error::ProcessError;
+
+    #[test]
+    fn claim_socket_rejects_invalid_and_stdio_descriptors() {
+        for bad in ["", "not-a-fd", "-1", "0", "1", "2"] {
+            let err = claim_socket(bad).unwrap_err();
+            assert!(matches!(err, ProcessError::Descriptor(_)), "descriptor {bad:?}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn claim_socket_rejects_unopened_descriptor_without_taking_ownership() {
+        let err = claim_socket("999999").unwrap_err();
+        match err {
+            ProcessError::Io { source, .. } => assert_eq!(source.raw_os_error(), Some(libc::EBADF)),
+            other => panic!("expected EBADF io error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn claim_socket_rejects_non_socket_fd_without_closing_it() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let err = claim_socket(&file.as_raw_fd().to_string()).unwrap_err();
+        match err {
+            ProcessError::Io { source, .. } => assert_eq!(source.raw_os_error(), Some(libc::ENOTSOCK)),
+            other => panic!("expected ENOTSOCK io error, got {other:?}"),
+        }
+        // `file` must still be open; `claim_socket` must not have wrapped or closed it.
+        assert!(file.metadata().is_ok());
+    }
+
+    #[test]
+    fn claim_socket_rejects_non_unix_socket_without_closing_it() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let err = claim_socket(&listener.as_raw_fd().to_string()).unwrap_err();
+        match err {
+            ProcessError::Io { source, .. } => {
+                assert!(source.to_string().contains("not a Unix socket"), "unexpected error: {source}");
+            }
+            other => panic!("expected io error, got {other:?}"),
+        }
+        // `listener` must still be open; `claim_socket` must not have wrapped or closed it.
+        assert!(listener.local_addr().is_ok());
+    }
+
+    #[test]
+    fn claim_socket_accepts_unix_socket_sets_cloexec_and_nonblocking() {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let raw = theirs.into_raw_fd();
+        // Simulate the worker clearing FD_CLOEXEC before exec.
+        // SAFETY: `raw` is an open Unix socket owned exclusively by this test.
+        #[allow(unsafe_code)]
+        let cleared = unsafe { libc::fcntl(raw, libc::F_SETFD, 0) };
+        assert_ne!(cleared, -1);
+
+        let mut claimed = claim_socket(&raw.to_string()).unwrap();
+
+        // SAFETY: `claimed` owns its descriptor for the duration of this call.
+        #[allow(unsafe_code)]
+        let flags = unsafe { libc::fcntl(claimed.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags, -1);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "FD_CLOEXEC was not restored");
+
+        let mut buf = [0u8; 4];
+        assert_eq!(claimed.read(&mut buf).unwrap_err().kind(), ErrorKind::WouldBlock);
+
+        ours.write_all(b"ping").unwrap();
+        claimed.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ping");
     }
 }

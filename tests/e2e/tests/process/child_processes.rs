@@ -187,12 +187,36 @@ async fn a_function_does_not_see_the_console_secrets() {
     assert_eq!(ended.status, "succeeded", "{ended:?}");
     let seen = ended.output.as_ref().and_then(|output| output["text"].as_str()).unwrap_or_default().to_owned();
     let seen: Vec<&str> = seen.split(',').collect();
-    for secret in ["DOWNBEAT_COOKIE_KEY", "DOWNBEAT_OIDC_CLIENT_SECRET"] {
-        assert!(!seen.contains(&secret), "the function sees {secret}: {seen:?}");
-    }
-    for kept in ["DOWNBEAT_DATABASE_URL", "DOWNBEAT_OIDC_CLIENT_ID", "DOWNBEAT_CHILD_FD"] {
-        assert!(seen.contains(&kept), "the function no longer sees {kept}: {seen:?}");
-    }
+    assert_eq!(seen, vec!["DOWNBEAT_CHILD_FD"], "unexpected DOWNBEAT_* variables in child: {seen:?}");
+}
+
+#[tokio::test]
+async fn a_function_sees_only_allowed_downbeat_variables() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let api_keys = format!("billing={}", "0".repeat(64));
+    let _app = App::with_env(
+        &database,
+        &["worker"],
+        ScheduleGroup::Base,
+        &[
+            ("DOWNBEAT_QUEUES", "default=1"),
+            ("DOWNBEAT_API_KEYS", &api_keys),
+            ("DOWNBEAT_API_KEY", "secret-key"),
+            ("DOWNBEAT_LOG_FORMAT", "json"),
+            ("DOWNBEAT_BUILD", "test-build"),
+        ],
+    );
+    let run = client.start(names_its_downbeat_variables, ()).await.unwrap().run_id();
+    let ended = finished(&database.pool, run, SOON).await;
+    assert_eq!(ended.status, "succeeded", "{ended:?}");
+    let seen = ended.output.as_ref().and_then(|output| output["text"].as_str()).unwrap_or_default().to_owned();
+    let seen: Vec<&str> = seen.split(',').collect();
+    assert_eq!(
+        seen,
+        vec!["DOWNBEAT_BUILD", "DOWNBEAT_CHILD_FD", "DOWNBEAT_LOG_FORMAT"],
+        "unexpected DOWNBEAT_* variables in child: {seen:?}",
+    );
 }
 
 // 3.5: a child that exits with a status of its own while its function runs.
@@ -395,7 +419,7 @@ async fn a_child_holds_no_database_connection_while_its_function_runs() {
 
 #[test]
 fn invalid_child_socket_descriptors_are_rejected_cleanly() {
-    for bad in ["-1", "0", "1", "2", "not-a-fd"] {
+    for bad in ["-1", "0", "1", "2", "3", "4", "999", "not-a-fd"] {
         let (ok, output) = support::e2e_app_with(&[], &[("DOWNBEAT_CHILD_FD", bad)]);
         assert!(!ok, "DOWNBEAT_CHILD_FD={bad} should fail: {output}");
         assert!(output.contains("downbeat child:"), "DOWNBEAT_CHILD_FD={bad}: {output}");
