@@ -55,6 +55,7 @@ impl Simulator {
     pub(super) fn is_claimable(&self, idx: usize, run: &SimRun) -> bool {
         run.status == SimRunStatus::Queued
             && !run.waiting_turn_blocked
+            && run.expires_at.is_none_or(|e| e > self.now)
             && !self.is_paused_for(&run.task, &run.queue)
             && self.queue_has_slot(&run.queue)
             && self.turn_free_for_claim(idx, run)
@@ -430,6 +431,9 @@ impl Simulator {
     }
 
     pub(super) fn spawn_children(&mut self, parent: &str, chain_id: Uuid, for_date: NaiveDate, dry_run: bool) {
+        if self.chains.get(&chain_id).is_some_and(|c| c.cancelled) {
+            return;
+        }
         let children: Vec<&RegisteredTask> = self.registry.children_created(parent, dry_run).collect();
         let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
         let mut to_create = Vec::new();

@@ -48,6 +48,9 @@ impl RunLink for SimRunLink {
             Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
         } else {
             let outcome = self.program_handler.as_ref().map(|handler| handler.lock().expect("sim program")(&program));
+            if matches!(outcome, Some(Outcome::Stopped(_))) {
+                run.cancelled.cancel();
+            }
             self.programs.lock().expect("sim programs").push(program.clone());
             match outcome {
                 None => Err(TaskError::msg(format!(
@@ -57,7 +60,12 @@ impl RunLink for SimRunLink {
                 Some(Outcome::Succeeded(())) => Ok(()),
                 Some(Outcome::Skipped(reason)) => Err(TaskError(TaskEnding::Skip(reason))),
                 Some(Outcome::NotReady(reason)) => Err(TaskError(TaskEnding::NotReady(reason))),
-                Some(Outcome::Failed(reason)) => Err(TaskError(TaskEnding::Fail(reason))),
+                Some(Outcome::Failed(message)) => Err(TaskError(TaskEnding::ProgramFailed {
+                    message,
+                    code: None,
+                    signal: None,
+                    stderr_tail: String::new(),
+                })),
                 Some(Outcome::Stopped(reason)) => Err(TaskError::msg(reason)),
             }
         };

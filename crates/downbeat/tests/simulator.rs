@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use downbeat::chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use downbeat::prelude::*;
-use downbeat::rpc::types::QueuedBecause;
+use downbeat::rpc::types::{FailedBecause, QueuedBecause};
 use downbeat::testing::{BackfillState, Pause, SimError, SimNoRunBecause, SimRunStatus, Simulator};
 use downbeat::{Event, Outcome, Started, date};
 
@@ -38,6 +38,16 @@ async fn process_feed(run: Run, count: u32) -> TaskResult<u32> {
 #[task]
 async fn run_cli(run: Run) -> TaskResult<()> {
     run.run_program(Program::new("echo").args(["ok"])).await
+}
+
+#[task]
+async fn two_programs(run: Run) -> TaskResult<()> {
+    let first = run.run_program(Program::new("step1")).await;
+    if first.is_err() && run.asked_to_stop() {
+        let _ = run.run_program(Program::new("step2")).await;
+        run.warn("noticed-stop");
+    }
+    first
 }
 
 #[task]
@@ -102,6 +112,7 @@ fn sim_definition(zone: downbeat::chrono_tz::Tz) -> Definition<FakeState> {
             .schedule(daily_at([time!("09:00"), time!("10:00")]).named("feed_morning"));
         p.task(process_feed).queue(HEAVY).after(fetch_feed.when_changed());
         p.task(run_cli);
+        p.task(two_programs);
         p.task(daily_task)
             .dates(weekdays)
             .expect_success_every(26.hours())
@@ -344,6 +355,7 @@ async fn dst_spring_forward_and_queue_slots_with_priority() {
         p.task(fetch_feed);
         p.task(process_feed);
         p.task(run_cli);
+        p.task(two_programs);
         p.task(daily_task);
         p.task(account_task);
         p.task(durable_and_frequent).queue(HEAVY).schedule(daily_at(time!("02:30")).named("spring_task"));
@@ -385,6 +397,7 @@ async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
         p.task(fetch_feed);
         p.task(process_feed);
         p.task(run_cli);
+        p.task(two_programs);
         p.task(daily_task);
         p.task(account_task);
         p.task(flaky_task)
@@ -441,6 +454,7 @@ async fn high_frequency_ten_day_simulation_runs_every_tick() {
         p.task(fetch_feed);
         p.task(process_feed);
         p.task(run_cli);
+        p.task(two_programs);
         p.task(daily_task).expect_success_every(26.hours()).schedule(daily_at(time!("09:00")).named("daily_watched"));
         p.task(account_task);
         p.task(durable_and_frequent).schedule(every(30.seconds()).named("every_30s"));
@@ -454,4 +468,253 @@ async fn high_frequency_ten_day_simulation_runs_every_tick() {
     assert_eq!(sim.runs_of(durable_and_frequent).len(), 10 * 2_880 - 1);
     assert_eq!(sim.runs_of(daily_task).len(), 10);
     assert!(!sim.is_overdue(daily_task));
+}
+
+#[tokio::test]
+async fn expired_queued_runs_expire_instead_of_executing() {
+    let monday = date!("2026-11-23");
+    let mut def = Definition::new(chrono_tz::UTC, || async {
+        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
+    });
+    def.pipeline("expiry_parity", |p| {
+        p.task(fetch_feed);
+        p.task(process_feed);
+        p.task(run_cli);
+        p.task(two_programs);
+        p.task(daily_task);
+        p.task(account_task);
+        p.task(durable_and_frequent)
+            .queue(HEAVY)
+            .schedule(daily_at(time!("09:00")).named("short_window").start_within(10.minutes()));
+        p.task(parked_task).queue(HEAVY).timeout(20.minutes());
+        p.task(off_task);
+        p.task(flaky_task);
+    });
+
+    // Caught-up occurrence whose `expires_at == now` (09:10) must expire, never execute.
+    let mut sim = Simulator::stubbed(def, monday.and_time(time!("08:55"))).unwrap();
+    sim.outage_until(monday.and_time(time!("09:10"))).await;
+    let runs = sim.runs_of(durable_and_frequent);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, SimRunStatus::Expired, "caught-up run at exact expires_at must expire");
+    assert_eq!(runs[0].calls, 0, "expired caught-up run must not execute");
+
+    // Queued run waiting behind a busy slot that frees at exact `expires_at` (09:10) must expire,
+    // not execute.
+    let tuesday = date!("2026-11-24");
+    sim.queue_slots(HEAVY, 1);
+    sim.advance_to(tuesday.and_time(time!("08:59"))).await;
+    sim.set_duration(parked_task, 11.minutes());
+    sim.start(parked_task, ()).for_date(tuesday).send().unwrap();
+    sim.advance_to(tuesday.and_time(time!("09:15"))).await;
+    let tue_run = sim.runs_of(durable_and_frequent).into_iter().find(|r| r.for_date == tuesday).unwrap();
+    assert_eq!(tue_run.status, SimRunStatus::Expired, "run blocked until exact expires_at must expire");
+    assert_eq!(tue_run.calls, 0, "expired run must not execute");
+}
+
+#[tokio::test]
+async fn run_program_failed_retries_and_stopped_cancels_token() {
+    let monday = date!("2026-11-23");
+    let mut def = Definition::new(chrono_tz::UTC, || async {
+        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
+    });
+    def.pipeline("program_parity", |p| {
+        p.task(fetch_feed);
+        p.task(process_feed);
+        p.task(run_cli).retries(2).retry_on([Failure::Error]).retry_after(1.minutes());
+        p.task(two_programs).retries(0);
+        p.task(daily_task);
+        p.task(account_task);
+        p.task(durable_and_frequent);
+        p.task(parked_task);
+        p.task(off_task);
+        p.task(flaky_task);
+    });
+
+    let mut sim = Simulator::of(def, monday.and_time(time!("09:00"))).unwrap();
+
+    // Outcome::Failed maps to TaskEnding::ProgramFailed -> retries under Failure::Error.
+    let attempts = Arc::new(AtomicU32::new(0));
+    let attempts_clone = Arc::clone(&attempts);
+    sim.on_program(run_cli, move |_| {
+        let n = attempts_clone.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == 1 { Outcome::Failed("transient exit".into()) } else { Outcome::Succeeded(()) }
+    });
+    let r1 = sim.start(run_cli, ()).even_if_queued().send().unwrap().run_id();
+    sim.advance_by(5.minutes()).await;
+    let run1 = sim.run(r1).unwrap();
+    assert_eq!(run1.status, SimRunStatus::Succeeded, "program failure must retry under Failure::Error");
+    assert_eq!(run1.calls, 2);
+    assert_eq!(run1.failures, 1);
+
+    // Exhausting retries on Outcome::Failed classifies as FailedBecause::ExitCode.
+    sim.on_program(run_cli, |_| Outcome::Failed("permanent exit".into()));
+    let r2 = sim.start(run_cli, ()).even_if_queued().send().unwrap().run_id();
+    sim.advance_by(10.minutes()).await;
+    let run2 = sim.run(r2).unwrap();
+    assert_eq!(run2.status, SimRunStatus::Failed);
+    assert_eq!(run2.calls, 3);
+    assert_eq!(run2.failures, 3);
+    assert_eq!(run2.failed_because, Some(FailedBecause::ExitCode));
+
+    // Outcome::Stopped cancels `run.asked_to_stop()` so the task observes it and cannot start step2.
+    sim.on_program(two_programs, |_| Outcome::Stopped("shutdown".into()));
+    let r3 = sim.start(two_programs, ()).send().unwrap().run_id();
+    sim.run_until_idle().await;
+    let run3 = sim.run(r3).unwrap();
+    assert_eq!(run3.status, SimRunStatus::Failed);
+    assert_eq!(run3.warnings, vec!["noticed-stop"], "Outcome::Stopped must cancel run.asked_to_stop()");
+    assert_eq!(run3.programs.len(), 1, "second program must not start after Outcome::Stopped");
+    assert_eq!(run3.programs[0].program(), "step1");
+}
+
+#[tokio::test]
+async fn mark_succeeded_enforces_failed_status_output_validation_and_reason() {
+    let monday = date!("2026-11-23");
+    let mut def = Definition::new(chrono_tz::UTC, || async {
+        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
+    });
+    def.pipeline("mark_guards", |p| {
+        p.task(fetch_feed);
+        p.task(process_feed);
+        p.task(run_cli);
+        p.task(two_programs);
+        p.task(daily_task);
+        p.task(account_task);
+        p.task(durable_and_frequent).after(flaky_task);
+        p.task(parked_task);
+        p.task(off_task);
+        p.task(flaky_task).retries(0).start_within(5.minutes());
+    });
+
+    let mut sim = Simulator::stubbed(def, monday.and_time(time!("09:00"))).unwrap();
+
+    // Queued run cannot be marked succeeded.
+    sim.set_workers_online(false);
+    let queued_id = sim.start(flaky_task, ()).even_if_queued().send().unwrap().run_id();
+    assert!(matches!(sim.mark_succeeded(queued_id, "ok"), Err(SimError::Conflict(_))));
+
+    // Running run cannot be marked succeeded.
+    sim.set_workers_online(true);
+    sim.set_duration(flaky_task, 1.minutes());
+    sim.stub_ok(flaky_task, "ok".into());
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(queued_id).unwrap().status, SimRunStatus::Running);
+    assert!(matches!(sim.mark_succeeded(queued_id, "ok"), Err(SimError::Conflict(_))));
+
+    // Succeeded run cannot be marked succeeded.
+    sim.advance_by(1.minutes()).await;
+    assert_eq!(sim.run(queued_id).unwrap().status, SimRunStatus::Succeeded);
+    assert!(matches!(sim.mark_succeeded(queued_id, "ok"), Err(SimError::Conflict(_))));
+
+    // Skipped run cannot be marked succeeded.
+    sim.set_duration(flaky_task, 0.seconds());
+    sim.stub(flaky_task, |_| skip("nothing to do"));
+    let skipped_id = sim.start(flaky_task, ()).even_if_queued().send().unwrap().run_id();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(skipped_id).unwrap().status, SimRunStatus::Skipped);
+    assert!(matches!(sim.mark_succeeded(skipped_id, "ok"), Err(SimError::Conflict(_))));
+
+    // Cancelled run cannot be marked succeeded.
+    sim.set_workers_online(false);
+    let cancelled_id = sim.start(flaky_task, ()).even_if_queued().send().unwrap().run_id();
+    sim.cancel(cancelled_id).unwrap();
+    assert_eq!(sim.run(cancelled_id).unwrap().status, SimRunStatus::Cancelled);
+    assert!(matches!(sim.mark_succeeded(cancelled_id, "ok"), Err(SimError::Conflict(_))));
+
+    // Expired run cannot be marked succeeded.
+    let expired_id = sim.start(flaky_task, ()).even_if_queued().send().unwrap().run_id();
+    sim.advance_by(6.minutes()).await;
+    assert_eq!(sim.run(expired_id).unwrap().status, SimRunStatus::Expired);
+    assert!(matches!(sim.mark_succeeded(expired_id, "ok"), Err(SimError::Conflict(_))));
+
+    // Failed run rejects wrong output type and oversized output.
+    sim.set_workers_online(true);
+    sim.stub(flaky_task, |_| Err(TaskError::msg("boom")));
+    let failed_id = sim.start(flaky_task, ()).even_if_queued().send().unwrap().run_id();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(failed_id).unwrap().status, SimRunStatus::Failed);
+    assert!(
+        matches!(sim.mark_succeeded(failed_id, 42_u32), Err(SimError::BadInput(_))),
+        "wrong output type must fail validation"
+    );
+    let oversized = "x".repeat(70 * 1024);
+    assert!(
+        matches!(sim.mark_succeeded(failed_id, oversized), Err(SimError::BadInput(_))),
+        "oversized output must fail MAX_VALUE_BYTES check"
+    );
+    assert_eq!(sim.run(failed_id).unwrap().status, SimRunStatus::Failed, "rejected mark leaves run Failed");
+
+    // Valid mark formats reason via reasons::marked_succeeded.
+    sim.mark_succeeded(failed_id, "repaired").unwrap();
+    let marked = sim.run(failed_id).unwrap();
+    assert_eq!(marked.status, SimRunStatus::Succeeded);
+    assert!(
+        marked.reason.as_deref().is_some_and(|r| r.starts_with("Marked as succeeded by simulator:")),
+        "reason should come from reasons::marked_succeeded, got {:?}",
+        marked.reason
+    );
+
+    // Cancelled chain: mark_succeeded marks the failed parent succeeded without spawning children.
+    let failed_in_cancelled = sim.start(flaky_task, ()).even_if_queued().send().unwrap().run_id();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(failed_in_cancelled).unwrap().status, SimRunStatus::Failed);
+    let cancelled_chain = sim.run(failed_in_cancelled).unwrap().chain_id;
+    sim.cancel_chain(cancelled_chain).unwrap();
+    assert!(matches!(sim.cancel_chain(cancelled_chain), Err(SimError::Conflict(_))));
+    assert!(matches!(sim.cancel_chain(uuid::Uuid::nil()), Err(SimError::UnknownChain(_))));
+
+    sim.mark_succeeded(failed_in_cancelled, "repaired-after-cancel").unwrap();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(failed_in_cancelled).unwrap().status, SimRunStatus::Succeeded);
+    assert!(
+        !sim.runs_of(durable_and_frequent).iter().any(|r| r.chain_id == cancelled_chain),
+        "mark_succeeded must not spawn children in a cancelled chain"
+    );
+}
+
+#[tokio::test]
+async fn manual_join_preserves_scheduled_due_at() {
+    let monday = date!("2026-11-23");
+    let mut def = Definition::new(chrono_tz::UTC, || async {
+        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
+    });
+    def.pipeline("join_due_at", |p| {
+        p.task(fetch_feed);
+        p.task(process_feed);
+        p.task(run_cli);
+        p.task(two_programs);
+        p.task(daily_task).schedule(daily_at(time!("09:00")).named("daily_nine"));
+        p.task(account_task);
+        p.task(durable_and_frequent);
+        p.task(parked_task);
+        p.task(off_task);
+        p.task(flaky_task);
+    });
+
+    let mut sim = Simulator::stubbed(def, monday.and_time(time!("08:55"))).unwrap();
+    sim.set_workers_online(false);
+    sim.advance_to(monday.and_time(time!("09:05"))).await;
+
+    let sched_due = monday.and_hms_opt(9, 0, 0).unwrap().and_utc();
+    let sched_runs = sim.runs_of(daily_task);
+    assert_eq!(sched_runs.len(), 1);
+    let sched_id = sched_runs[0].run_id;
+    assert_eq!(sched_runs[0].due_at, sched_due);
+
+    // Manual start at 09:05 joins the scheduled queued run without clobbering its 09:00 due_at.
+    let joined = sim.start(daily_task, ()).for_date(monday).send().unwrap();
+    assert_eq!(joined, Started::Joined(sched_id));
+    assert_eq!(sim.run(sched_id).unwrap().due_at, sched_due, "manual join must preserve scheduled due_at");
+
+    // Non-scheduled queued run still widens due_at when joined by a later manual start.
+    let manual1 = sim.start(parked_task, ()).for_date(monday).send().unwrap().run_id();
+    sim.advance_to(monday.and_time(time!("09:10"))).await;
+    let manual2 = sim.start(parked_task, ()).for_date(monday).send().unwrap();
+    assert_eq!(manual2, Started::Joined(manual1));
+    assert_eq!(
+        sim.run(manual1).unwrap().due_at,
+        monday.and_hms_opt(9, 10, 0).unwrap().and_utc(),
+        "non-scheduled queued run widens due_at on join"
+    );
 }

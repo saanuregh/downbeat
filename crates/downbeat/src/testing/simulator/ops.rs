@@ -436,17 +436,72 @@ impl Simulator {
         Ok(())
     }
 
-    /// Marks a failed/expired/cancelled run as succeeded (matching `runs.mark_succeeded`),
-    /// emitting `Event::Finished` and allowing `TaskRecovered` on the next watch pass.
+    /// Cancels a chain: marks it cancelled so nothing more is created in it, and cancels every
+    /// unfinished run in the chain (matching `chains.cancel`).
     ///
     /// # Errors
     ///
-    /// Returns [`SimError::UnknownRun`] or [`SimError::BadInput`] if `output` cannot be serialized.
+    /// Returns [`SimError::UnknownChain`] if `chain_id` does not exist, or [`SimError::Conflict`]
+    /// if the chain was already cancelled.
+    pub fn cancel_chain(&mut self, chain_id: Uuid) -> Result<(), SimError> {
+        let chain = self.chains.get_mut(&chain_id).ok_or(SimError::UnknownChain(chain_id))?;
+        if chain.cancelled {
+            return Err(SimError::Conflict("the chain was already cancelled".to_owned()));
+        }
+        chain.cancelled = true;
+        let indices = self.runs_by_chain.get(&chain_id).cloned().unwrap_or_default();
+        let reason = reasons::cancelled_with_chain("simulator");
+        let mut cancelled_any = false;
+        for index in indices {
+            if self.runs[index].status.is_finished() {
+                continue;
+            }
+            self.in_flight.retain(|flight| flight.run_index != index);
+            self.runs[index].status = SimRunStatus::Cancelled;
+            self.runs[index].finished_at = Some(self.now);
+            self.runs[index].queued_because = None;
+            self.runs[index].reason = Some(reason.clone());
+            let view = self.runs[index].to_view(&self.registry);
+            self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
+            self.mark_run_finished(index);
+            cancelled_any = true;
+        }
+        if cancelled_any {
+            self.unblock_waiting_turns();
+        }
+        Ok(())
+    }
+
+    /// Marks a failed run as succeeded (matching `runs.mark_succeeded`), validating `output`
+    /// against the task's output type, emitting `Event::Finished`, spawning downstream children
+    /// unless the run has `without_children` or its chain was cancelled, and allowing
+    /// `TaskRecovered` on the next watch pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimError::UnknownRun`] if `run_id` does not exist, [`SimError::Conflict`] if the
+    /// run is not [`SimRunStatus::Failed`], [`SimError::UnknownTask`] if the task is not in the
+    /// registry, or [`SimError::BadInput`] if `output` does not match the task's output type or
+    /// exceeds the value size limit.
     pub fn mark_succeeded<T: Serialize>(&mut self, run_id: Uuid, output: T) -> Result<(), SimError> {
         let index = *self.run_index_by_id.get(&run_id).ok_or(SimError::UnknownRun(run_id))?;
-        let value = serde_json::to_value(output).map_err(|e| SimError::BadInput(e.to_string()))?;
-        self.in_flight.retain(|flight| flight.run_index != index);
-        let (task_name, chain_id, for_date, dry_run, without_children, success_at) = {
+        let status = self.runs[index].status;
+        if status != SimRunStatus::Failed {
+            let message = if status.is_finished() {
+                format!("the run {}; only a failed run can be marked as succeeded", status.to_run_status())
+            } else {
+                "only a failed run can be marked as succeeded".to_owned()
+            };
+            return Err(SimError::Conflict(message));
+        }
+        let task_name = self.runs[index].task.clone();
+        let task = self.registry.task(&task_name).ok_or_else(|| SimError::UnknownTask(task_name.clone()))?;
+        let raw = serde_json::to_value(output).map_err(|e| SimError::BadInput(e.to_string()))?;
+        let what = format!("the output type of {task_name}");
+        let value = crate::guard::guarded(&what, || (task.spec.normalize_output)(raw, true)).map_err(|error| {
+            SimError::BadInput(format!("the output does not match {task_name}'s output type: {error}"))
+        })?;
+        let (chain_id, for_date, dry_run, without_children, success_at) = {
             let run = &mut self.runs[index];
             run.status = SimRunStatus::Succeeded;
             run.output = Some(value);
@@ -455,8 +510,8 @@ impl Simulator {
             run.queued_because = None;
             run.failed_because = None;
             run.skipped_because = None;
-            run.reason = Some("Marked succeeded by simulator.".to_owned());
-            (run.task.clone(), run.chain_id, run.for_date, run.dry_run, run.without_children, finished.max(self.now))
+            run.reason = Some(reasons::marked_succeeded("simulator", "marked in simulator"));
+            (run.chain_id, run.for_date, run.dry_run, run.without_children, finished.max(self.now))
         };
         let view = self.runs[index].to_view(&self.registry);
         self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
@@ -480,8 +535,10 @@ impl Simulator {
             id
         } else {
             let id = self.next_uuid();
-            self.chains
-                .insert(id, ChainState { backfill_id: new.backfill_id, ignore_conditions: new.ignore_conditions });
+            self.chains.insert(
+                id,
+                ChainState { backfill_id: new.backfill_id, ignore_conditions: new.ignore_conditions, cancelled: false },
+            );
             id
         };
         let seq = self.next_seq;
@@ -580,7 +637,9 @@ impl Simulator {
                 taken_from: Some((earlier_schedule, earlier_due_at)),
             });
         }
-        existing.due_at = existing.due_at.max(new.due_at);
+        if existing.schedule.is_none() {
+            existing.due_at = existing.due_at.max(new.due_at);
+        }
         Some(EnqueueOutcome::Joined { run_id: existing.run_id, taken_from: None })
     }
 

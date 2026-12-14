@@ -365,7 +365,7 @@ pub enum BackfillState {
 }
 
 /// Errors returned by [`super::Simulator`] operations (`start`, `run_now`, `backfill`, `cancel`,
-/// `mark_succeeded`).
+/// `cancel_chain`, `mark_succeeded`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SimError {
@@ -399,6 +399,9 @@ pub enum SimError {
     /// No simulated run has this id.
     #[error("no simulated run with id {0}")]
     UnknownRun(Uuid),
+    /// No simulated chain has this id.
+    #[error("no simulated chain with id {0}")]
+    UnknownChain(Uuid),
     /// The run is already finished.
     #[error("run {0} is already finished")]
     AlreadyFinished(Uuid),

@@ -31,6 +31,7 @@ pub(super) struct ScheduleState {
 pub(super) struct ChainState {
     pub(super) backfill_id: Option<i64>,
     pub(super) ignore_conditions: bool,
+    pub(super) cancelled: bool,
 }
 
 pub(super) struct ActivePause {
@@ -333,10 +334,18 @@ impl Simulator {
         if (self.server_online || self.workers_online) && self.sweep_expired_runs() {
             acted = true;
         }
+        let mut created_runs = false;
         if self.server_online && self.fire_due_schedules() {
             acted = true;
+            created_runs = true;
         }
         if self.server_online && self.drive_backfills() {
+            acted = true;
+            created_runs = true;
+        }
+        // Any run just created already past its expiry (e.g. caught-up occurrence at exact
+        // `expires_at`) must expire rather than be claimed on the same tick.
+        if created_runs && self.sweep_expired_runs() {
             acted = true;
         }
         if self.workers_online && self.claim_and_run_one().await {
