@@ -101,9 +101,21 @@ impl Deliver for FinishedRuns {
 impl Deliver for Events {
     async fn call(on_event: &OnEvent, _registry: &Registry, row: EventRow) -> bool {
         match serde_json::from_value::<Event>(row.detail) {
-            Err(error) => {
-                tracing::warn!(audit_id = row.audit_id, %error, "an event this build does not know is skipped");
+            Err(error) if row.stale => {
+                tracing::error!(
+                    audit_id = row.audit_id,
+                    %error,
+                    "an event this build does not know has been pending for a day and is dropped"
+                );
                 true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    audit_id = row.audit_id,
+                    %error,
+                    "an event this build does not know is left for a newer build; it will be tried again in five minutes"
+                );
+                false
             }
             Ok(_) if row.stale => {
                 tracing::error!(audit_id = row.audit_id, "on_event failed for a day; this event is dropped");

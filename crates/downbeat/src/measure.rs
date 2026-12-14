@@ -98,6 +98,12 @@ pub async fn prune<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<
     crate::store::pruning::prune(pool, &registry).await
 }
 
+/// One pass of pruning under the reaper's advisory lock, as the hourly loop runs it.
+pub async fn prune_if_leader<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
+    let registry = registry(definition)?;
+    crate::reaper::prune_if_leader(pool, &registry).await
+}
+
 /// One pass of callback delivery, as the server runs it every `poll`.
 pub async fn deliver_callbacks<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;

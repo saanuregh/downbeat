@@ -54,17 +54,71 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
     on_two_clocks(sweep, prune, stop).await;
 }
 
+/// A session-scoped Postgres advisory lock held on a dedicated pooled connection.
+///
+/// Unless [`release`](Self::release) unlocks the session cleanly, dropping the guard marks the
+/// connection [`close_on_drop`](sqlx::pool::PoolConnection::close_on_drop) so cancellation,
+/// panics, or unlock errors never return a still-locked session to the pool.
+struct AdvisoryLock {
+    key: i64,
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+}
+
+impl AdvisoryLock {
+    /// Tries to acquire `key` without waiting. Returns `Ok(None)` when another session holds it.
+    async fn try_acquire(pool: &PgPool, key: i64) -> sqlx::Result<Option<Self>> {
+        let conn = pool.acquire().await?;
+        let mut guard = Self { key, conn: Some(conn) };
+        let acquired: bool = if let Some(conn) = guard.conn.as_mut() {
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(key).fetch_one(&mut **conn).await?
+        } else {
+            false
+        };
+        if acquired {
+            Ok(Some(guard))
+        } else {
+            // Lock was not taken; disarm so `Drop` returns the connection cleanly to the pool.
+            drop(guard.conn.take());
+            Ok(None)
+        }
+    }
+
+    /// Unlocks the advisory lock so the connection can return to the pool cleanly.
+    ///
+    /// Keeps `self.conn` armed across the `.await` so dropping the future mid-unlock still closes
+    /// the connection in [`Drop`].
+    async fn release(mut self) -> sqlx::Result<()> {
+        if let Some(conn) = self.conn.as_mut() {
+            let unlocked: bool =
+                sqlx::query_scalar("SELECT pg_advisory_unlock($1)").bind(self.key).fetch_one(&mut **conn).await?;
+            if unlocked {
+                drop(self.conn.take());
+            } else {
+                tracing::warn!(key = self.key, "advisory lock was not held when releasing; closing connection");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AdvisoryLock {
+    fn drop(&mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            conn.close_on_drop();
+        }
+    }
+}
+
 /// Prunes history only if this process acquires the non-blocking advisory lock, preventing
 /// N-process stampedes on startup and on the hourly tick.
-async fn prune_if_leader(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let mut lock_conn = pool.acquire().await?;
-    let acquired: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(PRUNE_LOCK_KEY).fetch_one(&mut *lock_conn).await?;
-    if !acquired {
+pub(crate) async fn prune_if_leader(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    let Some(lock) = AdvisoryLock::try_acquire(pool, PRUNE_LOCK_KEY).await? else {
         return Ok(());
-    }
+    };
     let result = crate::store::pruning::prune(pool, registry).await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock($1)").bind(PRUNE_LOCK_KEY).execute(&mut *lock_conn).await;
+    if let Err(error) = lock.release().await {
+        tracing::warn!(%error, "could not release prune advisory lock; connection closed");
+    }
     result
 }
 

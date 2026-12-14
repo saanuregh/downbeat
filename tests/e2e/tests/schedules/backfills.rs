@@ -173,3 +173,38 @@ async fn a_backfill_moves_on_at_most_every_poll() {
         assert!(gap <= TimeDelta::seconds(10), "dates started {gap} apart: {created:?}");
     }
 }
+
+// Rolling deploy: an older server ignores running backfills for tasks or schedules it does not know
+// rather than locking and permanently failing them.
+#[tokio::test]
+async fn a_server_leaves_running_backfills_for_unknown_tasks_and_schedules_alone() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let unknown_task: i64 = sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by)
+         VALUES ('task_from_newer_build', '2030-01-01', '2030-01-02', '2030-01-01', 'test')
+         RETURNING backfill_id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let unknown_schedule: i64 = sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, schedule, from_date, to_date, reached, created_by)
+         VALUES ('backfilled_day', 'schedule_from_newer_build', '2030-01-31', '2030-01-31', '2030-01-31', 'test')
+         RETURNING backfill_id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+    // Drive a known backfill to completion so we know the server's backfill driver has polled.
+    let known = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-01-31", false).await;
+    wait_for_state(pool, known, "done").await;
+
+    for (label, id) in [("unknown task", unknown_task), ("unknown schedule", unknown_schedule)] {
+        let (state, reason) = backfill_state(pool, id).await;
+        assert_eq!(state, "running", "{label} backfill must stay running during rolling deploy; reason: {reason:?}");
+        assert_eq!(reason, None, "{label} backfill must have no failure reason");
+    }
+}

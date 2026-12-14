@@ -366,3 +366,53 @@ async fn an_app_with_only_the_worker_role_prunes() {
     eventually(pool, &format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.chain WHERE chain_id = '{old}')"), SOON).await;
     assert!(chains(pool).await.contains(&latest));
 }
+
+#[tokio::test]
+async fn pruning_deletes_auxiliary_tables_in_bounded_batches_and_skips_locked_rows() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    for statement in [
+        "CREATE TABLE public.idempotency_deletes (removed bigint)",
+        "CREATE FUNCTION public.count_idempotency_deletes() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             INSERT INTO public.idempotency_deletes SELECT count(*) FROM gone;
+             RETURN NULL;
+         END $$",
+        "CREATE TRIGGER count_idempotency_deletes AFTER DELETE ON downbeat.idempotency
+             REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION public.count_idempotency_deletes()",
+        "INSERT INTO downbeat.idempotency (actor, task_name, key, run_id, created_at)
+         SELECT 'local/local', 'echo', 'k-' || n, gen_random_uuid(), now() - interval '8 days'
+           FROM generate_series(1, 5200) AS n",
+        "INSERT INTO downbeat.occurrence_without_run (schedule, due_at, run_id, recorded_at, skipped_because) VALUES
+            ('s', now() - interval '3 days', gen_random_uuid(), now() - interval '3 days', 'joined'),
+            ('s', now() - interval '1 hour', gen_random_uuid(), now() - interval '1 hour', 'joined')",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+
+    // Hold a row lock on one expired idempotency key so pruning must skip it without blocking.
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.idempotency WHERE key = 'k-1' FOR UPDATE").execute(&mut *holder).await.unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), measure::prune(pool, definition()))
+        .await
+        .expect("pruning must skip locked auxiliary rows without blocking")
+        .unwrap();
+
+    let remaining_keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM downbeat.idempotency").fetch_all(pool).await.unwrap();
+    assert_eq!(remaining_keys, ["k-1"], "only the locked row remains");
+    let mut removed: Vec<i64> = sqlx::query_scalar("SELECT removed FROM public.idempotency_deletes WHERE removed > 0")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    removed.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(removed, [5000, 199], "expired auxiliary rows are deleted in batches of at most 5,000");
+
+    let occurrences: i64 = count(pool, "SELECT count(*) FROM downbeat.occurrence_without_run").await;
+    assert_eq!(occurrences, 1, "expired occurrence_without_run rows go while recent ones stay");
+
+    holder.rollback().await.unwrap();
+    measure::prune(pool, definition()).await.unwrap();
+    assert_eq!(count(pool, "SELECT count(*) FROM downbeat.idempotency").await, 0);
+}

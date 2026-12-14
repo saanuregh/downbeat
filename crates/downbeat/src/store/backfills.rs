@@ -36,11 +36,23 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) by: &'a str,
 }
 
-/// The ids of every running backfill, so each can be locked and driven in its own transaction.
-pub(crate) async fn running_ids(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar("SELECT backfill_id FROM downbeat.backfill WHERE state = 'running' ORDER BY backfill_id")
-        .fetch_all(executor)
-        .await
+/// The ids of every running backfill whose task (and schedule, when named) this build knows, so
+/// each can be locked and driven in its own transaction without failing backfills from a newer
+/// build during a rolling deploy.
+pub(crate) async fn running_ids(
+    executor: impl sqlx::PgExecutor<'_>,
+    tasks: &[&str],
+    schedules: &[&str],
+) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar(
+        "SELECT backfill_id FROM downbeat.backfill
+          WHERE state = 'running' AND task_name = ANY($1) AND (schedule IS NULL OR schedule = ANY($2))
+          ORDER BY backfill_id",
+    )
+    .bind(tasks)
+    .bind(schedules)
+    .fetch_all(executor)
+    .await
 }
 
 /// Locks one running backfill, returning `None` if it is no longer running or another server holds it.

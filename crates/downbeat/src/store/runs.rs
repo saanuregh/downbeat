@@ -220,11 +220,10 @@ pub(crate) async fn create_with_takeover(
     let queued_because = run.not_before.map(|_| QueuedBecause::ScheduledLater);
     let timeout = run.timeout_override.map(Timeout::as_interval);
 
-    // The take-over test, `$8` being the request's `started_by`, appears twice below because SET
-    // and RETURNING cannot share an expression; both read the same locked row. RETURNING cannot
-    // read EXCLUDED, so it compares the request's due time as the insert computes it with the run's
-    // updated one, which a candidate take-over leaves as it was and a join by an earlier request
-    // leaves at the run's own, so both give the same answer.
+    // A scheduled run keeps its own `due_at` on any conflict update so calendar links by
+    // `(schedule, due_at)` stay intact unless a take-over updates both columns below. RETURNING
+    // cannot read EXCLUDED, so it compares the incoming due time with the preserved `r.due_at`,
+    // guarded by `xmax <> 0` so fresh inserts never report a take-over.
     let (returned_id, created, returned_chain, taken_from, earlier_due_at): (
         Uuid,
         bool,
@@ -241,8 +240,7 @@ pub(crate) async fn create_with_takeover(
                     $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
             ON CONFLICT (task_name, for_date, input_hash) WHERE calls = 0 AND joins_queued_work
             DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
-                          due_at = CASE WHEN $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
-                                             AND r.status = 'queued' AND EXCLUDED.due_at >= r.due_at THEN r.due_at
+                          due_at = CASE WHEN r.schedule IS NOT NULL THEN r.due_at
                                         ELSE GREATEST(r.due_at, EXCLUDED.due_at) END,
                           run_at = CASE WHEN r.queued_because = 'scheduled_later' THEN r.run_at
                                         ELSE LEAST(r.run_at, EXCLUDED.run_at) END,
@@ -255,7 +253,7 @@ pub(crate) async fn create_with_takeover(
                           expires_at = CASE WHEN r.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
                                             ELSE GREATEST(r.expires_at, EXCLUDED.expires_at) END
             RETURNING r.run_id, (xmax = 0) AS created, r.chain_id,
-                      CASE WHEN $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
+                      CASE WHEN xmax <> 0 AND $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
                                 AND r.status = 'queued' AND COALESCE($6, $5, now()) >= r.due_at
                            THEN r.schedule END AS taken_from,
                       r.due_at),

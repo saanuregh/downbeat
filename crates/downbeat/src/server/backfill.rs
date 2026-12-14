@@ -17,7 +17,9 @@ use crate::task::KeyedInput;
 /// Moves every running backfill one step, when its current date has finished, each in its own
 /// transaction so one backfill's date rule never holds locks for the others.
 pub(crate) async fn drive(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let ids = backfills::running_ids(pool).await?;
+    let tasks: Vec<&str> = registry.tasks.keys().copied().collect();
+    let schedules: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
+    let ids = backfills::running_ids(pool, &tasks, &schedules).await?;
     for id in ids {
         drive_one(pool, registry, id).await?;
     }

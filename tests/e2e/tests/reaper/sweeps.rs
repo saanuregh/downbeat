@@ -486,3 +486,53 @@ async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
         .unwrap();
     assert_eq!(queued, 20_000, "the sweep ended none of the backlog");
 }
+
+#[tokio::test]
+async fn cancelling_a_prune_pass_releases_the_prune_advisory_lock() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    // Keep a dedicated pool alive across cancellation so a leaked advisory lock stays held if the
+    // connection is returned to the pool instead of closed on drop.
+    let prune_pool = sqlx::postgres::PgPoolOptions::new().max_connections(3).connect(&database.url).await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
+         VALUES ('task', 'stuck-pause', now() - interval '1 minute', 'test', 'blocks prune')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.pause WHERE kind = 'task' AND name = 'stuck-pause' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let lock_held = "SELECT EXISTS (
+        SELECT 1 FROM pg_locks
+         WHERE locktype = 'advisory'
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+
+    let task = {
+        let prune_pool = prune_pool.clone();
+        tokio::spawn(async move { downbeat::measure::prune_if_leader(&prune_pool, definition()).await })
+    };
+    eventually(pool, lock_held, SOON).await;
+
+    // Cancel the prune task while it is holding the advisory lock, as shutdown `select!` does.
+    task.abort();
+    let _ = task.await;
+    holder.rollback().await.unwrap();
+
+    let lock_released = "SELECT NOT EXISTS (
+        SELECT 1 FROM pg_locks
+         WHERE locktype = 'advisory'
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    eventually(pool, lock_released, Duration::from_secs(3)).await;
+
+    // Another pass can now acquire the lock and prune the expired pause row.
+    downbeat::measure::prune_if_leader(pool, definition()).await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.pause").fetch_one(pool).await.unwrap();
+    assert_eq!(remaining, 0, "a subsequent prune pass acquired the lock and pruned");
+    prune_pool.close().await;
+}

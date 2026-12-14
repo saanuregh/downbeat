@@ -399,3 +399,69 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
         "quiet schedule joined or was taken over: {recorded:?}"
     );
 }
+
+// Same-work join from a non-schedule start must preserve a scheduled run's `due_at` so calendar
+// lookups by `(schedule, due_at)` stay linked.
+#[tokio::test]
+async fn a_manual_start_joining_a_scheduled_run_preserves_its_due_at() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    measure::register_schedules(pool, firing()).await.unwrap();
+    let (midnight, _) = today_s_window();
+    fire_today(pool, "starts_by_the_evening").await;
+    let (run, ..) = the_window_run(pool).await;
+    let earlier_due = midnight - chrono::TimeDelta::minutes(5);
+    sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
+        .bind(run)
+        .bind(earlier_due)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let client = InAppClient::connect(firing, &database.url).await.unwrap();
+    let joined = client
+        .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
+        .for_date(midnight.date_naive())
+        .await
+        .unwrap()
+        .run_id();
+    assert_eq!(joined, run, "the manual start joined the queued scheduled run");
+
+    let (kept_run, schedule, due_at, ..) = the_window_run(pool).await;
+    assert_eq!(kept_run, run);
+    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"));
+    assert_eq!(due_at, earlier_due, "manual join must not overwrite a scheduled run's due_at");
+}
+
+// A later scheduled occurrence joining a claimed (`running`, `calls = 0`) scheduled run must not
+// overwrite its `due_at` either.
+#[tokio::test]
+async fn a_scheduled_occurrence_joining_a_claimed_run_preserves_its_due_at() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    measure::register_schedules(pool, firing()).await.unwrap();
+    let (midnight, _) = today_s_window();
+    fire_today(pool, "starts_by_the_evening").await;
+    let (run, ..) = the_window_run(pool).await;
+    let earlier_due = midnight - chrono::TimeDelta::minutes(5);
+    sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
+        .bind(run)
+        .bind(earlier_due)
+        .execute(pool)
+        .await
+        .unwrap();
+    let claimed = measure::claim(pool, "default", &["has_a_schedule_window".to_owned()]).await.unwrap();
+    assert_eq!(claimed.map(|(id, _)| id), Some(run));
+
+    fire_today(pool, "at_midnight_without_a_window").await;
+    let (joined, schedule, due_at, ..) = the_window_run(pool).await;
+    assert_eq!(
+        (joined, schedule.as_deref(), due_at),
+        (run, Some("starts_by_the_evening"), earlier_due),
+        "a claimed run keeps both its schedule and its due_at"
+    );
+    assert_eq!(
+        no_runs(pool).await,
+        vec![("at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned())]
+    );
+}

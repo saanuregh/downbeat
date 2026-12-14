@@ -300,38 +300,54 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
 }
 
 #[tokio::test]
-async fn events_reach_on_event_and_one_that_does_not_decode_is_skipped() {
+async fn events_reach_on_event_and_an_unknown_event_waits_until_stale() {
     let database = Database::fresh().await;
     let app = App::start(&database);
-    let insert = |detail: serde_json::Value| {
+    let insert = |detail: serde_json::Value, age: &str| {
         let pool = database.pool.clone();
+        let age = age.to_owned();
         async move {
             sqlx::query_scalar::<_, i64>(
-                "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
-                 VALUES ('engine', 'event', $1) RETURNING audit_id),
+                "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
+                 VALUES (now() - $2::interval, 'engine', 'event', $1) RETURNING audit_id),
                  d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
                  SELECT audit_id FROM a",
             )
             .bind(detail)
+            .bind(age)
             .fetch_one(&pool)
             .await
             .unwrap()
         }
     };
-    let known = insert(serde_json::json!({ "event": "database_unreachable", "worker": "w-1" })).await;
-    let unknown = insert(serde_json::json!({ "event": "something_from_a_newer_build" })).await;
+    let known = insert(serde_json::json!({ "event": "database_unreachable", "worker": "w-1" }), "0 seconds").await;
+    let unknown_recent = insert(serde_json::json!({ "event": "something_from_a_newer_build" }), "0 seconds").await;
+    let unknown_stale = insert(serde_json::json!({ "event": "something_from_a_newer_build" }), "25 hours").await;
 
-    let delivered =
-        |id: i64| format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = {id})");
-    eventually(&database.pool, &delivered(known), SOON).await;
-    eventually(&database.pool, &delivered(unknown), SOON).await;
+    let cleared = |id: i64| format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = {id})");
+    eventually(&database.pool, &cleared(known), SOON).await;
+    eventually(&database.pool, &cleared(unknown_stale), SOON).await;
+    // The recent unknown event must remain queued and pushed 5 minutes ahead so a newer build can deliver it.
+    eventually(
+        &database.pool,
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM downbeat.event_delivery
+              WHERE audit_id = {unknown_recent} AND deliver_after > now() + interval '4 minutes')"
+        ),
+        SOON,
+    )
+    .await;
     assert_eq!(
         std::fs::read_to_string(app.finished_dir.join(format!("event-{known}"))).unwrap(),
         "database_unreachable"
     );
     assert!(
-        !app.finished_dir.join(format!("event-{unknown}")).exists(),
-        "an event this build does not know is skipped"
+        !app.finished_dir.join(format!("event-{unknown_recent}")).exists(),
+        "an unknown event is not delivered by an older build"
+    );
+    assert!(
+        !app.finished_dir.join(format!("event-{unknown_stale}")).exists(),
+        "a stale unknown event is dropped without delivery"
     );
 }
 
