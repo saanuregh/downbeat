@@ -174,66 +174,78 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Ma
     let name = format!("{}{}", side.prefix(), field.name);
     let words = field.type_words();
     let invalid = error.is_some().then_some("true");
-    let text = match &field.current {
-        Current::Text(text) if field.kind == Kind::DateTime => local_date_time(text, zone),
-        Current::Text(text) => text.clone(),
-        Current::Picked(_) | Current::Unset => String::new(),
-    };
-    let picked = match &field.current {
-        Current::Picked(values) => Some(values),
-        Current::Text(_) | Current::Unset => None,
-    };
-    html! {
-        label for=(id.as_str()) { (field.name.as_str()) " " span.muted { (words) } }
-        @match &field.kind {
-            Kind::Boolean => {
-                input
-                    id=(id.as_str())
-                    type="checkbox"
-                    name=(name.as_str())
-                    value="true"
-                    checked[text == "true"]
-                    data-test=(id.as_str());
-            }
-            Kind::Choice(values) => {
-                select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
-                    @if !field.required || text.is_empty() {
-                        option value="" { "—" }
-                    }
-                    @for value in values {
-                        option value=(value.as_str()) selected[*value == text] { (value.as_str()) }
-                    }
-                }
-            }
-            Kind::Choices(values) => {
+    if let Kind::Choices(values) = &field.kind {
+        let picked = match &field.current {
+            Current::Picked(values) => Some(values),
+            Current::Text(_) | Current::Unset => None,
+        };
+        return html! {
+            fieldset.choices id=(id.as_str()) {
+                legend { (field.name.as_str()) " " span.muted { (words) } }
                 @if picked.is_some() {
                     input type="hidden" name=(name.as_str()) value="";
                 }
                 @for value in values {
                     @let checked = picked.is_some_and(|picked| picked.contains(value));
-                    div {
+                    label.choice {
                         input
                             type="checkbox"
                             name=(name.as_str())
                             value=(value.as_str())
                             checked[checked]
-                            data-test=(id.as_str());
+                            data-test=(id.as_str())
+                            aria-invalid=[invalid];
                         (value.as_str())
                     }
                 }
-            }
-            Kind::Json(_) => {
-                textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(id.as_str()) aria-invalid=[invalid] {
-                    (text)
+                @if let Some(description) = &field.description {
+                    p.hint { (description.as_str()) }
+                }
+                @if let Some(error) = error {
+                    p.field-error data-test="field-error" { (error) }
                 }
             }
-            kind => {
-                @let control = match kind {
-                    Kind::Date => "date",
-                    Kind::Time => "time",
-                    Kind::DateTime => "datetime-local",
-                    _ => "text",
-                };
+        };
+    }
+    let text = match &field.current {
+        Current::Text(text) if field.kind == Kind::DateTime => local_date_time(text, zone),
+        Current::Text(text) => text.clone(),
+        Current::Picked(_) | Current::Unset => String::new(),
+    };
+    let input = match &field.kind {
+        Kind::Boolean => html! {
+            input
+                id=(id.as_str())
+                type="checkbox"
+                name=(name.as_str())
+                value="true"
+                checked[text == "true"]
+                data-test=(id.as_str());
+        },
+        Kind::Choice(values) => html! {
+            select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
+                @if !field.required || text.is_empty() {
+                    option value="" { "—" }
+                }
+                @for value in values {
+                    option value=(value.as_str()) selected[*value == text] { (value.as_str()) }
+                }
+            }
+        },
+        Kind::Choices(_) => unreachable!("handled above as a fieldset"),
+        Kind::Json(_) => html! {
+            textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(id.as_str()) aria-invalid=[invalid] {
+                (text)
+            }
+        },
+        kind => {
+            let control = match kind {
+                Kind::Date => "date",
+                Kind::Time => "time",
+                Kind::DateTime => "datetime-local",
+                _ => "text",
+            };
+            html! {
                 input
                     id=(id.as_str())
                     type=(control)
@@ -244,11 +256,65 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Ma
                     aria-invalid=[invalid];
             }
         }
+    };
+    html! {
+        label for=(id.as_str()) { (field.name.as_str()) " " span.muted { (words) } }
+        (input)
         @if let Some(description) = &field.description {
             p.hint { (description.as_str()) }
         }
         @if let Some(error) = error {
             p.field-error data-test="field-error" { (error) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::{FieldShape, Shape};
+
+    fn market_shape() -> Shape {
+        let mut holidays = FieldShape::new("holidays_of", "Vec<Market>");
+        holidays.values = vec!["nse".to_owned(), "bse".to_owned(), "MCX".to_owned()];
+        holidays.list = true;
+        holidays.description = Some("Markets whose holidays count too.".to_owned());
+        Shape::with_fields("MarketDay", vec![holidays])
+    }
+
+    #[test]
+    fn choices_render_in_fieldset_with_wrapped_checkboxes_and_valid_aria() {
+        let shape = market_shape();
+
+        let unset = ShapeForm::from_shape(Side::Input, &shape, None);
+        let rendered = shape_controls(&unset, &FieldErrors::default(), chrono_tz::UTC).into_string();
+        assert!(rendered.contains(r#"<fieldset class="choices" id="input-holidays_of">"#), "{rendered}");
+        assert!(rendered.contains(r#"<legend>holidays_of <span class="muted">any of 3</span></legend>"#), "{rendered}");
+        assert!(!rendered.contains(r#"<label for="input-holidays_of">"#), "no dangling label for: {rendered}");
+        assert!(!rendered.contains(r#"type="hidden""#), "unset choices emit no empty sentinel: {rendered}");
+        assert!(
+            rendered.contains(
+                r#"<label class="choice"><input type="checkbox" name="input.holidays_of" value="nse" data-test="input-holidays_of">nse</label>"#
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains(r#"<p class="hint">Markets whose holidays count too.</p></fieldset>"#), "{rendered}");
+
+        let picked = ShapeForm::from_shape(Side::Input, &shape, Some(&serde_json::json!({ "holidays_of": ["bse"] })));
+        let errors = FieldErrors(vec![("holidays_of".to_owned(), FieldError::ChooseOne)]);
+        let rendered = shape_controls(&picked, &errors, chrono_tz::UTC).into_string();
+        assert!(
+            rendered.contains(r#"<fieldset class="choices" id="input-holidays_of">"#),
+            "no aria-invalid on fieldset: {rendered}"
+        );
+        assert!(rendered.contains(r#"<input type="hidden" name="input.holidays_of" value="">"#), "{rendered}");
+        assert!(
+            rendered.contains(
+                r#"<label class="choice"><input type="checkbox" name="input.holidays_of" value="bse" checked data-test="input-holidays_of" aria-invalid="true">bse</label>"#
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains(r#"<p class="field-error" data-test="field-error">"#), "{rendered}");
+        assert!(rendered.ends_with("</fieldset>"), "hint and error stay inside fieldset: {rendered}");
     }
 }

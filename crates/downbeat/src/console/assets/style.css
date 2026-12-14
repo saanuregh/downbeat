@@ -26,6 +26,7 @@
   --ok: #1d7444;
   --ok-bg: #e2f3e8;
   --bad: #b42318;
+  --bad-text: #ffffff;
   --bad-bg: #fbe8e6;
   --skip: #62666d;
   --skip-bg: #ececea;
@@ -54,6 +55,7 @@
     --ok: #6fd49a;
     --ok-bg: #173323;
     --bad: #ff8f84;
+    --bad-text: #1c0807;
     --bad-bg: #3a1c1a;
     --skip: #a9adb3;
     --skip-bg: #2a2b2e;
@@ -458,7 +460,7 @@ button.primary,
 button.danger {
   background: var(--bad);
   border-color: var(--bad);
-  color: #ffffff;
+  color: var(--bad-text);
 }
 
 /* A destructive button beside the page's main ones, quieter than the confirm button. */
@@ -520,6 +522,31 @@ input[type="checkbox"] {
   margin-right: var(--space-1);
 }
 
+fieldset.choices {
+  border: 0;
+  padding: 0;
+  margin: var(--space-3) 0 0;
+}
+
+fieldset.choices legend {
+  font-weight: 600;
+  padding: 0;
+  margin: 0 0 var(--space-1);
+}
+
+label.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: normal;
+  margin: var(--space-1) 0;
+  cursor: pointer;
+}
+
+label.choice input[type="checkbox"] {
+  margin: 0;
+}
+
 input[aria-invalid="true"],
 select[aria-invalid="true"],
 textarea[aria-invalid="true"] {
@@ -569,11 +596,17 @@ textarea[aria-invalid="true"] {
 }
 
 /* A section's own buttons sit beside its heading. */
-h2 .actions {
-  display: inline-flex;
-  margin: 0 0 0 var(--space-3);
-  vertical-align: middle;
-  font-weight: normal;
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-5) 0 var(--space-2);
+}
+
+.section-head h2,
+.section-head .actions {
+  margin: 0;
 }
 
 @media (max-width: 760px) {

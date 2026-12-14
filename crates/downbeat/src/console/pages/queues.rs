@@ -66,10 +66,12 @@ async fn queues(ctx: PageCtx) -> PageResult {
             }
             @for queue in &shown {
                 div data-test="queue" {
-                    h2 {
-                        span data-test="name" { (queue.name) }
-                        (live_mark(queue.busy))
-                        span.actions {
+                    div.section-head {
+                        h2 {
+                            span data-test="name" { (queue.name) }
+                            (live_mark(queue.busy))
+                        }
+                        div.actions {
                             @if queue.paused.is_some() {
                                 form.inline method="post" action=(format!("{}/resume", queue.path)) {
                                     (csrf_field(page.session()))

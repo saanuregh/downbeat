@@ -181,6 +181,16 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
     let (_app, console) = local_console(&database).await;
 
     let form = console.page("/queues/default/pause").await;
+    let unpaused_queues = console.page("/queues").await;
+    assert_eq!(
+        unpaused_queues.html.select(&scraper::Selector::parse("h2 form").unwrap()).count(),
+        0,
+        "queues page never nests a form inside an h2"
+    );
+    assert!(
+        unpaused_queues.html.select(&scraper::Selector::parse(".section-head > h2").unwrap()).next().is_some(),
+        "queue headings use .section-head"
+    );
     assert_eq!(form.attribute("form[data-test=pause-form]", "action").as_deref(), Some("/queues/default/pause"));
     let fields = [("note", "nightly copy"), ("until", "2099-01-02T03:04")];
     let before = written(&database).await;
@@ -189,6 +199,15 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
     assert_eq!(written(&database).await, before, "a preview writes nothing");
 
     let after = console.act("/queues/default/pause", &fields).await;
+    assert_eq!(
+        after.html.select(&scraper::Selector::parse("h2 form").unwrap()).count(),
+        0,
+        "paused queue resume form is not nested inside h2"
+    );
+    assert!(
+        after.html.select(&scraper::Selector::parse(".section-head > .actions > form").unwrap()).next().is_some(),
+        "paused queue resume form sits in .section-head > .actions"
+    );
     let paused = after.text("paused").expect("the queue shows its pause");
     assert!(paused.contains("until 2099-01-02 03:04:00 by local@localhost: nightly copy"), "{paused}");
     let until: String = sqlx::query_scalar("SELECT until::text FROM downbeat.pause WHERE kind = 'queue'")

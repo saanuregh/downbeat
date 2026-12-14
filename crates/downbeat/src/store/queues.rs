@@ -45,3 +45,19 @@ pub(crate) async fn running_counts(
     .into_iter()
     .collect())
 }
+
+/// How many runs are running and queued across these queues, in one query.
+#[cfg(feature = "console")]
+pub(crate) async fn total_counts(executor: impl sqlx::PgExecutor<'_>, queues: &[String]) -> sqlx::Result<(i64, i64)> {
+    if queues.is_empty() {
+        return Ok((0, 0));
+    }
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE status = 'running'), count(*) FILTER (WHERE status = 'queued')
+           FROM downbeat.run
+          WHERE queue = ANY($1) AND status IN ('running', 'queued')",
+    )
+    .bind(queues)
+    .fetch_one(executor)
+    .await
+}

@@ -13,6 +13,8 @@ pub(crate) mod backfills;
 pub(crate) mod calendar;
 pub(crate) mod chains;
 pub(crate) mod overrides;
+#[cfg(feature = "console")]
+pub(crate) mod overview;
 pub(crate) mod pauses;
 pub(crate) mod pipelines;
 pub(crate) mod queues;
