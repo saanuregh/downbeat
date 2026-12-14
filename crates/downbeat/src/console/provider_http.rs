@@ -41,21 +41,20 @@ impl<'c> AsyncHttpClient<'c> for ProviderHttp {
         Box::pin(async move {
             let mut response = self.0.execute(request.try_into().map_err(Box::new)?).await.map_err(Box::new)?;
             let (status, version, headers) = (response.status(), response.version(), response.headers().clone());
-            if response.content_length().is_some_and(|len| len > MAX_RESPONSE_BYTES as u64) {
-                return Err(HttpClientError::Other(format!(
+            let too_large = || {
+                HttpClientError::Other(format!(
                     "identity provider response exceeds the {MAX_RESPONSE_BYTES}-byte limit"
-                )));
-            }
-            let initial = response
-                .content_length()
-                .and_then(|len| usize::try_from(len).ok())
-                .map_or(0, |len| len.min(MAX_RESPONSE_BYTES));
+                ))
+            };
+            let initial = match response.content_length() {
+                Some(len) if len > MAX_RESPONSE_BYTES as u64 => return Err(too_large()),
+                Some(len) => usize::try_from(len).unwrap_or(0),
+                None => 0,
+            };
             let mut body = Vec::with_capacity(initial);
             while let Some(chunk) = response.chunk().await.map_err(Box::new)? {
                 if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                    return Err(HttpClientError::Other(format!(
-                        "identity provider response exceeds the {MAX_RESPONSE_BYTES}-byte limit"
-                    )));
+                    return Err(too_large());
                 }
                 body.extend_from_slice(&chunk);
             }

@@ -48,7 +48,7 @@ pub(crate) async fn running_counts(
 
 /// How many runs are running and queued across these queues, in one query.
 #[cfg(feature = "console")]
-pub(crate) async fn total_counts(executor: impl sqlx::PgExecutor<'_>, queues: &[String]) -> sqlx::Result<(i64, i64)> {
+pub(crate) async fn total_counts(executor: impl sqlx::PgExecutor<'_>, queues: &[&str]) -> sqlx::Result<(i64, i64)> {
     if queues.is_empty() {
         return Ok((0, 0));
     }

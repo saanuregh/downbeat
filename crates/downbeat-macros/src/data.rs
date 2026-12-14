@@ -254,49 +254,37 @@ fn renamed(rule: &str, field: &str) -> String {
     }
 }
 
+/// Walks every identifier in a type's token stream, reporting whether each is preceded by `'`
+/// (a lifetime) so callers can match type/const params and lifetimes without conflating `'T` and `T`.
+fn walk_type_tokens(tokens: TokenStream, predicate: &impl Fn(&syn::Ident, bool) -> bool) -> bool {
+    let mut iter = tokens.into_iter().peekable();
+    while let Some(token) = iter.next() {
+        match token {
+            proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '\'' => {
+                if let Some(proc_macro2::TokenTree::Ident(ident)) = iter.peek() {
+                    if predicate(ident, true) {
+                        return true;
+                    }
+                    iter.next();
+                }
+            }
+            proc_macro2::TokenTree::Ident(ident) if predicate(&ident, false) => return true,
+            proc_macro2::TokenTree::Group(group) if walk_type_tokens(group.stream(), predicate) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Whether the type names one of these generic type or const parameters anywhere in it.
 fn mentions_any(ty: &syn::Type, generic_params: &[&syn::Ident]) -> bool {
-    fn walk(tokens: TokenStream, generic_params: &[&syn::Ident]) -> bool {
-        let mut iter = tokens.into_iter().peekable();
-        while let Some(token) = iter.next() {
-            match token {
-                // Skip lifetime identifiers so `'T` does not match a type or const parameter `T`.
-                proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '\'' => {
-                    if matches!(iter.peek(), Some(proc_macro2::TokenTree::Ident(_))) {
-                        iter.next();
-                    }
-                }
-                proc_macro2::TokenTree::Ident(ident) if generic_params.contains(&&ident) => return true,
-                proc_macro2::TokenTree::Group(group) if walk(group.stream(), generic_params) => return true,
-                _ => {}
-            }
-        }
-        false
-    }
-    !generic_params.is_empty() && walk(quote!(#ty), generic_params)
+    !generic_params.is_empty()
+        && walk_type_tokens(quote!(#ty), &|ident, is_lifetime| !is_lifetime && generic_params.contains(&ident))
 }
 
 /// Whether the type names any lifetime other than `'static`.
 fn mentions_non_static_lifetime(ty: &syn::Type) -> bool {
-    fn walk(tokens: TokenStream) -> bool {
-        let mut iter = tokens.into_iter().peekable();
-        while let Some(token) = iter.next() {
-            match token {
-                proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '\'' => {
-                    if let Some(proc_macro2::TokenTree::Ident(ident)) = iter.peek() {
-                        if ident != "static" {
-                            return true;
-                        }
-                        iter.next();
-                    }
-                }
-                proc_macro2::TokenTree::Group(group) if walk(group.stream()) => return true,
-                _ => {}
-            }
-        }
-        false
-    }
-    walk(quote!(#ty))
+    walk_type_tokens(quote!(#ty), &|ident, is_lifetime| is_lifetime && ident != "static")
 }
 
 fn reject_task_data_attrs(attrs: &[syn::Attribute]) -> syn::Result<()> {

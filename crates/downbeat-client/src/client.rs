@@ -207,11 +207,11 @@ impl<'a> IntoFuture for ClientStart<'a> {
 
 /// Reads a response body up to `max_bytes`, failing with [`Error::NotAnAnswer`] if larger.
 async fn read_bounded(mut response: reqwest::Response, status: u16, max_bytes: usize) -> Result<Vec<u8>, Error> {
-    if response.content_length().is_some_and(|len| len > max_bytes as u64) {
-        return Err(Error::NotAnAnswer { status, source: None });
-    }
-    let initial =
-        response.content_length().and_then(|len| usize::try_from(len).ok()).map_or(0, |len| len.min(max_bytes));
+    let initial = match response.content_length() {
+        Some(len) if len > max_bytes as u64 => return Err(Error::NotAnAnswer { status, source: None }),
+        Some(len) => usize::try_from(len).unwrap_or(0),
+        None => 0,
+    };
     let mut bytes = Vec::with_capacity(initial);
     while let Some(chunk) = response.chunk().await.map_err(Error::Unreachable)? {
         if bytes.len().saturating_add(chunk.len()) > max_bytes {

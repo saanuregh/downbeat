@@ -174,45 +174,48 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Ma
     let name = format!("{}{}", side.prefix(), field.name);
     let words = field.type_words();
     let invalid = error.is_some().then_some("true");
-    if let Kind::Choices(values) = &field.kind {
-        let picked = match &field.current {
-            Current::Picked(values) => Some(values),
-            Current::Text(_) | Current::Unset => None,
-        };
-        return html! {
-            fieldset.choices id=(id.as_str()) {
-                legend { (field.name.as_str()) " " span.muted { (words) } }
-                @if picked.is_some() {
-                    input type="hidden" name=(name.as_str()) value="";
-                }
-                @for value in values {
-                    @let checked = picked.is_some_and(|picked| picked.contains(value));
-                    label.choice {
-                        input
-                            type="checkbox"
-                            name=(name.as_str())
-                            value=(value.as_str())
-                            checked[checked]
-                            data-test=(id.as_str())
-                            aria-invalid=[invalid];
-                        (value.as_str())
-                    }
-                }
-                @if let Some(description) = &field.description {
-                    p.hint { (description.as_str()) }
-                }
-                @if let Some(error) = error {
-                    p.field-error data-test="field-error" { (error) }
-                }
-            }
-        };
-    }
+    let notes = html! {
+        @if let Some(description) = &field.description {
+            p.hint { (description.as_str()) }
+        }
+        @if let Some(error) = error {
+            p.field-error data-test="field-error" { (error) }
+        }
+    };
     let text = match &field.current {
         Current::Text(text) if field.kind == Kind::DateTime => local_date_time(text, zone),
         Current::Text(text) => text.clone(),
         Current::Picked(_) | Current::Unset => String::new(),
     };
     let input = match &field.kind {
+        Kind::Choices(values) => {
+            let picked = match &field.current {
+                Current::Picked(values) => Some(values),
+                Current::Text(_) | Current::Unset => None,
+            };
+            return html! {
+                fieldset.choices id=(id.as_str()) {
+                    legend { (field.name.as_str()) " " span.muted { (words) } }
+                    @if picked.is_some() {
+                        input type="hidden" name=(name.as_str()) value="";
+                    }
+                    @for value in values {
+                        @let checked = picked.is_some_and(|picked| picked.contains(value));
+                        label.choice {
+                            input
+                                type="checkbox"
+                                name=(name.as_str())
+                                value=(value.as_str())
+                                checked[checked]
+                                data-test=(id.as_str())
+                                aria-invalid=[invalid];
+                            (value.as_str())
+                        }
+                    }
+                    (notes)
+                }
+            };
+        }
         Kind::Boolean => html! {
             input
                 id=(id.as_str())
@@ -232,7 +235,6 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Ma
                 }
             }
         },
-        Kind::Choices(_) => unreachable!("handled above as a fieldset"),
         Kind::Json(_) => html! {
             textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(id.as_str()) aria-invalid=[invalid] {
                 (text)
@@ -260,12 +262,7 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Ma
     html! {
         label for=(id.as_str()) { (field.name.as_str()) " " span.muted { (words) } }
         (input)
-        @if let Some(description) = &field.description {
-            p.hint { (description.as_str()) }
-        }
-        @if let Some(error) = error {
-            p.field-error data-test="field-error" { (error) }
-        }
+        (notes)
     }
 }
 

@@ -424,14 +424,7 @@ impl Simulator {
         if self.runs[index].status.is_finished() {
             return Err(SimError::AlreadyFinished(run_id));
         }
-        self.in_flight.retain(|flight| flight.run_index != index);
-        self.runs[index].status = SimRunStatus::Cancelled;
-        self.runs[index].finished_at = Some(self.now);
-        self.runs[index].queued_because = None;
-        self.runs[index].reason = Some(reasons::cancelled("simulator"));
-        let view = self.runs[index].to_view(&self.registry);
-        self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
-        self.mark_run_finished(index);
+        self.cancel_run(index, reasons::cancelled("simulator"));
         self.unblock_waiting_turns();
         Ok(())
     }
@@ -456,20 +449,24 @@ impl Simulator {
             if self.runs[index].status.is_finished() {
                 continue;
             }
-            self.in_flight.retain(|flight| flight.run_index != index);
-            self.runs[index].status = SimRunStatus::Cancelled;
-            self.runs[index].finished_at = Some(self.now);
-            self.runs[index].queued_because = None;
-            self.runs[index].reason = Some(reason.clone());
-            let view = self.runs[index].to_view(&self.registry);
-            self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
-            self.mark_run_finished(index);
+            self.cancel_run(index, reason.clone());
             cancelled_any = true;
         }
         if cancelled_any {
             self.unblock_waiting_turns();
         }
         Ok(())
+    }
+
+    fn cancel_run(&mut self, index: usize, reason: String) {
+        self.in_flight.retain(|flight| flight.run_index != index);
+        self.runs[index].status = SimRunStatus::Cancelled;
+        self.runs[index].finished_at = Some(self.now);
+        self.runs[index].queued_because = None;
+        self.runs[index].reason = Some(reason);
+        let view = self.runs[index].to_view(&self.registry);
+        self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
+        self.mark_run_finished(index);
     }
 
     /// Marks a failed run as succeeded (matching `runs.mark_succeeded`), validating `output`

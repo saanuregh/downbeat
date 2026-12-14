@@ -30,9 +30,7 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
               SELECT ctid FROM downbeat.backfill
                WHERE state <> 'running' AND created_at < now() - interval '30 days'
                LIMIT $1 FOR UPDATE SKIP LOCKED)",
-        AUX_BATCH,
         started,
-        PASS_BUDGET,
     )
     .await?;
     let retention: Vec<(&str, Duration)> =
@@ -43,55 +41,31 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
             while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
         }
     }
-    delete_batched(
-        pool,
+    for sql in [
         "DELETE FROM downbeat.occurrence_without_run
           WHERE ctid IN (
               SELECT ctid FROM downbeat.occurrence_without_run
                WHERE recorded_at < now() - interval '2 days'
                LIMIT $1 FOR UPDATE SKIP LOCKED)",
-        AUX_BATCH,
-        started,
-        PASS_BUDGET,
-    )
-    .await?;
-    delete_batched(
-        pool,
         "DELETE FROM downbeat.idempotency
           WHERE ctid IN (
               SELECT ctid FROM downbeat.idempotency
                WHERE created_at < now() - interval '7 days'
                LIMIT $1 FOR UPDATE SKIP LOCKED)",
-        AUX_BATCH,
-        started,
-        PASS_BUDGET,
-    )
-    .await?;
-    delete_batched(
-        pool,
         "DELETE FROM downbeat.schedule_override
           WHERE ctid IN (
               SELECT ctid FROM downbeat.schedule_override
                WHERE date < (now() - interval '30 days')::date
                LIMIT $1 FOR UPDATE SKIP LOCKED)",
-        AUX_BATCH,
-        started,
-        PASS_BUDGET,
-    )
-    .await?;
-    delete_batched(
-        pool,
         "DELETE FROM downbeat.audit
           WHERE ctid IN (
               SELECT a.ctid FROM downbeat.audit a
                WHERE a.at < now() - interval '1 year'
                  AND NOT EXISTS (SELECT 1 FROM downbeat.event_delivery d WHERE d.audit_id = a.audit_id)
                LIMIT $1 FOR UPDATE OF a SKIP LOCKED)",
-        AUX_BATCH,
-        started,
-        PASS_BUDGET,
-    )
-    .await?;
+    ] {
+        delete_batched(pool, sql, started).await?;
+    }
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
     sqlx::query(concat!("DELETE FROM downbeat.worker WHERE last_seen_at < now() - ", seen_gone!()))
         .execute(pool)
@@ -99,20 +73,14 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
     Ok(())
 }
 
-/// Deletes expired rows in bounded batches of `batch`, always running at least one batch so every
-/// table makes progress even after a heavy chain-pruning pass, and stopping once a batch comes back
-/// short or `budget` elapses.
-async fn delete_batched(
-    pool: &PgPool,
-    sql: &'static str,
-    batch: i64,
-    started: Instant,
-    budget: Duration,
-) -> sqlx::Result<()> {
-    let limit = u64::try_from(batch).unwrap_or(0);
+/// Deletes expired rows in bounded batches of [`AUX_BATCH`], always running at least one batch so
+/// every table makes progress even after a heavy chain-pruning pass, and stopping once a batch
+/// comes back short or [`PASS_BUDGET`] elapses.
+async fn delete_batched(pool: &PgPool, sql: &'static str, started: Instant) -> sqlx::Result<()> {
+    let limit = u64::try_from(AUX_BATCH).unwrap_or(0);
     loop {
-        let removed = sqlx::query(sql).bind(batch).execute(pool).await?.rows_affected();
-        if removed < limit || started.elapsed() >= budget {
+        let removed = sqlx::query(sql).bind(AUX_BATCH).execute(pool).await?.rows_affected();
+        if removed < limit || started.elapsed() >= PASS_BUDGET {
             return Ok(());
         }
     }

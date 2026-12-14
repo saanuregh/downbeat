@@ -44,14 +44,14 @@ pub(crate) struct FailingSchedule {
     pub(crate) failing: ScheduleFailing,
 }
 
-/// Reads the overview in one concurrent wave of targeted queries, then evaluates overdue tasks
-/// through [`overdue::evaluate_db`]. Lists are sorted alphabetically by task or schedule name,
-/// matching `operations::tasks` and `operations::schedules`.
+/// Reads the overview in one concurrent wave of targeted queries, with overdue evaluation chained
+/// directly onto its `waits_for_success` read inside the same wave. Lists are sorted alphabetically
+/// by task or schedule name, matching `operations::tasks` and `operations::schedules`.
 pub(crate) async fn overview(ops: &Operations, limit: u32) -> Result<Overview, Error> {
     let tasks: Vec<&RegisteredTask> = ops.registry.tasks.values().collect();
     let task_names: Vec<String> = tasks.iter().map(|task| task.spec.name.to_owned()).collect();
-    let mut queue_names: Vec<String> = tasks.iter().map(|task| task.spec.limits.queue.name().to_owned()).collect();
-    queue_names.sort();
+    let mut queue_names: Vec<&str> = tasks.iter().map(|task| task.spec.limits.queue.name()).collect();
+    queue_names.sort_unstable();
     queue_names.dedup();
     let watched: Vec<Watched<'_>> = tasks.iter().filter_map(|task| task.watched()).collect();
     let (schedule_names, schedule_tasks): (Vec<&str>, Vec<&str>) =
@@ -73,23 +73,19 @@ pub(crate) async fn overview(ops: &Operations, limit: u32) -> Result<Overview, E
         }
         Ok(schedules::states(&ops.pool, &schedule_names, &schedule_tasks).await?)
     };
-    let waits_fut = async {
-        if watched.is_empty() {
-            return Ok::<_, Error>(HashMap::new());
-        }
-        Ok(history::waits_for_success(&ops.pool, &watched).await?)
+    let overdue_fut = async {
+        let waits = history::waits_for_success(&ops.pool, &watched).await?;
+        Ok::<_, Error>(overdue::evaluate_db(&ops.pool, &ops.registry, &tasks, &waits).await?)
     };
 
-    let ((running_count, queued_count), latest_rows, schedule_rows, running, pauses, waits) = tokio::try_join!(
+    let ((running_count, queued_count), latest_rows, schedule_rows, running, pauses, overdue_names) = tokio::try_join!(
         counts_fut,
         latest_runs_fut,
         schedule_states_fut,
         runs::runs(ops, &running_query),
         pauses::pauses(ops, &pauses_page),
-        waits_fut,
+        overdue_fut,
     )?;
-
-    let overdue_names = overdue::evaluate_db(&ops.pool, &ops.registry, &tasks, &waits).await?;
 
     let mut last_runs: HashMap<String, HistoryRow> =
         latest_rows.into_iter().map(|row| (row.task_name.clone(), row)).collect();

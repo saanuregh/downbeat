@@ -182,14 +182,12 @@ fn check_https_or_loopback_http(raw: &str, variable: &str, https_reason: &str) -
     {
         return Err(Error::Refused(format!("{variable} must not carry a query, fragment or credentials")));
     }
-    let loopback = parsed.host_str().is_some_and(|host| {
-        host == "localhost"
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    });
+    let loopback = match parsed.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
     let loopback_http = parsed.scheme() == "http" && loopback;
     if parsed.scheme() != "https" && !loopback_http {
         return Err(Error::Refused(format!("{variable} must be https: {https_reason}")));
