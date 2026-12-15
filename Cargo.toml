@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/downbeat", "crates/downbeat-client", "crates/downbeat-macros", "tests/e2e", "tests/guide"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -11,9 +11,9 @@ repository = "https://github.com/saanuregh/downbeat"
 authors = ["The downbeat authors"]
 
 [workspace.dependencies]
-downbeat = { path = "crates/downbeat", version = "0.1.0" }
-downbeat-macros = { path = "crates/downbeat-macros", version = "0.1.0" }
-downbeat-client = { path = "crates/downbeat-client", version = "0.1.0" }
+downbeat = { path = "crates/downbeat", version = "0.2.0" }
+downbeat-macros = { path = "crates/downbeat-macros", version = "0.2.0" }
+downbeat-client = { path = "crates/downbeat-client", version = "0.2.0" }
 
 anyhow = "1"
 axum = "0.8"
