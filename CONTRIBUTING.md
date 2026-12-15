@@ -74,8 +74,8 @@ mise run test-rust -p downbeat schedule              # matching unit tests
 2. Run `mise run check` and merge to `main`.
 3. Push tag `v<version>`. [`.github/workflows/release.yml`](.github/workflows/release.yml) verifies
    the tag matches `Cargo.toml`, runs `mise-tasks/check`, publishes `downbeat-macros`,
-   `downbeat-client`, and `downbeat` to crates.io (using the `CARGO_REGISTRY_TOKEN` repository
-   secret), and creates the GitHub Release.
+   `downbeat-client`, and `downbeat` to crates.io via Trusted Publishing, and creates the GitHub
+   Release.
 
 ## Pull requests
 
