@@ -4,13 +4,12 @@
 
 use crate::support;
 
-use chrono::{Days, Utc};
 use downbeat::rpc::Request;
 use downbeat::rpc::types::CalendarDay;
 use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::rpc::{Rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished};
+use support::{Database, SOON, eventually, finished, utc_today};
 use uuid::Uuid;
 
 const READS_NO_DATE: &str = "tries_unless_already_done";
@@ -146,7 +145,7 @@ async fn run_now_is_not_skipped() {
 async fn a_task_whose_function_takes_no_date_counts_only_its_date() {
     let database = Database::fresh().await;
     let rpc = product(&database).await;
-    let yesterday = Utc::now().date_naive().checked_sub_days(Days::new(1)).unwrap();
+    let yesterday = utc_today().yesterday().unwrap();
     let earlier =
         rpc.start(READS_NO_DATE, &json!({ "text": "same" })).for_date(yesterday).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
@@ -159,7 +158,7 @@ async fn a_task_whose_function_takes_no_date_counts_only_its_date() {
 async fn a_dated_task_counts_only_its_date() {
     let database = Database::fresh().await;
     let rpc = product(&database).await;
-    let yesterday = Utc::now().date_naive().checked_sub_days(Days::new(1)).unwrap();
+    let yesterday = utc_today().yesterday().unwrap();
     let earlier = rpc.start(READS_DATE, &json!(null)).for_date(yesterday).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
 
@@ -194,7 +193,7 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
         assert_eq!(made, 0, "{schedule}: the work was done, so the occurrence made no run");
     }
 
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(Utc::now().date_naive()) }).await;
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_today()) }).await;
     for schedule in [READS_NO_DATE, READS_DATE] {
         let entry = calendar
             .entries

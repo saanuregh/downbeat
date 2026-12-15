@@ -3,7 +3,7 @@
 use std::fmt;
 use std::ops::Deref;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use super::{Run, Task};
 use crate::testing::TestRun;
@@ -11,17 +11,17 @@ use crate::testing::TestRun;
 /// The calendar date a run is for. Every run has one, from its schedule, its parent, the run that
 /// started it, or the start request, else the task's default date; a task function that takes
 /// `date: ForDate` right after `run` reads it. It reads as the
-/// `NaiveDate` it holds: `date.year()`, and `*date` for the date itself.
+/// [`Date`](jiff::civil::Date) it holds: `date.year()`, and `*date` for the date itself.
 ///
 /// Only the engine makes one. In a test, give the run a date with
 /// [`TestRun::date`](crate::testing::TestRun::date).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ForDate(NaiveDate);
+pub struct ForDate(Date);
 
 impl Deref for ForDate {
-    type Target = NaiveDate;
+    type Target = Date;
 
-    fn deref(&self) -> &NaiveDate {
+    fn deref(&self) -> &Date {
         &self.0
     }
 }

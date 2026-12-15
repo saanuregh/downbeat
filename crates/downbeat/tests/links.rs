@@ -62,7 +62,7 @@ fn rows(pipeline: &mut Pipeline) {
 
 #[test]
 fn a_child_without_input_follows_a_parent_with_an_output() {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("rows", rows);
     let printed = downbeat::testing::check(definition).unwrap().pipelines;
     assert!(printed.contains("  cleans_up\n    after counts_rows\n"), "{printed}");
@@ -71,7 +71,7 @@ fn a_child_without_input_follows_a_parent_with_an_output() {
 
 #[test]
 fn a_child_without_input_follows_a_when_or_a_join_without_map() {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("rows", rows);
     let printed = downbeat::testing::check(definition).unwrap().pipelines;
     assert!(printed.contains("  archives\n    after counts_rows when has_rows\n"), "{printed}");

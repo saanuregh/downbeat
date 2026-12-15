@@ -118,7 +118,7 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     let mut transaction = first_holder.begin().await.unwrap();
     lock_row(&mut transaction, run).await;
     let sent = wait_for_lock_waiters(&database.pool, 1).await;
-    let lease_before: chrono::DateTime<chrono::Utc> =
+    let lease_before: jiff_sqlx::Timestamp =
         sqlx::query_scalar("SELECT lease_expires_at FROM downbeat.run WHERE run_id = $1")
             .bind(run)
             .fetch_one(&database.pool)

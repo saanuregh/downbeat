@@ -45,7 +45,7 @@ pub async fn on_slow_schedules(_run: Run, input: Number) -> TaskResult<()> {
 }
 
 /// True on every date, 5 ms later.
-fn slowly_every_day(_date: NaiveDate) -> bool {
+fn slowly_every_day(_date: Date) -> bool {
     std::thread::sleep(Duration::from_millis(5));
     true
 }

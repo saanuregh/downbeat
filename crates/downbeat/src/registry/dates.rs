@@ -2,20 +2,21 @@
 //! (no bound without them): which dates it has, when a date's run may start and by when, and which
 //! date a run is for when nobody names one (the default date).
 
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::dates::latest_on_or_before;
 use crate::dates::{Bound, Window};
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::TimeFn;
+use crate::zone::IanaZone;
 
 impl RegisteredTask {
     /// The name of the task's `dates` rule when it is false for `date`; `None` when the date is one
     /// of the task's. A rule that takes the input counts the date as the task's when `input` is
     /// `None`, not known yet, until the run is prepared.
-    pub(crate) fn date_off_by(&self, date: NaiveDate, input: Option<&Value>) -> Result<Option<&'static str>, String> {
+    pub(crate) fn date_off_by(&self, date: Date, input: Option<&Value>) -> Result<Option<&'static str>, String> {
         match self.spec.dates.as_ref().filter(|rule| !rule.uses_input || input.is_some()) {
             Some(rule) => Ok((!rule.call(date, input)?).then_some(rule.name)),
             None => Ok(None),
@@ -23,14 +24,14 @@ impl RegisteredTask {
     }
 
     /// Whether a date is one of the task's, as [`RegisteredTask::date_off_by`] says.
-    pub(crate) fn has_date(&self, date: NaiveDate, input: Option<&Value>) -> Result<bool, String> {
+    pub(crate) fn has_date(&self, date: Date, input: Option<&Value>) -> Result<bool, String> {
         Ok(self.date_off_by(date, input)?.is_none())
     }
 
     /// A run's window for `date`: what each of the task's time functions gives for it, read in
     /// `zone`, the definition's. A function that takes the input sets no bound when `input` is
     /// `None`, not known yet, until the run is prepared.
-    pub(crate) fn window(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Window, String> {
+    pub(crate) fn window(&self, date: Date, input: Option<&Value>, zone: &IanaZone) -> Result<Window, String> {
         let spec = &self.spec;
         Ok(Window {
             not_before: bound(spec.not_before.as_ref(), date, input, zone)?,
@@ -42,7 +43,7 @@ impl RegisteredTask {
 
     /// Whether a run for `date` could start at `now`: the date is one of the task's, and its
     /// `not_before`, if any, is not after `now`. Its latest start is not asked.
-    fn ready_by(&self, date: NaiveDate, input: Option<&Value>, zone: Tz, now: DateTime<Utc>) -> Result<bool, String> {
+    fn ready_by(&self, date: Date, input: Option<&Value>, zone: &IanaZone, now: Timestamp) -> Result<bool, String> {
         Ok(self.has_date(date, input)?
             && bound(self.spec.not_before.as_ref(), date, input, zone)?.is_none_or(|not_before| not_before.at <= now))
     }
@@ -50,7 +51,12 @@ impl RegisteredTask {
 
 /// What `function`, if the task has it, gives for `date`; `None` too for one that takes the input
 /// when `input` is not known.
-fn bound(function: Option<&TimeFn>, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Option<Bound>, String> {
+fn bound(
+    function: Option<&TimeFn>,
+    date: Date,
+    input: Option<&Value>,
+    zone: &IanaZone,
+) -> Result<Option<Bound>, String> {
     match function.filter(|function| !function.uses_input || input.is_some()) {
         Some(function) => function.bound(date, input, zone),
         None => Ok(None),
@@ -61,7 +67,7 @@ impl Registry {
     /// Whether a date is not one of the named task's, for a `done_on_same_date()` need on it: the
     /// needed task's input is not known here, so a rule that takes the input cannot say. No date is
     /// one of a task's that is off, and its rule is not called.
-    pub(crate) fn needed_date_off(&self, needed: &str, date: NaiveDate) -> Result<bool, String> {
+    pub(crate) fn needed_date_off(&self, needed: &str, date: Date) -> Result<bool, String> {
         match self.task(needed) {
             Some(task) if task.off().is_some() => Ok(true),
             Some(task) => Ok(!task.has_date(date, None)?),
@@ -75,10 +81,10 @@ impl Registry {
         &self,
         task: &RegisteredTask,
         input: Option<&Value>,
-        now: DateTime<Utc>,
-    ) -> Result<NaiveDate, String> {
-        let today = now.with_timezone(&self.zone).date_naive();
-        latest_ready_date(today, |date| task.ready_by(date, input, self.zone, now))
+        now: Timestamp,
+    ) -> Result<Date, String> {
+        let today = self.zone.date(now);
+        latest_ready_date(today, |date| task.ready_by(date, input, &self.zone, now))
     }
 
     /// The date a start of this task with this input is for: the date asked for, or the default
@@ -86,10 +92,10 @@ impl Registry {
     pub(crate) fn start_date(
         &self,
         task: &RegisteredTask,
-        asked: Option<NaiveDate>,
+        asked: Option<Date>,
         input: Option<&Value>,
-        now: DateTime<Utc>,
-    ) -> Result<NaiveDate, String> {
+        now: Timestamp,
+    ) -> Result<Date, String> {
         match asked {
             Some(date) => Ok(date),
             None => self.default_date(task, input, now),
@@ -99,31 +105,29 @@ impl Registry {
 
 /// The latest date on or before `from` that is `ready`; `from` itself when none of them is,
 /// looking back [`LOOK_BACK_DAYS`](crate::dates::LOOK_BACK_DAYS) days.
-fn latest_ready_date(
-    from: NaiveDate,
-    ready: impl FnMut(NaiveDate) -> Result<bool, String>,
-) -> Result<NaiveDate, String> {
+fn latest_ready_date(from: Date, ready: impl FnMut(Date) -> Result<bool, String>) -> Result<Date, String> {
     Ok(latest_on_or_before(from, ready)?.unwrap_or(from))
 }
 
 #[cfg(test)]
 mod tests {
     use super::latest_ready_date;
-    use chrono::{DateTime, Datelike as _, NaiveDate, Utc, Weekday};
+    use jiff::Timestamp;
+    use jiff::civil::{Date, Weekday};
 
-    fn date(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn date(text: &str) -> Date {
+        text.parse().unwrap()
     }
 
     /// A date is ready at 18:00 UTC on itself, as a session after its close.
-    fn after_close(day: NaiveDate) -> Option<DateTime<Utc>> {
-        day.and_hms_opt(18, 0, 0).map(|at| at.and_utc())
+    fn after_close(day: Date) -> Option<Timestamp> {
+        jiff::tz::TimeZone::UTC.to_timestamp(day.at(18, 0, 0, 0)).ok()
     }
 
-    fn latest_ready(from: &str, now: &str, not_before: impl Fn(NaiveDate) -> Option<DateTime<Utc>>) -> NaiveDate {
-        let now = DateTime::parse_from_rfc3339(now).unwrap().to_utc();
-        let weekdays = |day: NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
-        let ready = |day: NaiveDate| Ok(weekdays(day) && not_before(day).is_none_or(|at| at <= now));
+    fn latest_ready(from: &str, now: &str, not_before: impl Fn(Date) -> Option<Timestamp>) -> Date {
+        let now: Timestamp = now.parse().unwrap();
+        let weekdays = |day: Date| !matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday);
+        let ready = |day: Date| Ok(weekdays(day) && not_before(day).is_none_or(|at| at <= now));
         latest_ready_date(date(from), ready).unwrap()
     }
 
@@ -138,7 +142,7 @@ mod tests {
             date("2030-01-04"),
             "a Sunday goes back to Friday, which is ready"
         );
-        let never = |_| Some(DateTime::<Utc>::MAX_UTC);
+        let never = |_| Some(Timestamp::MAX);
         assert_eq!(latest_ready(monday, "2030-01-07T09:00:00Z", never), date(monday), "none ready: the start");
     }
 }

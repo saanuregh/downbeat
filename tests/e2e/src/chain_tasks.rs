@@ -23,7 +23,7 @@ pub async fn after_may_fail(_run: Run, input: Text) -> TaskResult<Text> {
 
 /// Backfilled by date: only the 31st is a date it has, so its schedule fires on the 31st only.
 #[task]
-pub async fn backfilled_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+pub async fn backfilled_day(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 
@@ -42,12 +42,12 @@ pub async fn keeps_three(_run: Run) -> TaskResult<()> {
 /// Backfilled by date: its dates are the 1st and the 3rd of each month, and its schedule fires on
 /// the 1st to the 3rd.
 #[task]
-pub async fn backfilled_early_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+pub async fn backfilled_early_day(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 
-fn the_first_and_the_third(date: NaiveDate) -> bool {
-    matches!(chrono::Datelike::day(&date), 1 | 3)
+fn the_first_and_the_third(date: Date) -> bool {
+    matches!(date.day(), 1 | 3)
 }
 
 /// One of two writers whose success rolls up what was written.
@@ -97,18 +97,18 @@ pub async fn needs_switched_off(_run: Run, _date: ForDate) -> TaskResult<()> {
 }
 
 /// `switched_off`'s dates rule, never asked because the task is off.
-fn never_asked_for_dates(_date: chrono::NaiveDate) -> bool {
+fn never_asked_for_dates(_date: Date) -> bool {
     panic!("the dates rule of a task that is off is not called")
 }
 
 /// `switched_off_daily`'s rule, never asked because the task is off.
-fn never_asked_to_fire(_date: chrono::NaiveDate) -> bool {
+fn never_asked_to_fire(_date: Date) -> bool {
     panic!("the rule of a schedule whose task is off is not called")
 }
 
 /// The first three days of a month.
-fn early_days(date: chrono::NaiveDate) -> bool {
-    chrono::Datelike::day(&date) <= 3
+fn early_days(date: Date) -> bool {
+    date.day() <= 3
 }
 
 /// Whether a writer wrote rows: not when its text starts with `empty`.

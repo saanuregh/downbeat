@@ -2,7 +2,10 @@
 //! write in `schedule_override`.
 
 use crate::schedule::plan::ScheduleOverride;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff_sqlx::ToSqlx;
 use sqlx::PgConnection;
 
 /// A dated override, as stored.
@@ -10,7 +13,8 @@ use sqlx::PgConnection;
 pub(crate) struct OverrideRow {
     pub(crate) override_id: i64,
     pub(crate) schedule: String,
-    pub(crate) date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) date: Date,
     pub(crate) note: String,
     pub(crate) created_by: String,
 }
@@ -37,7 +41,7 @@ pub(crate) async fn of_schedules(
 pub(crate) async fn in_look_ahead(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    after: DateTime<Utc>,
+    after: Timestamp,
 ) -> sqlx::Result<Vec<OverrideRow>> {
     // A day either side of the look-ahead covers every zone's local dates.
     sqlx::query_as(
@@ -45,7 +49,7 @@ pub(crate) async fn in_look_ahead(
           WHERE schedule = ANY($1) AND date BETWEEN $2::date - 2 AND $2::date + 402",
     )
     .bind(schedules)
-    .bind(after.date_naive())
+    .bind(TimeZone::UTC.to_datetime(after).date().to_sqlx())
     .fetch_all(executor)
     .await
 }
@@ -55,8 +59,8 @@ pub(crate) async fn in_look_ahead(
 pub(crate) async fn in_range(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> sqlx::Result<Vec<OverrideRow>> {
     sqlx::query_as(
         "SELECT * FROM downbeat.schedule_override
@@ -64,8 +68,8 @@ pub(crate) async fn in_range(
           ORDER BY schedule, date",
     )
     .bind(schedules)
-    .bind(from)
-    .bind(to)
+    .bind(from.to_sqlx())
+    .bind(to.to_sqlx())
     .fetch_all(executor)
     .await
 }
@@ -74,11 +78,11 @@ pub(crate) async fn in_range(
 pub(crate) async fn on_date(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    date: NaiveDate,
+    date: Date,
 ) -> sqlx::Result<Vec<OverrideRow>> {
     sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) AND date = $2")
         .bind(schedules)
-        .bind(date)
+        .bind(date.to_sqlx())
         .fetch_all(executor)
         .await
 }
@@ -88,8 +92,8 @@ pub(crate) async fn on_date(
 pub(crate) async fn page(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    date: Option<NaiveDate>,
-    after: Option<&(NaiveDate, String)>,
+    date: Option<Date>,
+    after: Option<&(Date, String)>,
     limit: i64,
 ) -> sqlx::Result<Vec<OverrideRow>> {
     sqlx::query_as(
@@ -99,8 +103,8 @@ pub(crate) async fn page(
           ORDER BY date, schedule LIMIT $5",
     )
     .bind(schedules)
-    .bind(date)
-    .bind(after.map(|(date, _)| *date))
+    .bind(date.map(ToSqlx::to_sqlx))
+    .bind(after.map(|(date, _)| date.to_sqlx()))
     .bind(after.map(|(_, schedule)| schedule.as_str()))
     .bind(limit)
     .fetch_all(executor)
@@ -119,7 +123,7 @@ pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, id: i64) -> sqlx::R
 pub(crate) async fn save(
     connection: &mut PgConnection,
     schedule: &str,
-    date: NaiveDate,
+    date: Date,
     note: &str,
     by: &str,
 ) -> sqlx::Result<i64> {
@@ -129,7 +133,7 @@ pub(crate) async fn save(
              RETURNING override_id",
     )
     .bind(schedule)
-    .bind(date)
+    .bind(date.to_sqlx())
     .bind(note)
     .bind(by)
     .fetch_one(connection)

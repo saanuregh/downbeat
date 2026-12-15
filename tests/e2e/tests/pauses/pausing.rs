@@ -49,7 +49,7 @@ async fn a_caller_pauses_and_resumes_everything_and_a_queue() {
 async fn a_pause_with_an_empty_note_or_an_end_in_the_past_is_refused() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let past = chrono::Utc::now() - chrono::TimeDelta::minutes(5);
+    let past = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5);
     let refused = [
         PauseRequest::new("").until_resumed(),
         PauseRequest::new("   ").until_resumed(),

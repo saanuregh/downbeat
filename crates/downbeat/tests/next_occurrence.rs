@@ -6,14 +6,14 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Datelike, TimeDelta, TimeZone, Utc};
-use chrono_tz::America::New_York;
+use downbeat::jiff::SignedDuration;
+use downbeat::jiff::tz::{Offset, TimeZone};
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// The summary's dates: the weekdays.
-fn session_dates(date: NaiveDate) -> bool {
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn session_dates(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 #[task]
@@ -58,7 +58,7 @@ fn all(pipeline: &mut Pipeline) {
 }
 
 fn schedules() -> Schedules {
-    let mut definition = Definition::without_state(chrono_tz::America::New_York);
+    let mut definition = Definition::without_state("America/New_York");
     definition.pipeline("all", all);
     Schedules::of(definition).unwrap()
 }
@@ -68,15 +68,16 @@ fn schedules() -> Schedules {
 struct Plainly<'a> {
     schedules: &'a Schedules,
     name: &'a str,
-    days: HashMap<NaiveDate, Vec<Occurrence>>,
+    zone: TimeZone,
+    days: HashMap<Date, Vec<Occurrence>>,
 }
 
 impl<'a> Plainly<'a> {
     fn new(schedules: &'a Schedules, name: &'a str) -> Self {
-        Plainly { schedules, name, days: HashMap::new() }
+        Plainly { schedules, name, zone: TimeZone::get("America/New_York").unwrap(), days: HashMap::new() }
     }
 
-    fn day(&mut self, date: NaiveDate) -> &[Occurrence] {
+    fn day(&mut self, date: Date) -> &[Occurrence] {
         if !self.days.contains_key(&date) {
             let day = self.schedules.on(self.name, date).unwrap();
             self.days.insert(date, day);
@@ -87,9 +88,9 @@ impl<'a> Plainly<'a> {
     /// Each local date from the one before the instant's, the first of its occurrences after the
     /// instant, and the earliest of those on the first date with one and the two after it; at most
     /// a year and a few days ahead.
-    fn next(&mut self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let first = after.with_timezone(&New_York).date_naive().pred_opt().unwrap();
-        let mut dates = first.iter_days().take(370);
+    fn next(&mut self, after: Timestamp) -> Option<Timestamp> {
+        let first = self.zone.to_datetime(after).date().yesterday().unwrap();
+        let mut dates = std::iter::successors(Some(first), |d| d.tomorrow().ok()).take(370);
         let mut found = Vec::new();
         for date in dates.by_ref() {
             if let Some(occurrence) = self.day(date).iter().find(|occurrence| occurrence.at() > after) {
@@ -104,11 +105,11 @@ impl<'a> Plainly<'a> {
     }
 
     /// Every occurrence of the local dates from the one before `after`'s to `until`'s, in the span.
-    fn between(&mut self, after: DateTime<Utc>, until: DateTime<Utc>) -> Vec<Occurrence> {
-        let first = after.with_timezone(&New_York).date_naive().pred_opt().unwrap();
-        let last = until.with_timezone(&New_York).date_naive();
+    fn between(&mut self, after: Timestamp, until: Timestamp) -> Vec<Occurrence> {
+        let first = self.zone.to_datetime(after).date().yesterday().unwrap();
+        let last = self.zone.to_datetime(until).date();
         let mut found = Vec::new();
-        for date in first.iter_days().take_while(|date| *date <= last) {
+        for date in std::iter::successors(Some(first), |d| d.tomorrow().ok()).take_while(|date| *date <= last) {
             let day = self.day(date);
             found.extend(day.iter().filter(|o| o.at() > after && o.at() <= until).cloned());
         }
@@ -119,14 +120,14 @@ impl<'a> Plainly<'a> {
 
 /// Instants around New York's clock changes (2026-03-08 and 2026-11-01), the turn of a month and a
 /// weekend, on and just off the schedules' times.
-fn instants() -> Vec<DateTime<Utc>> {
+fn instants() -> Vec<Timestamp> {
     let days = [(3, 6), (3, 7), (3, 8), (3, 9), (3, 15), (3, 20), (10, 30), (10, 31), (11, 1), (11, 2), (12, 31)];
     let mut instants = Vec::new();
     for (month, day) in days {
-        let midnight = Utc.with_ymd_and_hms(2026, month, day, 0, 0, 0).unwrap();
+        let midnight = Offset::UTC.to_timestamp(Date::new(2026, month, day).unwrap().at(0, 0, 0, 0)).unwrap();
         for minutes in (0..24 * 60).step_by(37) {
-            let at = midnight + TimeDelta::minutes(minutes);
-            instants.extend([at, at - TimeDelta::seconds(1), at + TimeDelta::milliseconds(1)]);
+            let at = midnight + SignedDuration::from_mins(minutes);
+            instants.extend([at, at - SignedDuration::from_secs(1), at + SignedDuration::from_millis(1)]);
         }
     }
     instants
@@ -149,7 +150,12 @@ fn the_next_occurrence_is_the_first_occurrence_after_the_instant() {
 #[test]
 fn the_missed_occurrences_are_every_occurrence_in_the_span() {
     let schedules = schedules();
-    let spans = [TimeDelta::seconds(1), TimeDelta::seconds(61), TimeDelta::minutes(95), TimeDelta::hours(30)];
+    let spans = [
+        SignedDuration::from_secs(1),
+        SignedDuration::from_secs(61),
+        SignedDuration::from_mins(95),
+        SignedDuration::from_hours(30),
+    ];
     for name in NAMES {
         let mut plainly = Plainly::new(&schedules, name);
         for after in instants().into_iter().step_by(25) {

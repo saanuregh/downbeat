@@ -15,8 +15,6 @@ mod batch;
 mod exchange;
 mod reports;
 
-use downbeat::chrono::Datelike;
-
 use downbeat::prelude::*;
 pub use exchange::{Candles, Exchange, Prices};
 
@@ -41,7 +39,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResul
         date: *date,
         count,
         digest: format!("{:x}", u64::from(count) * 2_654_435_761),
-        fetched_at: run.now().to_rfc3339(),
+        fetched_at: run.now().to_string(),
     })
 }
 
@@ -94,13 +92,13 @@ async fn housekeeping(run: Run) -> TaskResult<()> {
 }
 
 /// The exchange's trading days: weekdays that are not exchange holidays.
-pub(crate) fn trading_days(date: NaiveDate) -> bool {
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) && !exchange::HOLIDAYS.contains(&date)
+pub(crate) fn trading_days(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) && !exchange::HOLIDAYS.contains(&date)
 }
 
 /// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.
-fn half_hours_of_the_session() -> Vec<downbeat::chrono::NaiveTime> {
-    (0..13).map(|step| time!("09:15") + downbeat::chrono::TimeDelta::minutes(30 * step)).collect()
+fn half_hours_of_the_session() -> Vec<Time> {
+    downbeat::time::every(30.minutes(), time!("09:15")..=time!("15:15"))
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
@@ -168,9 +166,8 @@ pub fn definition() -> Definition<Market> {
 
 /// The product's definition in one deployment, so a test can check each.
 pub fn definition_for(deployment: Deployment) -> Definition<Market> {
-    let mut definition = Definition::new(downbeat::chrono_tz::Asia::Kolkata, || async {
-        Ok::<_, std::convert::Infallible>(Market { exchange: Exchange })
-    });
+    let mut definition =
+        Definition::new("Asia/Kolkata", || async { Ok::<_, std::convert::Infallible>(Market { exchange: Exchange }) });
     definition.settings(downbeat::Settings {
         // Look for work twice a second, so the console shows a start at once.
         poll: std::time::Duration::from_millis(500),

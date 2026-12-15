@@ -15,16 +15,15 @@ use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
-use chrono::NaiveDate;
 use maud::{Markup, html};
 use serde::Deserialize;
 
 use super::task_path;
 use crate::console::components::{csrf_field, heading, with_query};
-use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, shape_controls};
+use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::start::{start as start_task, start_schedule};
 use crate::operations::{runs, schedules, tasks};
@@ -70,10 +69,7 @@ impl Options {
     fn request(&self, input: serde_json::Value) -> Result<StartRequest, FieldErrors> {
         let for_date = match self.for_date.as_str() {
             "" => None,
-            text => Some(
-                NaiveDate::parse_from_str(text, "%Y-%m-%d")
-                    .map_err(|_| FieldErrors(vec![(FOR_DATE.to_owned(), FieldError::Date)]))?,
-            ),
+            text => Some(parse_date(text).ok_or_else(|| FieldErrors(vec![(FOR_DATE.to_owned(), FieldError::Date)]))?),
         };
         Ok(StartRequest {
             input,

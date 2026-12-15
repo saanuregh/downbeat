@@ -7,23 +7,24 @@
 
 use crate::support;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::rpc::types::Started;
 use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::Text;
 use downbeat_e2e::dated_tasks::Window;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished};
+use support::{Database, SOON, eventually, finished, utc_today};
 use uuid::Uuid;
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 /// Today in the test product's zone, UTC.
-fn today() -> NaiveDate {
-    Utc::now().date_naive()
+fn today() -> Date {
+    utc_today()
 }
 
 fn market(name: &str) -> Text {
@@ -95,7 +96,7 @@ async fn a_schedule_run_now_preview_leaves_a_date_the_task_does_not_have_to_the_
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let preview = rpc.start_schedule("undated_today_off").preview().await.unwrap();
-    let yesterday = today().pred_opt().unwrap();
+    let yesterday = today().yesterday().unwrap();
     let expected = format!("{} is not one of today_off; the run is for {yesterday}, its latest.", today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
     assert!(
@@ -211,8 +212,8 @@ async fn waits_for_its_not_before(database: &Database, run: Uuid) {
 async fn a_run_waits_until_its_not_before_and_expires_once_its_start_by_has_passed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let now = Utc::now();
-    let seconds = chrono::TimeDelta::seconds;
+    let now = Timestamp::now();
+    let seconds = SignedDuration::from_secs;
     let window = Window { not_before: Some(now + seconds(5)), start_by: Some(now + seconds(120)) };
     let runs = rpc.start("waits_then_expires", &window).send().await.unwrap().run_id();
     let too_late = Window { start_by: Some(now + seconds(3)), ..window.clone() };
@@ -226,11 +227,13 @@ async fn a_run_waits_until_its_not_before_and_expires_once_its_start_by_has_pass
     assert_eq!(done.status, "succeeded", "it ran once its not_before had come: {}", done.reason);
     assert_eq!((done.calls, done.failures), (1, 0), "the wait counted nothing: {}", done.reason);
     let not_before = window.not_before.unwrap();
-    let started: DateTime<Utc> = sqlx::query_scalar("SELECT started_at FROM downbeat.run_history WHERE run_id = $1")
-        .bind(runs)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let started: jiff_sqlx::Timestamp =
+        sqlx::query_scalar("SELECT started_at FROM downbeat.run_history WHERE run_id = $1")
+            .bind(runs)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    let started = started.to_jiff();
     assert!(started >= not_before, "it started at {started}, before its not_before {not_before}");
 
     let done = finished(&database.pool, expires, SOON).await;
@@ -243,7 +246,7 @@ async fn a_run_waits_until_its_not_before_and_expires_once_its_start_by_has_pass
 async fn a_time_function_that_returns_none_sets_no_bound() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let past = Utc::now() - chrono::TimeDelta::seconds(60);
+    let past = Timestamp::now() - SignedDuration::from_secs(60);
 
     let unbounded = Window { not_before: None, start_by: None };
     let runs = rpc.start("waits_then_expires", &unbounded).send().await.unwrap().run_id();
@@ -264,7 +267,7 @@ async fn a_start_without_a_date_is_for_the_latest_date_that_is_ready() {
     let run = rpc.start("ready_when_ended", &()).send().await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!(done.output, Some(json!(today().pred_opt().unwrap())), "today has not ended, so yesterday");
+    assert_eq!(done.output, Some(json!(today().yesterday().unwrap())), "today has not ended, so yesterday");
 }
 
 #[tokio::test]

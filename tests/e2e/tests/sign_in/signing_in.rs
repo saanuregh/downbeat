@@ -86,7 +86,7 @@ async fn a_live_refresh_does_not_renew_the_session_idle_timer() {
     *provider.next_email.lock().unwrap() = "asha@example.com".into();
     let cookie = sign_in(&console.base).await.unwrap();
     let session = open(&console.cookie_key, &cookie).unwrap();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let hour = 3600;
     let with = |issued_at: i64, last_used_at: i64| {
         let mut changed = session.clone();

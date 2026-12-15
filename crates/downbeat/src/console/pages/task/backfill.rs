@@ -10,17 +10,16 @@ use axum::Router;
 use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::routing::get;
-use chrono::NaiveDate;
 use maud::{Markup, html};
 use serde_json::Value;
 
 use super::start::check;
 use super::task_path;
 use crate::console::components::{csrf_field, heading};
-use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, shape_controls};
+use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::start_backfill;
 use crate::operations::{schedules, tasks};
@@ -53,10 +52,10 @@ impl Range {
 
     /// The backfill of `task` this range and `input` ask for.
     fn request(&self, task: &str, input: Value) -> Result<BackfillRequest, FieldErrors> {
-        let date = |name: &str, text: &str| match NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-            Ok(date) => Ok(date),
-            Err(_) if text.is_empty() => Err((name.to_owned(), FieldError::Required)),
-            Err(_) => Err((name.to_owned(), FieldError::Date)),
+        let date = |name: &str, text: &str| match parse_date(text) {
+            Some(date) => Ok(date),
+            None if text.is_empty() => Err((name.to_owned(), FieldError::Required)),
+            None => Err((name.to_owned(), FieldError::Date)),
         };
         let (from, to) = (date(FROM, &self.from), date(TO, &self.to));
         let (from, to) = match (from, to) {

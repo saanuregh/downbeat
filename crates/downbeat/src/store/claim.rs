@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use crate::rpc::types::QueuedBecause;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -21,7 +22,8 @@ pub(crate) struct Claimed {
     #[sqlx(flatten)]
     pub(crate) run: RunRow,
     pub(crate) chain_ignores_conditions: bool,
-    pub(crate) db_now: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) db_now: Timestamp,
 }
 
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.
@@ -189,7 +191,7 @@ pub(crate) async fn store_checkpoint(pool: &PgPool, held: Held, state: &Value) -
 pub(crate) struct Requeue {
     pub(crate) delay: Duration,
     /// When set (e.g. `.not_before`), sets `run_at` to this exact timestamp instead of `now() + delay`.
-    pub(crate) until: Option<DateTime<Utc>>,
+    pub(crate) until: Option<Timestamp>,
     pub(crate) because: QueuedBecause,
     pub(crate) reason: String,
     pub(crate) counts: Counts,
@@ -239,7 +241,7 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     .bind(requeue.counts == Counts::Failure)
     .bind(requeue.counts == Counts::Interruption)
     .bind(call)
-    .bind(requeue.until)
+    .bind(requeue.until.map(ToSqlx::to_sqlx))
     .execute(pool)
     .await?;
     if done.rows_affected() == 1 {

@@ -1,6 +1,6 @@
 //! The daily report.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,7 +13,7 @@ pub struct Report {
     /// The definition's zone, which the days are counted in.
     pub zone: String,
     /// Oldest first; the last is today, so far.
-    pub days: Vec<NaiveDate>,
+    pub days: Vec<Date>,
     /// Tasks by yesterday's failures, most first, then by yesterday's expiries that need
     /// attention, most first; then the rest by name. Warned runs do not move a task up.
     pub tasks: Vec<TaskReport>,
@@ -43,7 +43,7 @@ pub struct TaskReport {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DayReport {
     /// The day.
-    pub date: NaiveDate,
+    pub date: Date,
     /// How many runs succeeded.
     pub succeeded: i64,
     /// How many runs failed.
@@ -82,7 +82,7 @@ pub struct FailedRun {
     /// Why it failed, in one sentence.
     pub reason: String,
     /// When it failed.
-    pub finished_at: DateTime<Utc>,
+    pub finished_at: Timestamp,
     /// A link to the run's logs, when the definition makes one.
     pub log_link: Option<String>,
 }
@@ -97,7 +97,7 @@ pub struct ExpiredRun {
     /// Why it expired, in one sentence.
     pub reason: String,
     /// When it expired.
-    pub finished_at: DateTime<Utc>,
+    pub finished_at: Timestamp,
     /// A link to the run's logs, when the definition makes one.
     pub log_link: Option<String>,
 }
@@ -112,7 +112,7 @@ pub struct WarnedRun {
     /// Its reason, which names the first warning.
     pub reason: String,
     /// When it finished.
-    pub finished_at: DateTime<Utc>,
+    pub finished_at: Timestamp,
     /// A link to the run's logs, when the definition makes one.
     pub log_link: Option<String>,
 }

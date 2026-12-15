@@ -13,7 +13,8 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Utc};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::{Span, Timestamp};
 use uuid::Uuid;
 
 use crate::definition::Definition;
@@ -45,7 +46,7 @@ pub use types::{
 #[expect(clippy::struct_excessive_bools, reason = "independent simulation switches")]
 pub struct Simulator {
     registry: Registry,
-    now: DateTime<Utc>,
+    now: Timestamp,
     schedules: HashMap<String, ScheduleState>,
     runs: Vec<SimRun>,
     /// Indices into `runs` for every queued or running run, in creation order.
@@ -57,7 +58,7 @@ pub struct Simulator {
     /// Indices into `runs` per chain id, in creation order.
     runs_by_chain: HashMap<Uuid, Vec<usize>>,
     /// Latest non-dry-run success timestamp (`max(finished_at, marked_at)`) per task.
-    last_success_by_task: HashMap<String, DateTime<Utc>>,
+    last_success_by_task: HashMap<String, Timestamp>,
     chains: HashMap<Uuid, ChainState>,
     in_flight: Vec<InFlightCall>,
     no_runs: Vec<SimNoRun>,
@@ -73,11 +74,11 @@ pub struct Simulator {
     real_tasks: HashSet<&'static str>,
     stubbed_default: bool,
     server_online: bool,
-    server_offline_since: Option<DateTime<Utc>>,
+    server_offline_since: Option<Timestamp>,
     workers_online: bool,
-    next_watch_at: DateTime<Utc>,
+    next_watch_at: Timestamp,
     has_watched_tasks: bool,
-    overdue_lapses: HashMap<String, DateTime<Utc>>,
+    overdue_lapses: HashMap<String, Timestamp>,
     next_id: u64,
     next_seq: u64,
     next_backfill_id: i64,
@@ -148,7 +149,7 @@ impl Simulator {
 
     fn build<S>(definition: Definition<S>, start: impl WindowTime, stubbed_default: bool) -> Result<Self, Problems> {
         let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
-        let now = instant_of(start, registry.zone).expect("Simulator start time must be Some");
+        let now = instant_of(start, &registry.zone).expect("Simulator start time must be Some");
         let mut schedules = HashMap::new();
         for (name, schedule) in &registry.schedules {
             let is_off = registry.task(schedule.task).is_some_and(|task| task.off().is_some());
@@ -159,7 +160,7 @@ impl Simulator {
         }
         let has_watched_tasks =
             registry.tasks.values().any(|task| task.off().is_none() && task.spec.limits.expect_success_every.is_some());
-        let watch_every = TimeDelta::from_std(registry.settings.watch_every).unwrap_or(TimeDelta::seconds(30));
+        let watch_every = registry.settings.watch_every.max(Duration::from_secs(1));
         Ok(Simulator {
             registry,
             now,
@@ -187,7 +188,7 @@ impl Simulator {
             server_online: true,
             server_offline_since: None,
             workers_online: true,
-            next_watch_at: now + watch_every.max(TimeDelta::seconds(1)),
+            next_watch_at: crate::time::plus(now, watch_every),
             has_watched_tasks,
             overdue_lapses: HashMap::new(),
             next_id: 1,
@@ -287,14 +288,14 @@ impl Simulator {
 
     /// Current simulated UTC instant.
     #[must_use]
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> Timestamp {
         self.now
     }
 
     /// Current simulated local date and time in the definition's zone.
     #[must_use]
-    pub fn local_now(&self) -> NaiveDateTime {
-        self.now.with_timezone(&self.registry.zone).naive_local()
+    pub fn local_now(&self) -> DateTime {
+        self.registry.zone.local(self.now)
     }
 
     /// Advances the simulated clock to `time`, stepping through every discrete event in order.
@@ -303,13 +304,13 @@ impl Simulator {
     ///
     /// Panics if `time` is `None` or earlier than [`Self::now`].
     pub async fn advance_to(&mut self, time: impl WindowTime) {
-        let target = instant_of(time, self.registry.zone).expect("advance_to time must be Some");
+        let target = instant_of(time, &self.registry.zone).expect("advance_to time must be Some");
         self.step_to(target).await;
     }
 
     /// Advances the simulated clock by `duration`.
     pub async fn advance_by(&mut self, duration: Duration) {
-        let target = self.now + TimeDelta::from_std(duration).unwrap_or(TimeDelta::MAX);
+        let target = crate::time::plus(self.now, duration);
         self.step_to(target).await;
     }
 
@@ -319,16 +320,22 @@ impl Simulator {
     /// # Panics
     ///
     /// Panics if the end of `date` is earlier than [`Self::now`].
-    pub async fn run_day(&mut self, date: NaiveDate) {
-        let next = date.succ_opt().expect("date has a successor");
-        let end = resolve(self.registry.zone, next.and_time(NaiveTime::MIN)) - TimeDelta::nanoseconds(1);
+    pub async fn run_day(&mut self, date: Date) {
+        let next = date.tomorrow().expect("date has a successor");
+        let end =
+            crate::time::minus(resolve(&self.registry.zone, next.to_datetime(Time::MIN)), Duration::from_nanos(1));
         self.step_to(end).await;
     }
 
     /// Advances through `count` consecutive local days starting at `start`.
-    pub async fn run_days(&mut self, start: NaiveDate, count: u32) {
+    ///
+    /// # Panics
+    ///
+    /// Panics if advancing `start` by `count` days overflows the supported date range, or if any
+    /// day's end is earlier than [`Self::now`].
+    pub async fn run_days(&mut self, start: Date, count: u32) {
         for offset in 0..count {
-            let date = start + TimeDelta::days(i64::from(offset));
+            let date = start.checked_add(Span::new().days(i64::from(offset))).expect("date in range");
             self.run_day(date).await;
         }
     }
@@ -381,7 +388,7 @@ impl Simulator {
     /// Simulates a full server + worker outage for `duration`, then brings both back online and
     /// drains catch-up work.
     pub async fn outage_for(&mut self, duration: Duration) {
-        let target = self.now + TimeDelta::from_std(duration).unwrap_or(TimeDelta::MAX);
+        let target = crate::time::plus(self.now, duration);
         self.outage_until(target).await;
     }
 
@@ -452,10 +459,10 @@ impl Simulator {
     /// failed assertions.
     #[must_use]
     pub fn timeline(&self) -> String {
-        let mut lines: Vec<(DateTime<Utc>, u8, String)> = Vec::new();
-        let zone = self.registry.zone;
+        let mut lines: Vec<(Timestamp, u8, String)> = Vec::new();
+        let zone = &self.registry.zone;
         for run in &self.runs {
-            let local = run.created_at.with_timezone(&zone).format("%Y-%m-%d %H:%M:%S");
+            let local = zone.local(run.created_at).strftime("%Y-%m-%d %H:%M:%S");
             let mut line =
                 format!("[{local}] run {} ({}) date={} status={:?}", run.task, run.run_id, run.for_date, run.status);
             if let Some(sched) = &run.schedule {
@@ -467,7 +474,7 @@ impl Simulator {
             lines.push((run.created_at, 0, line));
         }
         for nr in &self.no_runs {
-            let local = nr.at.with_timezone(&zone).format("%Y-%m-%d %H:%M:%S");
+            let local = zone.local(nr.at).strftime("%Y-%m-%d %H:%M:%S");
             let line = format!("[{local}] no_run {} {:?} (run {})", nr.schedule, nr.because, nr.run_id);
             lines.push((nr.at, 1, line));
         }
@@ -475,7 +482,7 @@ impl Simulator {
             if matches!(ev.event, Event::Finished(_)) {
                 continue;
             }
-            let local = ev.at.with_timezone(&zone).format("%Y-%m-%d %H:%M:%S");
+            let local = zone.local(ev.at).strftime("%Y-%m-%d %H:%M:%S");
             let line = format!("[{local}] event {:?}", ev.event);
             lines.push((ev.at, 2, line));
         }

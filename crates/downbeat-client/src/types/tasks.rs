@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -51,7 +51,7 @@ pub struct TaskView {
     pub last_run: Option<RunSummary>,
     /// The soonest next occurrence of the task's schedules, as each schedule's `next_occurrence`
     /// finds it.
-    pub next_occurrence: Option<DateTime<Utc>>,
+    pub next_occurrence: Option<Timestamp>,
     /// How long a success usually takes: the median of the last twenty, once there are five.
     pub expected_seconds: Option<i64>,
     /// The task's pause, when it is paused.
@@ -79,7 +79,7 @@ pub struct TaskView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentDate {
     /// The date.
-    pub date: NaiveDate,
+    pub date: Date,
     /// Where the date stands.
     pub state: DateState,
     /// The latest run for the date: the unfinished one, or the last to finish.
@@ -131,7 +131,7 @@ pub struct ChainSummary {
     /// The task whose run started the chain.
     pub first_task: String,
     /// When the chain started.
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// Status of each task that ran, by task name.
     pub statuses: BTreeMap<String, RunStatus>,
     /// Whether someone cancelled the chain.
@@ -148,9 +148,9 @@ pub struct ChainView {
     /// The task whose run started the chain.
     pub first_task: String,
     /// When the chain started.
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// When someone cancelled the chain, if anyone did.
-    pub cancelled_at: Option<DateTime<Utc>>,
+    pub cancelled_at: Option<Timestamp>,
     /// Who cancelled it.
     pub cancelled_by: Option<String>,
     /// Every task the chain could reach, from its first task.

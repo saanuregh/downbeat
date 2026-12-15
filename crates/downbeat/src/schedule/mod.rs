@@ -11,10 +11,12 @@ mod window;
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike as _, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time, Weekday};
 use serde_json::Value;
 
 use crate::task::TaskData;
+use crate::zone::IanaZone;
 
 pub(crate) use on::{OnRule, Replacement, ReplacementSpec};
 pub use rule::{DateRule, TimeFunction, WindowTime};
@@ -29,11 +31,11 @@ pub fn daily_at(times: impl IntoTimes) -> Schedule<()> {
     Schedule::new(ScheduleForm::DailyAt(sealed::Times::into_times(times)))
 }
 
-/// The times [`daily_at`] takes: one [`NaiveTime`], or a list of them as an array, a `Vec` or a
-/// slice, each also by reference.
+/// The times [`daily_at`] takes: one [`Time`](jiff::civil::Time), or a list of them as an array,
+/// a `Vec` or a slice, each also by reference.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a time or a list of times",
-    label = "not a `NaiveTime`, an array, a `Vec` or a slice of them",
+    label = "not a `Time`, an array, a `Vec` or a slice of them",
     note = "write one time as `time!(\"07:33\")` and several as `[time!(\"07:33\"), time!(\"16:00\")]`"
 )]
 pub trait IntoTimes: sealed::Times {}
@@ -41,45 +43,45 @@ pub trait IntoTimes: sealed::Times {}
 impl<T: sealed::Times> IntoTimes for T {}
 
 mod sealed {
-    use chrono::NaiveTime;
+    use jiff::civil::Time;
 
     /// Turns the argument into its list of times; private, so only the forms below are times.
     pub trait Times {
-        fn into_times(self) -> Vec<NaiveTime>;
+        fn into_times(self) -> Vec<Time>;
     }
 
-    impl Times for NaiveTime {
-        fn into_times(self) -> Vec<NaiveTime> {
+    impl Times for Time {
+        fn into_times(self) -> Vec<Time> {
             vec![self]
         }
     }
 
-    impl<const N: usize> Times for [NaiveTime; N] {
-        fn into_times(self) -> Vec<NaiveTime> {
+    impl<const N: usize> Times for [Time; N] {
+        fn into_times(self) -> Vec<Time> {
             self.to_vec()
         }
     }
 
-    impl<const N: usize> Times for &[NaiveTime; N] {
-        fn into_times(self) -> Vec<NaiveTime> {
+    impl<const N: usize> Times for &[Time; N] {
+        fn into_times(self) -> Vec<Time> {
             self.to_vec()
         }
     }
 
-    impl Times for Vec<NaiveTime> {
-        fn into_times(self) -> Vec<NaiveTime> {
+    impl Times for Vec<Time> {
+        fn into_times(self) -> Vec<Time> {
             self
         }
     }
 
-    impl Times for &Vec<NaiveTime> {
-        fn into_times(self) -> Vec<NaiveTime> {
+    impl Times for &Vec<Time> {
+        fn into_times(self) -> Vec<Time> {
             self.clone()
         }
     }
 
-    impl Times for &[NaiveTime] {
-        fn into_times(self) -> Vec<NaiveTime> {
+    impl Times for &[Time] {
+        fn into_times(self) -> Vec<Time> {
             self.to_vec()
         }
     }
@@ -105,14 +107,14 @@ impl<I> std::fmt::Debug for Schedule<I> {
 /// One moment a schedule fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occurrence {
-    pub(crate) at: DateTime<Utc>,
-    pub(crate) local: NaiveDateTime,
-    pub(crate) date: NaiveDate,
+    pub(crate) at: Timestamp,
+    pub(crate) local: DateTime,
+    pub(crate) date: Date,
 }
 
 impl Occurrence {
     /// The local date the occurrence belongs to.
-    pub fn date(&self) -> NaiveDate {
+    pub fn date(&self) -> Date {
         self.date
     }
 
@@ -122,25 +124,25 @@ impl Occurrence {
     }
 
     /// The local date and time, in the definition's zone.
-    pub fn local(&self) -> NaiveDateTime {
+    pub fn local(&self) -> DateTime {
         self.local
     }
 
     /// The instant, in UTC.
-    pub fn at(&self) -> DateTime<Utc> {
+    pub fn at(&self) -> Timestamp {
         self.at
     }
 
     /// An occurrence at this instant in `zone`, as if a schedule fired then.
-    pub(crate) fn at_instant(at: DateTime<Utc>, zone: chrono_tz::Tz) -> Occurrence {
-        let local = at.with_timezone(&zone).naive_local();
+    pub(crate) fn at_instant(at: Timestamp, zone: &IanaZone) -> Occurrence {
+        let local = zone.local(at);
         Occurrence { at, local, date: local.date() }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleForm {
-    DailyAt(Vec<NaiveTime>),
+    DailyAt(Vec<Time>),
     Every(Duration),
 }
 
@@ -190,13 +192,9 @@ impl DatePicker {
     /// The date for an occurrence on `date`, given whether a date is one of the task's. When no
     /// date in the window is, the nearest candidate, which the task's rule then turns off with
     /// its own reason.
-    pub(crate) fn pick(
-        self,
-        date: NaiveDate,
-        is_one: impl FnMut(NaiveDate) -> Result<bool, String>,
-    ) -> Result<NaiveDate, String> {
+    pub(crate) fn pick(self, date: Date, is_one: impl FnMut(Date) -> Result<bool, String>) -> Result<Date, String> {
         let latest_from = match self {
-            DatePicker::PreviousDate => date.pred_opt().unwrap_or(date),
+            DatePicker::PreviousDate => date.yesterday().unwrap_or(date),
             DatePicker::LatestDate => date,
         };
         Ok(crate::dates::latest_on_or_before(latest_from, is_one)?.unwrap_or(latest_from))
@@ -248,7 +246,7 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// Fire only on the local dates `rule` is true for, such as `fn saturdays(date: NaiveDate) ->
+    /// Fire only on the local dates `rule` is true for, such as `fn saturdays(date: Date) ->
     /// bool`. On any other date the schedule's occurrences make no run, and the calendar and the
     /// test kit say `<date> is not one of <rule>`. `check` refuses a rule that is not a named
     /// function, because that reason shows its name. A rule must be quick and must not block: it
@@ -258,7 +256,7 @@ impl<I> Schedule<I> {
     #[must_use]
     pub fn on<R>(mut self, rule: R) -> Self
     where
-        R: Fn(NaiveDate) -> bool + Copy + Send + Sync + 'static,
+        R: Fn(Date) -> bool + Copy + Send + Sync + 'static,
     {
         let rule = OnRule::new(rule);
         set_once(&mut self.spec.on, rule, ".on", &mut self.spec.given_twice);

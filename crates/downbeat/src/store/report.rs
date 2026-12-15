@@ -1,14 +1,17 @@
 //! What the daily report reads from the history.
 
 use crate::rpc::types::FailedBecause;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use uuid::Uuid;
 
 /// One task's runs on one day, as the query returns them.
 #[derive(sqlx::FromRow)]
 pub(crate) struct DayRow {
     pub(crate) task_name: String,
-    pub(crate) day: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) day: Date,
     pub(crate) succeeded: i64,
     pub(crate) failed: i64,
     pub(crate) skipped: i64,
@@ -28,7 +31,8 @@ pub(crate) struct ListedRow {
     pub(crate) run_id: Uuid,
     pub(crate) task_name: String,
     pub(crate) reason: String,
-    pub(crate) finished_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) finished_at: Timestamp,
 }
 
 /// A failed run, for the report's list of failures.
@@ -38,20 +42,19 @@ pub(crate) struct FailedRow {
     pub(crate) task_name: String,
     pub(crate) failed_because: Option<FailedBecause>,
     pub(crate) reason: String,
-    pub(crate) finished_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) finished_at: Timestamp,
 }
 
 /// Today in this zone, by the database's clock, like every other time rule.
-pub(crate) async fn today(executor: impl sqlx::PgExecutor<'_>, zone: &str) -> sqlx::Result<NaiveDate> {
-    sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(executor).await
+pub(crate) async fn today(executor: impl sqlx::PgExecutor<'_>, zone: &str) -> sqlx::Result<Date> {
+    let today: jiff_sqlx::Date =
+        sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(executor).await?;
+    Ok(today.to_jiff())
 }
 
 /// Each task's finished runs on each day in this zone from `first` on, dry runs left out.
-pub(crate) async fn days(
-    executor: impl sqlx::PgExecutor<'_>,
-    zone: &str,
-    first: NaiveDate,
-) -> sqlx::Result<Vec<DayRow>> {
+pub(crate) async fn days(executor: impl sqlx::PgExecutor<'_>, zone: &str, first: Date) -> sqlx::Result<Vec<DayRow>> {
     sqlx::query_as(
         "SELECT task_name, (finished_at AT TIME ZONE $1)::date AS day,
                 count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
@@ -70,7 +73,7 @@ pub(crate) async fn days(
           GROUP BY 1, 2",
     )
     .bind(zone)
-    .bind(first)
+    .bind(first.to_sqlx())
     .fetch_all(executor)
     .await
 }
@@ -104,7 +107,7 @@ pub(crate) const WARNED_BETWEEN: &str = "SELECT run_id, task_name, reason, finis
 pub(crate) async fn failed_between(
     executor: impl sqlx::PgExecutor<'_>,
     zone: &str,
-    days: (NaiveDate, NaiveDate),
+    days: (Date, Date),
     limit: i64,
 ) -> sqlx::Result<Vec<FailedRow>> {
     listed_between(executor, FAILED_BETWEEN, zone, days, limit).await
@@ -114,7 +117,7 @@ pub(crate) async fn failed_between(
 pub(crate) async fn expired_between(
     executor: impl sqlx::PgExecutor<'_>,
     zone: &str,
-    days: (NaiveDate, NaiveDate),
+    days: (Date, Date),
     limit: i64,
 ) -> sqlx::Result<Vec<ListedRow>> {
     listed_between(executor, EXPIRED_BETWEEN, zone, days, limit).await
@@ -124,7 +127,7 @@ pub(crate) async fn expired_between(
 pub(crate) async fn warned_between(
     executor: impl sqlx::PgExecutor<'_>,
     zone: &str,
-    days: (NaiveDate, NaiveDate),
+    days: (Date, Date),
     limit: i64,
 ) -> sqlx::Result<Vec<ListedRow>> {
     listed_between(executor, WARNED_BETWEEN, zone, days, limit).await
@@ -134,11 +137,11 @@ async fn listed_between<Row>(
     executor: impl sqlx::PgExecutor<'_>,
     query: &'static str,
     zone: &str,
-    (from, to): (NaiveDate, NaiveDate),
+    (from, to): (Date, Date),
     limit: i64,
 ) -> sqlx::Result<Vec<Row>>
 where
     Row: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
 {
-    sqlx::query_as(query).bind(zone).bind(from).bind(to).bind(limit).fetch_all(executor).await
+    sqlx::query_as(query).bind(zone).bind(from.to_sqlx()).bind(to.to_sqlx()).bind(limit).fetch_all(executor).await
 }

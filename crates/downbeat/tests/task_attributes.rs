@@ -80,34 +80,34 @@ async fn expect_attributes_stay_on_the_function_after_default_allows() {
 
 /// What `check` prints for a definition that names every task here, as `check` requires.
 fn check_output_of_every_task() -> String {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("all", every_task);
     definition.pipeline("deadlines", deadline_tasks);
     downbeat::testing::check(definition).unwrap().pipelines
 }
 
 /// A date's runs start by its noon, UTC.
-fn by_noon(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    date.and_time(chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()).and_utc()
+fn by_noon(date: Date) -> Timestamp {
+    downbeat::time::at(date, time!("12:00"), "UTC")
 }
 
 /// A closed market has no dates.
-fn open_markets(_date: NaiveDate, market: &String) -> bool {
+fn open_markets(_date: Date, market: &String) -> bool {
     market != "closed"
 }
 
 /// A market's dates are ready from their first hour, UTC.
-fn from_one_am(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(chrono::NaiveTime::from_hms_opt(1, 0, 0).unwrap())
+fn from_one_am(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("01:00"))
 }
 
 /// A market's runs start by noon, UTC; a market named `any` has no latest start.
-fn market_noon(date: NaiveDate, market: &String) -> Option<chrono::DateTime<chrono::Utc>> {
+fn market_noon(date: Date, market: &String) -> Option<Timestamp> {
     (market != "any").then(|| by_noon(date))
 }
 
 #[task]
-async fn dated_by_noon(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+async fn dated_by_noon(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 

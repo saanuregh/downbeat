@@ -4,13 +4,13 @@
 //! schedule's own window sets by when each run it makes may start; the task's `not_before` holds a
 //! run that fires too early.
 
-use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, Utc};
+use downbeat::jiff::SignedDuration;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// Monday to Friday are a session's dates; the weekend is not.
-fn weekdays_only(date: NaiveDate) -> bool {
-    date.weekday().number_from_monday() <= 5
+fn weekdays_only(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 #[task]
@@ -20,8 +20,8 @@ async fn session_summary(_run: Run, date: ForDate) -> TaskResult<()> {
 }
 
 /// The day before was a session, so each session runs once, the morning after.
-fn after_a_session(date: NaiveDate) -> bool {
-    weekdays_only(date.pred_opt().unwrap())
+fn after_a_session(date: Date) -> bool {
+    weekdays_only(date.yesterday().unwrap())
 }
 
 fn sessions(pipeline: &mut Pipeline) {
@@ -35,7 +35,7 @@ fn sessions(pipeline: &mut Pipeline) {
 
 /// Every task in this test binary must be in the definition, so both tests share one.
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
+    let mut definition = Definition::without_state("Asia/Kolkata");
     definition.pipeline("sessions", sessions);
     definition.pipeline("markets", markets);
     definition.pipeline("backups", backups);
@@ -48,7 +48,7 @@ fn definition() -> Definition {
 fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
     let schedules = Schedules::of(definition()).unwrap();
     let friday = downbeat::date!("2026-11-27");
-    let saturday = friday.succ_opt().unwrap();
+    let saturday = friday.tomorrow().unwrap();
 
     assert_eq!(schedules.on("summary_evening", friday).unwrap().len(), 1);
     assert!(schedules.on("summary_evening", saturday).unwrap().is_empty(), "Saturday is not a date of the task");
@@ -64,18 +64,27 @@ fn a_dated_task_s_schedule_skips_dates_the_task_does_not_have() {
 
 #[test]
 fn a_rule_can_run_only_the_morning_after_each_session() {
-    use chrono::Weekday::{Fri, Mon, Sat, Thu, Tue, Wed};
+    use Weekday::{Friday, Monday, Saturday, Thursday, Tuesday, Wednesday};
     let schedules = Schedules::of(definition()).unwrap();
     let monday = downbeat::date!("2026-11-23");
     let mut fired = Vec::new();
-    for day in monday.iter_days().take(8) {
+    for day in std::iter::successors(Some(monday), |d| d.tomorrow().ok()).take(8) {
         for occurrence in schedules.on("summary_after_a_session", day).unwrap() {
             let for_date = schedules.date_for("summary_after_a_session", &occurrence).unwrap();
-            fired.push((day.weekday(), for_date.map(|date| date.weekday())));
+            fired.push((day.weekday(), for_date.map(Date::weekday)));
         }
     }
     // Not Monday (after Sunday) nor Sunday (after Saturday): Friday's session is processed once.
-    assert_eq!(fired, [(Tue, Some(Mon)), (Wed, Some(Tue)), (Thu, Some(Wed)), (Fri, Some(Thu)), (Sat, Some(Fri))]);
+    assert_eq!(
+        fired,
+        [
+            (Tuesday, Some(Monday)),
+            (Wednesday, Some(Tuesday)),
+            (Thursday, Some(Wednesday)),
+            (Friday, Some(Thursday)),
+            (Saturday, Some(Friday))
+        ]
+    );
     // For the session before, without asking about the day before, Friday repeats on Sunday and
     // Monday.
     let sunday = downbeat::date!("2026-11-29");
@@ -89,7 +98,7 @@ async fn session_clear(_run: Run) -> TaskResult<()> {
 }
 
 /// A market's sessions: the closed market has none, any other the weekdays.
-fn market_days(date: NaiveDate, market: &String) -> bool {
+fn market_days(date: Date, market: &String) -> bool {
     market != "closed" && weekdays_only(date)
 }
 
@@ -121,7 +130,7 @@ fn markets(pipeline: &mut Pipeline) {
 fn a_task_s_dates_and_an_input_aware_rule_leave_out_dates_from_its_schedules() {
     let schedules = Schedules::of(definition()).unwrap();
     let friday = downbeat::date!("2026-11-27");
-    let saturday = friday.succ_opt().unwrap();
+    let saturday = friday.tomorrow().unwrap();
 
     assert_eq!(schedules.on("session_clear", friday).unwrap().len(), 1);
     assert!(
@@ -145,8 +154,8 @@ async fn weekly_backup(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn saturdays(date: NaiveDate) -> bool {
-    date.weekday() == Weekday::Sat
+fn saturdays(date: Date) -> bool {
+    date.weekday() == Weekday::Saturday
 }
 
 fn backups(pipeline: &mut Pipeline) {
@@ -158,8 +167,10 @@ fn a_schedule_on_a_rule_fires_only_on_the_rule_s_dates_and_names_it_when_it_skip
     let schedules = Schedules::of(definition()).unwrap();
     let friday = downbeat::date!("2026-11-27");
 
-    let fired: Vec<NaiveDate> =
-        friday.iter_days().take(9).filter(|day| !schedules.on("weekly_backup", *day).unwrap().is_empty()).collect();
+    let fired: Vec<Date> = std::iter::successors(Some(friday), |d| d.tomorrow().ok())
+        .take(9)
+        .filter(|day| !schedules.on("weekly_backup", *day).unwrap().is_empty())
+        .collect();
 
     assert_eq!(fired, [downbeat::date!("2026-11-28"), downbeat::date!("2026-12-05")]);
     let firing = schedules.day(friday).unwrap().into_iter().find(|firing| firing.schedule == "weekly_backup").unwrap();
@@ -180,7 +191,7 @@ fn polling(pipeline: &mut Pipeline) {
 fn an_every_task_s_runs_on_each_side_of_local_midnight_are_for_different_dates() {
     let schedules = Schedules::of(definition()).unwrap();
     let friday = downbeat::date!("2026-11-27");
-    let saturday = friday.succ_opt().unwrap();
+    let saturday = friday.tomorrow().unwrap();
     let polls_on = |date| schedules.on("polls", date).unwrap();
 
     let (before, after) = (polls_on(friday).pop().unwrap(), polls_on(saturday).remove(0));
@@ -205,18 +216,18 @@ async fn sync_quotes(_run: Run) -> TaskResult<()> {
 }
 
 /// 19:00 on the date, a local time.
-fn archive_deadline(date: NaiveDate) -> NaiveDateTime {
-    date.and_time(time!("19:00"))
+fn archive_deadline(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("19:00"))
 }
 
 /// 07:00 on the date, a local time.
-fn prices_published(date: NaiveDate) -> NaiveDateTime {
-    date.and_time(time!("07:00"))
+fn prices_published(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("07:00"))
 }
 
 /// 09:00 on the date, a local time.
-fn prices_stale(date: NaiveDate) -> NaiveDateTime {
-    date.and_time(time!("09:00"))
+fn prices_stale(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("09:00"))
 }
 
 #[task]
@@ -226,8 +237,8 @@ async fn close_books(_run: Run, market: String) -> TaskResult<()> {
 }
 
 /// The closed market has no deadline; any other closes its books by 21:00.
-fn books_deadline(date: NaiveDate, market: &String) -> Option<NaiveDateTime> {
-    (market != "closed").then(|| date.and_time(time!("21:00")))
+fn books_deadline(date: Date, market: &String) -> Option<civil::DateTime> {
+    (market != "closed").then(|| date.to_datetime(time!("21:00")))
 }
 
 fn windows(pipeline: &mut Pipeline) {
@@ -254,8 +265,8 @@ fn windows(pipeline: &mut Pipeline) {
         .schedule(every(1.hours()).named("sync_hourly").start_within(3.hours()));
 }
 
-fn kolkata(date: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
-    chrono::TimeZone::from_local_datetime(&chrono_tz::Asia::Kolkata, &date.and_time(time)).unwrap().to_utc()
+fn kolkata(date: Date, time: Time) -> Timestamp {
+    downbeat::time::at(date, time, "Asia/Kolkata")
 }
 
 #[test]
@@ -284,7 +295,7 @@ fn a_run_before_its_task_s_not_before_waits_for_it_within_both_windows() {
             (firing.schedule.as_str(), firing.earliest_start, firing.latest_start, firing.waits_for.as_deref())
         })
         .collect();
-    let saturday = friday.succ_opt().unwrap();
+    let saturday = friday.tomorrow().unwrap();
     assert_eq!(
         starts,
         [
@@ -320,11 +331,11 @@ fn an_every_schedule_s_runs_expire_quietly_one_interval_after_they_are_due_unles
     let friday = downbeat::date!("2026-11-27");
     let day = schedules.of_task(sync_quotes).day(friday).unwrap();
     let often = day.iter().find(|firing| firing.schedule == "sync_often").unwrap();
-    assert_eq!(often.expires_at, Some(often.occurrence.at() + chrono::TimeDelta::minutes(30)));
+    assert_eq!(often.expires_at, Some(often.occurrence.at() + SignedDuration::from_mins(30)));
     assert!(often.expires_quietly && often.waits_for.is_none(), "{often:?}");
     assert_eq!(often.latest_start, often.expires_at, "its start_within is shorter than the task's");
     let hourly = day.iter().find(|firing| firing.schedule == "sync_hourly").unwrap();
-    assert_eq!(hourly.expires_at, Some(hourly.occurrence.at() + chrono::TimeDelta::hours(3)), "its start_within");
+    assert_eq!(hourly.expires_at, Some(hourly.occurrence.at() + SignedDuration::from_hours(3)), "its start_within");
     assert!(hourly.expires_quietly, "an every schedule's runs always expire quietly");
 }
 

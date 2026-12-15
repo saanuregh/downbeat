@@ -128,10 +128,17 @@ fn named_fields(
             "skip_deserializing",
             "skip_serializing",
         ]);
-        let choices = if converted || own_way || mentions_any(ty, generic_params) || mentions_non_static_lifetime(ty) {
-            quote!(::downbeat::__private::Choices::default())
-        } else {
+        let can_inspect =
+            !(converted || own_way || mentions_any(ty, generic_params) || mentions_non_static_lifetime(ty));
+        let choices = if can_inspect {
             quote!(::downbeat::__private::choices::<#ty>())
+        } else {
+            quote!(::downbeat::__private::Choices::default())
+        };
+        let type_name = if can_inspect {
+            quote!(::downbeat::__private::field_type_name::<#ty>(#ty_text))
+        } else {
+            quote!(::std::string::String::from(#ty_text))
         };
         let description = crate::doc::doc_text(&field.attrs).map_or_else(
             || quote!(::std::option::Option::None),
@@ -141,7 +148,7 @@ fn named_fields(
             let choices = #choices;
             ::downbeat::FieldShape::__new(
                 ::std::string::String::from(#read),
-                ::std::string::String::from(#ty_text),
+                #type_name,
                 #compared,
                 choices.values,
                 choices.list,

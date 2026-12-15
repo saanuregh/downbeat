@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -18,9 +18,9 @@ pub struct PauseView {
     /// Why, as the person wrote it.
     pub note: String,
     /// When it ends; `None` until someone resumes.
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
     /// When it began.
-    pub paused_at: DateTime<Utc>,
+    pub paused_at: Timestamp,
 }
 
 /// One active pause, as `pauses.list` lists it.
@@ -63,7 +63,7 @@ pub struct WorkerView {
     /// The build it runs, its `DOWNBEAT_BUILD` label.
     pub build: String,
     /// When it last reported in.
-    pub last_seen_at: DateTime<Utc>,
+    pub last_seen_at: Timestamp,
 }
 
 /// A backfill: a task run for each of its dates in a range.
@@ -78,12 +78,12 @@ pub struct BackfillView {
     /// The task's input for every date, when the request gave one.
     pub input: Option<Value>,
     /// The first date, included.
-    pub from: NaiveDate,
+    pub from: Date,
     /// The last date, included.
-    pub to: NaiveDate,
+    pub to: Date,
     /// The latest date started: the one running now, or once the backfill has ended, the last one
     /// it ran. Its first date before any has started.
-    pub reached: NaiveDate,
+    pub reached: Date,
     /// Whether it is running, done, failed or cancelled.
     pub state: BackfillState,
     /// Why it failed or was cancelled, when it did.
@@ -93,7 +93,7 @@ pub struct BackfillView {
     /// Who started it.
     pub created_by: String,
     /// When it was started.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// One entry of the audit trail: an action someone took, or an event the engine recorded.
@@ -102,7 +102,7 @@ pub struct AuditEntry {
     /// The entry's id.
     pub audit_id: i64,
     /// When it happened.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// Who did it.
     pub actor: String,
     /// What was done.

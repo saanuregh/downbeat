@@ -2,7 +2,7 @@
 //! as succeeded, check now.
 
 use crate::rpc::types::{AuditAction, Done, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -18,8 +18,8 @@ use crate::views;
 
 /// Where a page of runs continues: in the unfinished runs, or in the history.
 enum Cursor {
-    Unfinished(DateTime<Utc>, Uuid),
-    Finished(DateTime<Utc>, Uuid),
+    Unfinished(Timestamp, Uuid),
+    Finished(Timestamp, Uuid),
 }
 
 impl Cursor {
@@ -28,7 +28,7 @@ impl Cursor {
         let (Some(kind), Some(micros), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(bad_cursor());
         };
-        let at = DateTime::from_timestamp_micros(micros.parse().map_err(|_| bad_cursor())?).ok_or_else(bad_cursor)?;
+        let at = Timestamp::from_microsecond(micros.parse().map_err(|_| bad_cursor())?).map_err(|_| bad_cursor())?;
         let id = id.parse().map_err(|_| bad_cursor())?;
         match kind {
             "u" => Ok(Cursor::Unfinished(at, id)),
@@ -39,8 +39,8 @@ impl Cursor {
 
     fn text(&self) -> String {
         match self {
-            Cursor::Unfinished(at, id) => format!("u_{}_{id}", at.timestamp_micros()),
-            Cursor::Finished(at, id) => format!("f_{}_{id}", at.timestamp_micros()),
+            Cursor::Unfinished(at, id) => format!("u_{}_{id}", at.as_microsecond()),
+            Cursor::Finished(at, id) => format!("f_{}_{id}", at.as_microsecond()),
         }
     }
 }
@@ -165,7 +165,7 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
                 } else {
                     "it has no checkpoint"
                 };
-                let ran_for = crate::units::format_duration((Utc::now() - started).to_std().unwrap_or_default());
+                let ran_for = crate::units::format_duration(crate::time::elapsed(started, Timestamp::now()));
                 format!("Would stop {} after {ran_for} of work; {checkpoint}.", run.task_name)
             }
             None => format!("Would cancel the waiting run of {}.", run.task_name),
@@ -219,7 +219,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         }
         // The new run is for the same date, and obeys the task's date rules as any start, unless
         // its chain was started with `ignore_conditions`.
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
         let (input, ignore) = (row.input.as_ref(), chain.ignores_conditions);
         let mut effects = super::start::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
         effects.insert(

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::rpc::types::{PauseKind, ScheduleFailing, ScheduleView};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use super::{Error, Operations};
 use crate::schedule::CompiledSchedule;
@@ -25,7 +25,7 @@ pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Ve
     let (names, tasks): (Vec<&str>, Vec<&str>) =
         chosen.iter().map(|schedule| (schedule.name.as_str(), schedule.task)).unzip();
     let rows = schedules::states(&ops.pool, &names, &tasks).await?;
-    let now = rows.first().map_or_else(Utc::now, |row| row.0);
+    let now = rows.first().map_or_else(Timestamp::now, |row| row.0);
     let mut failing: HashMap<String, ScheduleFailing> = rows
         .into_iter()
         .filter_map(|(_, schedule, since, error)| Some((schedule?, ScheduleFailing { since: since?, error: error? })))

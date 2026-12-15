@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use maud::{Markup, html};
 
 use super::queues::everything_paused;
@@ -28,7 +28,7 @@ async fn overview(ctx: PageCtx) -> PageResult {
     let page = ctx.section(Section::Overview);
     let ops = page.ops();
     let data = overview_ops::overview(ops, SHOWN).await.map_err(|error| page.err(error))?;
-    let (clock, now) = (page.clock(), Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let unfinished = data.running_count + data.queued_count > 0;
     let paused_count = if data.pauses.next_cursor.is_some() {
         format!("{}+", data.pauses.items.len())
@@ -141,7 +141,7 @@ fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> 
 }
 
 /// What is running now, slow ones marked.
-fn running_table(clock: Clock, now: DateTime<Utc>, runs: &[RunView], more: bool) -> Markup {
+fn running_table(clock: Clock<'_>, now: Timestamp, runs: &[RunView], more: bool) -> Markup {
     html! {
         h2 { "Running" }
         (data_table("running", runs.len(), "Nothing is running.", html! {
@@ -153,7 +153,7 @@ fn running_table(clock: Clock, now: DateTime<Utc>, runs: &[RunView], more: bool)
                     td { (run.for_date.to_string()) }
                     td {
                         @if let Some(started) = run.started_at {
-                            (clock.short(started, now)) " · " (duration((now - started).num_seconds()))
+                            (clock.short(started, now)) " · " (duration((now - started).as_secs()))
                         }
                         @if run.slow {
                             " " span.badge.wait data-test="slow" { "slow" }
@@ -170,7 +170,7 @@ fn running_table(clock: Clock, now: DateTime<Utc>, runs: &[RunView], more: bool)
 }
 
 /// The active pauses, each with what it holds and why.
-fn paused_table(clock: Clock, now: DateTime<Utc>, held: &[(String, Option<String>, ActivePause)]) -> Markup {
+fn paused_table(clock: Clock<'_>, now: Timestamp, held: &[(String, Option<String>, ActivePause)]) -> Markup {
     html! {
         h2 id="paused" { "Paused" }
         (data_table("paused", held.len(), "Nothing is paused.", html! {

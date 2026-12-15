@@ -1,10 +1,9 @@
 //! The reports pipeline: its tasks called directly, and its schedules asked about any date.
 
-use downbeat::chrono::{TimeZone, Utc};
 use downbeat::testing::{ScheduleLookup, Schedules, TestRun};
 use downbeat::{Outcome, time};
 
-use super::date;
+use super::{date, utc};
 use crate::reports::{day_report, market_close, poll_feed};
 use crate::{Candles, Deployment, Prices, definition_for};
 
@@ -15,7 +14,7 @@ fn production() -> Schedules {
 #[test]
 fn a_session_is_ready_at_the_close() {
     let monday = date(2026, 11, 23);
-    assert_eq!(market_close(monday), monday.and_time(time!("15:30")));
+    assert_eq!(market_close(monday), monday.to_datetime(time!("15:30")));
     assert!(crate::trading_days(monday) && !crate::trading_days(date(2026, 11, 22)), "a Sunday has no session");
 }
 
@@ -31,7 +30,7 @@ async fn the_day_report_joins_prices_and_candles() {
 
 #[tokio::test]
 async fn the_feed_is_only_read_just_after_it_publishes() {
-    let at = |minute| TestRun::new(poll_feed).clock_at(Utc.with_ymd_and_hms(2026, 11, 23, 4, minute, 0).unwrap());
+    let at = |minute| TestRun::new(poll_feed).clock_at(utc(2026, 11, 23, 4, minute));
     assert_eq!(poll_feed.test(&at(31)).await, Outcome::Succeeded(2));
     assert_eq!(poll_feed.test(&at(40)).await, Outcome::Skipped("nothing new on the feed".into()));
 }
@@ -51,7 +50,7 @@ fn the_ledger_closes_on_a_saturday_at_half_past_eleven() {
     let saturday = production().on("close_ledger", date(2026, 11, 21)).unwrap();
     assert_eq!(saturday.len(), 1);
     // 23:30 in Kolkata is 18:00 UTC.
-    assert_eq!(saturday[0].at(), Utc.with_ymd_and_hms(2026, 11, 21, 18, 0, 0).unwrap());
+    assert_eq!(saturday[0].at(), utc(2026, 11, 21, 18, 0));
 }
 
 #[test]

@@ -12,35 +12,35 @@ use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// Panics on Sundays, which the year pass reaches within a week.
-fn panics_on_sundays(date: NaiveDate) -> bool {
-    assert!(chrono::Datelike::weekday(&date) != Weekday::Sun, "no dates rule on Sundays");
+fn panics_on_sundays(date: Date) -> bool {
+    assert!(date.weekday() != Weekday::Sunday, "no dates rule on Sundays");
     true
 }
 
 /// Panics on Saturdays, which the year pass reaches within a week.
-fn panics_on_saturdays(date: NaiveDate) -> bool {
-    assert!(chrono::Datelike::weekday(&date) != Weekday::Sat, "no rule on Saturdays");
+fn panics_on_saturdays(date: Date) -> bool {
+    assert!(date.weekday() != Weekday::Saturday, "no rule on Saturdays");
     true
 }
 
 /// Every date opens at 18:00.
-fn opens_at_six_pm(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    date.and_time(time!("18:00")).and_utc()
+fn opens_at_six_pm(date: Date) -> Timestamp {
+    downbeat::time::at(date, time!("18:00"), "UTC")
 }
 
 /// Every date closes at 17:00, before `opens_at_six_pm`.
-fn closes_at_five_pm(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    date.and_time(time!("17:00")).and_utc()
+fn closes_at_five_pm(date: Date) -> Timestamp {
+    downbeat::time::at(date, time!("17:00"), "UTC")
 }
 
 /// Opens at 09:00.
-fn opens_at_nine(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    date.and_time(time!("09:00")).and_utc()
+fn opens_at_nine(date: Date) -> Timestamp {
+    downbeat::time::at(date, time!("09:00"), "UTC")
 }
 
 /// Panics on Sundays, which the year pass reaches within a week.
-fn opens_at_nine_but_not_on_sundays(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    assert!(chrono::Datelike::weekday(&date) != Weekday::Sun, "no time on Sundays");
+fn opens_at_nine_but_not_on_sundays(date: Date) -> Timestamp {
+    assert!(date.weekday() != Weekday::Sunday, "no time on Sundays");
     opens_at_nine(date)
 }
 
@@ -94,7 +94,7 @@ async fn by_hand_with_input(_run: Run, amount: i32) -> TaskResult<()> {
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // A dates rule takes the input by reference.
-fn panics_on_its_input(_date: NaiveDate, _amount: &i32) -> bool {
+fn panics_on_its_input(_date: Date, _amount: &i32) -> bool {
     panic!("the pass cannot know the input")
 }
 
@@ -139,7 +139,7 @@ fn troubles(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Europe::London);
+    let mut definition = Definition::without_state("Europe/London");
     definition.pipeline("troubles", troubles);
     definition.pipeline("early", early_schedules);
     definition
@@ -158,8 +158,8 @@ fn the_year_pass_reports_a_rule_that_panics_with_the_date() {
     let problems = problems();
     assert!(has(&problems, "rule_panics: ", "no rule on Saturdays"), "{problems:#?}");
     let line = problems.iter().find(|problem| problem.starts_with("rule_panics: ")).unwrap();
-    let date = line.split_whitespace().find_map(|word| word.trim_matches(',').parse::<NaiveDate>().ok()).unwrap();
-    assert_eq!(chrono::Datelike::weekday(&date), Weekday::Sat, "{line}");
+    let date = line.split_whitespace().find_map(|word| word.trim_matches(',').parse::<Date>().ok()).unwrap();
+    assert_eq!(date.weekday(), Weekday::Saturday, "{line}");
     assert!(has(&problems, "dates_panic: ", "no dates rule on Sundays"), "{problems:#?}");
 }
 
@@ -201,13 +201,13 @@ fn building_the_definition_never_runs_the_year_pass() {
 }
 
 /// 18:00 on the date, a local time in the definition's zone.
-fn six_pm_local(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("18:00"))
+fn six_pm_local(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("18:00"))
 }
 
 /// 18:30 on the date, a local time: half an hour after `six_pm_local`.
-fn half_past_six_local(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("18:30"))
+fn half_past_six_local(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("18:30"))
 }
 
 #[task]
@@ -268,8 +268,8 @@ fn the_year_pass_reports_a_schedule_s_start_by_not_after_its_task_s_not_before()
 }
 
 /// 16:00 on the date, a local time.
-fn four_pm_local(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("16:00"))
+fn four_pm_local(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("16:00"))
 }
 
 #[task]
@@ -283,9 +283,9 @@ async fn waits_within_a_day(_run: Run) -> TaskResult<()> {
 }
 
 /// 16:00, but 09:30 on Sundays, which the year pass reaches within a week.
-fn four_pm_but_early_on_sundays(date: NaiveDate) -> chrono::NaiveDateTime {
-    let early = chrono::Datelike::weekday(&date) == Weekday::Sun;
-    date.and_time(if early { time!("09:30") } else { time!("16:00") })
+fn four_pm_but_early_on_sundays(date: Date) -> civil::DateTime {
+    let early = date.weekday() == Weekday::Sunday;
+    date.to_datetime(if early { time!("09:30") } else { time!("16:00") })
 }
 
 #[task]

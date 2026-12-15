@@ -8,7 +8,7 @@ use axum::Router;
 use axum::extract::Query;
 use axum::extract::rejection::QueryRejection;
 use axum::routing::get;
-use chrono::Utc;
+use jiff::Timestamp;
 use maud::html;
 use serde::Deserialize;
 
@@ -32,7 +32,7 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
     let find = page.query(query)?.find.unwrap_or_default();
     let all = all_tasks(page.ops()).await.map_err(|error| page.err(error))?;
     let shown: Vec<TaskView> = all.into_iter().filter(|task| matches(task, &find)).collect();
-    let (clock, now) = (page.clock(), Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let empty = if find.is_empty() { "This product has no tasks." } else { "No tasks match." };
     page.ok(html! {
         (heading(clock, "Tasks", None))

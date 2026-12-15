@@ -5,14 +5,13 @@ use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 #[allow(clippy::needless_pass_by_value, reason = "a dates rule takes the date by value")]
-fn weekdays(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 /// The day before was a weekday, so each weekday runs once, the morning after.
-fn after_a_weekday(date: NaiveDate) -> bool {
-    date.pred_opt().is_some_and(weekdays)
+fn after_a_weekday(date: Date) -> bool {
+    date.yesterday().is_ok_and(weekdays)
 }
 
 #[task]
@@ -42,13 +41,13 @@ fn without_dates(pipeline: &mut Pipeline) {
 }
 
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("p", pipeline);
     definition
 }
 
 /// Each firing of `schedule` on `date`: the date its run is for, or why it has no run.
-fn firing(schedules: &Schedules, schedule: &str, date: NaiveDate) -> Result<NaiveDate, String> {
+fn firing(schedules: &Schedules, schedule: &str, date: Date) -> Result<Date, String> {
     let firings = schedules.day(date).unwrap();
     let firing = firings.iter().find(|firing| firing.schedule == schedule).unwrap();
     match (&firing.skipped, firing.for_date) {

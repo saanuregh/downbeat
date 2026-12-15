@@ -1,8 +1,10 @@
-use chrono_tz::Tz::UTC;
 use serde_json::json;
 
 use super::*;
 use crate::task::FieldShape;
+use crate::zone::IanaZone;
+
+const UTC: &IanaZone = &IanaZone::UTC;
 
 fn field(name: &str, type_name: &str) -> FieldShape {
     FieldShape { name: name.to_owned(), type_name: type_name.to_owned(), compared: true, ..FieldShape::default() }
@@ -16,12 +18,12 @@ fn candles() -> Shape {
     shape(
         "CandleInput",
         vec![
-            field("day", "NaiveDate"),
+            field("day", "jiff::civil::Date"),
             field("exchange", "String"),
             field("limit", "Option<u32>"),
             FieldShape { compared: false, ..field("force", "bool") },
             field("symbols", "Vec<String>"),
-            field("since", "DateTime<Utc>"),
+            field("since", "jiff::Timestamp"),
             field("ratio", "f64"),
         ],
     )
@@ -100,8 +102,15 @@ fn chooses_an_editor_from_the_inputs_shape() {
 
 #[test]
 fn reads_an_optional_field_whatever_the_type_is_written_as() {
-    let field = one("Option < chrono::NaiveDate >", &[]);
+    let field = one("Option < jiff::civil::Date >", &[]);
     assert_eq!((field.kind, field.required), (Kind::Date, false));
+}
+
+#[test]
+fn treats_unqualified_date_time_and_timestamp_as_json() {
+    for name in ["Date", "Time", "Timestamp", "my_crate::Date", "my_crate::Time", "my_crate::Timestamp"] {
+        assert_eq!(one(name, &[]).kind, Kind::Json(JsonKind::Any), "{name}");
+    }
 }
 
 #[test]
@@ -199,7 +208,7 @@ fn market_day(earlier: Option<&Value>) -> Vec<Field> {
         ..field("market", "Market")
     };
     let compare_with = FieldShape { values: markets, ..field("compare_with", "Option<Market>") };
-    let shape = shape("MarketDay", vec![market, compare_with, field("at", "chrono::NaiveTime")]);
+    let shape = shape("MarketDay", vec![market, compare_with, field("at", "jiff::civil::Time")]);
     fields(&shape, earlier)
 }
 
@@ -239,12 +248,12 @@ fn says_each_type_in_plain_words() {
     assert_eq!(words("i64", &[]), "whole number");
     assert_eq!(words("f64", &[]), "number");
     assert_eq!(words("String", &[]), "text");
-    assert_eq!(words("chrono::NaiveDate", &[]), "date");
-    assert_eq!(words("NaiveTime", &[]), "time");
-    assert_eq!(words("DateTime<Utc>", &[]), "date and time");
+    assert_eq!(words("jiff::civil::Date", &[]), "date");
+    assert_eq!(words("jiff::civil::Time", &[]), "time");
+    assert_eq!(words("jiff::Timestamp", &[]), "date and time");
     assert_eq!(words("uuid::Uuid", &[]), "ID");
     assert_eq!(words("Market", &["nse", "bse"]), "one of 2");
-    assert_eq!(words("Option<NaiveDate>", &[]), "date, optional");
+    assert_eq!(words("Option<jiff::civil::Date>", &[]), "date, optional");
     assert_eq!(words("Vec<String>", &[]), "JSON list");
     assert_eq!(words("Lopsided", &[]), "JSON");
 }
@@ -324,13 +333,13 @@ fn reads_numbers_texts_and_date_times_as_posted() {
 
 #[test]
 fn reads_a_date_time_without_an_offset_in_the_definitions_zone() {
-    let kolkata = chrono_tz::Asia::Kolkata;
-    let read = |text: &str| read_text(&Kind::DateTime, true, text, kolkata);
+    let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+    let read = |text: &str| read_text(&Kind::DateTime, true, text, &kolkata);
     assert_eq!(read("2026-11-20T08:00"), Ok(json!("2026-11-20T02:30:00.000Z")), "08:00 in Kolkata");
     assert_eq!(read("2026-11-20T08:00:30"), Ok(json!("2026-11-20T02:30:30.000Z")));
     assert_eq!(read("2026-11-20T08:00:00Z"), Ok(json!("2026-11-20T08:00:00.000Z")), "an offset wins");
-    let new_york = chrono_tz::America::New_York;
-    let skipped = read_text(&Kind::DateTime, true, "2026-03-08T02:30", new_york);
+    let new_york = IanaZone::parse("America/New_York").unwrap();
+    let skipped = read_text(&Kind::DateTime, true, "2026-03-08T02:30", &new_york);
     assert_eq!(
         skipped,
         Err(FieldError::Skipped(super::SkippedTime)),
@@ -340,11 +349,11 @@ fn reads_a_date_time_without_an_offset_in_the_definitions_zone() {
 
 #[test]
 fn shows_an_earlier_date_time_as_wall_time_in_the_zone_and_reads_it_back() {
-    let kolkata = chrono_tz::Asia::Kolkata;
-    let shown = local_date_time("2026-11-01T00:00:00Z", kolkata);
+    let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+    let shown = local_date_time("2026-11-01T00:00:00Z", &kolkata);
     assert_eq!(shown, "2026-11-01T05:30:00");
-    assert_eq!(read_text(&Kind::DateTime, true, &shown, kolkata), Ok(json!("2026-11-01T00:00:00.000Z")));
-    assert_eq!(local_date_time("not a time", kolkata), "not a time");
+    assert_eq!(read_text(&Kind::DateTime, true, &shown, &kolkata), Ok(json!("2026-11-01T00:00:00.000Z")));
+    assert_eq!(local_date_time("not a time", &kolkata), "not a time");
 }
 
 #[test]

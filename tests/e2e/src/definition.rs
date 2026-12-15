@@ -187,8 +187,8 @@ pub fn definition_without_callbacks() -> Definition<AppState> {
 
 fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
     // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
-    let zone = std::env::var("E2E_ZONE").map_or(chrono_tz::UTC, |zone| zone.parse().expect("E2E_ZONE names a zone"));
-    let mut definition = Definition::new(zone, AppState::build);
+    let zone = std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".to_owned());
+    let mut definition = Definition::new(&zone, AppState::build);
     // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
         definition.migrations(Migrations::Manual);

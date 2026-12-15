@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::rpc::types::{PauseKind, QueueView, QueuedBecause, WorkerView};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::{Error, Operations};
 use crate::store::queues::{self, QueuedRun};
@@ -23,7 +23,7 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
         queues::longest_waiting(&ops.pool, &names),
         queues::running_counts(&ops.pool, &names),
     )?;
-    let mut queued_in: HashMap<String, (i64, DateTime<Utc>)> = HashMap::new();
+    let mut queued_in: HashMap<String, (i64, Timestamp)> = HashMap::new();
     for QueuedRun { run, queued_in_queue } in &sample {
         queued_in
             .entry(run.queue.clone())
@@ -43,7 +43,7 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
     for name in names {
         let because = because.remove(&name).unwrap_or_default();
         let queued = queued_in.get(&name).map_or(0, |(count, _)| *count);
-        let longest = queued_in.get(&name).map(|(_, oldest)| (Utc::now() - *oldest).num_seconds().max(0));
+        let longest = queued_in.get(&name).map(|(_, oldest)| Timestamp::now().duration_since(*oldest).as_secs().max(0));
         let running = running.get(&name).copied().unwrap_or(0);
         let serving = workers
             .iter()

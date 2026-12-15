@@ -5,10 +5,11 @@
 
 use crate::support;
 
-use chrono::{Datelike, Days, NaiveDate, Utc, Weekday};
+use jiff::Span;
+use jiff::civil::{Date, Weekday};
 use sqlx::PgPool;
 use support::console::Page;
-use support::{Console, Database, Ended, ended_yesterday, local_console};
+use support::{Console, Database, Ended, ended_yesterday, local_console, utc_today};
 use uuid::Uuid;
 
 /// Every run of `task`, queued, running or finished: its id, how it was started, and by whom.
@@ -54,10 +55,10 @@ async fn refresh(console: &Console, path: &str) -> String {
 }
 
 /// The latest weekday before today, which `dated`'s weekdays rule has as one of its dates.
-fn a_recent_weekday() -> NaiveDate {
-    let mut day = Utc::now().date_naive() - Days::new(1);
-    while matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
-        day = day - Days::new(1);
+fn a_recent_weekday() -> Date {
+    let mut day = utc_today().yesterday().unwrap();
+    while matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday) {
+        day = day.yesterday().unwrap();
     }
     day
 }
@@ -341,11 +342,11 @@ async fn a_task_and_a_schedule_are_paused_and_resumed_after_a_preview() {
     );
     let task = console.act(&format!("{at}/pause"), &[("note", "quiet week"), ("until", "2099-01-01T09:00")]).await;
     assert_eq!(task.text("schedule-paused").as_deref(), Some("paused"));
-    let until: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT until FROM downbeat.pause WHERE kind = 'schedule'")
+    let until: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT until FROM downbeat.pause WHERE kind = 'schedule'")
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert_eq!(until.to_rfc3339(), "2099-01-01T09:00:00+00:00", "read in the definition's zone, UTC here");
+    assert_eq!(until.to_jiff().to_string(), "2099-01-01T09:00:00Z", "read in the definition's zone, UTC here");
     console.act(&format!("{at}/resume"), &[]).await;
     assert_eq!(pause_count(&database.pool).await, 0);
 
@@ -366,7 +367,7 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
     let database = Database::fresh().await;
     let (_app, console) = local_console(&database).await;
     let last = a_recent_weekday();
-    let first = last - Days::new(6);
+    let first = last.checked_sub(Span::new().days(6)).unwrap();
     let (from, to) = (first.to_string(), last.to_string());
     let range = [("from", from.as_str()), ("to", to.as_str())];
 

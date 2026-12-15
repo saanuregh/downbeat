@@ -3,8 +3,8 @@
 
 use std::fmt::Write as _;
 
-use chrono::{DateTime, NaiveDate, Timelike as _, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::dates::Window;
@@ -12,12 +12,13 @@ use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::plan::own_rules_off;
 use crate::schedule::{CompiledSchedule, ScheduleRole, TimeFn};
 use crate::units::format_duration;
+use crate::zone::IanaZone;
 
 /// What `tasks <task> --date <date>` prints: whether the date is one of the task's, its window,
 /// what starts it, what it then starts, and how a try runs. `input` is the run's input when the
 /// caller gave one; a function that reads it says so without one. A function that fails or
 /// panics prints its error and the rest is still printed.
-pub(crate) fn describe(registry: &Registry, task: &RegisteredTask, date: NaiveDate, input: Option<&Value>) -> String {
+pub(crate) fn describe(registry: &Registry, task: &RegisteredTask, date: Date, input: Option<&Value>) -> String {
     crate::guard::without_panic_messages(|| {
         let spec = &task.spec;
         let mut text = format!("{} on {date}, in pipeline {}\n", spec.name, task.pipeline);
@@ -50,7 +51,7 @@ pub(crate) fn describe(registry: &Registry, task: &RegisteredTask, date: NaiveDa
 }
 
 /// Whether `date` is one of the task's dates, in the engine's words.
-fn dates_line(task: &RegisteredTask, date: NaiveDate, input: Option<&Value>) -> String {
+fn dates_line(task: &RegisteredTask, date: Date, input: Option<&Value>) -> String {
     let Some(rule) = &task.spec.dates else {
         return format!("{date} is one of its dates: it has no dates rule");
     };
@@ -66,9 +67,9 @@ fn dates_line(task: &RegisteredTask, date: NaiveDate, input: Option<&Value>) -> 
 
 /// The entry's window for `date`: each time function's time beside its name, the latest start a
 /// `finish_by` leaves a try, the `start_within`, and whether an expired run alerts.
-fn window_lines(registry: &Registry, task: &RegisteredTask, date: NaiveDate, input: Option<&Value>) -> Vec<String> {
+fn window_lines(registry: &Registry, task: &RegisteredTask, date: Date, input: Option<&Value>) -> Vec<String> {
     let spec = &task.spec;
-    let zone = registry.zone;
+    let zone = &registry.zone;
     let mut lines = Vec::new();
     let functions = [("not before", &spec.not_before), ("start by", &spec.start_by), ("finish by", &spec.finish_by)];
     for (setting, function) in functions {
@@ -94,9 +95,9 @@ fn window_lines(registry: &Registry, task: &RegisteredTask, date: NaiveDate, inp
 fn resolved(
     setting: &str,
     function: &TimeFn,
-    date: NaiveDate,
+    date: Date,
     input: Option<&Value>,
-    zone: Tz,
+    zone: &IanaZone,
     then: impl FnOnce(crate::dates::Bound) -> String,
 ) -> String {
     let name = function.name;
@@ -111,7 +112,7 @@ fn resolved(
 }
 
 /// Each schedule with its own window resolved for `date`, then each link, as `check` words them.
-fn started_by(registry: &Registry, task: &RegisteredTask, date: NaiveDate) -> Vec<String> {
+fn started_by(registry: &Registry, task: &RegisteredTask, date: Date) -> Vec<String> {
     let mut lines = Vec::new();
     for compiled in task.schedules.iter().filter_map(|name| registry.schedules.get(name)) {
         lines.push(format!("schedule {}: {}", compiled.name, crate::describe::schedule(compiled)));
@@ -130,7 +131,7 @@ fn started_by(registry: &Registry, task: &RegisteredTask, date: NaiveDate) -> Ve
 /// A schedule on `date`: its input, whether its own rules let it run on the date when the schedule
 /// fires for its own date ([`own_rules_off`]: its `.on` rule, then its replacements, as firing
 /// decides), and its own time functions resolved for the date with its input.
-fn schedule_on(compiled: &CompiledSchedule, date: NaiveDate) -> Vec<String> {
+fn schedule_on(compiled: &CompiledSchedule, date: Date) -> Vec<String> {
     let mut lines = Vec::new();
     if !compiled.input.is_null() {
         lines.push(format!("with input {}", compiled.input));
@@ -151,7 +152,7 @@ fn schedule_on(compiled: &CompiledSchedule, date: NaiveDate) -> Vec<String> {
     }
     for (setting, function) in compiled.window.functions() {
         let setting = setting.replace('_', " ");
-        lines.push(resolved(&setting, function, date, Some(&compiled.input), compiled.zone, |_| String::new()));
+        lines.push(resolved(&setting, function, date, Some(&compiled.input), &compiled.zone, |_| String::new()));
     }
     lines
 }
@@ -181,12 +182,12 @@ fn then_starts(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
 
 /// `at` in `zone` as a clock time when it falls on `date`, else with its own date; to the second
 /// when its seconds are not zero.
-pub(crate) fn time_on(at: DateTime<Utc>, date: NaiveDate, zone: Tz) -> String {
-    let local = at.with_timezone(&zone);
+pub(crate) fn time_on(at: Timestamp, date: Date, zone: &IanaZone) -> String {
+    let local = zone.local(at);
     let clock = if local.second() == 0 { "%H:%M" } else { "%H:%M:%S" };
-    if local.date_naive() == date {
-        local.format(clock).to_string()
+    if local.date() == date {
+        local.strftime(clock).to_string()
     } else {
-        format!("{} {}", local.format("%Y-%m-%d"), local.format(clock))
+        format!("{} {}", local.strftime("%Y-%m-%d"), local.strftime(clock))
     }
 }

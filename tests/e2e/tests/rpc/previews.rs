@@ -109,7 +109,11 @@ async fn every_preview_changes_nothing() {
 
     let before = snapshot(&database).await;
     let pause = || PauseRequest::new("testing").until_resumed();
-    let backfill = BackfillRequest::new("dated", day + chrono::TimeDelta::days(7), day + chrono::TimeDelta::days(8));
+    let backfill = BackfillRequest::new(
+        "dated",
+        day.checked_add(jiff::Span::new().days(7)).unwrap(),
+        day.checked_add(jiff::Span::new().days(8)).unwrap(),
+    );
     let start = |text: &str| Request::TasksStart {
         name: "echo".into(),
         request: input(json!({ "text": text })),
@@ -123,7 +127,7 @@ async fn every_preview_changes_nothing() {
         Request::RunsRetry { id: failed, preview: true },
         Request::RunsMarkSucceeded { id: failed, request: MarkSucceededRequest::new("fixed"), preview: true },
         Request::ChainsCancel { id: chain, preview: true },
-        Request::OverridesAdd { request: off(day.succ_opt().unwrap()), preview: true },
+        Request::OverridesAdd { request: off(day.tomorrow().unwrap()), preview: true },
         Request::BackfillsStart { request: backfill, preview: true },
     ];
     let targets = |task| {

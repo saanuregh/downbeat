@@ -4,12 +4,15 @@
 
 use crate::support;
 
-use chrono::{NaiveDate, Timelike, Utc};
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, Report, StartRequest};
 use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::{definition, tells_today};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff_sqlx::ToSqlx;
 use support::rpc::{Rpc, local_rpc_with};
 use support::{App, Database, SOON, finished};
 
@@ -17,7 +20,7 @@ use support::{App, Database, SOON, finished};
 /// otherwise UTC-11. A zone that shares UTC's date for part of the day would let a mix-up of
 /// local and UTC dates pass then.
 fn zone_off_utcs_date() -> &'static str {
-    if Utc::now().hour() >= 10 { "Pacific/Kiritimati" } else { "Pacific/Pago_Pago" }
+    if TimeZone::UTC.to_datetime(Timestamp::now()).hour() >= 10 { "Pacific/Kiritimati" } else { "Pacific/Pago_Pago" }
 }
 
 /// The product without a worker, with this group's schedules, in this zone.
@@ -25,12 +28,14 @@ async fn in_zone(database: &Database, schedules: ScheduleGroup, zone: &str) -> R
     local_rpc_with(database, &["server"], schedules, &[("E2E_ZONE", zone)]).await
 }
 
-async fn local_today(database: &Database, zone: &str) -> NaiveDate {
-    sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(&database.pool).await.unwrap()
+async fn local_today(database: &Database, zone: &str) -> Date {
+    let day: jiff_sqlx::Date =
+        sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(zone).fetch_one(&database.pool).await.unwrap();
+    day.to_jiff()
 }
 
 /// One finished `noop` run, finished at this local time on this local date.
-async fn finished_at_local(database: &Database, zone: &str, date: NaiveDate, time: &str) {
+async fn finished_at_local(database: &Database, zone: &str, date: Date, time: &str) {
     sqlx::query(
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     VALUES (gen_random_uuid(), 'basics', 'noop', ($1::date + $2::time) AT TIME ZONE $3)
@@ -41,7 +46,7 @@ async fn finished_at_local(database: &Database, zone: &str, date: NaiveDate, tim
                 $1::date
            FROM c",
     )
-    .bind(date)
+    .bind(date.to_sqlx())
     .bind(time)
     .bind(zone)
     .execute(&database.pool)
@@ -57,7 +62,7 @@ async fn the_report_counts_runs_by_local_day() {
         let database = Database::fresh().await;
         let rpc = in_zone(&database, ScheduleGroup::Base, zone).await;
         let today = local_today(&database, zone).await;
-        let yesterday = today.pred_opt().unwrap();
+        let yesterday = today.yesterday().unwrap();
         // More than ten hours from UTC, these fall in other UTC dates' groups, so counting by UTC
         // date would not give 2 and 1.
         finished_at_local(&database, zone, yesterday, "00:10").await;
@@ -107,12 +112,13 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
         if local_today(&database, zone).await != today {
             continue;
         }
-        let for_date: Option<NaiveDate> = sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-        assert_eq!(for_date, Some(today));
+        let for_date: Option<jiff_sqlx::Date> =
+            sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE run_id = $1")
+                .bind(run)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        assert_eq!(for_date.map(jiff_sqlx::Date::to_jiff), Some(today));
         return;
     }
     panic!("the local date changed during both tries");

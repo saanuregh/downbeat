@@ -3,7 +3,6 @@
 //! a test run: its settings as a task function reads them, and what the function did; and a chain
 //! test's record, as a run decided at a past time reads it.
 
-use chrono::{DateTime, NaiveTime, TimeZone, Utc};
 use downbeat::prelude::*;
 use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun, check_from};
 use serde_json::json;
@@ -38,7 +37,7 @@ async fn back_up(_run: Run) -> TaskResult<()> {
 
 /// What a task function reads of its run's time: now, today and when it was due.
 #[task]
-async fn read_clock(run: Run) -> TaskResult<(DateTime<Utc>, NaiveDate, DateTime<Utc>)> {
+async fn read_clock(run: Run) -> TaskResult<(Timestamp, Date, Timestamp)> {
     Ok((run.now(), run.today(), run.due_at()))
 }
 
@@ -76,9 +75,8 @@ enum Deployment {
     Dev,
 }
 
-fn weekdays(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
@@ -109,13 +107,13 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
 }
 
 fn definition_for(deployment: Deployment) -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
+    let mut definition = Definition::without_state("Asia/Kolkata");
     definition.pipeline("brokers", move |pipeline| brokers(pipeline, deployment));
     definition.pipeline("late_day", late_day);
     definition
 }
 
-fn monday() -> NaiveDate {
+fn monday() -> Date {
     downbeat::date!("2026-11-23")
 }
 
@@ -130,8 +128,8 @@ async fn after_four(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn four_pm(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("16:00"))
+fn four_pm(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("16:00"))
 }
 
 fn late_day(pipeline: &mut Pipeline) {
@@ -142,9 +140,9 @@ fn late_day(pipeline: &mut Pipeline) {
 #[test]
 fn a_chain_test_decides_a_waiting_run_with_only_the_successes_before_the_time_it_waited_for() {
     let test = ChainTest::of(definition_for(Deployment::Production)).unwrap();
-    test.clock_at(monday().and_time(time!("09:00")));
+    test.clock_at(monday().to_datetime(time!("09:00")));
     let waits = test.start(after_four, monday());
-    test.clock_at(monday().and_time(time!("17:00")));
+    test.clock_at(monday().to_datetime(time!("17:00")));
     test.start(upstream, monday()).succeeds(upstream, &());
 
     assert_eq!(waits.ready(), Vec::<&str>::new(), "at 16:00, upstream had not succeeded");
@@ -167,21 +165,15 @@ fn a_day_lists_every_firing_by_time_then_name() {
     let schedules = Schedules::of(definition_for(Deployment::Production)).unwrap();
     let day: Vec<Firing> = schedules.day(monday()).unwrap();
 
-    let order: Vec<(NaiveTime, &str)> =
+    let order: Vec<(Time, &str)> =
         day.iter().map(|firing| (firing.occurrence.local().time(), firing.schedule.as_str())).collect();
     let mut sorted = order.clone();
     sorted.sort();
     assert_eq!(order, sorted);
     let once: Vec<&Firing> = day.iter().filter(|firing| !firing.repeats).collect();
-    let once_order: Vec<(NaiveTime, &str)> =
+    let once_order: Vec<(Time, &str)> =
         once.iter().map(|firing| (firing.occurrence.local().time(), firing.schedule.as_str())).collect();
-    assert_eq!(
-        &once_order[..2],
-        [
-            (NaiveTime::from_hms_opt(7, 0, 0).unwrap(), "fetch_morning"),
-            (NaiveTime::from_hms_opt(7, 0, 0).unwrap(), "statement_morning"),
-        ]
-    );
+    assert_eq!(&once_order[..2], [(time!("07:00"), "fetch_morning"), (time!("07:00"), "statement_morning")]);
     assert!(day.iter().all(|firing| firing.schedule != "seed_dev"), "seed_dev is for dev only");
 
     let fetch_firing = once[0];
@@ -231,9 +223,9 @@ fn a_lookup_names_a_schedule_the_definition_does_not_have() {
 #[tokio::test]
 async fn a_test_run_reads_the_time_and_date_it_is_given() {
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
-    let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
-    let due = Utc.with_ymd_and_hms(2026, 11, 23, 3, 45, 0).unwrap();
-    let run = TestRun::new(read_clock).due(due).clock_at(instant).in_zone(chrono_tz::Asia::Kolkata);
+    let instant = downbeat::time::at(monday(), time!("20:00"), "UTC");
+    let due = downbeat::time::at(monday(), time!("03:45"), "UTC");
+    let run = TestRun::new(read_clock).due(due).clock_at(instant).in_zone("Asia/Kolkata");
     let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
     assert_eq!((now, today), (instant, downbeat::date!("2026-11-24")));
     assert_eq!(due_at, due, "the clock does not move the due time");
@@ -245,7 +237,7 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
 
 /// The date its run is for.
 #[task]
-async fn reads_its_date(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+async fn reads_its_date(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 
@@ -255,8 +247,8 @@ async fn a_test_run_hands_its_date_to_a_function_that_reads_it_and_one_that_does
     let run = TestRun::new(reads_its_date).date(friday);
     assert_eq!(reads_its_date.test(&run).await, Outcome::Succeeded(friday));
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata: without a date, the run is for its today.
-    let instant = Utc.with_ymd_and_hms(2026, 11, 23, 20, 0, 0).unwrap();
-    let run = TestRun::new(reads_its_date).clock_at(instant).in_zone(chrono_tz::Asia::Kolkata);
+    let instant = downbeat::time::at(monday(), time!("20:00"), "UTC");
+    let run = TestRun::new(reads_its_date).clock_at(instant).in_zone("Asia/Kolkata");
     assert_eq!(reads_its_date.test(&run).await, Outcome::Succeeded(downbeat::date!("2026-11-24")));
 
     let run = TestRun::new(read_clock).date(friday).clock_at(instant);
@@ -266,11 +258,11 @@ async fn a_test_run_hands_its_date_to_a_function_that_reads_it_and_one_that_does
 
 #[tokio::test]
 async fn a_test_run_without_a_time_reads_the_real_clock() {
-    let before = Utc::now();
+    let before = Timestamp::now();
     let Outcome::Succeeded((now, _, _)) = read_clock.test(&TestRun::new(read_clock)).await else {
         panic!("the clock reads")
     };
-    assert!(before <= now && now <= Utc::now());
+    assert!(before <= now && now <= Timestamp::now());
 }
 
 #[tokio::test]
@@ -333,16 +325,16 @@ async fn a_test_run_passes_its_dry_run_flag() {
     assert!(DryRun::from(true).is_on() && !DryRun::from(false).is_on(), "a helper's test makes its own");
 }
 
-fn ten_am(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("10:00"))
+fn ten_am(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("10:00"))
 }
 
-fn panics_on_mid_2030(date: NaiveDate) -> bool {
+fn panics_on_mid_2030(date: Date) -> bool {
     assert_ne!(date, downbeat::date!("2030-06-15"), "boom on 2030-06-15");
     true
 }
 
-fn custom_definition(zone: chrono_tz::Tz, configure: impl Fn(&mut Pipeline) + Send + Sync + 'static) -> Definition {
+fn custom_definition(zone: &str, configure: impl Fn(&mut Pipeline) + Send + Sync + 'static) -> Definition {
     let mut def = Definition::without_state(zone);
     def.pipeline("brokers", |pipeline| brokers(pipeline, Deployment::Production));
     def.pipeline("custom", configure);
@@ -351,7 +343,7 @@ fn custom_definition(zone: chrono_tz::Tz, configure: impl Fn(&mut Pipeline) + Se
 
 #[test]
 fn chain_test_expires_ready_run_past_expiry() {
-    let def = custom_definition(chrono_tz::Asia::Kolkata, |p| {
+    let def = custom_definition("Asia/Kolkata", |p| {
         p.task(upstream)
             .start_by(ten_am)
             .schedule(daily_at(time!("09:00")).named("short_morning").start_within(30.minutes()));
@@ -360,18 +352,18 @@ fn chain_test_expires_ready_run_past_expiry() {
     let test = ChainTest::of(def).unwrap();
 
     // Schedule run with expires_at (09:30): ready at 09:00, expired once clock reaches 09:30.
-    let scheduled = test.fire("short_morning", monday().and_time(time!("09:00")));
+    let scheduled = test.fire("short_morning", monday().to_datetime(time!("09:00")));
     assert_eq!(scheduled.ready(), ["upstream"]);
-    test.clock_at(monday().and_time(time!("09:30")));
+    test.clock_at(monday().to_datetime(time!("09:30")));
     assert_eq!(scheduled.ready(), Vec::<&str>::new());
     let reason = scheduled.why_not(upstream).expect("scheduled run expired");
     assert!(reason.starts_with("Expired:"), "{reason}");
 
     // Manual start without expires_at: ready at 09:00, expired once clock passes 10:00 start_by.
-    test.clock_at(monday().and_time(time!("09:00")));
+    test.clock_at(monday().to_datetime(time!("09:00")));
     let manual = test.start(upstream, monday());
     assert_eq!(manual.ready(), ["upstream"]);
-    test.clock_at(monday().and_time(time!("10:01")));
+    test.clock_at(monday().to_datetime(time!("10:01")));
     assert_eq!(manual.ready(), Vec::<&str>::new());
     let reason = manual.why_not(upstream).expect("manual run expired past start_by");
     assert!(reason.starts_with("Expired:"), "{reason}");
@@ -379,7 +371,7 @@ fn chain_test_expires_ready_run_past_expiry() {
 
 #[test]
 fn chain_test_expires_waiting_run_before_not_before_passes() {
-    let def = custom_definition(chrono_tz::Asia::Kolkata, |p| {
+    let def = custom_definition("Asia/Kolkata", |p| {
         p.task(upstream);
         p.task(after_four)
             .not_before(four_pm)
@@ -389,19 +381,19 @@ fn chain_test_expires_waiting_run_before_not_before_passes() {
     let test = ChainTest::of(def).unwrap();
 
     // Scheduled run expires at 09:30 (expires_at) while waiting for 16:00 not_before.
-    let scheduled = test.fire("early_schedule", monday().and_time(time!("09:00")));
+    let scheduled = test.fire("early_schedule", monday().to_datetime(time!("09:00")));
     assert_eq!(scheduled.waiting().len(), 1);
-    test.clock_at(monday().and_time(time!("09:30")));
+    test.clock_at(monday().to_datetime(time!("09:30")));
     assert!(scheduled.waiting().is_empty(), "expired before not_before");
     assert_eq!(scheduled.ready(), Vec::<&str>::new());
     let reason = scheduled.why_not(after_four).expect("scheduled run expired while waiting");
     assert!(reason.starts_with("Expired:"), "{reason}");
 
     // Manual start expires after 10:00 (start_within = 1h) while waiting for 16:00 not_before.
-    test.clock_at(monday().and_time(time!("09:00")));
+    test.clock_at(monday().to_datetime(time!("09:00")));
     let manual = test.start(after_four, monday());
     assert_eq!(manual.waiting().len(), 1);
-    test.clock_at(monday().and_time(time!("10:01")));
+    test.clock_at(monday().to_datetime(time!("10:01")));
     assert!(manual.waiting().is_empty(), "expired past start_within before not_before");
     assert_eq!(manual.ready(), Vec::<&str>::new());
     let reason = manual.why_not(after_four).expect("manual run expired while waiting");
@@ -411,7 +403,7 @@ fn chain_test_expires_waiting_run_before_not_before_passes() {
 #[test]
 fn check_from_uses_given_date_deterministically() {
     let make_def = || {
-        custom_definition(chrono_tz::UTC, |p| {
+        custom_definition("UTC", |p| {
             p.task(upstream).schedule(daily_at(time!("09:00")).named("mid_2030").on(panics_on_mid_2030));
             p.task(after_four);
         })

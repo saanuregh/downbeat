@@ -2,7 +2,8 @@
 //! start's preview and a retry's preview both report.
 
 use crate::rpc::types::{StartRequest, Started};
-use chrono::NaiveDate;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 
 use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_off, task};
@@ -80,7 +81,7 @@ pub(crate) async fn start_schedule(
         return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
     }
     let now = crate::store::database_now(&ops.pool).await?;
-    let occurrence = Occurrence::at_instant(now, schedule.zone);
+    let occurrence = Occurrence::at_instant(now, &schedule.zone);
     let chosen = match plan::ask(schedule, found, &occurrence).map_err(Error::RuleFailed)? {
         plan::Decision::Run { for_date } => for_date,
         no_run => {
@@ -135,7 +136,7 @@ struct Asked<'a> {
     /// The schedule that supplied the input, for a schedule run now.
     schedule: Option<String>,
     /// The date asked for, by the request or a schedule run now.
-    for_date: Option<NaiveDate>,
+    for_date: Option<Date>,
     /// What a preview says before the start's own effects.
     effects: Vec<String>,
 }
@@ -158,7 +159,7 @@ async fn start_asked(
     let options = StartOptions::from_request(request);
     if mode == Mode::Preview {
         let registry = &ops.registry;
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
         let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;
         // The run is prepared once it is due.
         let due = options.wait_until.map_or(now, |at| at.max(now));
@@ -196,7 +197,7 @@ async fn preview_start(
     input: &Value,
     input_hash: &str,
     options: &StartOptions,
-    for_date: NaiveDate,
+    for_date: Date,
     mut effects: Vec<String>,
 ) -> Result<Acted<Started>, Error> {
     let name = found.spec.name;
@@ -227,7 +228,7 @@ async fn false_conditions(
     ops: &Operations,
     found: &RegisteredTask,
     input: &Value,
-    for_date: NaiveDate,
+    for_date: Date,
 ) -> Result<Vec<String>, Error> {
     let mut false_now = Vec::new();
     if let Some(rule) = &found.spec.accepts
@@ -260,10 +261,10 @@ pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,
     input: Option<&Value>,
-    date: NaiveDate,
+    date: Date,
     ignore_conditions: bool,
     timeout: Option<runs::Timeout>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: Timestamp,
 ) -> Result<Vec<String>, Error> {
     let anyway = "it would run anyway, as conditions are ignored";
     if let Some(rule) = found.date_off_by(date, input).map_err(Error::RuleFailed)? {
@@ -274,14 +275,14 @@ pub(crate) fn date_effects(
             format!("{off}; the run would be skipped.")
         }]);
     }
-    let window = found.window(date, input, registry.zone).map_err(Error::RuleFailed)?;
+    let window = found.window(date, input, &registry.zone).map_err(Error::RuleFailed)?;
     let window = window.with_start_within(at, found.spec.limits.start_within);
     let mut effects = Vec::new();
     let mut starts_at = at;
     if let Some(not_before) = window.not_before
         && not_before.at > at
     {
-        let (until, function) = (reasons::local_time(not_before.at, registry.zone), not_before.function);
+        let (until, function) = (reasons::local_time(not_before.at, &registry.zone), not_before.function);
         effects.push(if ignore_conditions {
             format!("{date}'s run may not start before {until} ({function}); {anyway}.")
         } else {
@@ -292,8 +293,8 @@ pub(crate) fn date_effects(
     if let Some(latest) = window.latest_start(registry.longest_call(found, timeout))
         && starts_at > latest.at
     {
-        let basis = reasons::latest_start_basis(&latest, registry.zone);
-        let latest = reasons::latest_start_time(&latest, registry.zone);
+        let basis = reasons::latest_start_basis(&latest, &registry.zone);
+        let latest = reasons::latest_start_time(&latest, &registry.zone);
         effects.push(if ignore_conditions {
             format!("{date}'s latest start was {latest} ({basis}); {anyway}.")
         } else {

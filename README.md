@@ -24,7 +24,7 @@ async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Pr
     if count == 0 {
         return skip("the exchange has published nothing yet");
     }
-    Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_rfc3339() })
+    Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_string() })
 }
 
 const HEAVY: Queue = Queue::named("heavy");

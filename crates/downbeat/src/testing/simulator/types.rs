@@ -1,6 +1,7 @@
 //! Public types for [`super::Simulator`].
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -61,15 +62,15 @@ impl Pause {
 #[derive(Debug)]
 pub struct StubContext<'a, I> {
     /// The date this run is for.
-    pub for_date: NaiveDate,
+    pub for_date: Date,
     /// The run's typed input.
     pub input: &'a I,
     /// 1-based attempt number (`failures + 1`).
     pub attempt: u32,
     /// Current simulated clock when the call started.
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     /// When the run became due.
-    pub due_at: DateTime<Utc>,
+    pub due_at: Timestamp,
     /// Whether this is a dry run.
     pub dry_run: bool,
     pub(super) last_checkpoint: Option<&'a Value>,
@@ -79,7 +80,7 @@ pub struct StubContext<'a, I> {
 }
 
 impl<'a, I> StubContext<'a, I> {
-    pub(super) fn new(run: &'a SimRun, now: DateTime<Utc>, input: &'a I) -> Self {
+    pub(super) fn new(run: &'a SimRun, now: Timestamp, input: &'a I) -> Self {
         StubContext {
             for_date: run.for_date,
             input,
@@ -188,7 +189,7 @@ pub struct SimRun {
     /// The schedule that owns this run, if started by a schedule or `run_now`.
     pub schedule: Option<String>,
     /// The logical date this run is for.
-    pub for_date: NaiveDate,
+    pub for_date: Date,
     /// Current run status.
     pub status: SimRunStatus,
     /// What started this run.
@@ -204,17 +205,17 @@ pub struct SimRun {
     /// Whether this run suppresses downstream children.
     pub without_children: bool,
     /// When the run became due.
-    pub due_at: DateTime<Utc>,
+    pub due_at: Timestamp,
     /// When the run was created.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Earliest instant the run may be claimed.
-    pub run_at: DateTime<Utc>,
+    pub run_at: Timestamp,
     /// Stored expiry timestamp, if any.
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
     /// When its function first started executing.
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     /// When the run finished, if terminal.
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<Timestamp>,
     /// Total number of calls started.
     pub calls: u32,
     /// Number of failed calls counted toward `retries`.
@@ -242,7 +243,7 @@ pub struct SimRun {
     /// Programs requested via `run.run_program(...)` during real function execution.
     pub programs: Vec<ProgramSpec>,
     /// Set when marked succeeded by `Simulator::mark_succeeded`.
-    pub marked_at: Option<DateTime<Utc>>,
+    pub marked_at: Option<Timestamp>,
     /// Parent run ids for linked runs.
     pub(super) parents: Vec<Uuid>,
     pub(super) input_hash: Option<String>,
@@ -260,7 +261,7 @@ impl SimRun {
         self.output.as_ref().and_then(|value| serde_json::from_value(value.clone()).ok())
     }
 
-    pub(super) fn became_due(&self) -> DateTime<Utc> {
+    pub(super) fn became_due(&self) -> Timestamp {
         self.due_at.max(self.created_at)
     }
 
@@ -329,15 +330,15 @@ pub struct SimNoRun {
     /// The schedule whose occurrence made no run.
     pub schedule: String,
     /// When the occurrence was due.
-    pub due_at: DateTime<Utc>,
+    pub due_at: Timestamp,
     /// The run it joined, was taken over by, or was already satisfied by.
     pub run_id: Uuid,
     /// Simulated instant when this was recorded.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// Why it made no run.
     pub because: SimNoRunBecause,
     /// For [`SimNoRunBecause::TakenOver`], the `(schedule, due_at)` that took the run over.
-    pub taken_by: Option<(String, DateTime<Utc>)>,
+    pub taken_by: Option<(String, Timestamp)>,
 }
 
 /// An engine [`Event`] emitted at a simulated instant.
@@ -345,7 +346,7 @@ pub struct SimNoRun {
 #[non_exhaustive]
 pub struct SimEvent {
     /// Simulated instant when the event was recorded.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// The engine event, identical to what `on_event` receives in production.
     pub event: Event,
 }

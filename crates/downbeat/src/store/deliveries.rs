@@ -3,6 +3,7 @@
 //! minutes ahead, so a crash or a failed callback means the row comes round again; a delivered row
 //! is deleted. The history and audit rows themselves are never rewritten.
 
+use jiff::Timestamp;
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Postgres};
 use uuid::Uuid;
@@ -82,7 +83,8 @@ pub(crate) struct ClaimedRun {
 #[derive(sqlx::FromRow)]
 pub(crate) struct EventRow {
     pub(crate) audit_id: i64,
-    pub(crate) at: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) at: Timestamp,
     pub(crate) detail: serde_json::Value,
     /// Recorded more than a day ago, by the database's clock.
     pub(crate) stale: bool,

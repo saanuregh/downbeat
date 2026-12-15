@@ -4,7 +4,7 @@ use crate::types::{
     BackfillRequest, MarkSucceededRequest, OverrideRequest, PageRequest, PauseKind, PauseRequest, RunsQuery,
     StartRequest,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -127,7 +127,7 @@ methods! {
     "calendar.get" => CalendarGet {
         /// The date; default today, in the definition's zone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        date: Option<NaiveDate>,
+        date: Option<Date>,
     },
     /// Every schedule, or one task's: `Vec<ScheduleView>`.
     "schedules.list" => SchedulesList {
@@ -183,7 +183,7 @@ methods! {
     "overrides.list" => OverridesList {
         /// Only the overrides of this date.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        date: Option<NaiveDate>,
+        date: Option<Date>,
         /// Which page: `limit` and `cursor`.
         #[serde(flatten)]
         page: PageRequest,
@@ -256,7 +256,7 @@ mod tests {
         );
         assert_eq!(serde_json::from_value::<Request>(written).unwrap(), Request::RunsList(query));
 
-        let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
         let written = serde_json::to_value(Request::RunsList(RunsQuery::new().from(at))).unwrap();
         assert_eq!(written["params"], json!({ "from": "2027-01-15T08:00:00Z" }));
     }
@@ -267,7 +267,7 @@ mod tests {
         let lists = [
             (Request::PausesList { page: page.clone() }, json!({ "limit": 5, "cursor": "12" })),
             (
-                Request::OverridesList { date: NaiveDate::from_ymd_opt(2030, 1, 7), page: page.clone() },
+                Request::OverridesList { date: Some(jiff::civil::date(2030, 1, 7)), page: page.clone() },
                 json!({ "date": "2030-01-07", "limit": 5, "cursor": "12" }),
             ),
             (

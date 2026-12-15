@@ -3,7 +3,8 @@
 
 use std::fmt::Write as _;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
 
 use crate::registry::Registry;
 use crate::schedule::{CompiledSchedule, Times};
@@ -14,14 +15,14 @@ use crate::units::format_duration;
 
 /// One item of the timeline: when it is, the schedule it is of, and its lines.
 struct Item {
-    at: DateTime<Utc>,
+    at: Timestamp,
     schedule: String,
     lines: Vec<String>,
 }
 
 /// What `day <date>` prints, and whether every schedule's rules and time functions answered: one
 /// that fails or panics prints its error in place of its occurrences.
-pub(crate) fn timeline(registry: &Registry, date: NaiveDate) -> (String, bool) {
+pub(crate) fn timeline(registry: &Registry, date: Date) -> (String, bool) {
     crate::guard::without_panic_messages(|| {
         let mut items = Vec::new();
         let mut answered = true;
@@ -30,7 +31,8 @@ pub(crate) fn timeline(registry: &Registry, date: NaiveDate) -> (String, bool) {
                 Ok(firings) => items.extend(of_schedule(registry, compiled, date, &firings)),
                 Err(error) => {
                     answered = false;
-                    let at = date.and_time(chrono::NaiveTime::MIN).and_utc();
+                    let at =
+                        jiff::tz::TimeZone::UTC.to_timestamp(date.to_datetime(Time::MIN)).unwrap_or(Timestamp::MIN);
                     items.push(Item {
                         at,
                         schedule: compiled.name.clone(),
@@ -51,7 +53,7 @@ pub(crate) fn timeline(registry: &Registry, date: NaiveDate) -> (String, bool) {
 }
 
 /// A schedule's items: one per occurrence, or one for all of an `every` schedule's.
-fn of_schedule(registry: &Registry, compiled: &CompiledSchedule, date: NaiveDate, firings: &[Firing]) -> Vec<Item> {
+fn of_schedule(registry: &Registry, compiled: &CompiledSchedule, date: Date, firings: &[Firing]) -> Vec<Item> {
     let item = |firing: &Firing, line: String| {
         let mut lines = vec![format!("{}  {}: {line}", clock(firing, date, registry), compiled.name)];
         if firing.skipped.is_none() {
@@ -84,13 +86,13 @@ fn of_schedule(registry: &Registry, compiled: &CompiledSchedule, date: NaiveDate
 /// What one occurrence comes to: the task, the date its run is for, when the run may start and,
 /// when its task's `not_before` holds it past the occurrence, how long it waits and for what; or
 /// why it makes no run.
-fn run_line(registry: &Registry, compiled: &CompiledSchedule, date: NaiveDate, firing: &Firing) -> String {
+fn run_line(registry: &Registry, compiled: &CompiledSchedule, date: Date, firing: &Firing) -> String {
     let task = compiled.task;
     let (Some(for_date), None, Some(earliest)) = (firing.for_date, &firing.skipped, firing.earliest_start) else {
         let reason = firing.skipped.as_deref().unwrap_or("no date");
         return format!("{task} makes no run: {reason}");
     };
-    let zone = registry.zone;
+    let zone = &registry.zone;
     let mut line = match firing.latest_start {
         Some(latest) => format!(
             "{task} for {for_date}, may start {} until {}",
@@ -100,7 +102,7 @@ fn run_line(registry: &Registry, compiled: &CompiledSchedule, date: NaiveDate, f
         None => format!("{task} for {for_date}, may start from {}", time_on(earliest, date, zone)),
     };
     if let Some(function) = &firing.waits_for {
-        let wait = (earliest - firing.occurrence.at).to_std().unwrap_or_default();
+        let wait = crate::time::elapsed(firing.occurrence.at, earliest);
         write!(line, ", waits {} for {function}", format_duration(wait)).ok();
     }
     line
@@ -112,6 +114,6 @@ fn chain(registry: &Registry, task: &'static str) -> Option<String> {
     (!reached.is_empty()).then(|| format!("       then {}", reached.join(", ")))
 }
 
-fn clock(firing: &Firing, date: NaiveDate, registry: &Registry) -> String {
-    time_on(firing.occurrence.at, date, registry.zone)
+fn clock(firing: &Firing, date: Date, registry: &Registry) -> String {
+    time_on(firing.occurrence.at, date, &registry.zone)
 }

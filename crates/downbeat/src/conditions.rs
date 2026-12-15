@@ -9,7 +9,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -34,8 +35,8 @@ pub(crate) trait History: Sync {
     fn newest_success_after(
         &self,
         task: &str,
-        date: NaiveDate,
-    ) -> impl Future<Output = Result<Option<NaiveDate>, Self::Error>> + Send;
+        date: Date,
+    ) -> impl Future<Output = Result<Option<Date>, Self::Error>> + Send;
 
     /// The latest run that did this work, the same task and input for the same date, for a
     /// schedule's `.unless_already_done()`.
@@ -43,11 +44,11 @@ pub(crate) trait History: Sync {
         &self,
         task: &str,
         input_hash: &str,
-        date: NaiveDate,
+        date: Date,
     ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send;
 
     /// Whether the task has succeeded for this date, for a `done_on_same_date()` need.
-    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Whether the task has succeeded within this long, outside a backfill, for a `done_within`
     /// need.
@@ -59,7 +60,7 @@ pub(crate) trait History: Sync {
     fn last_success_through(
         &self,
         task: &str,
-        date: NaiveDate,
+        date: Date,
         turn_key: Option<&str>,
         parents: &[&str],
     ) -> impl Future<Output = Result<Option<LastSuccess>, Self::Error>> + Send;
@@ -68,7 +69,7 @@ pub(crate) trait History: Sync {
 /// What the conditions read about the run itself.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RunFacts<'a> {
-    pub(crate) for_date: NaiveDate,
+    pub(crate) for_date: Date,
     pub(crate) started_by: StartedBy,
     /// The schedule that made the run, if one did.
     pub(crate) schedule: Option<&'a str>,
@@ -80,7 +81,7 @@ pub(crate) struct RunFacts<'a> {
     /// window.
     pub(crate) chain_ignores_conditions: bool,
     /// When it became due, from when its task's `start_within` counts.
-    pub(crate) became_due: DateTime<Utc>,
+    pub(crate) became_due: Timestamp,
     /// The timeout a person gave the run, if any.
     pub(crate) timeout: Option<Timeout>,
     /// The turn the run takes, from its prepared input.
@@ -97,7 +98,7 @@ pub(crate) enum Fate {
     /// Its latest start has passed: it ends expired, with this reason.
     Expired { reason: String },
     /// Its date's `not_before` has not come: it waits until then, spending nothing.
-    WaitsUntil { at: DateTime<Utc>, reason: String },
+    WaitsUntil { at: Timestamp, reason: String },
     /// Its input, or what its parents handed over, does not fit: this error from the product's code.
     BadInput(String),
     /// Product code it called panicked, with this message, which names that code.
@@ -131,7 +132,7 @@ pub(crate) async fn decide<H: History>(
     task: &RegisteredTask,
     run: &RunFacts<'_>,
     prepared: &Evaluated,
-    now: DateTime<Utc>,
+    now: Timestamp,
     history: &H,
 ) -> Result<Fate, H::Error> {
     if run.ignore_conditions {
@@ -195,7 +196,7 @@ pub(crate) async fn decide<H: History>(
         if let Some(last) = last
             && handed_over_the_same(compared, last.outputs.as_deref())
         {
-            let reason = reasons::parent_output_unchanged(&compared.parents, last.finished_at, registry.zone);
+            let reason = reasons::parent_output_unchanged(&compared.parents, last.finished_at, &registry.zone);
             return Ok(Fate::skipped(SkippedBecause::ParentOutputUnchanged, reason));
         }
     }
@@ -211,7 +212,7 @@ fn date_and_window(
     task: &RegisteredTask,
     run: &RunFacts<'_>,
     input: &Value,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<Fate> {
     let date = run.for_date;
     match task.date_off_by(date, Some(input)) {
@@ -219,17 +220,17 @@ fn date_and_window(
         Ok(Some(rule)) => return Some(Fate::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))),
         Ok(None) => {}
     }
-    let window = match task.window(date, Some(input), registry.zone) {
+    let window = match task.window(date, Some(input), &registry.zone) {
         Ok(window) => window.with_start_within(run.became_due, task.spec.limits.start_within),
         Err(error) => return Some(Fate::DateRuleFailed(error)),
     };
     match window.call_at(now, registry.longest_call(task, run.timeout)) {
         CallAt::PastLatestStart(latest) => {
-            Some(Fate::Expired { reason: reasons::past_latest_start(date, &latest, registry.zone) })
+            Some(Fate::Expired { reason: reasons::past_latest_start(date, &latest, &registry.zone) })
         }
         CallAt::NotReadyUntil(not_before) => Some(Fate::WaitsUntil {
             at: not_before.at,
-            reason: reasons::waiting_for_date(date, &not_before, registry.zone),
+            reason: reasons::waiting_for_date(date, &not_before, &registry.zone),
         }),
         CallAt::Go => None,
     }
@@ -241,13 +242,13 @@ fn date_and_window(
 /// (`store/claim.rs`, `store/sweeps.rs`); this is that rule for a caller with no database.
 pub(crate) fn before_claim(
     registry: &Registry,
-    due_at: DateTime<Utc>,
-    run_at: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    due_at: Timestamp,
+    run_at: Timestamp,
+    expires_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Option<Fate> {
     if let Some(expires_at) = expires_at.filter(|expires_at| *expires_at <= now) {
-        return Some(Fate::Expired { reason: reasons::expired(due_at, expires_at, registry.zone, None) });
+        return Some(Fate::Expired { reason: reasons::expired(due_at, expires_at, &registry.zone, None) });
     }
     (run_at > now).then(|| Fate::WaitsUntil { at: run_at, reason: reasons::queued_until(run_at) })
 }
@@ -275,21 +276,21 @@ fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
 pub(crate) fn check_latest_start(
     registry: &Registry,
     task: &RegisteredTask,
-    for_date: NaiveDate,
+    for_date: Date,
     input: &Value,
-    became_due: DateTime<Utc>,
+    became_due: Timestamp,
     timeout_override: Option<Timeout>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Option<String>, String> {
     let spec = &task.spec;
     let window = if spec.start_by.is_none() && spec.finish_by.is_none() {
         crate::dates::Window::default()
     } else {
-        task.window(for_date, Some(input), registry.zone)?
+        task.window(for_date, Some(input), &registry.zone)?
     };
     let window = window.with_start_within(became_due, spec.limits.start_within);
     match window.latest_start(registry.longest_call(task, timeout_override)) {
-        Some(latest) if now > latest.at => Ok(Some(reasons::past_latest_start(for_date, &latest, registry.zone))),
+        Some(latest) if now > latest.at => Ok(Some(reasons::past_latest_start(for_date, &latest, &registry.zone))),
         _ => Ok(None),
     }
 }
@@ -298,7 +299,8 @@ pub(crate) fn check_latest_start(
 mod tests {
     use std::sync::Arc;
 
-    use chrono::{NaiveTime, TimeDelta};
+    use jiff::SignedDuration;
+    use jiff::civil::{DateTime, Time};
 
     use super::*;
     use crate::Definition;
@@ -319,27 +321,28 @@ mod tests {
         }
     }
 
-    fn by_noon(date: NaiveDate) -> chrono::NaiveDateTime {
-        date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
+    fn by_noon(date: Date) -> DateTime {
+        date.to_datetime(Time::new(12, 0, 0, 0).unwrap())
     }
 
     #[test]
     fn check_latest_start_respects_passed_now() {
-        let mut def = Definition::without_state(chrono_tz::UTC);
+        let mut def = Definition::without_state("UTC");
         def.pipeline("p", |p| {
             p.task(WindowedTask).start_by(by_noon).start_within(2.hours());
         });
         let registry = Registry::build(def).unwrap();
         let task = registry.task("windowed").unwrap();
-        let date = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
-        let due = date.and_hms_opt(11, 0, 0).unwrap().and_utc();
+        let date = jiff::civil::date(2026, 11, 23);
+        let due = jiff::tz::TimeZone::UTC.to_timestamp(date.at(11, 0, 0, 0)).unwrap();
 
         assert_eq!(
-            check_latest_start(&registry, task, date, &Value::Null, due, None, due + TimeDelta::minutes(59)),
+            check_latest_start(&registry, task, date, &Value::Null, due, None, due + SignedDuration::from_mins(59)),
             Ok(None)
         );
         let expired =
-            check_latest_start(&registry, task, date, &Value::Null, due, None, due + TimeDelta::minutes(61)).unwrap();
+            check_latest_start(&registry, task, date, &Value::Null, due, None, due + SignedDuration::from_mins(61))
+                .unwrap();
         assert!(expired.is_some(), "past 12:00 start_by expires");
     }
 }

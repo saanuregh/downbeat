@@ -35,7 +35,7 @@ async fn never_named(_run: Run) -> TaskResult<u32> {
 type NamedPipeline<'a> = (&'a str, fn(&mut Pipeline));
 
 fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     for (name, pipeline) in pipelines {
         definition.pipeline(name, *pipeline);
     }
@@ -268,7 +268,7 @@ fn a_second_schedule_without_a_name_is_reported() {
 }
 
 fn empty_daily_at(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(Vec::<chrono::NaiveTime>::new()));
+    pipeline.task(plain).schedule(daily_at(Vec::<Time>::new()));
 }
 
 #[test]
@@ -283,9 +283,8 @@ async fn dated_report(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-fn weekdays(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 fn two_date_pickers(pipeline: &mut Pipeline) {
@@ -313,13 +312,12 @@ fn a_schedule_with_two_date_pickers_is_reported() {
     assert!(!problems.iter().any(|problem| problem.starts_with("dated_report")), "one picker is fine: {problems:#?}");
 }
 
-fn first_of_the_month(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
+fn first_of_the_month(date: Date) -> bool {
     date.day() == 1
 }
 
 fn on_by_closure(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(daily_at(time!("07:00")).on(|date: NaiveDate| first_of_the_month(date)));
+    pipeline.task(plain).schedule(daily_at(time!("07:00")).on(|date: Date| first_of_the_month(date)));
 }
 
 fn on_by_function(pipeline: &mut Pipeline) {
@@ -334,19 +332,19 @@ fn a_schedule_s_on_rule_written_as_a_closure_is_reported() {
     assert!(!problems.iter().any(|problem| problem.starts_with("plain")), "a named rule is fine: {problems:#?}");
 }
 
-fn at_six_pm(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("18:00"))
+fn at_six_pm(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("18:00"))
 }
 
 fn not_before_by_closure(pipeline: &mut Pipeline) {
-    pipeline.task(dated_report).not_before(|date: NaiveDate| date.and_time(time!("18:00")));
+    pipeline.task(dated_report).not_before(|date: Date| date.to_datetime(time!("18:00")));
 }
 
 fn start_by_and_finish_by_by_closure(pipeline: &mut Pipeline) {
     pipeline
         .task(dated_report)
-        .start_by(|date: NaiveDate| date.and_time(time!("20:00")))
-        .finish_by(|date: NaiveDate| date.and_time(time!("21:00")));
+        .start_by(|date: Date| date.to_datetime(time!("20:00")))
+        .finish_by(|date: Date| date.to_datetime(time!("21:00")));
 }
 
 fn window_by_functions(pipeline: &mut Pipeline) {
@@ -367,8 +365,8 @@ fn a_time_function_written_as_a_closure_is_reported() {
 fn schedule_window_by_closures(pipeline: &mut Pipeline) {
     pipeline.task(plain).schedule(
         daily_at(time!("07:00"))
-            .start_by(|date: NaiveDate| date.and_time(time!("20:00")))
-            .finish_by(|date: NaiveDate| date.and_time(time!("21:00"))),
+            .start_by(|date: Date| date.to_datetime(time!("20:00")))
+            .finish_by(|date: Date| date.to_datetime(time!("21:00"))),
     );
 }
 

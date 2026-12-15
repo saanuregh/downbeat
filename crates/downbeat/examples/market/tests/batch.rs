@@ -1,13 +1,14 @@
 //! Tests of the `batch` pipeline's tasks. The panic and crash tasks are not run here: they would
 //! panic or abort the test process.
 
+use super::utc;
 use crate::accounts::Broker;
 use crate::batch::{
     ReportRequest, fails_once, import_trades, read_instruments, request_report, times_out_once, upload_report,
     wait_for_upload,
 };
 use downbeat::Outcome;
-use downbeat::chrono::{TimeZone, Utc};
+use downbeat::jiff::SignedDuration;
 use downbeat::testing::TestRun;
 
 #[tokio::test]
@@ -31,10 +32,10 @@ async fn times_out_once_stops_when_asked() {
 
 #[tokio::test]
 async fn the_upload_is_not_ready_until_two_minutes_after_the_due_time() {
-    let due = Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap();
-    let early = TestRun::new(wait_for_upload).due(due).clock_at(due + downbeat::chrono::Duration::seconds(119));
+    let due = utc(2026, 12, 4, 10, 0);
+    let early = TestRun::new(wait_for_upload).due(due).clock_at(due + SignedDuration::from_secs(119));
     assert_eq!(wait_for_upload.test(&early).await, Outcome::NotReady("the upload has not arrived".into()));
-    let later = TestRun::new(wait_for_upload).due(due).clock_at(due + downbeat::chrono::Duration::minutes(2));
+    let later = TestRun::new(wait_for_upload).due(due).clock_at(due + SignedDuration::from_mins(2));
     assert_eq!(wait_for_upload.test(&later).await, Outcome::Succeeded(()));
 }
 

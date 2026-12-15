@@ -8,7 +8,8 @@ use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -47,20 +48,20 @@ impl ChainTest {
     /// The problems `check` would report.
     pub fn of<S>(definition: Definition<S>) -> Result<ChainTest, Problems> {
         let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
-        let shared = Shared { registry, clock: Utc::now(), successes: Vec::new(), last_id: 0 };
+        let shared = Shared { registry, clock: Timestamp::now(), successes: Vec::new(), last_id: 0 };
         Ok(ChainTest { shared: Arc::new(Mutex::new(shared)) })
     }
 
-    /// Moves the clock to this time: a local time (`NaiveDateTime`) in the definition's zone, or an
-    /// instant (`DateTime` in any zone). Every chain reads it: a run that waits is decided again
-    /// at the time it waits for, once the clock has passed it.
+    /// Moves the clock to this time: a local time (`civil::DateTime`) in the definition's zone, or
+    /// an instant (`Timestamp` or `ZonedDateTime`). Every chain reads it: a run that waits is
+    /// decided again at the time it waits for, once the clock has passed it.
     ///
     /// # Panics
     ///
     /// When given an `Option` that is `None`.
     pub fn clock_at(&self, time: impl WindowTime) -> &Self {
         let mut shared = lock(&self.shared);
-        shared.clock = instant_of(time, shared.registry.zone).expect("clock_at needs a time, not None");
+        shared.clock = instant_of(time, &shared.registry.zone).expect("clock_at needs a time, not None");
         self
     }
 
@@ -69,7 +70,7 @@ impl ChainTest {
     /// # Panics
     ///
     /// As [`ChainTest::start_with`].
-    pub fn start<J: Task<Input = ()>>(&self, task: J, date: NaiveDate) -> TestChain {
+    pub fn start<J: Task<Input = ()>>(&self, task: J, date: Date) -> TestChain {
         self.start_with(task, date, &())
     }
 
@@ -80,7 +81,7 @@ impl ChainTest {
     ///
     /// When no pipeline names the task, the task is off in this deployment, or a start with this
     /// input would be refused: the engine refuses such a start, so no chain could begin.
-    pub fn start_with<J: Task>(&self, task: J, date: NaiveDate, input: &J::Input) -> TestChain {
+    pub fn start_with<J: Task>(&self, task: J, date: Date, input: &J::Input) -> TestChain {
         let _ = task;
         let mut shared = lock(&self.shared);
         let registered = shared.task(J::NAME);
@@ -118,7 +119,7 @@ impl ChainTest {
     /// time functions or its task's input type fail.
     pub fn fire(&self, schedule: &str, at: impl WindowTime) -> TestChain {
         let mut shared = lock(&self.shared);
-        let at = instant_of(at, shared.registry.zone).expect("fire needs a time, not None");
+        let at = instant_of(at, &shared.registry.zone).expect("fire needs a time, not None");
         shared.clock = at;
         match firing(&shared, schedule, at) {
             Fired::NoRun { date, task, reason } => TestChain::no_run(Arc::clone(&self.shared), date, task, reason),
@@ -169,7 +170,7 @@ impl ChainTest {
 #[derive(Debug)]
 pub(super) struct Shared {
     pub(super) registry: Registry,
-    pub(super) clock: DateTime<Utc>,
+    pub(super) clock: Timestamp,
     /// Every success a test gave, oldest first.
     successes: Vec<Success>,
     last_id: u128,
@@ -202,7 +203,7 @@ impl Shared {
     }
 
     /// The record, as the conditions ask it at `now`.
-    pub(super) fn record_at(&self, now: DateTime<Utc>) -> Record<'_> {
+    pub(super) fn record_at(&self, now: Timestamp) -> Record<'_> {
         Record { successes: &self.successes, now }
     }
 }
@@ -212,14 +213,14 @@ impl Shared {
 pub(super) struct Success {
     pub(super) id: Uuid,
     pub(super) task: &'static str,
-    pub(super) date: NaiveDate,
+    pub(super) date: Date,
     pub(super) input_hash: String,
     pub(super) turn_key: String,
     /// The tasks of its parent runs and their outputs, in its link's order; empty for a run no
     /// link started.
     pub(super) parents: Vec<&'static str>,
     pub(super) handed_over: Vec<Value>,
-    pub(super) finished_at: DateTime<Utc>,
+    pub(super) finished_at: Timestamp,
 }
 
 /// The record of successes answering the conditions' questions at `now`, from the successes that
@@ -227,7 +228,7 @@ pub(super) struct Success {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Record<'a> {
     successes: &'a [Success],
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 impl Record<'_> {
@@ -249,8 +250,8 @@ impl History for Record<'_> {
     fn newest_success_after(
         &self,
         task: &str,
-        date: NaiveDate,
-    ) -> impl Future<Output = Result<Option<NaiveDate>, Infallible>> + Send {
+        date: Date,
+    ) -> impl Future<Output = Result<Option<Date>, Infallible>> + Send {
         ready(Ok(self.of_task(task).map(|success| success.date).filter(|found| *found > date).max()))
     }
 
@@ -258,25 +259,25 @@ impl History for Record<'_> {
         &self,
         task: &str,
         input_hash: &str,
-        date: NaiveDate,
+        date: Date,
     ) -> impl Future<Output = Result<Option<Uuid>, Infallible>> + Send {
         let same_work = self.of_task(task).filter(|success| success.date == date && success.input_hash == input_hash);
         ready(Ok(Record::latest(same_work).map(|success| success.id)))
     }
 
-    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Infallible>> + Send {
+    fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = Result<bool, Infallible>> + Send {
         ready(Ok(self.of_task(task).any(|success| success.date == date)))
     }
 
     fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Infallible>> + Send {
-        let since = self.now - TimeDelta::from_std(within).unwrap_or(TimeDelta::MAX);
+        let since = crate::time::minus(self.now, within);
         ready(Ok(self.of_task(task).any(|success| success.finished_at > since)))
     }
 
     fn last_success_through(
         &self,
         task: &str,
-        date: NaiveDate,
+        date: Date,
         turn_key: Option<&str>,
         parents: &[&str],
     ) -> impl Future<Output = Result<Option<LastSuccess>, Infallible>> + Send {
@@ -297,18 +298,18 @@ impl History for Record<'_> {
 enum Fired {
     /// No run, for `date`, the occurrence's or the one its run would have been for.
     NoRun {
-        date: NaiveDate,
+        date: Date,
         task: &'static str,
         reason: String,
     },
     Run {
-        date: NaiveDate,
+        date: Date,
         run: NewRun,
     },
 }
 
 /// Fires the occurrence of `schedule` at `at` as `server/fire.rs` does, with the clock at `at`.
-fn firing(shared: &Shared, schedule: &str, at: DateTime<Utc>) -> Fired {
+fn firing(shared: &Shared, schedule: &str, at: Timestamp) -> Fired {
     let registry = &shared.registry;
     let Some(compiled) = registry.schedules.get(schedule) else {
         let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
@@ -343,9 +344,9 @@ fn firing(shared: &Shared, schedule: &str, at: DateTime<Utc>) -> Fired {
 
 /// The occurrence of `schedule` at `at`, on its local date or the day before, since a time a clock
 /// change skips falls on the next date.
-fn occurrence_at(schedule: &CompiledSchedule, at: DateTime<Utc>) -> crate::schedule::Occurrence {
-    let date = at.with_timezone(&schedule.zone).date_naive();
-    let days = [date.pred_opt().unwrap_or(date), date];
+fn occurrence_at(schedule: &CompiledSchedule, at: Timestamp) -> crate::schedule::Occurrence {
+    let date = schedule.zone.date(at);
+    let days = [date.yesterday().unwrap_or(date), date];
     let mut found = days.iter().flat_map(|day| schedule.occurrences_on(*day, &DayPlan::Normal));
     found.find(|occurrence| occurrence.at == at).unwrap_or_else(|| {
         let times: Vec<String> =

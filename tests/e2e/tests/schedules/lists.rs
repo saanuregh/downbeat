@@ -7,12 +7,13 @@ use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::scheduling_tasks::is_odd_day;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike as _, Utc};
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, PauseKind, RunStatus, ScheduleView, TaskView};
+use jiff::Timestamp;
+use jiff::civil::Time;
 use serde_json::json;
 use support::rpc::local_rpc_in;
-use support::{App, Database, SOON, eventually};
+use support::{App, Database, SOON, eventually, utc_at, utc_date};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -92,13 +93,12 @@ async fn the_schedules_list_keeps_one_task_s_schedules_when_asked() {
 }
 
 /// The first time of `three_times_on_the_31st` after `after`: 09:00, 09:30 or 10:00 UTC on a 31st.
-fn next_time_on_the_31st(after: DateTime<Utc>) -> DateTime<Utc> {
-    after
-        .date_naive()
-        .iter_days()
+fn next_time_on_the_31st(after: Timestamp) -> Timestamp {
+    std::iter::successors(Some(utc_date(after)), |day| day.tomorrow().ok())
         .filter(|day| day.day() == 31)
-        .flat_map(|day| [(9, 0), (9, 30), (10, 0)].map(|(hour, minute)| day.and_hms_opt(hour, minute, 0).unwrap()))
-        .map(|time| time.and_utc())
+        .flat_map(|day| {
+            [(9, 0), (9, 30), (10, 0)].map(|(hour, minute)| utc_at(day, Time::new(hour, minute, 0, 0).unwrap()))
+        })
         .find(|time| *time > after)
         .unwrap()
 }
@@ -119,7 +119,7 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
     .execute(&database.pool)
     .await
     .unwrap();
-    let expected = next_time_on_the_31st(Utc::now());
+    let expected = next_time_on_the_31st(Timestamp::now());
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let task = rpc.call::<TaskView>(Request::TasksGet { name: "on_the_31st".into() }).await;
@@ -131,12 +131,10 @@ async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire
 }
 
 /// The first 09:30 UTC on a 31st whose day number is odd after `after`.
-fn next_half_past_nine_on_an_odd_31st(after: DateTime<Utc>) -> DateTime<Utc> {
-    after
-        .date_naive()
-        .iter_days()
+fn next_half_past_nine_on_an_odd_31st(after: Timestamp) -> Timestamp {
+    std::iter::successors(Some(utc_date(after)), |day| day.tomorrow().ok())
         .filter(|day| day.day() == 31 && is_odd_day(*day))
-        .map(|day| day.and_hms_opt(9, 30, 0).unwrap().and_utc())
+        .map(|day| utc_at(day, Time::new(9, 30, 0, 0).unwrap()))
         .find(|time| *time > after)
         .unwrap()
 }
@@ -147,7 +145,7 @@ fn next_half_past_nine_on_an_odd_31st(after: DateTime<Utc>) -> DateTime<Utc> {
 async fn the_next_occurrence_passes_over_what_the_schedule_s_rule_skips() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let before = Utc::now();
+    let before = Timestamp::now();
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: Some("on_the_31st".into()) }).await;
 
@@ -166,18 +164,19 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
     eventually(&database.pool, finished, support::SOON).await;
     rpc.pause_until_resumed(PauseKind::Schedule, "ticker", "enough").await;
     // A run a busy worker claims over a second late expires instead; those are not looked at.
-    let runs: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+    let runs: Vec<(Uuid, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT run_id, due_at FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded' ORDER BY due_at",
     )
     .fetch_all(&database.pool)
     .await
     .unwrap();
+    let runs: Vec<(Uuid, Timestamp)> = runs.into_iter().map(|(id, due_at)| (id, due_at.to_jiff())).collect();
 
-    let date = runs[0].1.date_naive();
+    let date = utc_date(runs[0].1);
     let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;
 
     // Runs after midnight belong to the next day's calendar.
-    for (run_id, due_at) in runs.iter().filter(|(_, due_at)| due_at.date_naive() == date) {
+    for (run_id, due_at) in runs.iter().filter(|(_, due_at)| utc_date(*due_at) == date) {
         let entry = calendar
             .entries
             .iter()
@@ -218,12 +217,13 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     let failed = "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
                                   AND schedule = 'dates_rule_panics')";
     eventually(&database.pool, failed, SOON).await;
-    let first_failure: DateTime<Utc> = sqlx::query_scalar(
+    let first_failure: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "SELECT min(at) FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed' AND schedule = 'dates_rule_panics'",
     )
     .fetch_one(&database.pool)
     .await
     .unwrap();
+    let first_failure = first_failure.to_jiff();
 
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().clone();

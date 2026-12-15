@@ -2,7 +2,7 @@
 //! of starting a task offers, are `downbeat_client::start_setters!`; `InAppClient`'s typed start
 //! writes its own `.dry_run()` and `.for_date(…)`, for the tasks that take them.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::store::runs::Timeout;
 
@@ -11,7 +11,7 @@ use crate::store::runs::Timeout;
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct StartOptions {
     pub(crate) priority: Option<i16>,
-    pub(crate) wait_until: Option<DateTime<Utc>>,
+    pub(crate) wait_until: Option<Timestamp>,
     pub(crate) dry_run: bool,
     pub(crate) without_children: bool,
     pub(crate) even_if_queued: bool,
@@ -43,7 +43,7 @@ impl StartOptions {
             chosen.insert("priority".into(), priority.into());
         }
         if let Some(wait_until) = self.wait_until {
-            chosen.insert("wait_until".into(), wait_until.to_rfc3339().into());
+            chosen.insert("wait_until".into(), wait_until.to_string().into());
         }
         for (name, set) in [
             ("dry_run", self.dry_run),

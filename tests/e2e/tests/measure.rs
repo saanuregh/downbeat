@@ -291,7 +291,7 @@ async fn the_calendar() {
         let client = &rpc.client;
         seed_history(&database, &["noop".to_owned()], HISTORY_DAYS, RUNS_A_DAY).await;
         seed_todays_occurrences(&database, count).await;
-        let today = chrono::Utc::now().date_naive();
+        let today = support::utc_today();
         let name = format!("calendar.get, {count} schedules every minute, today's runs and a month of history");
         measure_calls(&database, &name, samples, async || {
             let day: CalendarDay = client.call_as(Request::CalendarGet { date: Some(today) }).await.unwrap();

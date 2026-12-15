@@ -3,7 +3,7 @@
 //! one is in [`super::cancel`].
 
 use crate::rpc::types::RunStatus;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 /// A chain, as stored.
@@ -12,8 +12,10 @@ pub(crate) struct ChainRow {
     pub(crate) chain_id: Uuid,
     pub(crate) pipeline: String,
     pub(crate) first_task: String,
-    pub(crate) started_at: DateTime<Utc>,
-    pub(crate) cancelled_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) started_at: Timestamp,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) cancelled_at: Option<Timestamp>,
     pub(crate) cancelled_by: Option<String>,
 }
 

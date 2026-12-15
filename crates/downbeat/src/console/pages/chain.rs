@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
-use chrono::Utc;
+use jiff::Timestamp;
 use maud::{Markup, html};
 use uuid::Uuid;
 
@@ -59,7 +59,7 @@ struct Step {
 
 fn chain_body(page: &Page, view: &ChainView, unfinished: bool) -> Markup {
     let clock = page.clock();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let cancelled = view.cancelled_at.map(|at| {
         format!(
             "Cancelled by {} at {}; nothing more starts in it.",

@@ -5,7 +5,8 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use super::{CompiledSchedule, Occurrence, TimeFn};
 use crate::dates::{Bound, StartWithin, Window};
@@ -34,11 +35,11 @@ impl CompiledSchedule {
     /// functions called for the date with the schedule's input, and its `start_within` counted from
     /// `due`; it sets no `not_before`. A function that fails, such as one that panics, is an error
     /// that names it and the schedule.
-    pub(crate) fn window(&self, date: NaiveDate, due: DateTime<Utc>) -> Result<Window, String> {
+    pub(crate) fn window(&self, date: Date, due: Timestamp) -> Result<Window, String> {
         let bound = |function: Option<&TimeFn>| -> Result<Option<Bound>, String> {
             match function {
                 Some(function) => function
-                    .bound(date, Some(&self.input), self.zone)
+                    .bound(date, Some(&self.input), &self.zone)
                     .map_err(|error| format!("schedule {}'s {error}", self.name)),
                 None => Ok(None),
             }
@@ -59,9 +60,9 @@ impl CompiledSchedule {
     pub(crate) fn run_expiry(
         &self,
         occurrence: &Occurrence,
-        date: NaiveDate,
+        date: Date,
         longest_call: Option<Duration>,
-    ) -> Result<Option<DateTime<Utc>>, String> {
+    ) -> Result<Option<Timestamp>, String> {
         let window = self.window(date, occurrence.at)?;
         Ok(window.latest_start(longest_call).map(|latest| latest.at))
     }
@@ -69,18 +70,19 @@ impl CompiledSchedule {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::schedule::times::{DayPlan, Times};
     use crate::units::DurationExt;
+    use crate::zone::IanaZone;
 
     fn schedule(times: Times) -> CompiledSchedule {
         CompiledSchedule {
             name: "test".into(),
             task: "test",
             times,
-            zone: chrono_tz::UTC,
+            zone: IanaZone::UTC,
             input: serde_json::Value::Null,
             on: None,
             role: crate::schedule::ScheduleRole::Usual { replaced_by: Vec::new() },
@@ -95,8 +97,8 @@ mod tests {
         s.occurrences_on(crate::date!("2030-01-07"), &DayPlan::Normal).remove(0)
     }
 
-    fn at_noon(date: NaiveDate) -> chrono::NaiveDateTime {
-        date.and_time(crate::time!("12:00"))
+    fn at_noon(date: Date) -> jiff::civil::DateTime {
+        date.to_datetime(crate::time!("12:00"))
     }
 
     #[test]
@@ -112,16 +114,16 @@ mod tests {
         let mut s = schedule(Times::DailyAt(vec![crate::time!("09:00")]));
         s.window.finish_by = Some(crate::schedule::erase_time::<(), _>(at_noon, "finish_by function", "at_noon"));
         let found = s.run_expiry(&occurrence, occurrence.date, Some(30.minutes())).unwrap();
-        let noon = occurrence.at + TimeDelta::hours(3);
-        assert_eq!(found, Some(noon - TimeDelta::minutes(30)));
+        let noon = occurrence.at + SignedDuration::from_hours(3);
+        assert_eq!(found, Some(noon - SignedDuration::from_mins(30)));
         s.window.start_within = Some(1.hours());
         let found = s.run_expiry(&occurrence, occurrence.date, Some(30.minutes())).unwrap();
-        assert_eq!(found, Some(occurrence.at + TimeDelta::hours(1)), "start_within is earlier");
+        assert_eq!(found, Some(occurrence.at + SignedDuration::from_hours(1)), "start_within is earlier");
     }
 
     #[test]
     fn a_time_function_that_panics_is_an_error_naming_it_and_the_schedule() {
-        fn panics(_date: NaiveDate) -> chrono::NaiveDateTime {
+        fn panics(_date: Date) -> jiff::civil::DateTime {
             panic!("no deadline today")
         }
         let mut s = schedule(Times::DailyAt(vec![crate::time!("09:00")]));

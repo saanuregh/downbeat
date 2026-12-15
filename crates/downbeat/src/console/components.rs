@@ -3,17 +3,18 @@
 //! `data-test` hook.
 
 use axum::http::StatusCode;
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use maud::{DOCTYPE, Markup, Render, html};
 use url::form_urlencoded;
 
 use super::session::{CSRF_FIELD, Session};
 use crate::operations::Error;
 use crate::rpc::types::RunStatus;
+use crate::zone::IanaZone;
 
 /// A page's heading and the line under it, which ends by naming the zone the page's times are in.
-pub(crate) fn heading(clock: Clock, title: &str, subtitle: Option<&str>) -> Markup {
+pub(crate) fn heading(clock: Clock<'_>, title: &str, subtitle: Option<&str>) -> Markup {
     let zone = clock.zone_label();
     let subtitle = match subtitle {
         Some(subtitle) => format!("{subtitle} · {zone}"),
@@ -221,18 +222,18 @@ fn query_value(address: &str, name: &str) -> Option<String> {
 /// Shows instants in the definition's zone, the zone every schedule and date of the product is
 /// written in.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Clock {
-    zone: Tz,
+pub(crate) struct Clock<'a> {
+    zone: &'a IanaZone,
 }
 
-impl Clock {
-    pub(crate) fn new(zone: Tz) -> Clock {
+impl<'a> Clock<'a> {
+    pub(crate) fn new(zone: &'a IanaZone) -> Clock<'a> {
         Clock { zone }
     }
 
     /// The date `at` falls on in the zone.
-    pub(crate) fn date(self, at: DateTime<Utc>) -> NaiveDate {
-        at.with_timezone(&self.zone).date_naive()
+    pub(crate) fn date(self, at: Timestamp) -> Date {
+        self.zone.date(at)
     }
 
     /// The label for a page's subtitle, such as "times in Asia/Kolkata".
@@ -241,27 +242,27 @@ impl Clock {
     }
 
     /// Date and time to the second, such as "2026-12-04 10:01:05".
-    pub(crate) fn full(self, at: DateTime<Utc>) -> String {
-        at.with_timezone(&self.zone).format("%Y-%m-%d %H:%M:%S").to_string()
+    pub(crate) fn full(self, at: Timestamp) -> String {
+        self.zone.local(at).strftime("%Y-%m-%d %H:%M:%S").to_string()
     }
 
     /// As short as stays clear beside `now`: "10:01" today, "Thu 16:15" within a week either way,
     /// else "2026-11-20 16:15".
-    pub(crate) fn short(self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    pub(crate) fn short(self, at: Timestamp, now: Timestamp) -> String {
         self.short_on(at, self.date(now))
     }
 
     /// As [`short`](Clock::short), for a page about `day` rather than about today: "10:01" on
     /// `day`, "Thu 16:15" within a week of it.
-    pub(crate) fn short_on(self, at: DateTime<Utc>, day: NaiveDate) -> String {
-        let at = at.with_timezone(&self.zone);
-        let days = (at.date_naive() - day).num_days();
+    pub(crate) fn short_on(self, at: Timestamp, day: Date) -> String {
+        let at = self.zone.local(at);
+        let days = (at.date() - day).get_days();
         if days == 0 {
-            at.format("%H:%M").to_string()
+            at.strftime("%H:%M").to_string()
         } else if days.abs() < 7 {
-            format!("{} {}", at.weekday(), at.format("%H:%M"))
+            at.strftime("%a %H:%M").to_string()
         } else {
-            at.format("%Y-%m-%d %H:%M").to_string()
+            at.strftime("%Y-%m-%d %H:%M").to_string()
         }
     }
 }
@@ -279,40 +280,40 @@ pub(crate) fn duration(seconds: i64) -> String {
 }
 
 /// How long a run took, or has taken so far while it runs; "–" before it starts.
-pub(crate) fn took(started: Option<DateTime<Utc>>, finished: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub(crate) fn took(started: Option<Timestamp>, finished: Option<Timestamp>, now: Timestamp) -> String {
     match (started, finished) {
-        (Some(started), Some(finished)) => duration((finished - started).num_seconds()),
-        (Some(started), None) => format!("{} so far", duration((now - started).num_seconds())),
+        (Some(started), Some(finished)) => duration((finished - started).as_secs()),
+        (Some(started), None) => format!("{} so far", duration((now - started).as_secs())),
         (None, _) => "–".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
-    fn kolkata() -> Clock {
-        Clock { zone: chrono_tz::Asia::Kolkata }
+    fn utc(text: &str) -> Timestamp {
+        text.parse().unwrap()
     }
 
     #[test]
     fn times_show_in_the_definitions_zone() {
-        let at = Utc.with_ymd_and_hms(2026, 12, 4, 4, 31, 5).unwrap();
-        assert_eq!(kolkata().full(at), "2026-12-04 10:01:05");
-        assert_eq!(kolkata().zone_label(), "times in Asia/Kolkata");
-        let now = Utc.with_ymd_and_hms(2026, 12, 4, 6, 0, 0).unwrap();
-        assert_eq!(kolkata().short(at, now), "10:01", "today");
-        let earlier = Utc.with_ymd_and_hms(2026, 12, 3, 10, 45, 0).unwrap();
-        assert_eq!(kolkata().short(earlier, now), "Thu 16:15", "this week");
-        let long_ago = Utc.with_ymd_and_hms(2026, 11, 20, 10, 45, 0).unwrap();
-        assert_eq!(kolkata().short(long_ago, now), "2026-11-20 16:15");
-        let late_utc = Utc.with_ymd_and_hms(2026, 12, 3, 20, 0, 0).unwrap();
-        assert_eq!(kolkata().short(late_utc, now), "01:30", "already the 4th in Kolkata");
-        let page_day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
-        assert_eq!(kolkata().short_on(earlier, page_day), "16:15", "on the page's own day");
-        assert_eq!(kolkata().short_on(at, page_day), "Fri 10:01", "the day after the page's");
+        let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+        let clock = Clock::new(&kolkata);
+        let at = utc("2026-12-04T04:31:05Z");
+        assert_eq!(clock.full(at), "2026-12-04 10:01:05");
+        assert_eq!(clock.zone_label(), "times in Asia/Kolkata");
+        let now = utc("2026-12-04T06:00:00Z");
+        assert_eq!(clock.short(at, now), "10:01", "today");
+        let earlier = utc("2026-12-03T10:45:00Z");
+        assert_eq!(clock.short(earlier, now), "Thu 16:15", "this week");
+        let long_ago = utc("2026-11-20T10:45:00Z");
+        assert_eq!(clock.short(long_ago, now), "2026-11-20 16:15");
+        let late_utc = utc("2026-12-03T20:00:00Z");
+        assert_eq!(clock.short(late_utc, now), "01:30", "already the 4th in Kolkata");
+        let page_day = jiff::civil::date(2026, 12, 3);
+        assert_eq!(clock.short_on(earlier, page_day), "16:15", "on the page's own day");
+        assert_eq!(clock.short_on(at, page_day), "Fri 10:01", "the day after the page's");
     }
 
     #[test]

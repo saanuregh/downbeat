@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crate::rpc::types::{CalendarDay, CalendarEntry, DayOff, PauseKind, RunStatus, RunSummary};
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use super::{Error, Operations};
 use crate::reasons;
@@ -15,6 +15,7 @@ use crate::store::ending::HistoryRow;
 use crate::store::schedules::{NoRun, NoRunBecause};
 use crate::store::{history, overrides, schedules};
 use crate::views;
+use crate::zone::IanaZone;
 
 /// Every occurrence of every schedule on a date, in time order, after overrides, the schedules'
 /// rules, the tasks' dates rules and pauses; past occurrences show their run, or why there was
@@ -23,9 +24,9 @@ use crate::views;
 /// schedule with none left that day shows as off, with the first one's reason. Four statements whatever the number of
 /// schedules: overrides, pauses, finished runs and requests that made no run. `date` is today in the
 /// product's zone when not given.
-pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Result<CalendarDay, Error> {
+pub(crate) async fn calendar(ops: &Operations, date: Option<Date>) -> Result<CalendarDay, Error> {
     let registry = &ops.registry;
-    let date = date.unwrap_or_else(|| Utc::now().with_timezone(&registry.zone).date_naive());
+    let date = date.unwrap_or_else(|| registry.zone.date(Timestamp::now()));
     let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
     let overrides =
         overrides::on_date(&ops.pool, &names, date).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
@@ -56,7 +57,7 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<NaiveDate>) -> Resul
                 task: schedule.task.to_owned(),
                 at: occurrence.at,
                 paused,
-                run: became(became_runs.get(&key), became_no_run.get(&key), registry.zone),
+                run: became(became_runs.get(&key), became_no_run.get(&key), &registry.zone),
             });
         }
     }
@@ -79,7 +80,7 @@ fn day_of(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
-    date: NaiveDate,
+    date: Date,
 ) -> Result<Day, String> {
     let (day_plan, source) = plan::plan_for(registry, schedule, overrides, date)?;
     if let DayPlan::Off(reason) = &day_plan {
@@ -112,7 +113,7 @@ fn day_of(
 }
 
 /// An occurrence: its schedule and due time.
-type OccurrenceKey = (String, DateTime<Utc>);
+type OccurrenceKey = (String, Timestamp);
 
 /// The latest finished run of each planned occurrence, and the request of each that made no run,
 /// read for every schedule at once between its first and last occurrence of the day.
@@ -121,9 +122,9 @@ async fn what_occurrences_became(
     planned: &[(&CompiledSchedule, Vec<Occurrence>)],
 ) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, NoRun>), Error> {
     let schedules: Vec<&str> = planned.iter().map(|(schedule, ..)| schedule.name.as_str()).collect();
-    let firsts: Vec<DateTime<Utc>> =
+    let firsts: Vec<Timestamp> =
         planned.iter().filter_map(|(.., occurrences)| occurrences.first()).map(|o| o.at).collect();
-    let lasts: Vec<DateTime<Utc>> =
+    let lasts: Vec<Timestamp> =
         planned.iter().filter_map(|(.., occurrences)| occurrences.last()).map(|o| o.at).collect();
     let runs = history::of_occurrences(&ops.pool, &schedules, &firsts, &lasts).await?;
     let no_runs = schedules::no_runs_between(&ops.pool, &schedules, &firsts, &lasts).await?;
@@ -134,7 +135,7 @@ async fn what_occurrences_became(
 
 /// What an occurrence became: its latest run, or the request that made no run, whichever came
 /// later.
-fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>, zone: Tz) -> Option<RunSummary> {
+fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>, zone: &IanaZone) -> Option<RunSummary> {
     let run = run.map(views::summary);
     let no_run = no_run.map(|no_run| RunSummary {
         run_id: no_run.run_id,

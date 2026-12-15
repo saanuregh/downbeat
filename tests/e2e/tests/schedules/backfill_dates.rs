@@ -6,15 +6,15 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
+use jiff::civil::Date;
 use sqlx::PgPool;
 use support::rpc::{Rpc, local_rpc_in};
 use support::{App, Database, eventually};
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 async fn start_backfill(rpc: &Rpc, task: &str, from: &str, to: &str) -> i64 {
@@ -23,14 +23,15 @@ async fn start_backfill(rpc: &Rpc, task: &str, from: &str, to: &str) -> i64 {
     started.id.expect("a backfill's id")
 }
 
-async fn backfilled_dates(pool: &PgPool, task: &str) -> Vec<NaiveDate> {
-    sqlx::query_scalar(
+async fn backfilled_dates(pool: &PgPool, task: &str) -> Vec<Date> {
+    let rows: Vec<jiff_sqlx::Date> = sqlx::query_scalar(
         "SELECT for_date FROM downbeat.run_history WHERE task_name = $1 AND started_by = 'backfill' ORDER BY created_at",
     )
     .bind(task)
     .fetch_all(pool)
     .await
-    .unwrap()
+    .unwrap();
+    rows.into_iter().map(jiff_sqlx::Date::to_jiff).collect()
 }
 
 async fn wait_done(pool: &PgPool, id: i64) {
@@ -59,7 +60,7 @@ async fn two_servers_driving_one_backfill_start_each_date_once() {
     wait_done(pool, id).await;
 
     let dates = backfilled_dates(pool, "backfilled_day").await;
-    let expected: Vec<NaiveDate> =
+    let expected: Vec<Date> =
         ["01", "03", "05", "07", "08", "10", "12"].iter().map(|month| date(&format!("2030-{month}-31"))).collect();
     assert_eq!(dates, expected, "each date started once, in order");
 }

@@ -5,13 +5,13 @@
 
 use crate::support;
 
-use chrono::NaiveDate;
 use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::{Text, definition};
+use jiff::civil::Date;
 use serde_json::json;
 use sqlx::PgPool;
 use support::rpc::{Rpc, input, local_rpc};
@@ -21,8 +21,8 @@ use uuid::Uuid;
 const FIRST_DAY: &str = "2030-01-03";
 const SECOND_DAY: &str = "2030-01-04";
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 fn ran() -> (String, Option<String>) {

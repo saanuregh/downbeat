@@ -1,6 +1,6 @@
 //! What a list asks for: which page, and for `runs.list`, which runs.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::codes::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy, strict_option};
@@ -80,16 +80,16 @@ pub struct RunsQuery {
     pub queue: Option<String>,
     /// An unfinished run's creation time, or a finished run's finish time, is at or after this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<DateTime<Utc>>,
+    pub from: Option<Timestamp>,
     /// An unfinished run's creation time, or a finished run's finish time, is before this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<DateTime<Utc>>,
+    pub to: Option<Timestamp>,
     /// A top-level field of the input and the value it must equal, as text.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "input_filter")]
     pub input: Option<(String, String)>,
     /// Only runs for this date; needs `task`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub for_date: Option<NaiveDate>,
+    pub for_date: Option<Date>,
     /// Which page of the runs the filters keep.
     #[serde(flatten)]
     pub page: PageRequest,
@@ -185,14 +185,14 @@ impl RunsQuery {
 
     /// Only runs whose creation time (unfinished) or finish time (finished) is at or after this.
     #[must_use]
-    pub fn from(mut self, at: DateTime<Utc>) -> Self {
+    pub fn from(mut self, at: Timestamp) -> Self {
         self.from = Some(at);
         self
     }
 
     /// Only runs whose creation time (unfinished) or finish time (finished) is before this.
     #[must_use]
-    pub fn to(mut self, at: DateTime<Utc>) -> Self {
+    pub fn to(mut self, at: Timestamp) -> Self {
         self.to = Some(at);
         self
     }
@@ -207,7 +207,7 @@ impl RunsQuery {
 
     /// Only runs for this date. The server refuses it unless `task` is set too.
     #[must_use]
-    pub fn for_date(mut self, date: NaiveDate) -> Self {
+    pub fn for_date(mut self, date: Date) -> Self {
         self.for_date = Some(date);
         self
     }

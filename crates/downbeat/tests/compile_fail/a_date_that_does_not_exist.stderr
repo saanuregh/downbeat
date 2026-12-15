@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: date! names a day that does not exist
+error[E0080]: evaluation panicked: invalid date
  --> tests/compile_fail/a_date_that_does_not_exist.rs:2:13
   |
 2 |     let _ = downbeat::date!("2030-02-30");

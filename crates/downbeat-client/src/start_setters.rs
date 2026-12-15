@@ -1,8 +1,8 @@
 /// Writes the start options' setters on a type, given `|this| <expression>` that yields an
 /// `Option<&mut StartRequest>` from `this: &mut Self` (`None` when the request could not be built,
 /// so the setters do nothing). Every way of starting a task expands it, so each offers the same
-/// options under the same names. Only this crate and `downbeat` expand it, so it names `::chrono`
-/// directly.
+/// options under the same names. Only this crate and `downbeat` expand it, so it names
+/// `$crate::jiff` directly.
 ///
 /// - `start_setters!(|this| …)`, for a start by name (`StartRequest`, `ClientStart`): every option,
 ///   with `.dry_run()` and `.for_date(…)` checked by the server.
@@ -27,7 +27,7 @@ macro_rules! start_setters {
 
         /// The date the run is for, in place of the default (the latest valid date).
         #[must_use]
-        pub fn for_date(mut self, date: ::chrono::NaiveDate) -> Self {
+        pub fn for_date(mut self, date: $crate::jiff::civil::Date) -> Self {
             let $this = &mut self;
             if let Some(request) = $request {
                 request.for_date = Some(date);
@@ -49,7 +49,7 @@ macro_rules! start_setters {
 
         /// The run waits in the queue until this time.
         #[must_use]
-        pub fn wait_until(mut self, at: ::chrono::DateTime<::chrono::Utc>) -> Self {
+        pub fn wait_until(mut self, at: $crate::jiff::Timestamp) -> Self {
             let $this = &mut self;
             if let Some(request) = $request {
                 request.wait_until = Some(at);

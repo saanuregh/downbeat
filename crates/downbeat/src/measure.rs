@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use crate::rpc::types::{QueuedBecause, RunStatus};
-use chrono::NaiveDate;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx as _;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -154,17 +155,13 @@ pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> 
 
 /// What Postgres plans for each of the daily report's lists of runs between the two days in this
 /// zone (failed, expired, warned), as `EXPLAIN` prints it, one plan each.
-pub async fn report_list_plans(
-    pool: &PgPool,
-    zone: &str,
-    (from, to): (NaiveDate, NaiveDate),
-) -> sqlx::Result<Vec<String>> {
+pub async fn report_list_plans(pool: &PgPool, zone: &str, (from, to): (Date, Date)) -> sqlx::Result<Vec<String>> {
     let mut plans = Vec::new();
     for query in [report::FAILED_BETWEEN, report::EXPIRED_BETWEEN, report::WARNED_BETWEEN] {
         let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {query}")))
             .bind(zone)
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sqlx())
+            .bind(to.to_sqlx())
             .bind(crate::operations::report::MAX_LISTED)
             .fetch_all(pool)
             .await?;

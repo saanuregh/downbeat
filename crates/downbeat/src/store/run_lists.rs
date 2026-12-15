@@ -2,7 +2,9 @@
 //! filtered and ordered newest first in the database.
 
 use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
 
@@ -15,10 +17,10 @@ pub(crate) struct RunFilters<'a> {
     pub(crate) started_by: Option<StartedBy>,
     pub(crate) queue: Option<&'a String>,
     /// Runs created (or finished) at or after this time.
-    pub(crate) from: Option<DateTime<Utc>>,
+    pub(crate) from: Option<Timestamp>,
     /// Runs created (or finished) before this time.
-    pub(crate) to: Option<DateTime<Utc>>,
-    pub(crate) for_date: Option<NaiveDate>,
+    pub(crate) to: Option<Timestamp>,
+    pub(crate) for_date: Option<Date>,
     /// A field of the input and its value.
     pub(crate) input: Option<&'a (String, String)>,
     /// A status, or for an unfinished run its state.
@@ -31,7 +33,7 @@ pub(crate) struct RunFilters<'a> {
 pub(crate) async fn unfinished(
     executor: impl sqlx::PgExecutor<'_>,
     filters: &RunFilters<'_>,
-    before: Option<(DateTime<Utc>, Uuid)>,
+    before: Option<(Timestamp, Uuid)>,
     fetch: i64,
 ) -> sqlx::Result<Vec<RunRow>> {
     let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run WHERE true");
@@ -40,7 +42,7 @@ pub(crate) async fn unfinished(
         sql.push(" AND status = ").push_bind(status);
     }
     if let Some((at, id)) = before {
-        sql.push(" AND (created_at, run_id) < (").push_bind(at).push(", ").push_bind(id).push(")");
+        sql.push(" AND (created_at, run_id) < (").push_bind(at.to_sqlx()).push(", ").push_bind(id).push(")");
     }
     sql.push(" ORDER BY created_at DESC, run_id DESC LIMIT ").push_bind(fetch);
     sql.build_query_as().fetch_all(executor).await
@@ -50,7 +52,7 @@ pub(crate) async fn unfinished(
 pub(crate) async fn finished(
     executor: impl sqlx::PgExecutor<'_>,
     filters: &RunFilters<'_>,
-    before: Option<(DateTime<Utc>, Uuid)>,
+    before: Option<(Timestamp, Uuid)>,
     fetch: i64,
 ) -> sqlx::Result<Vec<HistoryRow>> {
     let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM downbeat.run_history WHERE true");
@@ -65,7 +67,7 @@ pub(crate) async fn finished(
         sql.push(" AND failed_because = ").push_bind(because);
     }
     if let Some((at, id)) = before {
-        sql.push(" AND (finished_at, run_id) < (").push_bind(at).push(", ").push_bind(id).push(")");
+        sql.push(" AND (finished_at, run_id) < (").push_bind(at.to_sqlx()).push(", ").push_bind(id).push(")");
     }
     sql.push(" ORDER BY finished_at DESC, run_id DESC LIMIT ").push_bind(fetch);
     sql.build_query_as().fetch_all(executor).await
@@ -82,13 +84,13 @@ fn common_filters(sql: &mut QueryBuilder<Postgres>, filters: &RunFilters<'_>, ti
         sql.push(" AND queue = ").push_bind(queue.clone());
     }
     if let Some(from) = filters.from {
-        sql.push(format!(" AND {time} >= ")).push_bind(from);
+        sql.push(format!(" AND {time} >= ")).push_bind(from.to_sqlx());
     }
     if let Some(to) = filters.to {
-        sql.push(format!(" AND {time} < ")).push_bind(to);
+        sql.push(format!(" AND {time} < ")).push_bind(to.to_sqlx());
     }
     if let Some(date) = filters.for_date {
-        sql.push(" AND for_date = ").push_bind(date);
+        sql.push(" AND for_date = ").push_bind(date.to_sqlx());
     }
     if let Some((field, value)) = filters.input {
         sql.push(" AND input ->> ").push_bind(field.clone()).push(" = ").push_bind(value.clone());

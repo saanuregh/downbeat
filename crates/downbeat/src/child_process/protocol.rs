@@ -17,8 +17,8 @@ pub(crate) struct RunInfo {
     pub(crate) run_id: Uuid,
     pub(crate) task: String,
     pub(crate) retries_so_far: u32,
-    pub(crate) due_at: chrono::DateTime<chrono::Utc>,
-    pub(crate) for_date: chrono::NaiveDate,
+    pub(crate) due_at: jiff::Timestamp,
+    pub(crate) for_date: jiff::civil::Date,
     pub(crate) dry_run: bool,
 }
 

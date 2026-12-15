@@ -3,9 +3,11 @@
 
 use crate::support;
 
-use chrono::{DateTime, TimeDelta, Timelike, Utc};
 use downbeat::measure;
 use downbeat_e2e::{ScheduleGroup, definition_for};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use support::Database;
 use uuid::Uuid;
 
@@ -16,29 +18,30 @@ async fn an_every_run_expires_after_one_interval() {
     let pool = &database.pool;
     measure::register_schedules(pool, definition_for(ScheduleGroup::Hourly)).await.unwrap();
     // Only `every_hour` is due, as if it had missed the last ninety minutes.
-    let watermark = Utc::now() - TimeDelta::minutes(90);
+    let watermark = Timestamp::now() - SignedDuration::from_mins(90);
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'every_hour'")
         .execute(pool)
         .await
         .unwrap();
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = $1 WHERE schedule = 'every_hour'")
-        .bind(watermark)
+        .bind(watermark.to_sqlx())
         .execute(pool)
         .await
         .unwrap();
     measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Hourly)).await.unwrap();
 
-    let runs: Vec<(Uuid, DateTime<Utc>, Option<DateTime<Utc>>)> =
+    let runs: Vec<(Uuid, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> =
         sqlx::query_as("SELECT run_id, due_at, expires_at FROM downbeat.run WHERE schedule = 'every_hour'")
             .fetch_all(pool)
             .await
             .unwrap();
     assert_eq!(runs.len(), 1, "{runs:?}");
-    let (run, due_at, expires_at) = runs[0];
+    let (run, due_at, expires_at) = (runs[0].0, runs[0].1.to_jiff(), runs[0].2.map(jiff_sqlx::Timestamp::to_jiff));
     // Hourly from local midnight: the latest occurrence is on the hour.
-    assert_eq!((due_at.minute(), due_at.second()), (0, 0), "{due_at}");
-    assert!(due_at > watermark && due_at <= Utc::now(), "{due_at}");
-    assert_eq!(expires_at, Some(due_at + TimeDelta::hours(1)), "one interval after the occurrence");
+    let dt = TimeZone::UTC.to_datetime(due_at);
+    assert_eq!((dt.minute(), dt.second()), (0, 0), "{due_at}");
+    assert!(due_at > watermark && due_at <= Timestamp::now(), "{due_at}");
+    assert_eq!(expires_at, Some(due_at + SignedDuration::from_hours(1)), "one interval after the occurrence");
 
     // Not started within the interval, it expires without an alert.
     sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")

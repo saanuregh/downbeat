@@ -1,6 +1,6 @@
 //! Watching for tasks that are overdue or recovered, and telling `on_event` once.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sqlx::PgPool;
 
 use crate::registry::{RegisteredTask, Registry};
@@ -16,7 +16,7 @@ async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let waits = history::waits_for_success(pool, &watched).await?;
     let all_tasks: Vec<&RegisteredTask> = registry.tasks.values().collect();
     let overdue = crate::overdue::evaluate_db(pool, registry, &all_tasks, &waits).await?;
-    let mut recovery_candidates: Vec<(&str, DateTime<Utc>)> = Vec::new();
+    let mut recovery_candidates: Vec<(&str, Timestamp)> = Vec::new();
     for (name, task) in &registry.tasks {
         let Some(&wait) = waits.get(*name) else { continue };
         if overdue.contains(*name) {
@@ -66,7 +66,7 @@ async fn report_overdue(
 }
 
 /// Raises `TaskRecovered` once under the per-task lapse lock `report_overdue` takes.
-async fn report_recovered_locked(pool: &PgPool, task: &str, last_success: DateTime<Utc>) -> sqlx::Result<()> {
+async fn report_recovered_locked(pool: &PgPool, task: &str, last_success: Timestamp) -> sqlx::Result<()> {
     let mut transaction = pool.begin().await?;
     audit::lock_lapses(&mut transaction, task).await?;
     if let Some(overdue_since) = audit::told_overdue_before(&mut transaction, task, last_success).await? {

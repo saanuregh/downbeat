@@ -30,7 +30,7 @@ async fn a_task_without_run_is_called_with_what_it_takes() {
     let run = TestRun::new(dated_tally).date(date!("2030-01-07")).with_state(Rates { per_unit: 5 });
     assert_eq!(dated_tally.test(&run, 3).await, Outcome::Succeeded("2030-01-07: 15".to_owned()));
 
-    let mut definition = Definition::new(chrono_tz::UTC, || async { Ok::<_, String>(Rates { per_unit: 1 }) });
+    let mut definition = Definition::new("UTC", || async { Ok::<_, String>(Rates { per_unit: 1 }) });
     definition.pipeline("tallies", tallies);
     downbeat::testing::check(definition).unwrap();
 }

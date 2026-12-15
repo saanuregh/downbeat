@@ -17,7 +17,7 @@ use crate::units::format_duration;
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => {
-            let times: Vec<String> = times.iter().map(|time| time.format("%H:%M").to_string()).collect();
+            let times: Vec<String> = times.iter().map(|time| time.strftime("%H:%M").to_string()).collect();
             format!("daily at {}", times.join(", "))
         }
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
@@ -153,7 +153,7 @@ mod tests {
             name: "report".into(),
             task: "report",
             times: Times::DailyAt(vec![crate::time!("07:00"), crate::time!("17:30")]),
-            zone: chrono_tz::Asia::Kolkata,
+            zone: crate::zone::IanaZone::parse("Asia/Kolkata").unwrap(),
             input: serde_json::Value::Null,
             on: None,
             role: crate::schedule::ScheduleRole::Usual { replaced_by: Vec::new() },
@@ -166,9 +166,8 @@ mod tests {
     #[test]
     fn a_schedule_writes_its_zone_and_times_its_on_rule_and_unless_already_done() {
         use crate::units::DurationExt;
-        fn weekdays(date: chrono::NaiveDate) -> bool {
-            use chrono::Datelike as _;
-            date.weekday().number_from_monday() <= 5
+        fn weekdays(date: jiff::civil::Date) -> bool {
+            date.weekday().to_monday_one_offset() <= 5
         }
         assert_eq!(schedule(&at_seven()), "Asia/Kolkata daily at 07:00, 17:30");
         let mut every = at_seven();
@@ -182,8 +181,8 @@ mod tests {
     #[test]
     fn a_schedule_writes_its_own_window() {
         use crate::units::DurationExt;
-        fn deadline(date: chrono::NaiveDate) -> chrono::NaiveDateTime {
-            date.and_time(crate::time!("19:00"))
+        fn deadline(date: jiff::civil::Date) -> jiff::civil::DateTime {
+            date.to_datetime(crate::time!("19:00"))
         }
         let mut windowed = at_seven();
         windowed.window.start_by =

@@ -5,19 +5,19 @@
 //! run twice for one date, and the other forms a schedule can take: in another zone, on days of
 //! the month, at another time on special days, in production only, slower in dev.
 
-use downbeat::chrono::{Datelike as _, Days, NaiveDateTime, Timelike};
+use downbeat::jiff::tz::TimeZone;
 use downbeat::prelude::*;
 
 use crate::{Candles, Deployment, Market, Prices, build_candles, fetch_prices, trading_days};
 
 /// When the market closes on a date, 15:30, a local time in the definition's zone.
-pub(crate) fn market_close(date: NaiveDate) -> NaiveDateTime {
-    date.and_time(time!("15:30"))
+pub(crate) fn market_close(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("15:30"))
 }
 
 /// The latest a day's report is worth writing: 09:00 the next morning, before the next session.
-pub(crate) fn next_morning(date: NaiveDate) -> NaiveDateTime {
-    (date + Days::new(1)).and_time(time!("09:00"))
+pub(crate) fn next_morning(date: Date) -> civil::DateTime {
+    date.tomorrow().expect("a valid date").to_datetime(time!("09:00"))
 }
 
 /// The day's report, from its prices and its candles, written once the market has closed and by
@@ -94,7 +94,7 @@ async fn backup_database(run: Run) -> TaskResult<()> {
 /// runs are many and small, so they are kept for two days only.
 #[task]
 pub(crate) async fn poll_feed(run: Run) -> TaskResult<u32> {
-    let minute = run.now().minute() % 15;
+    let minute = u32::from(TimeZone::UTC.to_datetime(run.now()).minute().unsigned_abs()) % 15;
     if minute >= 3 {
         return skip("nothing new on the feed");
     }
@@ -111,12 +111,12 @@ async fn clear_intraday_quotes(run: Run) -> TaskResult<()> {
 }
 
 /// The trading days the exchange holds an evening session and closes late, such as a festival's.
-fn late_close_days(date: NaiveDate) -> bool {
+fn late_close_days(date: Date) -> bool {
     date == downbeat::date!("2026-11-09")
 }
 
 /// Invoices go out on the 1st and the 15th.
-fn invoice_days(date: NaiveDate) -> bool {
+fn invoice_days(date: Date) -> bool {
     matches!(date.day(), 1 | 15)
 }
 

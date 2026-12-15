@@ -122,7 +122,7 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     /// a replacement with its own `.on`, and two rules of one entry true on one date.
     pub fn instead_on<R>(self, rule: R, schedules: impl IntoIterator<Item = Schedule<J::Input>>) -> Self
     where
-        R: Fn(chrono::NaiveDate) -> bool + Copy + Send + Sync + 'static,
+        R: Fn(jiff::civil::Date) -> bool + Copy + Send + Sync + 'static,
     {
         let schedules = schedules.into_iter().map(|schedule| schedule.spec).collect();
         self.entry.replacements.push(ReplacementSpec { rule: OnRule::new(rule), schedules });

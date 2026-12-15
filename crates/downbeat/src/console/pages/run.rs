@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use maud::{Markup, html};
 use serde_json::Value;
 use uuid::Uuid;
@@ -105,14 +105,14 @@ fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Markup {
 }
 
 /// The run's facts, each labelled, times in the definition's zone.
-fn facts(view: &RunView, clock: Clock) -> Vec<(&'static str, String)> {
-    let at = |at: Option<DateTime<Utc>>| at.map_or_else(|| "–".to_owned(), |at| clock.full(at));
+fn facts(view: &RunView, clock: Clock<'_>) -> Vec<(&'static str, String)> {
+    let at = |at: Option<Timestamp>| at.map_or_else(|| "–".to_owned(), |at| clock.full(at));
     let took = match view.started_at {
         Some(started) => {
             let expected =
                 view.expected_seconds.map_or_default(|expected| format!(", expected {}", duration(expected)));
             let slow = if view.slow { "; slow" } else { "" };
-            format!("{}{expected}{slow}", took(Some(started), view.finished_at, Utc::now()))
+            format!("{}{expected}{slow}", took(Some(started), view.finished_at, Timestamp::now()))
         }
         None => "Not started".to_owned(),
     };
@@ -144,7 +144,7 @@ fn facts(view: &RunView, clock: Clock) -> Vec<(&'static str, String)> {
 
 /// What the run warned about and failed with, its input and output, its calls, and its parents
 /// and children.
-fn run_detail(clock: Clock, view: &RunView) -> Markup {
+fn run_detail(clock: Clock<'_>, view: &RunView) -> Markup {
     let detail = view.detail.clone().unwrap_or_default();
     let mut call_rows: Vec<[String; 5]> = detail
         .call_log
@@ -155,7 +155,7 @@ fn run_detail(clock: Clock, view: &RunView) -> Markup {
                 call.worker.clone(),
                 call.build.clone(),
                 clock.full(call.started_at),
-                duration((call.ended_at - call.started_at).num_seconds()),
+                duration((call.ended_at - call.started_at).as_secs()),
             ]
         })
         .collect();
@@ -168,7 +168,7 @@ fn run_detail(clock: Clock, view: &RunView) -> Markup {
             "–".to_owned(),
             "–".to_owned(),
             started.map_or_else(|| "–".to_owned(), |at| clock.full(at)),
-            took(started, None, Utc::now()),
+            took(started, None, Timestamp::now()),
         ]);
     }
     let (input, output) = (json(view.input.as_ref()), json(view.output.as_ref()));

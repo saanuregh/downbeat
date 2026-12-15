@@ -137,7 +137,7 @@ async fn token(
     let spoil = provider.next_spoil.lock().unwrap().take();
     // The provider has not checked an address that starts with "unverified".
     let verified = !email.starts_with("unverified");
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut claims = json!({
         "iss": provider.base, "sub": format!("subject-{email}"), "aud": "console", "iat": now, "exp": now + 300,
         "nonce": nonce, "email": email, "email_verified": verified, "name": "Test Person", "groups": ["operators"],

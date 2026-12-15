@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// The fire lines printed under the schedule named `schedule`: the indented lines after its own.
 fn fires_of<'a>(printed: &'a str, schedule: &str) -> Vec<&'a str> {
@@ -24,7 +24,7 @@ fn schedules_next_prints_each_schedule_s_next_fires_through_its_rule() {
     for fire in &fires {
         let weekday = fire.split_whitespace().next().unwrap();
         assert!(!["Sat", "Sun"].contains(&weekday), "the rule skips the weekend: {printed}");
-        let date: NaiveDate = fire.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let date: Date = fire.split_whitespace().nth(1).unwrap().parse().unwrap();
         assert!(fire.contains(&format!("for {date}")), "a dated task's run is for the occurrence's date: {fire}");
     }
     assert_eq!(fires_of(&printed, "report").len(), 3, "{printed}");

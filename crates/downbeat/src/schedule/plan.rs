@@ -6,8 +6,10 @@
 //! on that date. The lists and the previews walk forward through both ([`next_runs`]).
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 
 use super::times::{dates_covering, day_before};
 use super::{CompiledSchedule, DayPlan, Occurrence, ScheduleRole, Times};
@@ -17,7 +19,7 @@ use crate::registry::{RegisteredTask, Registry};
 #[derive(Debug, Clone)]
 pub(crate) struct ScheduleOverride {
     pub(crate) schedule: String,
-    pub(crate) date: NaiveDate,
+    pub(crate) date: Date,
     pub(crate) note: String,
 }
 
@@ -45,7 +47,7 @@ pub(crate) fn plan_for(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
-    date: NaiveDate,
+    date: Date,
 ) -> Result<(DayPlan, PlanSource), String> {
     if let Some(row) = overrides.iter().find(|row| row.date == date && row.schedule == schedule.name) {
         return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
@@ -70,10 +72,7 @@ pub(crate) fn plan_for(
 /// its `.on` rule; then, for a replacement schedule, its `.instead_on` rule being false; for any
 /// other, the first of its entry's `.instead_on` rules that is true, whose replacements run
 /// instead. A replacement is never replaced. An error is a rule that failed or panicked.
-pub(crate) fn own_rules_off(
-    schedule: &CompiledSchedule,
-    date: NaiveDate,
-) -> Result<Option<(String, PlanSource)>, String> {
+pub(crate) fn own_rules_off(schedule: &CompiledSchedule, date: Date) -> Result<Option<(String, PlanSource)>, String> {
     if let Some(on) = &schedule.on
         && let Some(reason) = on.off_reason(&schedule.name, date)?
     {
@@ -102,13 +101,13 @@ pub(crate) fn own_rules_off(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Decision {
     /// A run, for this date.
-    Run { for_date: NaiveDate },
+    Run { for_date: Date },
     /// No run: the schedule's own rules turn the occurrence's date off ([`own_rules_off`]); why, in
     /// words.
     Skipped(String),
     /// No run: the task's dates rule, named `rule`, is false for `date`, the date the run would be
     /// for.
-    DateOff { date: NaiveDate, rule: &'static str },
+    DateOff { date: Date, rule: &'static str },
     /// No run: the task is off in this deployment; why, in words. The schedule's rule is not called.
     TaskOff(String),
 }
@@ -147,7 +146,7 @@ pub(crate) fn ask(
 
 /// The date the run an occurrence makes is for: the one its picker gives from the task's dates
 /// rule, or the occurrence's own.
-fn run_date(schedule: &CompiledSchedule, task: &RegisteredTask, occurrence: &Occurrence) -> Result<NaiveDate, String> {
+fn run_date(schedule: &CompiledSchedule, task: &RegisteredTask, occurrence: &Occurrence) -> Result<Date, String> {
     match schedule.date_picker {
         Some(picker) => picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input))),
         None => Ok(occurrence.date),
@@ -176,7 +175,7 @@ pub(crate) fn decide(
 }
 
 /// Missed occurrences younger than this are not reported dropped: they were only a tick apart.
-pub(crate) const REPORT_DROPPED_AFTER: TimeDelta = TimeDelta::seconds(10);
+pub(crate) const REPORT_DROPPED_AFTER: SignedDuration = SignedDuration::from_secs(10);
 /// The most rule calls one firing makes to count the dropped occurrences; past it, the count is a
 /// lower bound.
 pub(crate) const MOST_CALLS_PER_FIRING: usize = 1000;
@@ -204,8 +203,8 @@ pub(crate) fn catch_up_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
-    after: DateTime<Utc>,
-    until: DateTime<Utc>,
+    after: Timestamp,
+    until: Timestamp,
 ) -> Result<CaughtUp, String> {
     if until <= after || registry.task_of(schedule)?.off().is_some() {
         return Ok(CaughtUp::default());
@@ -213,7 +212,7 @@ pub(crate) fn catch_up_between(
     let mut caught_up = CaughtUp::default();
     let mut found = false;
     let mut counted = 0_usize;
-    for date in dates_covering(schedule.zone, after, until).into_iter().rev() {
+    for date in dates_covering(&schedule.zone, after, until).into_iter().rev() {
         if !found {
             let (plan, _) = plan_for(registry, schedule, overrides, date)?;
             let mut occurrences = schedule.occurrences_between_desc(date, &plan, after, until);
@@ -228,7 +227,7 @@ pub(crate) fn catch_up_between(
             if push_dropped(
                 &mut caught_up,
                 &mut counted,
-                occurrences.filter(|occurrence| until - occurrence.at > REPORT_DROPPED_AFTER),
+                occurrences.filter(|occurrence| until.duration_since(occurrence.at) > REPORT_DROPPED_AFTER),
             ) {
                 return Ok(caught_up);
             }
@@ -242,7 +241,7 @@ pub(crate) fn catch_up_between(
         };
         let mut reported = schedule
             .occurrences_between_desc(date, &plan, after, until)
-            .filter(|occurrence| until - occurrence.at > REPORT_DROPPED_AFTER);
+            .filter(|occurrence| until.duration_since(occurrence.at) > REPORT_DROPPED_AFTER);
         let Some(first) = reported.next() else { continue };
         if counted >= MOST_CALLS_PER_FIRING {
             caught_up.dropped_at_least = true;
@@ -284,11 +283,11 @@ pub(crate) fn occurrences_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
-    after: DateTime<Utc>,
-    until: DateTime<Utc>,
+    after: Timestamp,
+    until: Timestamp,
 ) -> Result<Vec<Occurrence>, String> {
     let mut found = Vec::new();
-    for date in dates_covering(schedule.zone, after, until) {
+    for date in dates_covering(&schedule.zone, after, until) {
         let (plan, _) = plan_for(registry, schedule, overrides, date)?;
         found.extend(schedule.occurrences_after(date, &plan, Some(after)).take_while(|o| o.at <= until));
     }
@@ -303,15 +302,17 @@ pub(crate) fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
-    after: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, String> {
+    after: Timestamp,
+) -> Result<Option<Timestamp>, String> {
     if registry.task_of(schedule)?.off().is_some() {
         return Ok(None);
     }
-    let first = day_before(schedule.zone, after);
-    let mut earliest: Option<(NaiveDate, DateTime<Utc>)> = None;
-    for date in first.iter_days().take(370) {
-        if earliest.is_some_and(|(found_on, _)| date > found_on + chrono::Days::new(2)) {
+    let first = day_before(&schedule.zone, after);
+    let mut earliest: Option<(Date, Timestamp)> = None;
+    for date in crate::dates::days_from(first).take(370) {
+        if earliest.is_some_and(|(found_on, _)| {
+            found_on.checked_add(jiff::Span::new().days(2)).is_ok_and(|limit| date > limit)
+        }) {
             break;
         }
         let (plan, _) = plan_for(registry, schedule, overrides, date)?;
@@ -328,10 +329,10 @@ pub(crate) fn next_after(
 /// frequent schedule's occurrences costs at most this many calls.
 pub(crate) const MOST_OCCURRENCES_AHEAD: usize = 1000;
 /// How far ahead a walk for a schedule's next runs looks.
-pub(crate) const MOST_DAYS_AHEAD: i64 = 400;
+pub(crate) const MOST_DAYS_AHEAD: u64 = 400;
 
 /// One occurrence that runs: the occurrence and the date its run is for.
-pub(crate) type NextRun = (Occurrence, NaiveDate);
+pub(crate) type NextRun = (Occurrence, Date);
 
 /// The first `n` occurrences after `after` that run, walking forward through the schedule's rule
 /// and its task's dates rule, after these overrides. The walk stops after
@@ -341,19 +342,19 @@ pub(crate) fn next_runs(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
-    after: DateTime<Utc>,
+    after: Timestamp,
     n: usize,
 ) -> Result<Vec<NextRun>, String> {
     let mut runs = Vec::new();
     if n == 0 || registry.task_of(schedule)?.off().is_some() {
         return Ok(runs);
     }
-    let until = after + TimeDelta::days(MOST_DAYS_AHEAD);
+    let until = crate::time::plus(after, Duration::from_secs(MOST_DAYS_AHEAD * 86_400));
     // From the day before, since a time a clock change skips can fall on the next date.
-    let first = day_before(schedule.zone, after);
+    let first = day_before(&schedule.zone, after);
     let days = usize::try_from(MOST_DAYS_AHEAD).unwrap_or(usize::MAX) + 3;
     let mut decided = 0;
-    for date in first.iter_days().take(days) {
+    for date in crate::dates::days_from(first).take(days) {
         let (plan, _) = plan_for(registry, schedule, overrides, date)?;
         for occurrence in schedule.occurrences_after(date, &plan, Some(after)) {
             if occurrence.at > until || decided == MOST_OCCURRENCES_AHEAD {
@@ -379,8 +380,8 @@ pub(crate) fn next_occurrences(
     registry: &Registry,
     schedules: &[&CompiledSchedule],
     overrides: Vec<ScheduleOverride>,
-    after: DateTime<Utc>,
-) -> HashMap<String, DateTime<Utc>> {
+    after: Timestamp,
+) -> HashMap<String, Timestamp> {
     // Each schedule's own rows, so planning a day looks through those rather than every schedule's.
     let overrides = by_schedule(overrides);
     let mut found = HashMap::new();
@@ -423,8 +424,8 @@ pub(crate) fn run_expiry(
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
-    for_date: NaiveDate,
-) -> Result<Option<DateTime<Utc>>, String> {
+    for_date: Date,
+) -> Result<Option<Timestamp>, String> {
     let task = registry.task_of(schedule)?;
     schedule.run_expiry(occurrence, for_date, registry.longest_call(task, None))
 }
@@ -435,7 +436,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use chrono::{Datelike, NaiveTime};
+    use jiff::civil::Time;
 
     use super::*;
     use crate::Definition;
@@ -460,14 +461,14 @@ mod tests {
         }
     }
 
-    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap().and_hms_opt(hour, minute, second).unwrap().and_utc()
+    fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
+        jiff::tz::TimeZone::UTC.to_timestamp(jiff::civil::date(year, month, day).at(hour, minute, second, 0)).unwrap()
     }
 
     fn build(
         configure: impl Fn(&mut crate::pipeline::Pipeline<()>) + Send + Sync + 'static,
     ) -> (Registry, CompiledSchedule) {
-        let mut def = Definition::without_state(chrono_tz::UTC);
+        let mut def = Definition::without_state("UTC");
         def.pipeline("p", configure);
         let registry = Registry::build(def).unwrap();
         let schedule = registry.schedules.values().next().unwrap().clone();
@@ -475,14 +476,14 @@ mod tests {
     }
 
     fn daily_9am() -> Schedule<()> {
-        daily_at(NaiveTime::from_hms_opt(9, 0, 0).unwrap()).named("daily")
+        daily_at(Time::new(9, 0, 0, 0).unwrap()).named("daily")
     }
 
-    fn even_day(date: NaiveDate) -> bool {
-        date.day().is_multiple_of(2)
+    fn even_day(date: Date) -> bool {
+        date.day() % 2 == 0
     }
 
-    fn dropped_ats(caught_up: &CaughtUp) -> Vec<DateTime<Utc>> {
+    fn dropped_ats(caught_up: &CaughtUp) -> Vec<Timestamp> {
         caught_up.dropped.iter().map(|o| o.at).collect()
     }
 
@@ -501,9 +502,9 @@ mod tests {
     #[test]
     fn catch_up_between_checks_decide_before_expiry_and_drops_expired_newest() {
         static EXPIRY_CALLS: AtomicUsize = AtomicUsize::new(0);
-        fn start_by_9_05(d: NaiveDate) -> chrono::NaiveDateTime {
+        fn start_by_9_05(d: Date) -> jiff::civil::DateTime {
             EXPIRY_CALLS.fetch_add(1, Ordering::SeqCst);
-            d.and_hms_opt(9, 5, 0).unwrap()
+            d.at(9, 5, 0, 0)
         }
         let (registry, schedule) = build(|p| {
             p.task(PlanTask).schedule(daily_9am().on(even_day).start_by(start_by_9_05));
@@ -536,11 +537,11 @@ mod tests {
 
     #[test]
     fn catch_up_between_handles_rule_failures_during_walk_and_counting() {
-        fn panic_on_june_2(d: NaiveDate) -> bool {
+        fn panic_on_june_2(d: Date) -> bool {
             assert!(d.day() != 2, "the rule panicked");
             true
         }
-        fn panic_start_by(_: NaiveDate) -> chrono::NaiveDateTime {
+        fn panic_start_by(_: Date) -> jiff::civil::DateTime {
             panic!("the start_by panicked");
         }
         let (registry, schedule) = build(|p| {
@@ -568,7 +569,7 @@ mod tests {
     #[test]
     fn next_after_and_catch_up_between_skip_off_task_without_calling_rules() {
         static CALLED: AtomicBool = AtomicBool::new(false);
-        fn panicking_rule(_: NaiveDate) -> bool {
+        fn panicking_rule(_: Date) -> bool {
             CALLED.store(true, Ordering::SeqCst);
             panic!("rule must not be called for an off task");
         }
@@ -581,7 +582,7 @@ mod tests {
         let t0 = utc(2026, 6, 1, 9, 0, 0);
         assert_eq!(next_after(&registry, &schedule, &[], t0).unwrap(), None);
         assert_eq!(
-            catch_up_between(&registry, &schedule, &[], t0, t0 + TimeDelta::minutes(10)).unwrap(),
+            catch_up_between(&registry, &schedule, &[], t0, t0 + SignedDuration::from_mins(10)).unwrap(),
             CaughtUp::default()
         );
         assert!(!CALLED.load(Ordering::SeqCst));
@@ -593,7 +594,7 @@ mod tests {
             p.task(PlanTask).schedule(every(Duration::from_secs(1)).named("every_sec"));
         });
         let after = utc(2026, 6, 1, 0, 0, 0);
-        let until = after + TimeDelta::days(7);
+        let until = after + SignedDuration::from_hours(7 * 24);
         let caught_up = catch_up_between(&registry, &schedule, &[], after, until).unwrap();
         assert_eq!(caught_up.runs.map(|(o, _)| o.at), Some(until));
         assert_eq!(caught_up.dropped.len(), MOST_CALLS_PER_FIRING);

@@ -3,7 +3,6 @@
 //! `.schedule` make no run, with a reason that names both. The test kit, `check` and `day` show it,
 //! and `check` refuses each way of writing one that would not do what it says.
 
-use chrono::Datelike as _;
 use downbeat::prelude::*;
 use downbeat::testing::{Firing, Schedules};
 
@@ -18,17 +17,17 @@ async fn clear_quotes(_run: Run) -> TaskResult<()> {
 }
 
 /// Two evening sessions in November 2026: a Monday and a Thursday.
-fn late_close_days(date: NaiveDate) -> bool {
+fn late_close_days(date: Date) -> bool {
     [downbeat::date!("2026-11-09"), downbeat::date!("2026-11-12")].contains(&date)
 }
 
 /// A Sunday session.
-fn sunday_sessions(date: NaiveDate) -> bool {
+fn sunday_sessions(date: Date) -> bool {
     date == downbeat::date!("2026-11-08")
 }
 
-fn weekdays(date: NaiveDate) -> bool {
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 fn quotes(pipeline: &mut Pipeline) {
@@ -47,17 +46,17 @@ fn quotes(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
+    let mut definition = Definition::without_state("Asia/Kolkata");
     definition.pipeline("quotes", quotes);
     definition
 }
 
 /// Each firing on `date` as `<time> <schedule>: runs` or `: <reason>`.
-fn day(date: NaiveDate) -> Vec<String> {
+fn day(date: Date) -> Vec<String> {
     let schedules = Schedules::of(definition()).unwrap();
     let line = |firing: Firing| {
         let what = firing.skipped.unwrap_or_else(|| format!("runs for {}", firing.for_date.unwrap()));
-        format!("{} {}: {what}", firing.occurrence.local().format("%H:%M"), firing.schedule)
+        format!("{} {}: {what}", firing.occurrence.local().strftime("%H:%M"), firing.schedule)
     };
     schedules.day(date).unwrap().into_iter().map(line).collect()
 }
@@ -113,7 +112,7 @@ fn check_and_day_describe_both_schedules() {
 }
 
 fn problems_of(pipeline: fn(&mut Pipeline)) -> Vec<String> {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("p", pipeline);
     downbeat::testing::check(definition).map_or_else(|problems| problems.lines().to_vec(), |_| Vec::new())
 }
@@ -150,7 +149,7 @@ fn rule_as_a_closure(pipeline: &mut Pipeline) {
     pipeline
         .task(archive_quotes)
         .schedule(daily_at(time!("17:00")))
-        .instead_on(|date: NaiveDate| late_close_days(date), daily_at(time!("20:25")));
+        .instead_on(|date: Date| late_close_days(date), daily_at(time!("20:25")));
     and_clear_quotes(pipeline);
 }
 
@@ -187,12 +186,12 @@ fn check_refuses_each_replacement_that_would_not_do_what_it_says() {
     assert!(problems_of(quotes).is_empty(), "{:#?}", problems_of(quotes));
 }
 
-fn on_sundays(date: NaiveDate) -> bool {
-    date.weekday() == Weekday::Sun
+fn on_sundays(date: Date) -> bool {
+    date.weekday() == Weekday::Sunday
 }
 
-fn on_weekends(date: NaiveDate) -> bool {
-    matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn on_weekends(date: Date) -> bool {
+    matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 fn two_rules_true_on_sundays(pipeline: &mut Pipeline) {
@@ -206,7 +205,7 @@ fn two_rules_true_on_sundays(pipeline: &mut Pipeline) {
 
 #[test]
 fn both_replacements_run_when_two_rules_are_true_and_check_refuses_it() {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("p", two_rules_true_on_sundays);
     let schedules = Schedules::of(definition).unwrap();
     let sunday = downbeat::date!("2026-11-08");

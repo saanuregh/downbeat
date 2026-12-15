@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono_tz::Tz;
+use crate::zone::IanaZone;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::pipeline::{Entry, LinkInput, LinkSpec, NeedSpec, Pipeline, unnamed};
@@ -83,7 +83,7 @@ impl RegisteredTask {
 
 /// Everything an engine process needs from the definition, checked.
 pub(crate) struct Registry {
-    pub(crate) zone: Tz,
+    pub(crate) zone: IanaZone,
     pub(crate) tasks: BTreeMap<&'static str, RegisteredTask>,
     /// Every schedule, by name.
     pub(crate) schedules: BTreeMap<String, CompiledSchedule>,
@@ -137,7 +137,13 @@ impl Registry {
     /// body that takes it holds the definition's lazy state, which builds it on the first call.
     pub(crate) fn build<S>(definition: Definition<S>) -> Result<Registry, Vec<Problem>> {
         let mut problems = Problems::default();
-        let zone = definition.zone;
+        let zone = match IanaZone::parse(&definition.zone) {
+            Ok(zone) => zone,
+            Err(problem) => {
+                problems.add("zone", problem);
+                IanaZone::UTC
+            }
+        };
 
         let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
         let mut pipelines = BTreeMap::new();
@@ -163,7 +169,7 @@ impl Registry {
                     );
                     continue;
                 }
-                let registered = register(entry, name, zone, &mut schedules, &mut problems);
+                let registered = register(entry, name, &zone, &mut schedules, &mut problems);
                 tasks.insert(task_name, registered);
             }
             if pipelines.insert(name.clone(), names).is_none() {
@@ -313,7 +319,7 @@ impl Problems {
 fn register(
     entry: Entry,
     pipeline: &str,
-    zone: Tz,
+    zone: &IanaZone,
     schedules: &mut BTreeMap<String, CompiledSchedule>,
     problems: &mut Problems,
 ) -> RegisteredTask {
@@ -358,7 +364,7 @@ fn register(
         })
         .collect();
     for (name, schedule, role) in usual.into_iter().chain(replacements) {
-        let compiled = add_schedule(&name, &entry.task, schedule, role, zone, problems);
+        let compiled = add_schedule(&name, &entry.task, schedule, role, zone.clone(), problems);
         if schedules.insert(name.clone(), compiled).is_some() {
             problems.add(&name, "two schedules have this name");
         }

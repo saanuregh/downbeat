@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::types::PgInterval;
@@ -25,15 +27,18 @@ pub(crate) struct RunRow {
     pub(crate) priority: i16,
     /// `Queued` or `Running`.
     pub(crate) status: RunStatus,
-    pub(crate) run_at: DateTime<Utc>,
-    pub(crate) due_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) run_at: Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) due_at: Timestamp,
     pub(crate) started_by: StartedBy,
     pub(crate) schedule: Option<String>,
     pub(crate) chain_id: Uuid,
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
-    pub(crate) for_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) for_date: Date,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) ignore_conditions: bool,
@@ -43,15 +48,18 @@ pub(crate) struct RunRow {
     pub(crate) interruptions: i16,
     pub(crate) fence: i64,
     pub(crate) lease_owner: Option<String>,
-    pub(crate) function_started_at: Option<DateTime<Utc>>,
-    pub(crate) started_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) function_started_at: Option<Timestamp>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) started_at: Option<Timestamp>,
     pub(crate) queued_because: Option<QueuedBecause>,
     pub(crate) queued_reason: Option<String>,
     pub(crate) progress: Option<String>,
     pub(crate) checkpoint: Option<Value>,
     pub(crate) call_log: Value,
     pub(crate) actor: Option<String>,
-    pub(crate) created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) created_at: Timestamp,
 }
 
 impl RunRow {
@@ -63,7 +71,7 @@ impl RunRow {
     /// When the run became due: its due time, or when it was created if that is later. Its task's
     /// `start_within` counts from here, at prepare as in the server's sweep
     /// ([`super::sweeps::waited_too_long`]).
-    pub(crate) fn became_due(&self) -> DateTime<Utc> {
+    pub(crate) fn became_due(&self) -> Timestamp {
         self.due_at.max(self.created_at)
     }
 
@@ -112,13 +120,13 @@ pub(crate) struct NewRun {
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
     /// The date the run is for.
-    pub(crate) for_date: NaiveDate,
+    pub(crate) for_date: Date,
     pub(crate) turn_key: Option<String>,
     /// Whether rule 1 applies: a request for work that is queued and has not begun joins it.
     pub(crate) joins_queued_work: bool,
-    pub(crate) due_at: Option<DateTime<Utc>>,
-    pub(crate) expires_at: Option<DateTime<Utc>>,
-    pub(crate) not_before: Option<DateTime<Utc>>,
+    pub(crate) due_at: Option<Timestamp>,
+    pub(crate) expires_at: Option<Timestamp>,
+    pub(crate) not_before: Option<Timestamp>,
     pub(crate) started_by: StartedBy,
     pub(crate) schedule: Option<String>,
     pub(crate) place: Place,
@@ -133,7 +141,7 @@ pub(crate) struct NewRun {
 impl NewRun {
     /// A run of `task` for `for_date` with the queue and priority of its limits and every other
     /// field at its default.
-    pub(crate) fn new(task: &str, limits: &Limits, started_by: StartedBy, place: Place, for_date: NaiveDate) -> NewRun {
+    pub(crate) fn new(task: &str, limits: &Limits, started_by: StartedBy, place: Place, for_date: Date) -> NewRun {
         NewRun {
             task: task.to_owned(),
             queue: limits.queue.name().to_owned(),
@@ -187,7 +195,7 @@ impl Created {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TakenFrom {
     pub(crate) schedule: String,
-    pub(crate) due_at: DateTime<Utc>,
+    pub(crate) due_at: Timestamp,
 }
 
 /// Creates a run (and its chain when it starts one), or joins an already-queued run for the same
@@ -229,7 +237,7 @@ pub(crate) async fn create_with_takeover(
         bool,
         Uuid,
         Option<String>,
-        DateTime<Utc>,
+        jiff_sqlx::Timestamp,
     ) = sqlx::query_as(
         "WITH r AS (
             INSERT INTO downbeat.run AS r (
@@ -266,9 +274,9 @@ pub(crate) async fn create_with_takeover(
     .bind(&run.task)
     .bind(&run.queue)
     .bind(run.priority)
-    .bind(run.not_before)
-    .bind(run.due_at)
-    .bind(run.expires_at)
+    .bind(run.not_before.map(ToSqlx::to_sqlx))
+    .bind(run.due_at.map(ToSqlx::to_sqlx))
+    .bind(run.expires_at.map(ToSqlx::to_sqlx))
     .bind(run.started_by)
     .bind(&run.schedule)
     .bind(chain_id)
@@ -284,7 +292,7 @@ pub(crate) async fn create_with_takeover(
     .bind(&run.actor)
     .bind(queued_because)
     .bind(&run.queued_reason)
-    .bind(run.for_date)
+    .bind(run.for_date.to_sqlx())
     .bind(new_chain.map(|(pipeline, _)| pipeline))
     .bind(new_chain.and_then(|(_, backfill_id)| backfill_id))
     .bind(new_chain.is_some())
@@ -307,11 +315,11 @@ pub(crate) async fn create_with_takeover(
     )
     .bind(returned_id)
     .bind(&run.schedule)
-    .bind(run.due_at)
-    .bind(run.not_before)
+    .bind(run.due_at.map(ToSqlx::to_sqlx))
+    .bind(run.not_before.map(ToSqlx::to_sqlx))
     .execute(&mut *connection)
     .await?;
-    let taken_from = TakenFrom { schedule, due_at: earlier_due_at };
+    let taken_from = TakenFrom { schedule, due_at: earlier_due_at.to_jiff() };
     Ok(Created::Joined { run_id: returned_id, chain_id: returned_chain, taken_from: Some(taken_from) })
 }
 
@@ -320,8 +328,8 @@ pub(crate) async fn create_with_takeover(
 pub(crate) struct Call {
     pub(crate) worker: String,
     pub(crate) build: String,
-    pub(crate) started_at: DateTime<Utc>,
-    pub(crate) ended_at: DateTime<Utc>,
+    pub(crate) started_at: Timestamp,
+    pub(crate) ended_at: Timestamp,
     pub(crate) ended: CallEnded,
 }
 
@@ -410,7 +418,7 @@ pub(crate) async fn chain_of(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) 
 pub(crate) async fn queued_for_same_work(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
-    for_date: NaiveDate,
+    for_date: Date,
     input_hash: &str,
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
@@ -418,7 +426,7 @@ pub(crate) async fn queued_for_same_work(
           WHERE task_name = $1 AND for_date = $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work",
     )
     .bind(task)
-    .bind(for_date)
+    .bind(for_date.to_sqlx())
     .bind(input_hash)
     .fetch_optional(executor)
     .await
@@ -431,7 +439,7 @@ pub(crate) struct TurnHolders {
     pub(crate) by_turn: HashMap<String, Uuid>,
     /// The run with a try running for each task and input hash, and its date; the `run_try` index
     /// lets at most one have one.
-    pub(crate) by_input: HashMap<(String, String), (Uuid, NaiveDate)>,
+    pub(crate) by_input: HashMap<(String, String), (Uuid, Date)>,
 }
 
 /// The runs that hold these turns, and the runs with a try running for these tasks and input
@@ -443,7 +451,7 @@ pub(crate) async fn turn_holders(
     input_hashes: &[&str],
 ) -> sqlx::Result<TurnHolders> {
     // A turn's row has no input hash; a try's row is the task and its input hash.
-    let rows: Vec<(String, Option<String>, Uuid, NaiveDate)> = sqlx::query_as(
+    let rows: Vec<(String, Option<String>, Uuid, jiff_sqlx::Date)> = sqlx::query_as(
         "SELECT turn_key, NULL::text, run_id, for_date FROM downbeat.run WHERE turn_key = ANY($1) AND calls > 0
          UNION ALL
          SELECT r.task_name, r.input_hash, r.run_id, r.for_date
@@ -459,7 +467,7 @@ pub(crate) async fn turn_holders(
     let mut holders = TurnHolders::default();
     for (key, input_hash, run_id, for_date) in rows {
         if let Some(input_hash) = input_hash {
-            holders.by_input.insert((key, input_hash), (run_id, for_date));
+            holders.by_input.insert((key, input_hash), (run_id, for_date.to_jiff()));
         } else {
             holders.by_turn.insert(key, run_id);
         }

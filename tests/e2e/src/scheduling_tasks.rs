@@ -17,12 +17,12 @@ const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
 /// More schedules than one poll handles.
 pub const CROWD: usize = 55;
 
-fn panics_on_purpose(_date: NaiveDate) -> bool {
+fn panics_on_purpose(_date: Date) -> bool {
     panic!("the dates rule panics on purpose")
 }
 
 /// Every date is off, so a schedule of a task with this rule never fires.
-pub fn never_a_date(_date: NaiveDate) -> bool {
+pub fn never_a_date(_date: Date) -> bool {
     false
 }
 
@@ -40,22 +40,23 @@ pub async fn on_the_31st(_run: Run) -> TaskResult<()> {
 
 /// Whether a date's day number, counted from the common era, is odd: true on every other date,
 /// whatever the month.
-pub fn is_odd_day(date: NaiveDate) -> bool {
-    chrono::Datelike::num_days_from_ce(&date) % 2 == 1
+pub fn is_odd_day(date: Date) -> bool {
+    let days = date.since(Date::constant(1, 1, 1)).expect("valid date span").get_days() + 1;
+    days.rem_euclid(2) == 1
 }
 
 /// Whether a date's day number is even: true on the dates [`is_odd_day`] is false for.
-pub fn is_even_day(date: NaiveDate) -> bool {
+pub fn is_even_day(date: Date) -> bool {
     !is_odd_day(date)
 }
 
 /// `rule_always_skips`'s rule: false on every date.
-pub fn never_its_day(_date: NaiveDate) -> bool {
+pub fn never_its_day(_date: Date) -> bool {
     false
 }
 
 /// `rule_panics`'s rule.
-fn the_rule_panics(_date: NaiveDate) -> bool {
+fn the_rule_panics(_date: Date) -> bool {
     panic!("the rule panics on purpose")
 }
 
@@ -68,13 +69,13 @@ pub async fn never_on_the_clock(_run: Run) -> TaskResult<()> {
 /// Dated, with a dates rule that panics in the groups that have its schedule, so its dates cannot
 /// be read and its schedule `dates_rule_panics` cannot fire.
 #[task]
-pub async fn on_a_panicking_rule(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+pub async fn on_a_panicking_rule(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 
 /// Takes a date as its input, which tells its schedules' runs apart.
 #[task]
-pub async fn takes_a_day(_run: Run, day: NaiveDate) -> TaskResult<NaiveDate> {
+pub async fn takes_a_day(_run: Run, day: Date) -> TaskResult<Date> {
     Ok(day)
 }
 
@@ -86,25 +87,25 @@ pub async fn has_a_schedule_window(_run: Run) -> TaskResult<()> {
 }
 
 /// The last second of the date, a local time.
-pub fn end_of_the_day(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("23:59:59"))
+pub fn end_of_the_day(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("23:59:59"))
 }
 
 /// One second into the date, a local time: a deadline a midnight occurrence misses when it is
 /// caught up later.
-pub fn a_second_after_midnight(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("00:00:01"))
+pub fn a_second_after_midnight(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("00:00:01"))
 }
 
 /// Always fails, so a backfill of it stops at its first date. Its dates are the 31sts.
 #[task]
-pub async fn fails_on_its_day(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+pub async fn fails_on_its_day(_run: Run, date: ForDate) -> TaskResult<Date> {
     Err(TaskError::msg(format!("{date} fails on purpose")))
 }
 
 /// A date is valid on the 31st only, so a backfill over a range has few dates.
-pub fn only_the_31st(date: NaiveDate) -> bool {
-    chrono::Datelike::day(&date) == 31
+pub fn only_the_31st(date: Date) -> bool {
+    date.day() == 31
 }
 
 /// Started at midnight by its schedule, and on odd days by its replacement schedule instead.
@@ -115,7 +116,7 @@ pub async fn replaced_on_odd_days(_run: Run) -> TaskResult<()> {
 
 /// True on every date, so `always_replaced`'s replacement schedule replaces its schedule on every
 /// date.
-pub fn every_date(_date: NaiveDate) -> bool {
+pub fn every_date(_date: Date) -> bool {
     true
 }
 

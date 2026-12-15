@@ -138,7 +138,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn new(queue: QueueView, clock: Clock) -> Shown {
+    fn new(queue: QueueView, clock: Clock<'_>) -> Shown {
         let runs = with_query("/runs", "queue", Some(&queue.name));
         Shown {
             path: format!("{QUEUES}/{}", path_segment(&queue.name)),
@@ -168,12 +168,12 @@ pub(super) async fn pause_of_everything(ops: &Operations) -> Result<Option<Pause
 }
 
 /// What the queues page, the overview and a task's page say while everything is paused.
-pub(super) fn everything_paused(pause: &PauseView, clock: Clock) -> String {
+pub(super) fn everything_paused(pause: &PauseView, clock: Clock<'_>) -> String {
     paused_text("Every task is", pause, clock)
 }
 
 /// "This queue is paused until 2026-12-04 18:00:00 by asha@example.com: disk maintenance".
-fn paused_text(what: &str, pause: &PauseView, clock: Clock) -> String {
+fn paused_text(what: &str, pause: &PauseView, clock: Clock<'_>) -> String {
     let until = pause.until.map_or_else(|| "until resumed".to_owned(), |at| format!("until {}", clock.full(at)));
     format!("{what} paused {until} by {}: {}", pause.paused_by, pause.note)
 }

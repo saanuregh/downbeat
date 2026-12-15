@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
+use jiff::Timestamp;
 use maud::html;
 
 use crate::console::components::{data_table, heading, path_segment, status_badge};
@@ -18,7 +19,7 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 async fn pipelines(ctx: PageCtx) -> PageResult {
     let page = ctx.section(Section::Pipelines);
     let all = crate::operations::pipelines::pipelines(page.ops()).await.map_err(|error| page.err(error))?;
-    let (clock, now) = (page.clock(), chrono::Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let rows: Vec<_> = all
         .into_iter()
         .map(|pipeline| {

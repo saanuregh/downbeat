@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -20,12 +21,12 @@ use crate::worker::CallEnding;
 /// Guard against runaway zero-duration loops at a single simulated instant.
 const MAX_SAME_INSTANT_STEPS: usize = 10_000;
 /// Full-outage watermark reset cap (matches `store/schedules.rs`).
-const OUTAGE_WATERMARK_CAP: TimeDelta = TimeDelta::days(7);
+const OUTAGE_WATERMARK_CAP: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 pub(super) struct ScheduleState {
-    pub(super) registered_at: DateTime<Utc>,
-    pub(super) watermark: DateTime<Utc>,
-    pub(super) next_due_at: Option<DateTime<Utc>>,
+    pub(super) registered_at: Timestamp,
+    pub(super) watermark: Timestamp,
+    pub(super) next_due_at: Option<Timestamp>,
 }
 
 pub(super) struct ChainState {
@@ -35,7 +36,7 @@ pub(super) struct ChainState {
 }
 
 pub(super) struct ActivePause {
-    pub(super) until: Option<DateTime<Utc>>,
+    pub(super) until: Option<Timestamp>,
 }
 
 pub(super) struct ActiveBackfill {
@@ -45,7 +46,7 @@ pub(super) struct ActiveBackfill {
     pub(super) input: Value,
     pub(super) input_hash: String,
     pub(super) turn_value: Option<String>,
-    pub(super) dates: Vec<NaiveDate>,
+    pub(super) dates: Vec<Date>,
     pub(super) next_index: usize,
     pub(super) current_chain_id: Option<Uuid>,
     pub(super) continue_on_failure: bool,
@@ -54,8 +55,8 @@ pub(super) struct ActiveBackfill {
 
 pub(super) struct InFlightCall {
     pub(super) run_index: usize,
-    pub(super) started_at: DateTime<Utc>,
-    pub(super) finishes_at: DateTime<Utc>,
+    pub(super) started_at: Timestamp,
+    pub(super) finishes_at: Timestamp,
     pub(super) ending: CallEnding,
     pub(super) warnings: Vec<String>,
 }
@@ -65,7 +66,7 @@ pub(super) struct NewSimRun {
     pub(super) task: &'static str,
     pub(super) queue: String,
     pub(super) priority: i16,
-    pub(super) for_date: NaiveDate,
+    pub(super) for_date: Date,
     pub(super) started_by: StartedBy,
     pub(super) actor: Option<String>,
     pub(super) schedule: Option<String>,
@@ -73,9 +74,9 @@ pub(super) struct NewSimRun {
     pub(super) input_hash: Option<String>,
     pub(super) turn_key: Option<String>,
     pub(super) joins_queued_work: bool,
-    pub(super) due_at: DateTime<Utc>,
-    pub(super) run_at: DateTime<Utc>,
-    pub(super) expires_at: Option<DateTime<Utc>>,
+    pub(super) due_at: Timestamp,
+    pub(super) run_at: Timestamp,
+    pub(super) expires_at: Option<Timestamp>,
     pub(super) dry_run: bool,
     pub(super) ignore_conditions: bool,
     pub(super) without_children: bool,
@@ -88,12 +89,7 @@ pub(super) struct NewSimRun {
 }
 
 impl NewSimRun {
-    pub(super) fn for_task(
-        task: &RegisteredTask,
-        for_date: NaiveDate,
-        started_by: StartedBy,
-        now: DateTime<Utc>,
-    ) -> Self {
+    pub(super) fn for_task(task: &RegisteredTask, for_date: Date, started_by: StartedBy, now: Timestamp) -> Self {
         let limits = &task.spec.limits;
         NewSimRun {
             task: task.spec.name,
@@ -125,7 +121,7 @@ impl NewSimRun {
 
 pub(super) enum EnqueueOutcome {
     Created { run_id: Uuid, chain_id: Uuid },
-    Joined { run_id: Uuid, taken_from: Option<(String, DateTime<Utc>)> },
+    Joined { run_id: Uuid, taken_from: Option<(String, Timestamp)> },
 }
 
 impl EnqueueOutcome {
@@ -137,7 +133,7 @@ impl EnqueueOutcome {
     }
 }
 
-pub(super) fn done_for(runs: &[SimRun], task_indices: &[usize], input_hash: &str, date: NaiveDate) -> Option<Uuid> {
+pub(super) fn done_for(runs: &[SimRun], task_indices: &[usize], input_hash: &str, date: Date) -> Option<Uuid> {
     task_indices
         .iter()
         .map(|&idx| &runs[idx])
@@ -158,8 +154,8 @@ pub(super) struct StubCallOutput {
     pub(super) checkpoints: Vec<Value>,
 }
 
-pub(super) type ErasedStub = Box<dyn FnMut(&SimRun, DateTime<Utc>, &Value) -> StubCallOutput>;
-pub(super) type ErasedDuration = Box<dyn FnMut(&SimRun, DateTime<Utc>, &Value) -> Duration>;
+pub(super) type ErasedStub = Box<dyn FnMut(&SimRun, Timestamp, &Value) -> StubCallOutput>;
+pub(super) type ErasedDuration = Box<dyn FnMut(&SimRun, Timestamp, &Value) -> Duration>;
 pub(super) type ProgramHandler = std::sync::Arc<std::sync::Mutex<Box<dyn FnMut(&ProgramSpec) -> Outcome<()> + Send>>>;
 
 impl Simulator {
@@ -171,7 +167,7 @@ impl Simulator {
 
     pub(super) fn on_server_reconnected(&mut self) {
         let offline_since = self.server_offline_since.take().unwrap_or(self.now);
-        let reset_watermark = self.now - offline_since > OUTAGE_WATERMARK_CAP;
+        let reset_watermark = self.now.duration_since(offline_since) > OUTAGE_WATERMARK_CAP;
         for (name, state) in &mut self.schedules {
             let is_off = self
                 .registry
@@ -192,7 +188,7 @@ impl Simulator {
         self.active_run_indices.retain(|&active| active != idx);
     }
 
-    pub(super) fn record_task_success(&mut self, task: &str, dry_run: bool, at: DateTime<Utc>) {
+    pub(super) fn record_task_success(&mut self, task: &str, dry_run: bool, at: Timestamp) {
         if dry_run {
             return;
         }
@@ -208,7 +204,7 @@ impl Simulator {
     }
 
     /// Runs the discrete-event loop from `self.now` up to `target` (inclusive).
-    pub(super) async fn step_to(&mut self, target: DateTime<Utc>) {
+    pub(super) async fn step_to(&mut self, target: Timestamp) {
         assert!(target >= self.now, "simulator clock cannot move backwards ({target} < {})", self.now);
         self.run_until(target, |_| false).await;
     }
@@ -228,11 +224,11 @@ impl Simulator {
 
     /// Advances discrete events until `predicate(self)` returns true or `limit` elapses.
     pub(super) async fn step_until(&mut self, predicate: impl FnMut(&Simulator) -> bool, limit: Duration) -> bool {
-        let deadline = self.now + TimeDelta::from_std(limit).unwrap_or(TimeDelta::MAX);
+        let deadline = crate::time::plus(self.now, limit);
         self.run_until(deadline, predicate).await
     }
 
-    async fn run_until(&mut self, deadline: DateTime<Utc>, mut predicate: impl FnMut(&Simulator) -> bool) -> bool {
+    async fn run_until(&mut self, deadline: Timestamp, mut predicate: impl FnMut(&Simulator) -> bool) -> bool {
         let mut same_instant_steps = 0_usize;
         loop {
             if predicate(self) {
@@ -258,9 +254,9 @@ impl Simulator {
         }
     }
 
-    fn next_event_time(&self, limit: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let mut earliest: Option<DateTime<Utc>> = None;
-        let mut consider = |at: DateTime<Utc>| {
+    fn next_event_time(&self, limit: Timestamp) -> Option<Timestamp> {
+        let mut earliest: Option<Timestamp> = None;
+        let mut consider = |at: Timestamp| {
             if at <= limit && earliest.is_none_or(|best| at < best) {
                 earliest = Some(at);
             }
@@ -288,9 +284,9 @@ impl Simulator {
                     consider(exp);
                 }
                 if let Some(task) = self.registry.task(&run.task)
-                    && let Ok(delta) = TimeDelta::from_std(task.spec.limits.start_within)
+                    && let Ok(deadline) = run.became_due().checked_add(task.spec.limits.start_within)
                 {
-                    consider(run.became_due() + delta);
+                    consider(deadline);
                 }
             }
         }
@@ -353,8 +349,8 @@ impl Simulator {
         }
         if self.server_online && self.has_watched_tasks && self.now >= self.next_watch_at {
             self.run_watch();
-            let watch_every = TimeDelta::from_std(self.registry.settings.watch_every).unwrap_or(TimeDelta::seconds(30));
-            self.next_watch_at = self.now + watch_every.max(TimeDelta::seconds(1));
+            self.next_watch_at =
+                crate::time::plus(self.now, self.registry.settings.watch_every.max(Duration::from_secs(1)));
             acted = true;
         }
 
@@ -373,12 +369,12 @@ impl Simulator {
             let became_due = run.became_due();
             let queued_because = run.queued_because;
             let reason = if let Some(exp) = expires_at.filter(|e| *e <= self.now) {
-                Some(reasons::expired(due_at, exp, self.registry.zone, queued_because))
+                Some(reasons::expired(due_at, exp, &self.registry.zone, queued_because))
             } else if let Some(task) = self.registry.task(&run.task)
-                && let Ok(delta) = TimeDelta::from_std(task.spec.limits.start_within)
-                && became_due + delta <= self.now
+                && let Ok(deadline) = became_due.checked_add(task.spec.limits.start_within)
+                && deadline <= self.now
             {
-                Some(reasons::expired(due_at, became_due + delta, self.registry.zone, queued_because))
+                Some(reasons::expired(due_at, deadline, &self.registry.zone, queued_because))
             } else {
                 None
             };

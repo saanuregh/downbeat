@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
-use chrono::Utc;
+use jiff::Timestamp;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
@@ -187,17 +187,17 @@ async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
 /// wall-clock skew never affects worker window checks or call timestamps.
 #[derive(Clone, Copy)]
 pub(super) struct DbClock {
-    base: chrono::DateTime<Utc>,
+    base: Timestamp,
     since: std::time::Instant,
 }
 
 impl DbClock {
-    fn from_claim(db_now: chrono::DateTime<Utc>) -> Self {
+    fn from_claim(db_now: Timestamp) -> Self {
         DbClock { base: db_now, since: std::time::Instant::now() }
     }
 
-    pub(super) fn now(self) -> chrono::DateTime<Utc> {
-        self.base + chrono::TimeDelta::from_std(self.since.elapsed()).unwrap_or_default()
+    pub(super) fn now(self) -> Timestamp {
+        crate::time::plus(self.base, self.since.elapsed())
     }
 }
 

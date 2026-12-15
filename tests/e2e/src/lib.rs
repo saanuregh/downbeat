@@ -263,24 +263,23 @@ pub async fn report(_run: Run) -> TaskResult<()> {
 
 /// Follows `dated`, so a backfill's chain reaches a second task.
 #[task]
-pub async fn files_dated(_run: Run, day: NaiveDate) -> TaskResult<NaiveDate> {
+pub async fn files_dated(_run: Run, day: Date) -> TaskResult<Date> {
     Ok(day)
 }
 
 /// Weekdays are the dates `dated` has.
 /// Monday to Friday, as a schedule's `.on` rule.
-fn monday_to_friday(date: NaiveDate) -> bool {
-    !matches!(chrono::Datelike::weekday(&date), Weekday::Sat | Weekday::Sun)
+fn monday_to_friday(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
-fn weekdays(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 /// A dated task, backfilled by date; its dates and its schedule's days are the weekdays.
 #[task]
-pub async fn dated(_run: Run, date: ForDate) -> TaskResult<NaiveDate> {
+pub async fn dated(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 
@@ -323,7 +322,7 @@ pub async fn noop(_run: Run, input: Number) -> TaskResult<()> {
 
 /// Returns the run's date, as `run.today()` reads it in the definition's zone.
 #[task]
-pub async fn tells_today(run: Run) -> TaskResult<NaiveDate> {
+pub async fn tells_today(run: Run) -> TaskResult<Date> {
     Ok(run.today())
 }
 

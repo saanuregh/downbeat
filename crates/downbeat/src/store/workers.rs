@@ -3,7 +3,7 @@
 //!
 //! The windows are macros, not constants, so each statement that uses one stays one literal text.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sqlx::PgPool;
 
 /// A worker seen this recently is running and serves its queues (spec 2.5.4): the queue views and
@@ -23,7 +23,7 @@ macro_rules! seen_gone {
 pub(crate) use seen_gone;
 
 /// A worker's row, for the queue views.
-pub(crate) type WorkerRow = (String, serde_json::Value, String, DateTime<Utc>);
+pub(crate) type WorkerRow = (String, serde_json::Value, String, Timestamp);
 
 /// Records a worker that has just started: its queues with their slots, and its build.
 pub(crate) async fn register(pool: &PgPool, worker: &str, queues: serde_json::Value, build: &str) -> sqlx::Result<()> {
@@ -71,12 +71,16 @@ pub(crate) async fn seen_on_host(
 
 /// The running workers: id, queues with their slots, build, and when each was last seen.
 pub(crate) async fn running(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<WorkerRow>> {
-    sqlx::query_as(concat!(
+    let rows: Vec<(String, serde_json::Value, String, jiff_sqlx::Timestamp)> = sqlx::query_as(concat!(
         "SELECT worker_id, queues, build, last_seen_at FROM downbeat.worker WHERE last_seen_at > now() - ",
         seen_running!()
     ))
     .fetch_all(executor)
-    .await
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(worker_id, queues, build, last_seen_at)| (worker_id, queues, build, last_seen_at.to_jiff()))
+        .collect())
 }
 
 /// How many running workers serve each of these queues, and the database's now, read in the same
@@ -84,8 +88,8 @@ pub(crate) async fn running(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result
 pub(crate) async fn serving(
     executor: impl sqlx::PgExecutor<'_>,
     queues: &[&str],
-) -> sqlx::Result<Vec<(String, i64, DateTime<Utc>)>> {
-    sqlx::query_as(concat!(
+) -> sqlx::Result<Vec<(String, i64, Timestamp)>> {
+    let rows: Vec<(String, i64, jiff_sqlx::Timestamp)> = sqlx::query_as(concat!(
         "SELECT queue.name,
                 (SELECT count(*) FROM downbeat.worker
                   WHERE queues ? queue.name AND last_seen_at > now() - ",
@@ -96,5 +100,6 @@ pub(crate) async fn serving(
     ))
     .bind(queues)
     .fetch_all(executor)
-    .await
+    .await?;
+    Ok(rows.into_iter().map(|(queue, count, now)| (queue, count, now.to_jiff())).collect())
 }

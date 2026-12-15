@@ -1,13 +1,12 @@
 //! A dated task linked with `.after` has only its own `dates` rule: without one it has every date,
 //! whatever its parent's rule says, and with one it follows that rule.
 
-use chrono::Datelike;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
 /// Monday to Friday are a session's dates; the weekend is not.
-fn weekdays_only(date: NaiveDate) -> bool {
-    date.weekday().number_from_monday() <= 5
+fn weekdays_only(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 #[task]
@@ -50,12 +49,12 @@ fn closes(pipeline: &mut Pipeline) {
 
 #[test]
 fn a_follower_without_dates_runs_on_a_date_its_parent_s_rule_turns_off() {
-    let mut definition = Definition::without_state(chrono_tz::Asia::Kolkata);
+    let mut definition = Definition::without_state("Asia/Kolkata");
     definition.pipeline("closes", closes);
     let schedules = Schedules::of(definition).unwrap();
     let friday = downbeat::date!("2026-11-27");
-    let saturday = friday.succ_opt().unwrap();
-    let sunday = saturday.succ_opt().unwrap();
+    let saturday = friday.tomorrow().unwrap();
+    let sunday = saturday.tomorrow().unwrap();
 
     assert_eq!(
         schedules.on("publish_evening", saturday).unwrap().len(),

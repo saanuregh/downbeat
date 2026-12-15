@@ -58,7 +58,7 @@ enum Command {
         task: Option<String>,
         /// The run date to show the task for (YYYY-MM-DD).
         #[arg(long, requires = "task")]
-        date: Option<chrono::NaiveDate>,
+        date: Option<jiff::civil::Date>,
         /// The run's input, as JSON, for a dates rule or time function that reads it.
         #[arg(long, requires = "date")]
         input: Option<String>,
@@ -68,7 +68,7 @@ enum Command {
     /// Dated overrides and pauses, which are in the database, are not applied.
     Day {
         /// The local date, in the definition's zone (YYYY-MM-DD).
-        date: chrono::NaiveDate,
+        date: jiff::civil::Date,
     },
     /// Call one task's function in this process: no supervisor, no history and no limits.
     #[command(after_help = SETTINGS)]
@@ -80,7 +80,7 @@ enum Command {
         input: Option<String>,
         /// The date the run is for (YYYY-MM-DD); default the task's latest date.
         #[arg(long)]
-        for_date: Option<chrono::NaiveDate>,
+        for_date: Option<jiff::civil::Date>,
         /// Ask for a dry run; only a task that takes `DryRun` accepts one.
         #[arg(long)]
         dry_run: bool,
@@ -117,7 +117,7 @@ struct StartArgs {
     input: Option<String>,
     /// The date the run is for (YYYY-MM-DD); default the task's latest date.
     #[arg(long)]
-    for_date: Option<chrono::NaiveDate>,
+    for_date: Option<jiff::civil::Date>,
     /// Run even when the task's conditions are false.
     #[arg(long)]
     ignore_conditions: bool,
@@ -410,7 +410,7 @@ async fn serve<S>(
             #[cfg(feature = "console")]
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
-                Some(crate::console::service(console, operations, registry.zone).await?)
+                Some(crate::console::service(console, operations, registry.zone.clone()).await?)
             } else {
                 None
             };

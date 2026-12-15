@@ -14,15 +14,16 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query};
 use axum::response::Response;
 use axum::routing::{get, post};
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::console::components::{
     Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
 };
-use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act, confirm_then_act};
+use crate::console::forms::{Fields, parse_date};
 use crate::console::session::Session;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::Error;
@@ -43,7 +44,7 @@ const SCHEDULE_FIELD: &str = "schedule";
 
 #[derive(Deserialize)]
 struct CalendarQuery {
-    date: Option<NaiveDate>,
+    date: Option<Date>,
     cursor: Option<String>,
     /// Lists this schedule's occurrences one by one.
     schedule: Option<String>,
@@ -53,7 +54,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
     let page = ctx.section(Section::Calendar);
     let query = page.query(query)?;
     let ops = page.ops();
-    let today = Utc::now().with_timezone(&page.zone()).date_naive();
+    let today = page.zone().date(Timestamp::now());
     let date = query.date.unwrap_or(today);
     let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
     let (day, overrides) = tokio::join!(
@@ -61,7 +62,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
         overrides::overrides(ops, Some(date), &listed)
     );
     let (day, overrides) = (day.map_err(|e| page.err(e))?, overrides.map_err(|e| page.err(e))?);
-    let (clock, now) = (page.clock(), Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let schedules: BTreeSet<String> = day.entries.iter().map(|entry| entry.schedule.clone()).collect();
     let each = query.schedule.clone();
     let rows = match &each {
@@ -166,7 +167,7 @@ fn entry_row(entry: &Entry) -> Markup {
 
 /// A schedule that fires more than once in the day, as one row: its first and last time, what
 /// its occurrences became counted in words, its latest run, and a link listing each occurrence.
-fn repeated_row(repeated: &Repeated, date: NaiveDate) -> Markup {
+fn repeated_row(repeated: &Repeated, date: Date) -> Markup {
     let each = with_query(&day_address(date), SCHEDULE_FIELD, Some(&repeated.schedule));
     let times = format!("{} times", repeated.count);
     let runs_shown = !repeated.runs.is_empty();
@@ -207,8 +208,9 @@ fn repeated_row(repeated: &Repeated, date: NaiveDate) -> Markup {
 }
 
 /// Moves between days: the previous and next day, any date, and back to today.
-fn day_picker(date: NaiveDate, today: NaiveDate) -> Markup {
-    let (previous, next, date_text) = (date - Days::new(1), date + Days::new(1), date.to_string());
+fn day_picker(date: Date, today: Date) -> Markup {
+    let (previous, next, date_text) =
+        (date.yesterday().unwrap_or(date), date.tomorrow().unwrap_or(date), date.to_string());
     html! {
         form.filters method="get" action="/calendar" {
             a.button href=(day_address(previous)) data-test="previous-day" { "← Previous day" }
@@ -226,7 +228,7 @@ fn day_picker(date: NaiveDate, today: NaiveDate) -> Markup {
 }
 
 /// The form that turns `date` off for some of the schedules that run on it.
-fn override_form(session: &Session, date: NaiveDate, schedules: &BTreeSet<String>) -> Markup {
+fn override_form(session: &Session, date: Date, schedules: &BTreeSet<String>) -> Markup {
     let date_text = date.to_string();
     html! {
         h2 { "Turn this date off" }
@@ -274,7 +276,7 @@ struct Repeated {
 
 /// The day's occurrences as rows in time order: a schedule that fires once as its occurrence,
 /// one that fires more often as one row where it first fires.
-fn group(entries: Vec<CalendarEntry>, clock: Clock, date: NaiveDate, now: DateTime<Utc>) -> Vec<Row> {
+fn group(entries: Vec<CalendarEntry>, clock: Clock<'_>, date: Date, now: Timestamp) -> Vec<Row> {
     let mut by_schedule: BTreeMap<String, Vec<CalendarEntry>> = BTreeMap::new();
     let mut order = Vec::new();
     for entry in entries {
@@ -298,7 +300,7 @@ fn group(entries: Vec<CalendarEntry>, clock: Clock, date: NaiveDate, now: DateTi
 
 impl Repeated {
     /// `occurrences` are in time order, at least two.
-    fn new(occurrences: Vec<CalendarEntry>, clock: Clock, date: NaiveDate, now: DateTime<Utc>) -> Repeated {
+    fn new(occurrences: Vec<CalendarEntry>, clock: Clock<'_>, date: Date, now: Timestamp) -> Repeated {
         let (first_at, last_at) = (occurrences[0].at, occurrences[occurrences.len() - 1].at);
         let mut repeated = Repeated {
             schedule: occurrences[0].schedule.clone(),
@@ -349,7 +351,7 @@ enum Became {
 }
 
 impl Entry {
-    fn new(entry: CalendarEntry, clock: Clock, date: NaiveDate, now: DateTime<Utc>) -> Entry {
+    fn new(entry: CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Entry {
         let became = match entry.run {
             Some(run) => Became::Run { id: run.run_id, status: run.status, reason: run.reason },
             None if entry.at > now => Became::Upcoming,
@@ -365,13 +367,13 @@ impl Entry {
     }
 }
 
-fn day_address(date: NaiveDate) -> String {
+fn day_address(date: Date) -> String {
     format!("/calendar?{DATE_FIELD}={date}")
 }
 
 /// The date a form posted, for the address to go back to; the calendar's own page without one.
 fn back_to(fields: &Fields) -> String {
-    fields.get(DATE_FIELD).and_then(|text| text.parse().ok()).map_or_else(|| "/calendar".to_owned(), day_address)
+    fields.get(DATE_FIELD).and_then(parse_date).map_or_else(|| "/calendar".to_owned(), day_address)
 }
 
 async fn add_override(ctx: PageCtx, fields: Fields) -> Response {
@@ -389,10 +391,10 @@ async fn add_override(ctx: PageCtx, fields: Fields) -> Response {
         back: &back,
         note: Note::Required,
     };
-    let date = fields.get(DATE_FIELD).unwrap_or_default().parse::<NaiveDate>();
+    let date = fields.get(DATE_FIELD).and_then(parse_date);
     let note = fields.get(NOTE_FIELD).unwrap_or_default().to_owned();
     let run = move |mode| async move {
-        let date = date.map_err(|_| Error::BadInput("choose a date".to_owned()))?;
+        let date = date.ok_or_else(|| Error::BadInput("choose a date".to_owned()))?;
         overrides::add_override(ops, &actor, mode, OverrideRequest::new(schedules, date, note)).await
     };
     let done = back.clone();

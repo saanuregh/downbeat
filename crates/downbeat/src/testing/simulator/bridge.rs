@@ -7,7 +7,8 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -68,7 +69,7 @@ pub(super) struct SimHistory<'a> {
     pub(super) runs_by_task: &'a HashMap<String, Vec<usize>>,
     pub(super) run_index_by_id: &'a HashMap<Uuid, usize>,
     pub(super) chains: &'a HashMap<Uuid, ChainState>,
-    pub(super) now: DateTime<Utc>,
+    pub(super) now: Timestamp,
 }
 
 impl SimHistory<'_> {
@@ -83,8 +84,8 @@ impl History for SimHistory<'_> {
     fn newest_success_after(
         &self,
         task: &str,
-        date: NaiveDate,
-    ) -> impl Future<Output = Result<Option<NaiveDate>, Self::Error>> + Send {
+        date: Date,
+    ) -> impl Future<Output = Result<Option<Date>, Self::Error>> + Send {
         std::future::ready(Ok(self
             .task_indices(task)
             .iter()
@@ -98,12 +99,12 @@ impl History for SimHistory<'_> {
         &self,
         task: &str,
         input_hash: &str,
-        date: NaiveDate,
+        date: Date,
     ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send {
         std::future::ready(Ok(done_for(self.runs, self.task_indices(task), input_hash, date)))
     }
 
-    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+    fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         std::future::ready(Ok(self
             .task_indices(task)
             .iter()
@@ -113,7 +114,7 @@ impl History for SimHistory<'_> {
     }
 
     fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        let cutoff = self.now - TimeDelta::from_std(within).unwrap_or(TimeDelta::MAX);
+        let cutoff = crate::time::minus(self.now, within);
         std::future::ready(Ok(self.task_indices(task).iter().rev().map(|&i| &self.runs[i]).any(|r| {
             !r.dry_run
                 && r.status == SimRunStatus::Succeeded
@@ -125,7 +126,7 @@ impl History for SimHistory<'_> {
     fn last_success_through(
         &self,
         task: &str,
-        date: NaiveDate,
+        date: Date,
         turn_key: Option<&str>,
         parents: &[&str],
     ) -> impl Future<Output = Result<Option<LastSuccess>, Self::Error>> + Send {

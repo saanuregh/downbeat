@@ -257,14 +257,14 @@ async fn a_scheduled_task_that_never_ran_is_overdue_from_its_schedules_registrat
     database.release().await;
 
     // Turning off both yesterday and today via dated overrides also prevents a false overdue alert.
-    let today = chrono::Utc::now().date_naive();
-    let yesterday = today.pred_opt().unwrap();
+    let today = support::utc_today();
+    let yesterday = today.yesterday().unwrap();
     for date in [yesterday, today] {
         sqlx::query(
             "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
              VALUES ('expected_but_never_fires', $1, 'holiday', 'test')",
         )
-        .bind(date)
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(date))
         .execute(&database.pool)
         .await
         .unwrap();
@@ -458,12 +458,13 @@ async fn an_overdue_task_that_succeeds_again_is_told_recovered_once() {
     let overdue = events(&database.pool, "task_overdue", "expected_often").await;
     assert_eq!(overdue.len(), 1, "{overdue:?}");
     assert!(events(&database.pool, "task_recovered", "expected_often").await.is_empty(), "still overdue");
-    let told_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+    let told_at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "SELECT at FROM downbeat.audit WHERE action = 'event' AND detail->>'event' = 'task_overdue'",
     )
     .fetch_one(&database.pool)
     .await
     .unwrap();
+    let told_at = told_at.to_jiff();
 
     finished_run(&database.pool, "expected_often", "succeeded", 0.0, 0.0).await;
     watch(&database.pool).await;
@@ -471,7 +472,7 @@ async fn an_overdue_task_that_succeeds_again_is_told_recovered_once() {
     let recovered = events(&database.pool, "task_recovered", "expected_often").await;
     assert_eq!(recovered.len(), 1, "{recovered:?}");
     assert_eq!(recovered[0]["task"], "expected_often");
-    let since: chrono::DateTime<chrono::Utc> = serde_json::from_value(recovered[0]["overdue_since"].clone()).unwrap();
+    let since: jiff::Timestamp = serde_json::from_value(recovered[0]["overdue_since"].clone()).unwrap();
     assert_eq!(since, told_at);
 
     age_records(&database.pool, 3.0).await;

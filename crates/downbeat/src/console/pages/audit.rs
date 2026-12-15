@@ -75,7 +75,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(entry: AuditEntry, clock: Clock) -> Row {
+    fn new(entry: AuditEntry, clock: Clock<'_>) -> Row {
         Row {
             at: clock.full(entry.at),
             actor: entry.actor,

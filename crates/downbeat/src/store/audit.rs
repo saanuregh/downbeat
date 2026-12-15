@@ -2,7 +2,8 @@
 //! audit list, and the watch's checks of a task's lapse events.
 
 use crate::rpc::types::AuditAction;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -46,19 +47,19 @@ pub(crate) enum StoredEvent {
     },
     TaskOverdue {
         task: String,
-        last_success: Option<DateTime<Utc>>,
+        last_success: Option<Timestamp>,
     },
     TaskRecovered {
         task: String,
-        overdue_since: DateTime<Utc>,
+        overdue_since: Timestamp,
     },
     OccurrencesDropped {
         schedule: String,
         count: i64,
         #[serde(default)]
         at_least: bool,
-        first: DateTime<Utc>,
-        last: DateTime<Utc>,
+        first: Timestamp,
+        last: Timestamp,
     },
     ScheduleFailed {
         schedule: String,
@@ -115,7 +116,7 @@ pub(crate) async fn overdue_quiet(
     task: &str,
     queue: &str,
     schedules: &[String],
-    since: DateTime<Utc>,
+    since: Timestamp,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.pause
@@ -136,7 +137,7 @@ pub(crate) async fn overdue_quiet(
     ))
     .bind(task)
     .bind(queue)
-    .bind(since)
+    .bind(since.to_sqlx())
     .bind(schedules)
     .fetch_one(connection)
     .await
@@ -146,9 +147,9 @@ pub(crate) async fn overdue_quiet(
 pub(crate) async fn told_overdue_before(
     connection: &mut PgConnection,
     task: &str,
-    success: DateTime<Utc>,
-) -> sqlx::Result<Option<DateTime<Utc>>> {
-    sqlx::query_scalar(
+    success: Timestamp,
+) -> sqlx::Result<Option<Timestamp>> {
+    let at: Option<jiff_sqlx::Timestamp> = sqlx::query_scalar(
         "SELECT at FROM (SELECT at, detail->>'event' AS event FROM downbeat.audit
                           WHERE action = 'event' AND task_name = $1 AND schedule IS NULL
                             AND detail->>'event' IN ('task_overdue', 'task_recovered')
@@ -156,21 +157,23 @@ pub(crate) async fn told_overdue_before(
           WHERE event = 'task_overdue' AND at < $2",
     )
     .bind(task)
-    .bind(success)
+    .bind(success.to_sqlx())
     .fetch_optional(connection)
-    .await
+    .await?;
+    Ok(at.map(jiff_sqlx::Timestamp::to_jiff))
 }
 
 /// Which of `(task, success)` currently have `task_overdue` as their latest lapse event before
 /// `success`, in one query so healthy tasks pay no N+1 round trips.
 pub(crate) async fn told_overdue_batch(
     pool: &sqlx::PgPool,
-    candidates: &[(&str, DateTime<Utc>)],
+    candidates: &[(&str, Timestamp)],
 ) -> sqlx::Result<Vec<String>> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let (tasks, times): (Vec<&str>, Vec<DateTime<Utc>>) = candidates.iter().copied().unzip();
+    let (tasks, times): (Vec<&str>, Vec<jiff_sqlx::Timestamp>) =
+        candidates.iter().map(|&(task, time)| (task, time.to_sqlx())).unzip();
     sqlx::query_scalar(
         "SELECT c.task_name
            FROM unnest($1::text[], $2::timestamptz[]) AS c(task_name, success)
@@ -202,7 +205,8 @@ pub(crate) async fn lock_lapses(connection: &mut PgConnection, task: &str) -> sq
 #[derive(sqlx::FromRow)]
 pub(crate) struct AuditRow {
     pub(crate) audit_id: i64,
-    pub(crate) at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) at: Timestamp,
     pub(crate) actor: String,
     pub(crate) action: AuditAction,
     pub(crate) task_name: Option<String>,
@@ -230,13 +234,14 @@ pub(crate) async fn page(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
     use serde_json::json;
 
     use super::*;
 
-    fn at(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2030, 1, 2, hour, 0, 0).unwrap()
+    fn at(hour: i8) -> Timestamp {
+        TimeZone::UTC.to_timestamp(date(2030, 1, 2).at(hour, 0, 0, 0)).unwrap()
     }
 
     #[test]

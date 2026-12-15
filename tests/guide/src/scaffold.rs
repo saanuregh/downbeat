@@ -3,7 +3,6 @@
 
 #![allow(dead_code, unused_imports, clippy::all, clippy::pedantic)]
 
-pub use downbeat::chrono::{DateTime, NaiveDateTime, Utc};
 pub use downbeat::prelude::*;
 pub use downbeat::{Event, EventDelivery, RunView, Started};
 pub use serde::{Deserialize, Serialize};
@@ -21,7 +20,7 @@ pub struct Statement {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Prices {
-    pub date: NaiveDate,
+    pub date: Date,
     pub count: u32,
     pub digest: String,
     #[task_data(not_compared)]
@@ -30,13 +29,13 @@ pub struct Prices {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Candles {
-    pub date: NaiveDate,
+    pub date: Date,
     pub rows: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Summary {
-    pub date: NaiveDate,
+    pub date: Date,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -66,12 +65,12 @@ impl Market {
 }
 
 impl Exchange {
-    pub fn prices_for(&self, _date: NaiveDate, _now: downbeat::chrono::DateTime<downbeat::chrono::Utc>) -> u32 {
+    pub fn prices_for(&self, _date: Date, _now: Timestamp) -> u32 {
         0
     }
 }
 
-pub fn load_holidays() -> Vec<NaiveDate> {
+pub fn load_holidays() -> Vec<Date> {
     Vec::new()
 }
 
@@ -79,12 +78,12 @@ pub fn secret_prefix() -> String {
     "secret".to_owned()
 }
 
-pub fn trading_days(_date: NaiveDate) -> bool {
+pub fn trading_days(_date: Date) -> bool {
     true
 }
 
 pub fn definition() -> Definition<Market> {
-    Definition::new(downbeat::chrono_tz::UTC, Market::connect)
+    Definition::new("UTC", Market::connect)
 }
 
 /// A product's deployments, as the schedules page writes them.
@@ -95,7 +94,7 @@ pub enum AppEnv {
 }
 
 pub fn definition_for(_env: AppEnv) -> Definition<Market> {
-    Definition::new(downbeat::chrono_tz::UTC, Market::connect)
+    Definition::new("UTC", Market::connect)
 }
 
 pub mod alerts {
@@ -140,7 +139,7 @@ pub async fn refresh_cache(_run: Run) -> TaskResult<()> {
 }
 
 #[task]
-pub async fn day_digest(_run: Run, _date: NaiveDate) -> TaskResult<()> {
+pub async fn day_digest(_run: Run, _date: Date) -> TaskResult<()> {
     Ok(())
 }
 

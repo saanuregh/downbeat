@@ -1,6 +1,6 @@
 //! Schedules, the calendar and dated overrides.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,7 +20,7 @@ pub struct ScheduleView {
     /// The first occurrence after now that runs, after dated overrides, through the schedule's
     /// rule and its task's dates rule; none when none runs within 1,000 occurrences or 400 days, or
     /// when a rule fails. A pause does not move it.
-    pub next_occurrence: Option<DateTime<Utc>>,
+    pub next_occurrence: Option<Timestamp>,
     /// The schedule's pause, when it is paused.
     pub paused: Option<PauseView>,
     /// The schedule's input, read as the task's input type reads it: what Run now would start the
@@ -34,7 +34,7 @@ pub struct ScheduleView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleFailing {
     /// The first failure since it last fired.
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     /// The latest failure's error.
     pub error: String,
 }
@@ -43,7 +43,7 @@ pub struct ScheduleFailing {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CalendarDay {
     /// The date.
-    pub date: NaiveDate,
+    pub date: Date,
     /// In time order.
     pub entries: Vec<CalendarEntry>,
     /// Schedules with no occurrences that day, and why.
@@ -58,7 +58,7 @@ pub struct CalendarEntry {
     /// The task it starts.
     pub task: String,
     /// When it fires.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// Whether the schedule is paused.
     pub paused: bool,
     /// For a past occurrence: its run, if it had one.
@@ -82,7 +82,7 @@ pub struct OverrideView {
     /// The schedule it turns off.
     pub schedule: String,
     /// The date.
-    pub date: NaiveDate,
+    pub date: Date,
     /// Why, as the person wrote it.
     pub note: String,
     /// Who added it.

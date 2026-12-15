@@ -17,8 +17,7 @@ downbeat = "0.1"
 serde = { version = "1", features = ["derive"] }
 ```
 
-Use `downbeat::chrono` and `downbeat::chrono_tz` for dates, times, and zones so their versions
-always match downbeat.
+Use `downbeat::jiff` for dates and times so its version always matches downbeat.
 
 ## Write a task
 
@@ -30,7 +29,7 @@ use downbeat::prelude::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Report {
-    pub date: NaiveDate,
+    pub date: Date,
     pub lines: u32,
 }
 
@@ -72,7 +71,7 @@ fn reports(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(downbeat::chrono_tz::Europe::London);
+    let mut definition = Definition::without_state("Europe/London");
     definition.pipeline("reports", reports);
     definition
 }

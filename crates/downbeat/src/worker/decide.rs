@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::rpc::types::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
-use chrono::Utc;
+use jiff::Timestamp;
 use sqlx::PgPool;
 
 use super::call::CallEnding;
@@ -17,6 +17,7 @@ use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
 use crate::task::{Failure, Limits};
+use crate::zone::IanaZone;
 
 /// Turns how a call ended, and what it warned about, into what to record. The warnings are kept
 /// only when the call ends the run: a call that is tried again starts without them.
@@ -26,13 +27,13 @@ pub(super) fn decide(
     task: &RegisteredTask,
     ending: CallEnding,
     warnings: Vec<String>,
-    started_at: chrono::DateTime<Utc>,
-    now: chrono::DateTime<Utc>,
+    started_at: Timestamp,
+    now: Timestamp,
 ) -> Decision {
     if matches!(ending, CallEnding::Stopped(StopReason::Unreachable)) {
         return unreachable(context, run);
     }
-    let env = DecisionEnv { worker: &context.id, build: &context.build, zone: context.registry.zone, now };
+    let env = DecisionEnv { worker: &context.id, build: &context.build, zone: &context.registry.zone, now };
     decide_pure(env, &task.spec.limits, run.failures, run.timeout_override(), ending, warnings, started_at)
 }
 
@@ -40,15 +41,15 @@ pub(super) fn decide(
 pub(crate) struct DecisionEnv<'a> {
     pub(crate) worker: &'a str,
     pub(crate) build: &'a str,
-    pub(crate) zone: chrono_tz::Tz,
-    pub(crate) now: chrono::DateTime<Utc>,
+    pub(crate) zone: &'a IanaZone,
+    pub(crate) now: Timestamp,
 }
 
 pub(crate) fn decide_date_rule_failed(
     env: DecisionEnv<'_>,
     limits: &Limits,
     failures: i16,
-    started_at: chrono::DateTime<Utc>,
+    started_at: Timestamp,
     error: &str,
 ) -> Decision {
     CallFacts::from_parts(env, limits, failures, started_at).date_rule_failed(error)
@@ -61,7 +62,7 @@ pub(crate) fn decide_pure(
     timeout_override: Option<runs::Timeout>,
     ending: CallEnding,
     warnings: Vec<String>,
-    started_at: chrono::DateTime<Utc>,
+    started_at: Timestamp,
 ) -> Decision {
     let mut decision = decide_call(env, limits, failures, timeout_override, ending, &warnings, started_at);
     if let Decision::End(ending) = &mut decision
@@ -79,7 +80,7 @@ fn decide_call(
     timeout_override: Option<runs::Timeout>,
     ending: CallEnding,
     warnings: &[String],
-    started_at: chrono::DateTime<Utc>,
+    started_at: Timestamp,
 ) -> Decision {
     let facts = CallFacts::from_parts(env, limits, failures, started_at);
     match ending {
@@ -98,7 +99,7 @@ fn decide_call(
                 .with_call(Some(facts.call(CallEnded::Skipped))),
         ),
         CallEnding::Ended(ChildEnding::NotReady(reason)) => {
-            let next = env.now + chrono::TimeDelta::from_std(limits.if_not_ready_wait).unwrap_or_default();
+            let next = crate::time::plus(env.now, limits.if_not_ready_wait);
             Decision::Requeue(Requeue {
                 delay: limits.if_not_ready_wait,
                 until: None,
@@ -213,7 +214,7 @@ pub(super) struct CallFacts<'a> {
     limits: &'a Limits,
     /// This call's attempt number, counting failed calls.
     attempt: u32,
-    started_at: chrono::DateTime<Utc>,
+    started_at: Timestamp,
 }
 
 impl<'a> CallFacts<'a> {
@@ -222,19 +223,14 @@ impl<'a> CallFacts<'a> {
         context: &'a WorkerContext,
         task: &'a RegisteredTask,
         run: &RunRow,
-        started_at: chrono::DateTime<Utc>,
-        now: chrono::DateTime<Utc>,
+        started_at: Timestamp,
+        now: Timestamp,
     ) -> CallFacts<'a> {
-        let env = DecisionEnv { worker: &context.id, build: &context.build, zone: context.registry.zone, now };
+        let env = DecisionEnv { worker: &context.id, build: &context.build, zone: &context.registry.zone, now };
         CallFacts::from_parts(env, &task.spec.limits, run.failures, started_at)
     }
 
-    fn from_parts(
-        env: DecisionEnv<'a>,
-        limits: &'a Limits,
-        failures: i16,
-        started_at: chrono::DateTime<Utc>,
-    ) -> CallFacts<'a> {
+    fn from_parts(env: DecisionEnv<'a>, limits: &'a Limits, failures: i16, started_at: Timestamp) -> CallFacts<'a> {
         CallFacts { env, limits, attempt: u32::try_from(failures).unwrap_or(0) + 1, started_at }
     }
 
@@ -249,7 +245,7 @@ impl<'a> CallFacts<'a> {
     }
 
     fn ran_for(&self) -> Duration {
-        (self.env.now - self.started_at).to_std().unwrap_or_default()
+        crate::time::elapsed(self.started_at, self.env.now)
     }
 
     /// A failed call that never gets another attempt.
@@ -273,7 +269,7 @@ impl<'a> CallFacts<'a> {
         let Some(delay) = limits.wait_before_retry(kind, self.attempt - 1) else {
             return self.fail(failure, final_reason, Some(detail));
         };
-        let next = self.env.now + chrono::TimeDelta::from_std(delay).unwrap_or_default();
+        let next = crate::time::plus(self.env.now, delay);
         Decision::Requeue(Requeue {
             delay,
             until: None,
@@ -361,16 +357,18 @@ mod tests {
     use super::*;
     use crate::task::{Backoff, FailureSet};
 
+    static UTC: IanaZone = IanaZone::UTC;
+
     fn env() -> DecisionEnv<'static> {
-        DecisionEnv { worker: "w-1", build: "test@1", zone: chrono_tz::UTC, now: Utc::now() }
+        DecisionEnv { worker: "w-1", build: "test@1", zone: &UTC, now: Timestamp::now() }
     }
 
     #[test]
     fn decide_pure_uses_passed_now_for_not_ready_and_call_ended_at() {
         let fixed_start =
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 23).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
-        let fixed_now = fixed_start + chrono::TimeDelta::seconds(3);
-        let env = DecisionEnv { worker: "w-1", build: "test@1", zone: chrono_tz::UTC, now: fixed_now };
+            jiff::tz::TimeZone::UTC.to_timestamp(jiff::civil::date(2026, 11, 23).at(10, 0, 0, 0)).unwrap();
+        let fixed_now = fixed_start + jiff::SignedDuration::from_secs(3);
+        let env = DecisionEnv { worker: "w-1", build: "test@1", zone: &UTC, now: fixed_now };
         let mut limits = limits_with(2, &[Failure::Error]);
         limits.if_not_ready_wait = Duration::from_secs(120);
         let decision = decide_pure(
@@ -399,7 +397,7 @@ mod tests {
     #[test]
     fn output_and_skip_end_the_run_and_preserve_warnings() {
         let limits = limits_with(2, &[Failure::Error]);
-        let started = Utc::now();
+        let started = Timestamp::now();
 
         let ok = decide_pure(
             env(),
@@ -433,7 +431,7 @@ mod tests {
     #[test]
     fn not_ready_and_interrupted_requeue_with_expected_counts_and_drop_warnings() {
         let limits = limits_with(0, &[]);
-        let started = Utc::now();
+        let started = Timestamp::now();
 
         let waiting = decide_pure(
             env(),
@@ -467,7 +465,7 @@ mod tests {
     #[test]
     fn retry_matrix_respects_failure_kind_and_remaining_attempts() {
         type Case = (Failure, fn() -> CallEnding, FailedBecause);
-        let started = Utc::now();
+        let started = Timestamp::now();
         let all_kinds = [Failure::Error, Failure::Crash, Failure::Timeout];
 
         let cases: [Case; 3] = [
@@ -503,7 +501,7 @@ mod tests {
     #[test]
     fn non_retryable_endings_fail_immediately_even_with_retries_configured() {
         let limits = limits_with(5, &[Failure::Error, Failure::Crash, Failure::Timeout]);
-        let started = Utc::now();
+        let started = Timestamp::now();
 
         for (ending, expected) in [
             (CallEnding::Ended(ChildEnding::Fail("no retry".into())), FailedBecause::TaskFailed),
@@ -521,7 +519,7 @@ mod tests {
     #[test]
     fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_failure() {
         let limits = limits_with(1, &[Failure::Error]);
-        let started = Utc::now();
+        let started = Timestamp::now();
 
         let retry = decide_pure(
             env(),
@@ -564,7 +562,7 @@ mod tests {
     #[test]
     fn cancel_ends_run_and_lost_lease_records_nothing() {
         let limits = limits_with(2, &[Failure::Error]);
-        let started = Utc::now();
+        let started = Timestamp::now();
 
         let cancelled = decide_pure(
             env(),

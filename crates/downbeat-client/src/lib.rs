@@ -33,6 +33,9 @@ mod task_declaration;
 pub mod types;
 
 pub use client::{Client, ClientStart, Error};
+/// The `jiff` this client's RPC types are written in. Name dates and timestamps through it, as
+/// `downbeat_client::jiff::Timestamp`, so their version always matches the client's.
+pub use jiff;
 pub use request::Request;
 pub use task_declaration::TaskDeclaration;
 

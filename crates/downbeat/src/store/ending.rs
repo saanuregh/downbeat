@@ -2,7 +2,8 @@
 //! the history and creates the children that its ending starts.
 
 use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
@@ -74,14 +75,16 @@ pub(crate) struct HistoryRow {
     pub(crate) task_name: String,
     pub(crate) queue: String,
     pub(crate) priority: i16,
-    pub(crate) due_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) due_at: Timestamp,
     pub(crate) started_by: StartedBy,
     pub(crate) schedule: Option<String>,
     pub(crate) chain_id: Uuid,
     pub(crate) parents: Vec<Uuid>,
     pub(crate) input: Option<Value>,
     pub(crate) input_hash: Option<String>,
-    pub(crate) for_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) for_date: Date,
     pub(crate) turn_key: Option<String>,
     pub(crate) dry_run: bool,
     pub(crate) without_children: bool,
@@ -90,7 +93,8 @@ pub(crate) struct HistoryRow {
     pub(crate) interruptions: i16,
     pub(crate) call_log: Value,
     pub(crate) actor: Option<String>,
-    pub(crate) created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) created_at: Timestamp,
     pub(crate) status: RunStatus,
     pub(crate) skipped_because: Option<SkippedBecause>,
     pub(crate) failed_because: Option<FailedBecause>,
@@ -99,10 +103,13 @@ pub(crate) struct HistoryRow {
     pub(crate) output: Option<Value>,
     pub(crate) stderr_tail: Option<String>,
     pub(crate) warnings: Option<Vec<String>>,
-    pub(crate) started_at: Option<DateTime<Utc>>,
-    pub(crate) finished_at: DateTime<Utc>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) started_at: Option<Timestamp>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) finished_at: Timestamp,
     pub(crate) marked_by: Option<String>,
-    pub(crate) marked_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) marked_at: Option<Timestamp>,
     pub(crate) note: Option<String>,
     pub(crate) expired_quietly: bool,
 }
@@ -118,7 +125,7 @@ pub(crate) struct LockedChain {
 /// it. Everything that changes a chain takes it first, so two parents that end at the same instant
 /// never miss each other. `None` when there is no such chain.
 pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<LockedChain>> {
-    let cancelled_at: Option<Option<DateTime<Utc>>> =
+    let cancelled_at: Option<Option<jiff_sqlx::Timestamp>> =
         sqlx::query_scalar("SELECT cancelled_at FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
             .bind(chain_id)
             .fetch_optional(connection)

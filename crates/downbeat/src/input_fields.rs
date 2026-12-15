@@ -2,14 +2,18 @@
 //! gives the fields, their order, descriptions and kinds.
 
 #[cfg(any(feature = "console", test))]
-use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 #[cfg(any(feature = "console", test))]
-use chrono_tz::Tz;
+use jiff::civil::{Date, DateTime};
+#[cfg(any(feature = "console", test))]
+use jiff::tz::AmbiguousOffset;
 #[cfg(any(feature = "console", test))]
 use serde_json::Map;
 use serde_json::Value;
 
 use crate::task::{FieldShape, ScalarType, Shape};
+#[cfg(any(feature = "console", test))]
+use crate::zone::IanaZone;
 
 /// One field of a start form.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,12 +81,24 @@ pub(crate) enum Current {
     Unset,
 }
 
+/// A calendar date as `YYYY-MM-DD`.
+#[cfg(any(feature = "console", test))]
+pub(crate) fn parse_date(text: &str) -> Option<Date> {
+    if text.len() != "YYYY-MM-DD".len()
+        || !text
+            .bytes()
+            .enumerate()
+            .all(|(at, byte)| if matches!(at, 4 | 7) { byte == b'-' } else { byte.is_ascii_digit() })
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// A wall time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS]`, in no zone yet.
 #[cfg(any(feature = "console", test))]
-pub(crate) fn wall_time(text: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M")
-        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
-        .ok()
+pub(crate) fn wall_time(text: &str) -> Option<DateTime> {
+    DateTime::strptime("%Y-%m-%dT%H:%M", text).or_else(|_| DateTime::strptime("%Y-%m-%dT%H:%M:%S", text)).ok()
 }
 
 /// A wall time skipped by a clock change in the console's zone, so it names no instant.
@@ -94,8 +110,13 @@ pub(crate) struct SkippedTime;
 /// `wall` read in `zone`. A time the clocks repeat takes the earlier instant; one they skip is
 /// refused.
 #[cfg(any(feature = "console", test))]
-pub(crate) fn wall_time_in_zone(wall: NaiveDateTime, zone: Tz) -> Result<DateTime<Utc>, SkippedTime> {
-    wall.and_local_timezone(zone).earliest().map(|at| at.with_timezone(&Utc)).ok_or(SkippedTime)
+pub(crate) fn wall_time_in_zone(wall: DateTime, zone: &IanaZone) -> Result<Timestamp, SkippedTime> {
+    match zone.tz().to_ambiguous_timestamp(wall).offset() {
+        AmbiguousOffset::Unambiguous { offset } | AmbiguousOffset::Fold { before: offset, .. } => {
+            offset.to_timestamp(wall).map_err(|_| SkippedTime)
+        }
+        AmbiguousOffset::Gap { .. } => Err(SkippedTime),
+    }
 }
 
 /// Why one field could not be read.
@@ -260,7 +281,11 @@ fn current_of(kind: &Kind, value: Option<&Value>) -> Current {
 /// with no pair reads as empty text; a `Choices` field takes every non-empty pair of its name. A
 /// date and time without an offset is read in `zone`, the definition's.
 #[cfg(any(feature = "console", test))]
-pub(crate) fn input_from_form(fields: &[Field], pairs: &[(String, String)], zone: Tz) -> Result<Value, FieldErrors> {
+pub(crate) fn input_from_form(
+    fields: &[Field],
+    pairs: &[(String, String)],
+    zone: &IanaZone,
+) -> Result<Value, FieldErrors> {
     let mut input = Map::new();
     let mut errors = Vec::new();
     for field in fields {
@@ -299,7 +324,7 @@ fn picked<'a>(values: &[String], required: bool, posted: impl Iterator<Item = &'
 }
 
 #[cfg(any(feature = "console", test))]
-fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, FieldError> {
+fn read_text(kind: &Kind, required: bool, raw: &str, zone: &IanaZone) -> Result<Value, FieldError> {
     let text = raw.trim();
     if text.is_empty() && *kind != Kind::Boolean {
         return match kind {
@@ -327,17 +352,13 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, 
             .ok()
             .or_else(|| text.parse::<f64>().ok().filter(|number| number.is_finite()).map(Value::from))
             .ok_or(FieldError::Number),
-        Kind::Date => NaiveDate::parse_from_str(text, "%Y-%m-%d")
-            .ok()
-            .filter(|_| text.len() == "YYYY-MM-DD".len())
-            .map(|_| Value::from(text))
-            .ok_or(FieldError::Date),
+        Kind::Date => parse_date(text).map(|_| Value::from(text)).ok_or(FieldError::Date),
         Kind::DateTime => {
-            let time = match DateTime::parse_from_rfc3339(text) {
-                Ok(time) => time.with_timezone(&Utc),
+            let time = match text.parse::<Timestamp>() {
+                Ok(time) => time,
                 Err(_) => wall_time_in_zone(wall_time(text).ok_or(FieldError::DateTime)?, zone)?,
             };
-            Ok(Value::from(time.to_rfc3339_opts(SecondsFormat::Millis, true)))
+            Ok(Value::from(format!("{time:.3}")))
         }
         Kind::Time => match text.len() {
             5 if is_clock(text) => Ok(Value::from(format!("{text}:00"))),
@@ -354,9 +375,9 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: Tz) -> Result<Value, 
 /// A date and time from an earlier input, as a `datetime-local` control shows it: the wall time
 /// in `zone`, which [`input_from_form`] reads back as the same instant. Other text is kept.
 #[cfg(any(feature = "console", test))]
-pub(crate) fn local_date_time(text: &str, zone: Tz) -> String {
-    DateTime::parse_from_rfc3339(text)
-        .map_or_else(|_| text.to_owned(), |time| time.with_timezone(&zone).format("%Y-%m-%dT%H:%M:%S").to_string())
+pub(crate) fn local_date_time(text: &str, zone: &IanaZone) -> String {
+    text.parse::<Timestamp>()
+        .map_or_else(|_| text.to_owned(), |time| zone.local(time).strftime("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
 /// Shows the posted `pairs` in `fields` again, as the person wrote them, such as after an error.

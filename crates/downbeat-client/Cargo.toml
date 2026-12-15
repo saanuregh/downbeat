@@ -14,7 +14,7 @@ categories = ["asynchronous", "api-bindings"]
 sqlx = ["dep:sqlx"]
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

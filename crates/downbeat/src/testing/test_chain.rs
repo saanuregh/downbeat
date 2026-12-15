@@ -6,7 +6,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -34,7 +35,7 @@ pub struct TestChain {
 /// A chain's runs.
 #[derive(Debug)]
 struct Runs {
-    date: NaiveDate,
+    date: Date,
     first_task: &'static str,
     /// Why the chain's first task has no run, for a chain an occurrence started without one.
     no_run: Option<String>,
@@ -47,7 +48,7 @@ pub struct Waiting {
     /// The run's task.
     pub task: &'static str,
     /// When it is decided again: its date's `not_before`.
-    pub until: DateTime<Utc>,
+    pub until: Timestamp,
     /// Why it waits, as the engine words it.
     pub reason: String,
 }
@@ -59,9 +60,9 @@ pub(super) struct NewRun {
     pub(super) started_by: StartedBy,
     pub(super) schedule: Option<String>,
     pub(super) input: Option<Value>,
-    pub(super) due_at: DateTime<Utc>,
-    pub(super) run_at: DateTime<Utc>,
-    pub(super) expires_at: Option<DateTime<Utc>>,
+    pub(super) due_at: Timestamp,
+    pub(super) run_at: Timestamp,
+    pub(super) expires_at: Option<Timestamp>,
 }
 
 /// One run of the chain.
@@ -69,7 +70,7 @@ pub(super) struct NewRun {
 struct ChainRun {
     id: Uuid,
     new: NewRun,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     /// Its parent runs, in its link's order; empty for the chain's first run.
     parents: Vec<Uuid>,
     /// Its input as preparing built it, with its hash and turn; `None` until then, and when it
@@ -81,7 +82,7 @@ struct ChainRun {
 #[derive(Debug, Clone)]
 enum RunState {
     /// Decided again at `until`, once the clock reaches it.
-    Waiting { until: DateTime<Utc>, reason: String },
+    Waiting { until: Timestamp, reason: String },
     /// Its function would be called now.
     Ready,
     /// Ended: by a condition, with its reason, or by the test, with none.
@@ -90,7 +91,7 @@ enum RunState {
 
 impl TestChain {
     /// A chain whose first run is `run`, for `date`, decided at once.
-    pub(super) fn begin(shared_handle: Arc<Mutex<Shared>>, shared: &mut Shared, date: NaiveDate, run: NewRun) -> Self {
+    pub(super) fn begin(shared_handle: Arc<Mutex<Shared>>, shared: &mut Shared, date: Date, run: NewRun) -> Self {
         let mut runs = Runs { date, first_task: run.task, no_run: None, list: Vec::new() };
         runs.add(shared, run, Vec::new());
         runs.catch_up(shared);
@@ -98,7 +99,7 @@ impl TestChain {
     }
 
     /// A chain whose first task has no run, for this reason.
-    pub(super) fn no_run(shared: Arc<Mutex<Shared>>, date: NaiveDate, task: &'static str, reason: String) -> Self {
+    pub(super) fn no_run(shared: Arc<Mutex<Shared>>, date: Date, task: &'static str, reason: String) -> Self {
         let runs = Runs { date, first_task: task, no_run: Some(reason), list: Vec::new() };
         TestChain { shared, runs: RefCell::new(runs) }
     }
@@ -278,7 +279,7 @@ impl Runs {
 
     /// Expires a waiting or ready run whose stored `expires_at` or latest start has passed by
     /// `now`.
-    fn expire_if_past(&mut self, shared: &Shared, index: usize, now: DateTime<Utc>) {
+    fn expire_if_past(&mut self, shared: &Shared, index: usize, now: Timestamp) {
         if !matches!(self.list[index].state, RunState::Waiting { .. } | RunState::Ready) {
             return;
         }
@@ -377,7 +378,7 @@ impl Runs {
     }
 
     /// Decides the run at `now` as a worker would: by its stored times, then by preparing it.
-    fn decide(&mut self, shared: &Shared, index: usize, now: DateTime<Utc>) -> RunState {
+    fn decide(&mut self, shared: &Shared, index: usize, now: Timestamp) -> RunState {
         let registry = &shared.registry;
         let run = &self.list[index];
         let new = &run.new;

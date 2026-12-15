@@ -3,7 +3,7 @@
 //! New York moved from 02:00 EST to 03:00 EDT on 2026-03-08 and from 02:00 EDT back to 01:00 EST on
 //! 2026-11-01.
 
-use chrono::{DateTime, TimeZone, Utc};
+use downbeat::jiff::tz::Offset;
 use downbeat::prelude::*;
 use downbeat::testing::Schedules;
 
@@ -22,13 +22,13 @@ fn clock(pipeline: &mut Pipeline) {
 }
 
 fn schedules() -> Schedules {
-    let mut definition = Definition::without_state(chrono_tz::America::New_York);
+    let mut definition = Definition::without_state("America/New_York");
     definition.pipeline("clock", clock);
     Schedules::of(definition).unwrap()
 }
 
-fn utc(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, month, day, hour, minute, 0).unwrap()
+fn utc(month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+    Offset::UTC.to_timestamp(Date::new(2026, month, day).unwrap().at(hour, minute, 0, 0)).unwrap()
 }
 
 #[test]

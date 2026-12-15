@@ -4,13 +4,14 @@
 use std::time::Duration;
 
 use crate::rpc::types::{QueuedBecause, RunStatus};
-use chrono::{DateTime, NaiveDate, Timelike as _, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::dates::{Bound, Finishing, LatestStart, SetBy, StartWithin};
 use crate::task::Turn;
 use crate::units::format_duration;
+use crate::zone::IanaZone;
 
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
 /// their start is shared by everything made in the same moment and only their end tells them apart.
@@ -19,8 +20,8 @@ pub(crate) fn short(id: Uuid) -> String {
     hex[hex.len() - 8..].to_owned()
 }
 
-fn clock(at: DateTime<Utc>, zone: Tz) -> String {
-    at.with_timezone(&zone).format("%H:%M").to_string()
+fn clock(at: Timestamp, zone: &IanaZone) -> String {
+    zone.local(at).strftime("%H:%M").to_string()
 }
 
 pub(crate) fn succeeded() -> String {
@@ -54,7 +55,7 @@ pub(crate) fn link_not_taken(parents: &[&str], rule: &str) -> String {
 
 /// A run its link with `.when_changed()` started, whose `parents` handed over what they had handed
 /// over behind the child's last success through the link for the date, which finished at `since`.
-pub(crate) fn parent_output_unchanged(parents: &[&str], since: DateTime<Utc>, zone: Tz) -> String {
+pub(crate) fn parent_output_unchanged(parents: &[&str], since: Timestamp, zone: &IanaZone) -> String {
     format!("Skipped: what {} handed over is unchanged since the run at {}.", parents.join(" and "), clock(since, zone))
 }
 
@@ -64,18 +65,18 @@ pub(crate) fn already_done(by: Uuid) -> String {
     format!("Skipped: already done by run {}.", short(by))
 }
 
-pub(crate) fn not_latest_date(date: NaiveDate, newer: NaiveDate) -> String {
+pub(crate) fn not_latest_date(date: Date, newer: Date) -> String {
     format!("Skipped: only the latest date runs; {date} is older than {newer}, which has run.")
 }
 
 /// A date that `rule`, a schedule's `.on` rule or a task's `dates` rule, is false for.
-pub(crate) fn not_one_of(date: NaiveDate, rule: &str) -> String {
+pub(crate) fn not_one_of(date: Date, rule: &str) -> String {
     format!("{date} is not one of {rule}")
 }
 
 /// An occurrence on `date`, a date its entry's `.instead_on` rule `rule` is true for, so these
 /// replacement schedules run instead.
-pub(crate) fn replaced(date: NaiveDate, rule: &str, replacements: &[String]) -> String {
+pub(crate) fn replaced(date: Date, rule: &str, replacements: &[String]) -> String {
     let (runs, names) = match replacements {
         [] => ("runs", "nothing".to_owned()),
         [one] => ("runs", one.clone()),
@@ -85,7 +86,7 @@ pub(crate) fn replaced(date: NaiveDate, rule: &str, replacements: &[String]) -> 
 }
 
 /// A run for `date`, a date the task's `dates` rule, `rule`, is false for.
-pub(crate) fn date_off(date: NaiveDate, rule: &str) -> String {
+pub(crate) fn date_off(date: Date, rule: &str) -> String {
     format!("Skipped: {}.", not_one_of(date, rule))
 }
 
@@ -98,7 +99,7 @@ pub(crate) fn run_now_skipped(schedule: &str, reason: &str, task: &str) -> Strin
 }
 
 /// A run that waits for its date's `not_before`, the time its function gave.
-pub(crate) fn waiting_for_date(date: NaiveDate, not_before: &Bound, zone: Tz) -> String {
+pub(crate) fn waiting_for_date(date: Date, not_before: &Bound, zone: &IanaZone) -> String {
     format!(
         "Waiting until {}, the earliest {date}'s run may start ({}).",
         local_time(not_before.at, zone),
@@ -108,7 +109,7 @@ pub(crate) fn waiting_for_date(date: NaiveDate, not_before: &Bound, zone: Tz) ->
 
 /// A run that would start a call after its latest start: its date's `start_by`, its date's
 /// `finish_by` less the call, or its task's `start_within` after it became due.
-pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, zone: Tz) -> String {
+pub(crate) fn past_latest_start(date: Date, latest: &LatestStart, zone: &IanaZone) -> String {
     format!(
         "Expired: its latest start for {date} was {} ({}).",
         latest_start_time(latest, zone),
@@ -118,7 +119,7 @@ pub(crate) fn past_latest_start(date: NaiveDate, latest: &LatestStart, zone: Tz)
 
 /// A latest start as a local time: to the minute when a `start_by` sets it, and to the second
 /// otherwise, since it is then a time plus or less a duration.
-pub(crate) fn latest_start_time(latest: &LatestStart, zone: Tz) -> String {
+pub(crate) fn latest_start_time(latest: &LatestStart, zone: &IanaZone) -> String {
     match latest.set_by {
         SetBy::StartBy(_) => local_time(latest.at, zone),
         SetBy::FinishBy { .. } | SetBy::StartWithin(_) => local_time_to_the_second(latest.at, zone),
@@ -128,7 +129,7 @@ pub(crate) fn latest_start_time(latest: &LatestStart, zone: Tz) -> String {
 /// Why a latest start is when it is: the time function that set it, and when it is the
 /// `finish_by`, the deadline and the call it leaves room for; or the task's `start_within` and when
 /// the run became due.
-pub(crate) fn latest_start_basis(latest: &LatestStart, zone: Tz) -> String {
+pub(crate) fn latest_start_basis(latest: &LatestStart, zone: &IanaZone) -> String {
     match latest.set_by {
         SetBy::StartBy(function) => function.to_owned(),
         SetBy::FinishBy { function, finishing: Finishing { by, longest_call: Some(call) } } => format!(
@@ -149,21 +150,21 @@ pub(crate) fn latest_start_basis(latest: &LatestStart, zone: Tz) -> String {
 }
 
 /// A date and time in `zone`, with its seconds when they are not zero.
-fn local_time_to_the_second(at: DateTime<Utc>, zone: Tz) -> String {
-    let local = at.with_timezone(&zone);
-    local.format(if local.second() == 0 { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d %H:%M:%S" }).to_string()
+fn local_time_to_the_second(at: Timestamp, zone: &IanaZone) -> String {
+    let local = zone.local(at);
+    local.strftime(if local.second() == 0 { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d %H:%M:%S" }).to_string()
 }
 
 /// A date and time in `zone`, for a time that may be on another day.
-pub(crate) fn local_time(at: DateTime<Utc>, zone: Tz) -> String {
-    at.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string()
+pub(crate) fn local_time(at: Timestamp, zone: &IanaZone) -> String {
+    zone.local(at).strftime("%Y-%m-%d %H:%M").to_string()
 }
 
 pub(crate) fn need_unmet(task: &str, what: &str) -> String {
     format!("{task} has not succeeded {what}")
 }
 
-pub(crate) fn not_ready(reason: &str, next: DateTime<Utc>, zone: Tz) -> String {
+pub(crate) fn not_ready(reason: &str, next: Timestamp, zone: &IanaZone) -> String {
     format!("Not ready, next check {}: {reason}.", clock(next, zone))
 }
 
@@ -179,14 +180,14 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
 }
 
 /// A run waiting while another date's try of its task with the same input runs (rule 2).
-pub(crate) fn waiting_for_try(holder: Uuid, holder_date: NaiveDate) -> String {
+pub(crate) fn waiting_for_try(holder: Uuid, holder_date: Date) -> String {
     format!(
         "Queued: waiting for run {}, which is running this task with the same input for {holder_date}.",
         short(holder)
     )
 }
 
-pub(crate) fn another_attempt(attempt: u32, attempts: u32, error: &str, next: DateTime<Utc>, zone: Tz) -> String {
+pub(crate) fn another_attempt(attempt: u32, attempts: u32, error: &str, next: Timestamp, zone: &IanaZone) -> String {
     format!(
         "Attempt {attempt} of {attempts} failed ({}); attempt {} at {}.",
         first_line(error),
@@ -314,18 +315,18 @@ pub(crate) fn running(worker: Option<&str>, running_for: Option<Duration>) -> St
 }
 
 /// When a pause ends, in UTC: `until 2026-11-20 18:00 UTC`, or `until resumed`.
-pub(crate) fn pause_until(until: Option<DateTime<Utc>>) -> String {
-    until.map_or_else(|| "until resumed".to_owned(), |until| format!("until {}", until.format("%Y-%m-%d %H:%M UTC")))
+pub(crate) fn pause_until(until: Option<Timestamp>) -> String {
+    until.map_or_else(|| "until resumed".to_owned(), |until| format!("until {}", until.strftime("%Y-%m-%d %H:%M UTC")))
 }
 
 /// A queued run that a pause holds.
-pub(crate) fn held_by_pause(by: &str, until: Option<DateTime<Utc>>, note: &str) -> String {
+pub(crate) fn held_by_pause(by: &str, until: Option<Timestamp>, note: &str) -> String {
     format!("Held: paused by {by} {} ({note}).", pause_until(until))
 }
 
 /// A queued run due later, with no reason stored.
-pub(crate) fn queued_until(at: DateTime<Utc>) -> String {
-    format!("Queued until {}.", at.format("%H:%M:%S UTC"))
+pub(crate) fn queued_until(at: Timestamp) -> String {
+    format!("Queued until {}.", at.strftime("%H:%M:%S UTC"))
 }
 
 /// A queued run that is due and neither paused nor waiting its turn, waiting `waited` so far.
@@ -419,9 +420,9 @@ pub(crate) fn worker_lost(worker: &str, running_for: Duration) -> String {
 /// A queued run that expired, saying what it was waiting for by its queued-because code, read as
 /// `paused` when a pause held it.
 pub(crate) fn expired(
-    due_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    zone: Tz,
+    due_at: Timestamp,
+    expires_at: Timestamp,
+    zone: &IanaZone,
     queued_because: Option<QueuedBecause>,
 ) -> String {
     let why = match queued_because {
@@ -459,7 +460,7 @@ pub(crate) fn joined(run_id: Uuid) -> String {
 
 /// An occurrence whose queued run a later scheduled occurrence of the same work took over; `by` is
 /// that occurrence's schedule and due time, `None` once the run is no longer kept.
-pub(crate) fn taken_over(run_id: Uuid, by: Option<(&str, DateTime<Utc>)>, zone: Tz) -> String {
+pub(crate) fn taken_over(run_id: Uuid, by: Option<(&str, Timestamp)>, zone: &IanaZone) -> String {
     match by {
         Some((schedule, due_at)) => format!(
             "Taken over by {schedule}'s occurrence due at {}, which asked for the same work while run {} was still queued.",
@@ -482,7 +483,7 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text).trim_end_matches('.')
 }
 
-pub(crate) fn backfill_stopped_at(date: NaiveDate, failed: &str) -> String {
+pub(crate) fn backfill_stopped_at(date: Date, failed: &str) -> String {
     format!("Stopped at {date}: {failed}.")
 }
 

@@ -3,9 +3,12 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+
+use super::pg_time;
 
 /// Records that a server has these schedules, with each one's times hash, off status, and build.
 /// A new active schedule starts from now (an off task's schedule stays dormant with `next_due_at`
@@ -74,18 +77,19 @@ pub(crate) async fn lock_due(
     connection: &mut PgConnection,
     names: &[String],
     limit: i64,
-    due_by: DateTime<Utc>,
-) -> sqlx::Result<Vec<(String, DateTime<Utc>, DateTime<Utc>)>> {
-    sqlx::query_as(
+    due_by: Timestamp,
+) -> sqlx::Result<Vec<(String, Timestamp, Timestamp)>> {
+    let rows: Vec<(String, jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT schedule, watermark, now() FROM downbeat.schedule_state
           WHERE schedule = ANY($1) AND next_due_at <= $3
           ORDER BY next_due_at LIMIT $2 FOR UPDATE SKIP LOCKED",
     )
     .bind(names)
     .bind(limit)
-    .bind(due_by)
+    .bind(due_by.to_sqlx())
     .fetch_all(connection)
-    .await
+    .await?;
+    Ok(rows.into_iter().map(|(schedule, watermark, now)| (schedule, watermark.to_jiff(), now.to_jiff())).collect())
 }
 
 /// Makes a schedule due again `after` from now, recording `build` so the 60-second heartbeat
@@ -118,8 +122,8 @@ pub(crate) async fn due_now(connection: &mut PgConnection, schedule: &str) -> sq
 pub(crate) async fn fired(
     connection: &mut PgConnection,
     schedule: &str,
-    now: DateTime<Utc>,
-    next: Option<DateTime<Utc>>,
+    now: Timestamp,
+    next: Option<Timestamp>,
     build: &str,
 ) -> sqlx::Result<()> {
     sqlx::query(
@@ -128,8 +132,8 @@ pub(crate) async fn fired(
           WHERE schedule = $1",
     )
     .bind(schedule)
-    .bind(now)
-    .bind(next)
+    .bind(now.to_sqlx())
+    .bind(next.map(ToSqlx::to_sqlx))
     .bind(build)
     .execute(connection)
     .await?;
@@ -138,7 +142,9 @@ pub(crate) async fn fired(
 
 /// The database's now, then a schedule and, while it cannot fire, its first failure and latest
 /// error; all but now are null when no schedule has state.
-pub(crate) type StateRow = (DateTime<Utc>, Option<String>, Option<DateTime<Utc>>, Option<String>);
+pub(crate) type StateRow = (Timestamp, Option<String>, Option<Timestamp>, Option<String>);
+
+type RawStateRow = (jiff_sqlx::Timestamp, Option<String>, Option<jiff_sqlx::Timestamp>, Option<String>);
 
 /// Each of these schedules (with its task, in the same order) that cannot fire, with when it began
 /// failing and its latest error, and the database's now.
@@ -151,27 +157,33 @@ pub(crate) async fn states(
     names: &[&str],
     tasks: &[&str],
 ) -> sqlx::Result<Vec<StateRow>> {
-    sqlx::query_as(
+    let rows: Vec<RawStateRow> = sqlx::query_as(
         "SELECT now(), state.schedule, first_failure.at, latest_failure.detail->>'error'
-           FROM (SELECT 1) AS one
-           LEFT JOIN (downbeat.schedule_state AS state
-                      JOIN unnest($1::text[], $2::text[]) AS registered(schedule, task)
-                        ON registered.schedule = state.schedule) ON true
-           LEFT JOIN LATERAL (
-                SELECT at FROM downbeat.audit
-                 WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
-                   AND task_name = registered.task AND schedule = state.schedule AND at > state.watermark
-                 ORDER BY at LIMIT 1) AS first_failure ON true
-           LEFT JOIN LATERAL (
-                SELECT detail FROM downbeat.audit
-                 WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
-                   AND task_name = registered.task AND schedule = state.schedule AND at > state.watermark
-                 ORDER BY at DESC LIMIT 1) AS latest_failure ON true",
+               FROM (SELECT 1) AS one
+               LEFT JOIN (downbeat.schedule_state AS state
+                          JOIN unnest($1::text[], $2::text[]) AS registered(schedule, task)
+                            ON registered.schedule = state.schedule) ON true
+               LEFT JOIN LATERAL (
+                    SELECT at FROM downbeat.audit
+                     WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
+                       AND task_name = registered.task AND schedule = state.schedule AND at > state.watermark
+                     ORDER BY at LIMIT 1) AS first_failure ON true
+               LEFT JOIN LATERAL (
+                    SELECT detail FROM downbeat.audit
+                     WHERE action = 'event' AND detail->>'event' = 'schedule_failed'
+                       AND task_name = registered.task AND schedule = state.schedule AND at > state.watermark
+                     ORDER BY at DESC LIMIT 1) AS latest_failure ON true",
     )
     .bind(names)
     .bind(tasks)
     .fetch_all(executor)
-    .await
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(now, schedule, first_failure, error)| {
+            (now.to_jiff(), schedule, first_failure.map(jiff_sqlx::Timestamp::to_jiff), error)
+        })
+        .collect())
 }
 
 /// Records a scheduled request that made no run, apart from runs, so the calendar can show where
@@ -180,7 +192,7 @@ pub(crate) async fn states(
 pub(crate) async fn record_no_run(
     connection: &mut PgConnection,
     schedule: &str,
-    due_at: DateTime<Utc>,
+    due_at: Timestamp,
     run_id: Uuid,
     because: NoRunBecause,
 ) -> sqlx::Result<()> {
@@ -190,7 +202,7 @@ pub(crate) async fn record_no_run(
             SET run_id = EXCLUDED.run_id, recorded_at = now(), skipped_because = EXCLUDED.skipped_because",
     )
     .bind(schedule)
-    .bind(due_at)
+    .bind(due_at.to_sqlx())
     .bind(run_id)
     .bind(because.as_str())
     .execute(connection)
@@ -230,18 +242,19 @@ impl NoRunBecause {
 /// A scheduled request that made no run, as the calendar reads it.
 pub(crate) struct NoRun {
     pub(crate) schedule: String,
-    pub(crate) due_at: DateTime<Utc>,
+    pub(crate) due_at: Timestamp,
     pub(crate) run_id: Uuid,
-    pub(crate) at: DateTime<Utc>,
+    pub(crate) at: Timestamp,
     pub(crate) because: NoRunBecause,
     /// For [`NoRunBecause::TakenOver`], the schedule and due time of the occurrence the run is
     /// now for; `None` once the run is no longer kept.
-    pub(crate) taken_by: Option<(String, DateTime<Utc>)>,
+    pub(crate) taken_by: Option<(String, Timestamp)>,
 }
 
 /// An `occurrence_without_run` row as read: schedule, due time, run, when, why it made no run, and
 /// for a run taken over, the schedule and due time the run now has.
-type NoRunRow = (String, DateTime<Utc>, Uuid, DateTime<Utc>, String, Option<String>, Option<DateTime<Utc>>);
+type NoRunRow =
+    (String, jiff_sqlx::Timestamp, Uuid, jiff_sqlx::Timestamp, String, Option<String>, Option<jiff_sqlx::Timestamp>);
 
 /// The requests of each schedule due between its first and last time that made no run, each run
 /// taken over with the occurrence it is now for, read from the run wherever it is. A row whose
@@ -250,8 +263,8 @@ type NoRunRow = (String, DateTime<Utc>, Uuid, DateTime<Utc>, String, Option<Stri
 pub(crate) async fn no_runs_between(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    firsts: &[DateTime<Utc>],
-    lasts: &[DateTime<Utc>],
+    firsts: &[Timestamp],
+    lasts: &[Timestamp],
 ) -> sqlx::Result<Vec<NoRun>> {
     let rows: Vec<NoRunRow> = sqlx::query_as(
         "SELECT o.schedule, o.due_at, o.run_id, o.recorded_at, o.skipped_because,
@@ -262,15 +275,22 @@ pub(crate) async fn no_runs_between(
            LEFT JOIN downbeat.run_history h ON h.run_id = o.run_id AND o.skipped_because = 'taken_over'",
     )
     .bind(schedules)
-    .bind(firsts)
-    .bind(lasts)
+    .bind(pg_time::timestamps(firsts))
+    .bind(pg_time::timestamps(lasts))
     .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()
         .filter_map(|(schedule, due_at, run_id, at, because, taken_by, taken_due_at)| {
             let because = NoRunBecause::from_stored(&because)?;
-            Some(NoRun { schedule, due_at, run_id, at, because, taken_by: taken_by.zip(taken_due_at) })
+            Some(NoRun {
+                schedule,
+                due_at: due_at.to_jiff(),
+                run_id,
+                at: at.to_jiff(),
+                because,
+                taken_by: taken_by.zip(taken_due_at.map(jiff_sqlx::Timestamp::to_jiff)),
+            })
         })
         .collect())
 }

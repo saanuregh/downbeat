@@ -1,6 +1,6 @@
 //! Runs: a run's view and detail, its calls, a run in a few fields, and what a start did.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -44,13 +44,13 @@ pub struct RunView {
     /// Its priority in the queue; higher runs first.
     pub priority: i16,
     /// When it may start.
-    pub due_at: DateTime<Utc>,
+    pub due_at: Timestamp,
     /// When it was created.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// When its function was first called.
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     /// When it finished.
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<Timestamp>,
     /// The attempt number, counting failed calls.
     pub attempt: i32,
     /// How many attempts the task allows.
@@ -78,11 +78,11 @@ pub struct RunView {
     /// Set when a person, not the task, recorded the outcome.
     pub marked_by: Option<String>,
     /// When they did.
-    pub marked_at: Option<DateTime<Utc>>,
+    pub marked_at: Option<Timestamp>,
     /// The note the person wrote when they marked it.
     pub note: Option<String>,
     /// The date the run is for.
-    pub for_date: NaiveDate,
+    pub for_date: Date,
     /// Set on an expired run whose task's entry or schedule says `.expire_quietly()`: it needs no
     /// attention. Absent from servers before it was added, which read as false.
     #[serde(default)]
@@ -103,7 +103,7 @@ impl RunView {
             task: task.into(),
             status,
             started_by: StartedBy::Client,
-            finished_at: Some(Utc::now()),
+            finished_at: Some(Timestamp::now()),
             ..RunView::default()
         }
     }
@@ -145,9 +145,9 @@ pub struct CallView {
     /// The worker's build, its `DOWNBEAT_BUILD` label.
     pub build: String,
     /// When the call started.
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// When it ended.
-    pub ended_at: DateTime<Utc>,
+    pub ended_at: Timestamp,
     /// How it ended.
     pub ended: CallEnded,
 }
@@ -163,7 +163,7 @@ pub struct RunSummary {
     pub reason: String,
     /// When it finished; for an unfinished run, when it was created; for a scheduled start that
     /// joined another run, or found its work already done, when that was recorded.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// Whether the run needs attention, by [`RunView::needs_attention`]; false for an unfinished
     /// run and a start that made no run. Absent from servers before it was added, which read as
     /// false.

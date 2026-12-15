@@ -1,34 +1,31 @@
 //! The accounts pipeline: its branches and its schedules.
 
 use downbeat::Outcome;
-use downbeat::chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
+use downbeat::jiff::civil::{Date, Time};
 use downbeat::testing::{Schedules, TestRun};
 
+use super::{date, utc};
 use crate::accounts::{RefreshReport, refresh_token};
 use crate::{Deployment, definition_for};
 
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+fn time(hour: i8, minute: i8) -> Time {
+    Time::new(hour, minute, 0, 0).unwrap()
 }
 
-fn time(hour: u32, minute: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
-}
-
-fn times(deployment: Deployment, schedule: &str, on: NaiveDate) -> Vec<NaiveTime> {
+fn times(deployment: Deployment, schedule: &str, on: Date) -> Vec<Time> {
     let schedules = Schedules::of(definition_for(deployment)).unwrap();
     schedules.on(schedule, on).unwrap().iter().map(|occurrence| occurrence.local().time()).collect()
 }
 
 #[tokio::test]
 async fn a_refresh_on_an_odd_day_has_one_failure() {
-    let run = TestRun::new(refresh_token).clock_at(Utc.with_ymd_and_hms(2026, 11, 23, 2, 3, 0).unwrap());
+    let run = TestRun::new(refresh_token).clock_at(utc(2026, 11, 23, 2, 3));
     assert_eq!(refresh_token.test(&run).await, Outcome::Succeeded(RefreshReport { refreshed: 2, failed: 1 }));
 }
 
 #[tokio::test]
 async fn a_refresh_on_an_even_day_refreshes_every_token() {
-    let run = TestRun::new(refresh_token).clock_at(Utc.with_ymd_and_hms(2026, 11, 24, 2, 3, 0).unwrap());
+    let run = TestRun::new(refresh_token).clock_at(utc(2026, 11, 24, 2, 3));
     assert_eq!(refresh_token.test(&run).await, Outcome::Succeeded(RefreshReport { refreshed: 3, failed: 0 }));
 }
 

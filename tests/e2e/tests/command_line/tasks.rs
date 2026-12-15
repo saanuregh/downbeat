@@ -83,7 +83,7 @@ fn tasks_notes_the_date_and_dry_run_a_task_takes() {
 
     let (ok, printed) = support::e2e_app(&["tasks", "takes_a_day"]);
     assert!(ok, "{printed}");
-    assert!(printed.contains("Input: chrono::NaiveDate, as JSON (date)"), "a whole input of one type: {printed}");
+    assert!(printed.contains("Input: jiff::civil::Date, as JSON (date)"), "a whole input of one type: {printed}");
     assert!(printed.contains(r#"--input '"<date>"'"#), "{printed}");
 }
 

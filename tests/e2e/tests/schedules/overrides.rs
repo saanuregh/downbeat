@@ -6,13 +6,15 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use downbeat::rpc::types::{
     BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideRequest, OverrideView, Page, PageRequest,
 };
 use downbeat::rpc::{Code, Request};
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
 use support::rpc::{Rpc, local_rpc_in, refusal};
-use support::{Database, SOON, eventually};
+use support::{Database, SOON, eventually, utc_at, utc_date};
 
 /// Saves an override; answers its new ids.
 async fn add_override(rpc: &Rpc, request: &OverrideRequest) -> Vec<i64> {
@@ -20,12 +22,7 @@ async fn add_override(rpc: &Rpc, request: &OverrideRequest) -> Vec<i64> {
 }
 
 /// A page of overrides, of one date or all.
-async fn overrides(
-    rpc: &Rpc,
-    date: Option<NaiveDate>,
-    limit: Option<u32>,
-    cursor: Option<String>,
-) -> Page<OverrideView> {
+async fn overrides(rpc: &Rpc, date: Option<Date>, limit: Option<u32>, cursor: Option<String>) -> Page<OverrideView> {
     rpc.call(Request::OverridesList { date, page: PageRequest { limit, cursor } }).await
 }
 
@@ -43,20 +40,18 @@ async fn start_backfill(rpc: &Rpc, request: BackfillRequest) {
     let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
 }
 
-fn request(schedule: &str, date: NaiveDate, note: &str) -> OverrideRequest {
+fn request(schedule: &str, date: Date, note: &str) -> OverrideRequest {
     OverrideRequest::new([schedule], date, note)
 }
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 /// The first 31st whose 09:00, the first time of `three_times_on_the_31st`, is still to come.
-fn next_31st_after(after: DateTime<Utc>) -> NaiveDate {
-    after
-        .date_naive()
-        .iter_days()
-        .find(|day| day.day() == 31 && day.and_hms_opt(9, 0, 0).unwrap().and_utc() > after)
+fn next_31st_after(after: Timestamp) -> Date {
+    std::iter::successors(Some(utc_date(after)), |day| day.tomorrow().ok())
+        .find(|day| day.day() == 31 && utc_at(*day, Time::new(9, 0, 0, 0).unwrap()) > after)
         .unwrap()
 }
 
@@ -71,7 +66,7 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
             .entries
             .iter()
             .filter(|entry| entry.schedule == "three_times_on_the_31st")
-            .map(|entry| entry.at.format("%H:%M").to_string())
+            .map(|entry| TimeZone::UTC.to_datetime(entry.at).strftime("%H:%M").to_string())
             .collect()
     };
     let normal = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
@@ -128,15 +123,14 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let pool = &database.pool;
-    let next_due_is = |at: DateTime<Utc>| {
+    let next_due_is = |at: Timestamp| {
         format!(
             "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state
-                             WHERE schedule = 'three_times_on_the_31st' AND next_due_at = '{}'::timestamptz)",
-            at.to_rfc3339()
+                             WHERE schedule = 'three_times_on_the_31st' AND next_due_at = '{at}'::timestamptz)"
         )
     };
-    let first = next_31st_after(Utc::now());
-    let first_time = first.and_hms_opt(9, 0, 0).unwrap().and_utc();
+    let first = next_31st_after(Timestamp::now());
+    let first_time = utc_at(first, Time::new(9, 0, 0, 0).unwrap());
     eventually(pool, &next_due_is(first_time), SOON).await;
     let put_off = || async {
         sqlx::query(
@@ -149,7 +143,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     put_off().await;
 
     let saved = add_override(&rpc, &request("three_times_on_the_31st", first, "a test")).await;
-    let second_time = next_31st_after(first_time).and_hms_opt(9, 0, 0).unwrap().and_utc();
+    let second_time = utc_at(next_31st_after(first_time), Time::new(9, 0, 0, 0).unwrap());
     eventually(pool, &next_due_is(second_time), Duration::from_secs(5)).await;
 
     put_off().await;

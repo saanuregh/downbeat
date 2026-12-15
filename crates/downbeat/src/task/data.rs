@@ -198,6 +198,14 @@ pub(crate) enum ScalarType {
 impl ScalarType {
     /// The plain type `name`, written without spaces, stands for; `None` for any other type.
     pub(crate) fn of(name: &str) -> Option<ScalarType> {
+        // Jiff's short names (`Date`, `Time`, `Timestamp`) can collide with product structs, so
+        // match only qualified Jiff paths (which `field_type_name` emits for real Jiff fields).
+        match name {
+            "jiff::civil::Date" | "downbeat::jiff::civil::Date" => return Some(ScalarType::Date),
+            "jiff::civil::Time" | "downbeat::jiff::civil::Time" => return Some(ScalarType::Time),
+            "jiff::Timestamp" | "downbeat::jiff::Timestamp" => return Some(ScalarType::DateTime),
+            _ => {}
+        }
         let last = name.rsplit("::").next().unwrap_or(name);
         Some(match last {
             "()" => ScalarType::Unit,
@@ -207,13 +215,41 @@ impl ScalarType {
             "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => ScalarType::Integer,
             "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => ScalarType::NotNegative,
             "f32" | "f64" => ScalarType::Number,
-            "NaiveDate" => ScalarType::Date,
-            "NaiveTime" => ScalarType::Time,
             "Uuid" => ScalarType::Uuid,
-            _ if last.starts_with("DateTime<") => ScalarType::DateTime,
             _ => return None,
         })
     }
+}
+
+/// Canonicalizes the `FieldShape.type_name` of a struct field when its actual Rust type is one of
+/// the three Jiff scalar types (or an `Option`/`Vec` wrapper around one), so `Date`/`Time`/
+/// `Timestamp` imported via `prelude` or type aliases are recognised while unrelated user types of
+/// the same short name are not.
+#[doc(hidden)]
+pub fn field_type_name<T: 'static>(written: &str) -> String {
+    use jiff::Timestamp;
+    use jiff::civil::{Date, Time};
+    use std::any::TypeId;
+
+    macro_rules! jiff_names {
+        ($($ty:ty => $name:literal),* $(,)?) => {
+            [
+                $((TypeId::of::<$ty>(), $name),)*
+                $((TypeId::of::<Option<$ty>>(), concat!("Option<", $name, ">")),)*
+                $((TypeId::of::<Vec<$ty>>(), concat!("Vec<", $name, ">")),)*
+                $((TypeId::of::<Option<Vec<$ty>>>(), concat!("Option<Vec<", $name, ">>")),)*
+                $((TypeId::of::<Vec<Option<$ty>>>(), concat!("Vec<Option<", $name, ">>")),)*
+            ]
+        };
+    }
+
+    let id = TypeId::of::<T>();
+    let known = jiff_names!(
+        Date => "jiff::civil::Date",
+        Time => "jiff::civil::Time",
+        Timestamp => "jiff::Timestamp",
+    );
+    known.into_iter().find_map(|(known_id, name)| (known_id == id).then_some(name)).unwrap_or(written).to_owned()
 }
 
 macro_rules! plain_task_data {
@@ -306,9 +342,9 @@ plain_task_data!(
     f32,
     f64,
     String,
-    chrono::NaiveDate,
-    chrono::NaiveTime,
-    chrono::DateTime<chrono::Utc>,
+    jiff::civil::Date,
+    jiff::civil::Time,
+    jiff::Timestamp,
     uuid::Uuid,
     Value,
 );
@@ -459,7 +495,7 @@ mod tests {
             fields: vec![
                 FieldShape {
                     name: "day".into(),
-                    type_name: "NaiveDate".into(),
+                    type_name: "jiff::civil::Date".into(),
                     compared: true,
                     ..FieldShape::default()
                 },
@@ -495,6 +531,9 @@ mod tests {
 
     #[test]
     fn every_number_and_text_type_has_its_kind() {
+        struct Date;
+        struct Timestamp;
+
         for signed in ["i8", "i16", "i32", "i64", "i128", "isize"] {
             assert_eq!(schema_of(signed), json!({ "type": "integer" }), "{signed}");
         }
@@ -510,6 +549,18 @@ mod tests {
             json!({ "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] })
         );
         assert_eq!(schema_of("Lopsided"), json!({}), "a type it does not know takes any value");
+        assert_eq!(schema_of("Date"), json!({}), "bare Date could be a user struct");
+        assert_eq!(schema_of("Time"), json!({}), "bare Time could be a user struct");
+        assert_eq!(schema_of("Timestamp"), json!({}), "bare Timestamp could be a user struct");
+        assert_eq!(schema_of("jiff::civil::Date"), json!({ "type": "string", "format": "date" }));
+        assert_eq!(schema_of("jiff::civil::Time"), json!({ "type": "string", "format": "time" }));
+        assert_eq!(schema_of("jiff::Timestamp"), json!({ "type": "string", "format": "date-time" }));
+
+        assert_eq!(field_type_name::<Date>("Date"), "Date");
+        assert_eq!(field_type_name::<Timestamp>("Timestamp"), "Timestamp");
+        assert_eq!(field_type_name::<jiff::civil::Date>("Date"), "jiff::civil::Date");
+        assert_eq!(field_type_name::<Option<jiff::Timestamp>>("Option<Timestamp>"), "Option<jiff::Timestamp>");
+        assert_eq!(field_type_name::<Vec<jiff::civil::Time>>("Vec<Time>"), "Vec<jiff::civil::Time>");
     }
 
     #[derive(Debug, serde::Deserialize)]

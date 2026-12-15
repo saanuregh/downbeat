@@ -2,7 +2,8 @@
 //! force.
 
 use crate::rpc::types::PauseKind;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
@@ -23,8 +24,8 @@ pub(crate) struct PauseRow {
     pub(crate) name: String,
     pub(crate) paused_by: String,
     pub(crate) note: String,
-    pub(crate) until: Option<DateTime<Utc>>,
-    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) until: Option<Timestamp>,
+    pub(crate) created_at: Timestamp,
 }
 
 impl sqlx::FromRow<'_, PgRow> for PauseRow {
@@ -48,8 +49,8 @@ impl sqlx::FromRow<'_, PgRow> for PauseRow {
             name: row.try_get("name")?,
             paused_by: row.try_get("paused_by")?,
             note: row.try_get("note")?,
-            until: row.try_get("until")?,
-            created_at: row.try_get("created_at")?,
+            until: row.try_get::<Option<jiff_sqlx::Timestamp>, _>("until")?.map(jiff_sqlx::Timestamp::to_jiff),
+            created_at: row.try_get::<jiff_sqlx::Timestamp, _>("created_at")?.to_jiff(),
         })
     }
 }
@@ -126,7 +127,7 @@ pub(crate) async fn pause(
     connection: &mut PgConnection,
     kind: PauseKind,
     name: &str,
-    until: Option<DateTime<Utc>>,
+    until: Option<Timestamp>,
     by: &str,
     note: &str,
 ) -> sqlx::Result<()> {
@@ -136,7 +137,7 @@ pub(crate) async fn pause(
     )
     .bind(kind.as_str())
     .bind(name)
-    .bind(until)
+    .bind(until.map(ToSqlx::to_sqlx))
     .bind(by)
     .bind(note)
     .execute(connection)

@@ -32,7 +32,7 @@ fn run_once_says_which_option_is_not_json() {
 
 #[test]
 fn run_once_reports_a_call_that_could_not_finish_in_time() {
-    let at = chrono::Utc::now() + chrono::TimeDelta::seconds(3);
+    let at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(3);
     let input = serde_json::json!({ "at": at, "until": null, "first_call_ms": 0 }).to_string();
     let (ok, printed) = support::e2e_app(&["run-once", "finishes_by_input", "--input", &input]);
     assert!(!ok, "{printed}");

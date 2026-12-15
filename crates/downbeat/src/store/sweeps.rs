@@ -3,7 +3,7 @@
 //! [`super::ending`].
 
 use crate::rpc::types::QueuedBecause;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sqlx::PgConnection;
 use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;
@@ -20,7 +20,8 @@ pub(crate) struct LostRow {
     pub(crate) fence: i64,
     pub(crate) lease_owner: Option<String>,
     pub(crate) failures: i16,
-    pub(crate) function_started_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) function_started_at: Option<Timestamp>,
     pub(crate) cancel_requested_by: Option<String>,
 }
 
@@ -32,8 +33,10 @@ pub(crate) struct QueuedRow {
     pub(crate) chain_id: Uuid,
     pub(crate) fence: i64,
     pub(crate) schedule: Option<String>,
-    pub(crate) due_at: DateTime<Utc>,
-    pub(crate) expires_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) due_at: Timestamp,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) expires_at: Option<Timestamp>,
     pub(crate) queued_reason: Option<String>,
     pub(crate) queued_because: Option<QueuedBecause>,
 }

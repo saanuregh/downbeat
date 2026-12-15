@@ -5,12 +5,13 @@
 //! on [`Rpc`] that must succeed panics otherwise; [`Rpc::start`] writes a start whose result or
 //! refusal the test reads.
 
-use chrono::Utc;
 use downbeat::rpc::types::{
     ErrorCode, PauseKind, PauseRequest, Preview, QueuedBecause, RunView, StartRequest, Started, TaskView,
 };
 use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Request};
 use downbeat_e2e::ScheduleGroup;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -244,7 +245,7 @@ impl Start {
         Start { client: client.clone(), target: Target::Task(task.to_owned()), request: self::input(input), key: None }
     }
 
-    pub fn for_date(mut self, date: chrono::NaiveDate) -> Self {
+    pub fn for_date(mut self, date: Date) -> Self {
         self.request = self.request.for_date(date);
         self
     }
@@ -295,7 +296,7 @@ impl Start {
 
 /// Starts a task with a `wait_until` an hour from now.
 pub async fn start_later(rpc: &Rpc, task: &str, value: serde_json::Value) -> Uuid {
-    let later = Utc::now() + chrono::TimeDelta::hours(1);
+    let later = Timestamp::now() + SignedDuration::from_hours(1);
     rpc.start_task_with(task, input(value).wait_until(later)).await.run_id()
 }
 

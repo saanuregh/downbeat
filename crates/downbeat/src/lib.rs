@@ -50,6 +50,7 @@ mod units;
 mod views;
 mod worker;
 mod year_ahead;
+mod zone;
 
 pub use definition::{CallbackResult, Definition, Migrations, OkAfterStop, Settings};
 pub use error::{DatabaseError, Error};
@@ -67,16 +68,13 @@ pub use task::{
 };
 pub use units::DurationExt;
 
-/// The `chrono` downbeat's API is written in. Name dates and times through it, as
-/// `downbeat::chrono::NaiveTime`, so their version always matches downbeat's.
-pub use chrono;
-/// The `chrono-tz` a [`Definition`] takes its zone from: `downbeat::chrono_tz::Asia::Kolkata`. A
-/// product needs no `chrono-tz` of its own, whose version could differ.
-pub use chrono_tz;
+/// The `jiff` downbeat's API is written in. Name dates, times and timestamps through it, as
+/// `downbeat::jiff::Timestamp`, so their version always matches downbeat's.
+pub use jiff;
 
-/// A `NaiveTime` from an `"HH:MM"` or `"HH:MM:SS"` literal, checked when the code is built: a
-/// malformed or impossible time, such as `time!("25:00")`, fails `cargo check`. `daily_at` takes
-/// its times this way: `daily_at([time!("09:15"), time!("15:30")])`.
+/// A `jiff::civil::Time` from an `"HH:MM"` or `"HH:MM:SS"` literal, checked when the code is
+/// built: a malformed or impossible time, such as `time!("25:00")`, fails `cargo check`.
+/// `daily_at` takes its times this way: `daily_at([time!("09:15"), time!("15:30")])`.
 ///
 /// ```
 /// assert_eq!(downbeat::time!("15:30").to_string(), "15:30:00");
@@ -144,7 +142,8 @@ pub mod prelude {
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.
     pub use crate::__time as time;
-    pub use chrono::{NaiveDate, Weekday};
+    pub use jiff::Timestamp;
+    pub use jiff::civil::{self, Date, Time, Weekday};
     pub use serde::{Deserialize, Serialize};
 }
 
@@ -155,13 +154,14 @@ pub mod __private {
     pub use crate::pipeline::{LinkSpec, one_parent, one_parent_ignored};
     pub use crate::state::LazyState;
     pub use crate::task::{
-        Choices, choices, decode_input, encode_output, run_date, run_dry_run, test_date, test_dry_run, without_fields,
+        Choices, choices, decode_input, encode_output, field_type_name, run_date, run_dry_run, test_date, test_dry_run,
+        without_fields,
     };
     pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
     pub use crate::time::parse_time;
-    pub use chrono::{NaiveDate, NaiveTime};
     pub use futures_util::future::BoxFuture;
     pub use inventory;
+    pub use jiff::civil::{Date, Time};
     pub use serde::{Serialize, de::DeserializeOwned};
     pub use serde_json::{Value, to_value};
     pub use std::sync::Arc;

@@ -13,7 +13,7 @@ use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query};
 use axum::routing::get;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use maud::{Markup, html};
 use serde::Deserialize;
 use serde_json::Value;
@@ -66,7 +66,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     .map_err(|error| page.err(error))?;
     let unfinished = runs.items.iter().any(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running))
         || backfills.items.iter().any(|backfill| backfill.state == BackfillState::Running);
-    let (clock, now) = (page.clock(), Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let subtitle = subtitle(&shown);
     let path = task_path(&name);
     let show_backfills = !backfills.items.is_empty() || backfills_page.cursor.is_some();
@@ -136,7 +136,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     })
 }
 
-fn task_facts(clock: Clock, now: chrono::DateTime<Utc>, shown: &TaskView, schedules: &[ScheduleView]) -> Markup {
+fn task_facts(clock: Clock<'_>, now: Timestamp, shown: &TaskView, schedules: &[ScheduleView]) -> Markup {
     html! {
         div.facts {
             div.fact {
@@ -217,7 +217,7 @@ fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Markup {
 }
 
 /// Why the task is held back: whether it is off here, its pause, and whether it is overdue.
-fn held_back(clock: Clock, shown: &TaskView) -> Markup {
+fn held_back(clock: Clock<'_>, shown: &TaskView) -> Markup {
     html! {
         @if let Some(reason) = &shown.off {
             p.message.paused data-test="off" { "Off in this deployment: " (reason.as_str()) "." }
@@ -253,7 +253,7 @@ fn no_next(schedules: &[ScheduleView], off: bool) -> &'static str {
 
 /// The task's schedules, each with Run now and Pause or Resume.
 fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool) -> Markup {
-    let (clock, now) = (page.clock(), Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     data_table(
         "schedules",
         schedules.len(),
@@ -307,7 +307,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
     )
 }
 
-fn backfill_row(clock: Clock, now: DateTime<Utc>, backfill: &BackfillView) -> Markup {
+fn backfill_row(clock: Clock<'_>, now: Timestamp, backfill: &BackfillView) -> Markup {
     let started = clock.short(backfill.created_at, now);
     html! {
         tr data-test="backfill-row" {

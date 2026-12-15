@@ -4,7 +4,7 @@ use super::date;
 use crate::{Deployment, definition_for};
 use downbeat::testing;
 
-fn task_on(task: &str, day: downbeat::chrono::NaiveDate, input: Option<serde_json::Value>) -> String {
+fn task_on(task: &str, day: downbeat::jiff::civil::Date, input: Option<serde_json::Value>) -> String {
     testing::task_on_date(definition_for(Deployment::Production), task, day, input).unwrap()
 }
 

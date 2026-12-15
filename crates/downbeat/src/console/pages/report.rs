@@ -8,7 +8,7 @@ use axum::Router;
 use axum::extract::Query;
 use axum::extract::rejection::QueryRejection;
 use axum::routing::get;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use maud::{Markup, html};
 use serde::Deserialize;
 
@@ -36,7 +36,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
     let days = query.days.unwrap_or(SPANS[0]);
     let every_task = query.all.as_deref() == Some("1");
     let report = crate::operations::report::report(page.ops(), Some(days)).await.map_err(|e| page.err(e))?;
-    let (clock, now) = (page.clock(), Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let here = page.address();
     let spans: Vec<_> = SPANS
         .iter()
@@ -58,7 +58,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
         .map(|(index, date)| match index {
             0 => "Today".to_owned(),
             1 => "Yesterday".to_owned(),
-            _ => date.format("%a %d").to_string(),
+            _ => date.strftime("%a %d").to_string(),
         })
         .collect();
     let [failed, expired, warned] = yesterday_runs(report, clock, now);
@@ -125,7 +125,7 @@ struct YesterdayRun {
 }
 
 /// The report's lists of yesterday's failed, expired and warned runs, as the tables show them.
-fn yesterday_runs(daily: Report, clock: Clock, now: DateTime<Utc>) -> [Vec<YesterdayRun>; 3] {
+fn yesterday_runs(daily: Report, clock: Clock<'_>, now: Timestamp) -> [Vec<YesterdayRun>; 3] {
     let listed = |id, task, reason, finished_at, log| YesterdayRun {
         id,
         task,

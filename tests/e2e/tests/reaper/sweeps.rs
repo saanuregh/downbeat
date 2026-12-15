@@ -10,6 +10,7 @@ use downbeat::rpc::Request;
 use downbeat::rpc::types::RunView;
 use downbeat::{Event, InAppClient};
 use downbeat_e2e::*;
+use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_without_worker};
 use support::{
@@ -104,7 +105,7 @@ async fn a_run_of_an_entry_that_expires_quietly_expires_past_start_within_with_n
 async fn start_within_counts_from_the_later_of_when_a_run_was_created_and_when_it_was_due() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let later = chrono::Utc::now() + chrono::TimeDelta::hours(25);
+    let later = Timestamp::now() + SignedDuration::from_hours(25);
     let booked_ahead =
         client.start(echo, Text { text: "the day after tomorrow".into() }).wait_until(later).await.unwrap().run_id();
     sql(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", booked_ahead)
@@ -115,7 +116,7 @@ async fn start_within_counts_from_the_later_of_when_a_run_was_created_and_when_i
     let engine = downbeat::measure::Engine::new(definition()).unwrap();
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
 
-    let (state, due_at): (String, chrono::DateTime<chrono::Utc>) =
+    let (state, due_at): (String, jiff_sqlx::Timestamp) =
         sqlx::query_as("SELECT status, due_at FROM downbeat.run WHERE run_id = $1")
             .bind(booked_ahead)
             .fetch_optional(&database.pool)
@@ -123,7 +124,7 @@ async fn start_within_counts_from_the_later_of_when_a_run_was_created_and_when_i
             .unwrap()
             .expect("a run not yet due has not expired");
     assert_eq!(state, "queued");
-    assert_eq!(due_at.timestamp_micros(), later.timestamp_micros(), "it is due when it may start");
+    assert_eq!(due_at.to_jiff().as_microsecond(), later.as_microsecond(), "it is due when it may start");
     let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
         .bind(made_late)
         .fetch_one(&database.pool)

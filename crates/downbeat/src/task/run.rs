@@ -5,8 +5,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{Program, ProgramSpec, TaskData, TaskEnding, TaskError, TaskResult};
 use crate::task::ProgramEnv;
+use crate::zone::IanaZone;
 
 /// The run a task function is doing.
 ///
@@ -23,14 +24,14 @@ use crate::task::ProgramEnv;
 pub struct Run {
     pub(crate) id: Uuid,
     pub(crate) retries_so_far: u32,
-    pub(crate) due_at: DateTime<Utc>,
+    pub(crate) due_at: Timestamp,
     /// The date the run is for.
-    pub(crate) for_date: NaiveDate,
+    pub(crate) for_date: Date,
     pub(crate) dry_run: bool,
     /// The definition's zone, which [`Run::today`] reads the date in.
-    pub(crate) zone: Tz,
+    pub(crate) zone: IanaZone,
     /// A test's fixed time; `None` reads the real clock.
-    pub(crate) clock: Option<DateTime<Utc>>,
+    pub(crate) clock: Option<Timestamp>,
     pub(crate) cancelled: CancellationToken,
     pub(crate) last_checkpoint: Option<Value>,
     pub(crate) link: Arc<dyn RunLink>,
@@ -157,21 +158,21 @@ impl Run {
     }
 
     /// When the run was due: its schedule's occurrence, or when it was requested.
-    pub fn due_at(&self) -> DateTime<Utc> {
+    pub fn due_at(&self) -> Timestamp {
         self.due_at
     }
 
     /// The current time: the real clock, or in a test the time given to
     /// [`TestRun::clock_at`](crate::testing::TestRun::clock_at). Read it here rather than from
-    /// `Utc::now()`, so a test can choose it.
-    pub fn now(&self) -> DateTime<Utc> {
-        self.clock.unwrap_or_else(Utc::now)
+    /// `Timestamp::now()`, so a test can choose it.
+    pub fn now(&self) -> Timestamp {
+        self.clock.unwrap_or_else(Timestamp::now)
     }
 
     /// The date of [`Run::now`] in the definition's zone (in a test, the zone given to
     /// [`TestRun::in_zone`](crate::testing::TestRun::in_zone), or UTC).
-    pub fn today(&self) -> NaiveDate {
-        self.now().with_timezone(&self.zone).date_naive()
+    pub fn today(&self) -> Date {
+        self.zone.date(self.now())
     }
 
     /// How many retries came before this try, counting failed tries: 0 on the first try, 1 on
@@ -187,11 +188,11 @@ impl Run {
     }
 
     /// A run for `run-once`, for this date: its first try, due now.
-    pub(crate) fn for_run_once(for_date: NaiveDate, zone: Tz, dry_run: bool, program_env: ProgramEnv) -> Self {
+    pub(crate) fn for_run_once(for_date: Date, zone: IanaZone, dry_run: bool, program_env: ProgramEnv) -> Self {
         Run {
             id: Uuid::nil(),
             retries_so_far: 0,
-            due_at: Utc::now(),
+            due_at: Timestamp::now(),
             for_date,
             dry_run,
             zone,

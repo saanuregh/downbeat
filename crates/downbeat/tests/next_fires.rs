@@ -3,12 +3,11 @@
 //! after 1,000 decided occurrences or 400 days. A date the `.on` rule is false for is passed over
 //! whole, so its occurrences are not counted. `of_task` narrows the schedules to one task's.
 
-use chrono::{DateTime, Datelike as _, TimeZone, Utc};
 use downbeat::prelude::*;
 use downbeat::testing::{Firing, Schedules};
 
-fn weekdays_only(date: NaiveDate) -> bool {
-    date.weekday().number_from_monday() <= 5
+fn weekdays_only(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 #[task]
@@ -29,28 +28,28 @@ async fn opening(_run: Run, date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
-fn open_from_2026_11_29(date: NaiveDate) -> bool {
+fn open_from_2026_11_29(date: Date) -> bool {
     date >= downbeat::date!("2026-11-29")
 }
 
 /// The mornings after a session: Tuesday to Saturday.
-fn tuesday_to_saturday(date: NaiveDate) -> bool {
-    !matches!(date.weekday(), Weekday::Sun | Weekday::Mon)
+fn tuesday_to_saturday(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Sunday | Weekday::Monday)
 }
 
-fn never(_date: NaiveDate) -> bool {
+fn never(_date: Date) -> bool {
     false
 }
 
-fn from_2027_12_01(date: NaiveDate) -> bool {
+fn from_2027_12_01(date: Date) -> bool {
     date >= downbeat::date!("2027-12-01")
 }
 
-fn from_2028_04_10(date: NaiveDate) -> bool {
+fn from_2028_04_10(date: Date) -> bool {
     date >= downbeat::date!("2028-04-10")
 }
 
-fn from_2026_11_29(date: NaiveDate) -> bool {
+fn from_2026_11_29(date: Date) -> bool {
     date >= downbeat::date!("2026-11-29")
 }
 
@@ -76,17 +75,17 @@ fn sessions(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("sessions", sessions);
     definition
 }
 
 /// Friday 2026-11-27, at noon.
-fn friday_noon() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 11, 27, 12, 0, 0).unwrap()
+fn friday_noon() -> Timestamp {
+    "2026-11-27T12:00:00Z".parse().unwrap()
 }
 
-fn dates(firings: &[Firing]) -> Vec<(NaiveDate, Option<NaiveDate>)> {
+fn dates(firings: &[Firing]) -> Vec<(Date, Option<Date>)> {
     firings.iter().map(|firing| (firing.occurrence.date(), firing.for_date)).collect()
 }
 

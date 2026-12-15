@@ -10,7 +10,7 @@ use serde_json::json;
 const HEAVY: Queue = Queue::named("heavy");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-struct TradingDay(NaiveDate);
+struct TradingDay(Date);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 struct Archive {
@@ -29,7 +29,7 @@ struct Candles {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
 pub(crate) struct OhlcInput {
-    date: NaiveDate,
+    date: Date,
     broker_id: u32,
 }
 
@@ -95,8 +95,8 @@ async fn eod_ohlc(run: Run, input: OhlcInput) -> TaskResult<()> {
     .await
 }
 
-fn nse_dates(date: NaiveDate) -> bool {
-    date.format("%a").to_string() != "Sun"
+fn nse_dates(date: Date) -> bool {
+    date.weekday() != Weekday::Sunday
 }
 
 fn has_files(archive: &Archive) -> bool {
@@ -154,11 +154,11 @@ async fn export_statement(run: Run, date: ForDate, broker_id: u32) -> TaskResult
 }
 
 /// True on every date, for a schedule of a task of either date kind.
-fn every_day(_date: NaiveDate) -> bool {
+fn every_day(_date: Date) -> bool {
     true
 }
 
-fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: chrono::NaiveTime) {
+fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: Time) {
     pipeline
         .task(token_refresh)
         .queue(HEAVY)
@@ -194,24 +194,23 @@ async fn confirm_nse_quote_archive(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn nse_trading_days(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn nse_trading_days(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 /// A local time in the definition's zone.
-fn an_hour_after_nse_close(date: NaiveDate) -> chrono::NaiveDateTime {
-    date.and_time(time!("16:30"))
+fn an_hour_after_nse_close(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("16:30"))
 }
 
 /// An instant; `None` on a date the exchange has no close, which sets no bound.
-fn nse_close(date: NaiveDate) -> Option<chrono::DateTime<chrono::Utc>> {
-    nse_trading_days(date).then(|| date.and_time(time!("10:00")).and_utc())
+fn nse_close(date: Date) -> Option<Timestamp> {
+    nse_trading_days(date).then(|| downbeat::time::at(date, time!("10:00"), "UTC"))
 }
 
 /// An instant: 18:30 in Kolkata.
-fn shared_archive_deadline(date: NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    date.and_time(time!("13:00")).and_utc()
+fn shared_archive_deadline(date: Date) -> Timestamp {
+    downbeat::time::at(date, time!("13:00"), "UTC")
 }
 
 fn archives(pipeline: &mut Pipeline<Market>) {
@@ -242,8 +241,8 @@ fn definition() -> Definition<Market> {
 }
 
 /// The definition, with the token refreshed at this time: a value its pipeline captures.
-fn definition_refreshing_at(refresh_at: chrono::NaiveTime) -> Definition<Market> {
-    let mut definition = Definition::new(chrono_tz::Asia::Kolkata, || async {
+fn definition_refreshing_at(refresh_at: Time) -> Definition<Market> {
+    let mut definition = Definition::new("Asia/Kolkata", || async {
         Ok::<_, std::convert::Infallible>(Market { exchange: Exchange { files: vec!["a".into()] } })
     });
     definition.pipeline("end_of_day", end_of_day);
@@ -289,7 +288,7 @@ fn a_pipeline_closure_uses_what_it_captures() {
     let schedules = downbeat::testing::Schedules::of(definition_refreshing_at(time!("06:15"))).unwrap();
     let day = downbeat::date!("2026-11-20");
     let times: Vec<_> = schedules.on("token_refresh", day).unwrap().iter().map(downbeat::Occurrence::local).collect();
-    assert_eq!(times, [day.and_hms_opt(6, 15, 0).unwrap()]);
+    assert_eq!(times, [day.at(6, 15, 0, 0)]);
 }
 
 #[test]
@@ -384,7 +383,7 @@ struct Fetch {
     exchange: Venue,
     /// Leave empty for every segment.
     segment: Option<Venue>,
-    day: NaiveDate,
+    day: Date,
     #[serde(deserialize_with = "any_venue")]
     read_by_hand: Venue,
     also: Vec<Venue>,
@@ -611,7 +610,7 @@ fn the_schema_lists_the_values_and_descriptions() {
 #[test]
 fn the_shape_leaves_out_empty_values_and_descriptions() {
     let published = serde_json::to_value(Fetch::shape()).unwrap();
-    assert_eq!(published["fields"][2], json!({ "name": "day", "type_name": "NaiveDate", "compared": true }));
+    assert_eq!(published["fields"][2], json!({ "name": "day", "type_name": "jiff::civil::Date", "compared": true }));
 }
 
 /// Named as serde names them: camelCase for the struct, with one field's own name, and fields
@@ -675,7 +674,7 @@ fn the_schedule_test_kit_says_which_date_a_run_is_for() {
 
     let morning = schedules.on("broker_statement", monday).unwrap();
     let date = schedules.date_for("broker_statement", &morning[0]).unwrap();
-    assert_eq!(date, NaiveDate::from_ymd_opt(2026, 11, 21), "the valid date before Monday: Sunday is off");
+    assert_eq!(date, Some(date!("2026-11-21")), "the valid date before Monday: Sunday is off");
 
     let archive = schedules.on("morning", monday).unwrap();
     assert_eq!(
@@ -696,7 +695,7 @@ fn daily_at_takes_one_time_or_a_list() {
     let schedules = downbeat::testing::Schedules::of(definition()).unwrap();
     let monday = downbeat::date!("2026-11-23");
     let local_times = |schedule: &str| -> Vec<String> {
-        schedules.on(schedule, monday).unwrap().iter().map(|o| o.local().format("%H:%M").to_string()).collect()
+        schedules.on(schedule, monday).unwrap().iter().map(|o| o.local().strftime("%H:%M").to_string()).collect()
     };
 
     assert_eq!(local_times("token_refresh_at_close"), ["17:00"]);

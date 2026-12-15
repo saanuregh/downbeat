@@ -19,7 +19,7 @@ async fn overview(base: &str, cookie: &str) -> (u16, Vec<String>) {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 /// Signs in this person and returns their session cookie.

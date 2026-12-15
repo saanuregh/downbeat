@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::rpc::types::StartedBy;
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::registry::Registry;
@@ -25,7 +26,7 @@ const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 
 /// When an active schedule has no occurrence within the 370-day look-ahead (e.g. a Feb 29 date or
 /// a dormant `.instead_on` replacement), re-check once a day instead of storing `NULL` forever.
-const RECHECK_WHEN_NONE: TimeDelta = TimeDelta::hours(24);
+const RECHECK_WHEN_NONE: Duration = Duration::from_hours(24);
 
 /// Records that this server has the definition's schedules ([`schedules::register`]).
 pub(crate) async fn register(pool: &PgPool, registry: &Registry, build: &str, refresh_due: bool) -> sqlx::Result<()> {
@@ -62,7 +63,7 @@ async fn fire_batch(
     pool: &PgPool,
     registry: &Registry,
     names: &[String],
-    due_by: DateTime<Utc>,
+    due_by: Timestamp,
     build: &str,
 ) -> sqlx::Result<i64> {
     let mut transaction = pool.begin().await?;
@@ -110,8 +111,8 @@ async fn fire(
     connection: &mut PgConnection,
     registry: &Registry,
     schedule: &CompiledSchedule,
-    watermark: DateTime<Utc>,
-    now: DateTime<Utc>,
+    watermark: Timestamp,
+    now: Timestamp,
     build: &str,
     Found { overrides, paused }: Found<'_>,
 ) -> Result<(), String> {
@@ -137,7 +138,8 @@ async fn fire(
                 .map_err(|error| error.to_string())?;
         }
     }
-    let next = plan::next_after(registry, schedule, overrides, now)?.or_else(|| Some(now + RECHECK_WHEN_NONE));
+    let next = plan::next_after(registry, schedule, overrides, now)?
+        .or_else(|| Some(crate::time::plus(now, RECHECK_WHEN_NONE)));
     schedules::fired(connection, &schedule.name, now, next, build).await.map_err(|error| error.to_string())
 }
 
@@ -152,7 +154,7 @@ async fn create_run(
     registry: &Registry,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
-    for_date: NaiveDate,
+    for_date: Date,
 ) -> Result<(), String> {
     let task = registry.task_of(schedule)?;
     let KeyedInput { input, hash: input_hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;

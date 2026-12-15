@@ -38,7 +38,7 @@ async fn forgotten(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn open_days(_date: NaiveDate) -> bool {
+fn open_days(_date: Date) -> bool {
     true
 }
 
@@ -52,7 +52,7 @@ fn broken(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("broken", broken);
     definition
 }
@@ -80,7 +80,7 @@ fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
         stop_within: std::time::Duration::from_secs(30),
         ..downbeat::Settings::DEFAULT
     };
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.settings(settings);
     let problems = downbeat::testing::check(definition).unwrap_err();
     let problems = problems.lines();
@@ -101,7 +101,7 @@ fn undated_with_dates(pipeline: &mut Pipeline) {
 
 #[test]
 fn a_task_that_does_not_read_its_date_may_have_a_dates_rule() {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("undated", undated_with_dates);
     let problems = downbeat::testing::check(definition).unwrap_err();
     let problems = problems.lines();

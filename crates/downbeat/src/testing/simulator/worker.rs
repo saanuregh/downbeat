@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{NaiveDate, TimeDelta};
+use jiff::civil::Date;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -120,7 +120,7 @@ impl Simulator {
             let Some(task) = self.registry.task(&self.runs[run_idx].task) else { continue };
             let failures = i16::try_from(self.runs[run_idx].failures).unwrap_or(i16::MAX);
             let timeout_override = self.runs[run_idx].timeout_override;
-            let env = DecisionEnv { worker: "sim-worker", build: "sim@0", zone: self.registry.zone, now: self.now };
+            let env = DecisionEnv { worker: "sim-worker", build: "sim@0", zone: &self.registry.zone, now: self.now };
             let decision = decide_pure(
                 env,
                 &task.spec.limits,
@@ -302,7 +302,7 @@ impl Simulator {
         if let Some(timeout) = effective_timeout
             && duration > timeout
         {
-            let finishes_at = self.now + TimeDelta::from_std(timeout).unwrap_or(TimeDelta::MAX);
+            let finishes_at = crate::time::plus(self.now, timeout);
             self.in_flight.push(InFlightCall {
                 run_index: idx,
                 started_at: self.now,
@@ -315,7 +315,7 @@ impl Simulator {
         if let Some(crashes) = self.crashes.get_mut(task_name.as_str())
             && let Some(code) = crashes.pop_front()
         {
-            let finishes_at = self.now + TimeDelta::from_std(duration).unwrap_or_default();
+            let finishes_at = crate::time::plus(self.now, duration);
             self.in_flight.push(InFlightCall {
                 run_index: idx,
                 started_at: self.now,
@@ -352,7 +352,7 @@ impl Simulator {
                 due_at: self.runs[idx].due_at,
                 for_date: self.runs[idx].for_date,
                 dry_run: self.runs[idx].dry_run,
-                zone: self.registry.zone,
+                zone: self.registry.zone.clone(),
                 clock: Some(self.now),
                 cancelled: CancellationToken::new(),
                 last_checkpoint: self.runs[idx].checkpoints.last().cloned(),
@@ -370,7 +370,7 @@ impl Simulator {
             (CallEnding::Ended(child_ending), warnings)
         };
 
-        let finishes_at = self.now + TimeDelta::from_std(duration).unwrap_or_default();
+        let finishes_at = crate::time::plus(self.now, duration);
         self.in_flight.push(InFlightCall { run_index: idx, started_at: self.now, finishes_at, ending, warnings });
     }
 
@@ -382,8 +382,7 @@ impl Simulator {
                 run.status = SimRunStatus::Queued;
                 run.queued_because = Some(requeue.because);
                 run.reason = Some(requeue.reason);
-                run.run_at =
-                    requeue.until.unwrap_or_else(|| self.now + TimeDelta::from_std(requeue.delay).unwrap_or_default());
+                run.run_at = requeue.until.unwrap_or_else(|| crate::time::plus(self.now, requeue.delay));
                 if requeue.counts == Counts::Failure {
                     run.failures += 1;
                 }
@@ -430,7 +429,7 @@ impl Simulator {
         }
     }
 
-    pub(super) fn spawn_children(&mut self, parent: &str, chain_id: Uuid, for_date: NaiveDate, dry_run: bool) {
+    pub(super) fn spawn_children(&mut self, parent: &str, chain_id: Uuid, for_date: Date, dry_run: bool) {
         if self.chains.get(&chain_id).is_some_and(|c| c.cancelled) {
             return;
         }
@@ -508,7 +507,8 @@ impl Simulator {
             Fate::DateRuleFailed(error) => {
                 let Some(task) = self.registry.task(&task_name) else { return };
                 let failures = i16::try_from(self.runs[idx].failures).unwrap_or(i16::MAX);
-                let env = DecisionEnv { worker: "sim-worker", build: "sim@0", zone: self.registry.zone, now: self.now };
+                let env =
+                    DecisionEnv { worker: "sim-worker", build: "sim@0", zone: &self.registry.zone, now: self.now };
                 let decision = decide_date_rule_failed(env, &task.spec.limits, failures, self.now, &error);
                 self.apply_decision(idx, decision);
             }

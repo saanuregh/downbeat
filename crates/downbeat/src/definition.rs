@@ -5,7 +5,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 
 use crate::events::EventDelivery;
@@ -26,7 +25,7 @@ pub(crate) type PipelineFn<S> = Arc<dyn Fn(&mut Pipeline<S>) + Send + Sync>;
 /// It describes; it does not run, and it holds no built state. The engine calls the product's
 /// describing function in every process it starts, so that function must have no effects of its own.
 pub struct Definition<S = ()> {
-    pub(crate) zone: Tz,
+    pub(crate) zone: String,
     pub(crate) state: Arc<LazyState<S>>,
     pub(crate) pipelines: Vec<(String, PipelineFn<S>)>,
     pub(crate) on_event: Option<OnEvent>,
@@ -48,28 +47,28 @@ impl<S> std::fmt::Debug for Definition<S> {
 }
 
 impl Definition {
-    /// A definition whose schedules are written in this zone, such as `chrono_tz::Asia::Kolkata`,
-    /// and whose tasks take no state. There is no implicit UTC.
-    pub fn without_state(zone: Tz) -> Self {
+    /// A definition whose schedules are written in this IANA time zone, such as `"Asia/Kolkata"` or
+    /// `"UTC"`, and whose tasks take no state. There is no implicit UTC.
+    pub fn without_state(zone: &str) -> Self {
         Definition::new(zone, || async { Ok::<_, std::convert::Infallible>(()) })
     }
 }
 
 impl<S: Send + Sync + 'static> Definition<S> {
-    /// A definition whose schedules are written in this zone, such as `chrono_tz::Asia::Kolkata`,
-    /// and whose tasks may take `&S`, built by `state`. There is no implicit UTC.
+    /// A definition whose schedules are written in this IANA time zone, such as `"Asia/Kolkata"` or
+    /// `"UTC"`, and whose tasks may take `&S`, built by `state`. There is no implicit UTC.
     ///
     /// `state` runs lazily, at most once per process, when a task that takes the state is first
     /// called there; never in the server, `check`, or a process that only builds the definition.
     /// When it fails, that call fails as an error with its text, and the next call tries again.
-    pub fn new<F, Fut, E>(zone: Tz, state: F) -> Self
+    pub fn new<F, Fut, E>(zone: &str, state: F) -> Self
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<S, E>> + Send + 'static,
         E: Display,
     {
         Definition {
-            zone,
+            zone: zone.to_owned(),
             state: Arc::new(LazyState::new(state)),
             pipelines: Vec::new(),
             on_event: None,

@@ -59,7 +59,7 @@ async fn a_running_task_can_be_cancelled() {
 async fn a_paused_task_holds_its_runs_until_resumed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let until = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+    let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
     let _: Done =
         rpc.call(pause(PauseKind::Task, Some("echo"), PauseRequest::new("bad upstream data").until(until))).await;
 

@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use crate::rpc::types::{DateState, PauseKind, RecentDate, TaskKind, TaskView};
-use chrono::{Days, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::{Span, Timestamp};
 use uuid::Uuid;
 
 use super::{Error, Operations};
@@ -28,7 +29,7 @@ pub(crate) async fn task(ops: &Operations, name: &str) -> Result<TaskView, Error
 }
 
 /// How many dates the single-task view shows, ending at the task's default date.
-const RECENT_DATES: u64 = 30;
+const RECENT_DATES: i64 = 30;
 
 /// At most this many of the task's unfinished runs are read for its recent dates.
 const RECENT_UNFINISHED: i64 = 200;
@@ -43,10 +44,10 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
     }
     let name = task.spec.name;
     let valid = async {
-        let last = ops.registry.default_date(task, None, Utc::now())?;
-        let first = last.checked_sub_days(Days::new(RECENT_DATES - 1)).unwrap_or(last);
+        let last = ops.registry.default_date(task, None, Timestamp::now())?;
+        let first = last.checked_sub(Span::new().days(RECENT_DATES - 1)).unwrap_or(last);
         let mut dates = Vec::new();
-        for date in first.iter_days().take_while(|date| *date <= last) {
+        for date in crate::dates::days_through(first, last) {
             dates.push((date, task.has_date(date, None)?));
         }
         Ok::<_, String>(dates)
@@ -63,7 +64,7 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
     };
     // Unfinished runs come before finished ones for the same date, and newer before older.
     let rows = history::latest_by_date(&ops.pool, name, (*first, *last), RECENT_UNFINISHED).await?;
-    let mut latest: HashMap<NaiveDate, (DateState, Uuid)> = HashMap::new();
+    let mut latest: HashMap<Date, (DateState, Uuid)> = HashMap::new();
     for (date, status, run_id) in rows {
         latest.entry(date).or_insert((status, run_id));
     }
@@ -90,7 +91,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
     let schedules: Vec<&CompiledSchedule> =
         tasks.iter().flat_map(|task| &task.schedules).filter_map(|name| ops.registry.schedules.get(name)).collect();
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let ahead = overrides::in_look_ahead(&ops.pool, &schedule_names, now)
         .await?
         .into_iter()

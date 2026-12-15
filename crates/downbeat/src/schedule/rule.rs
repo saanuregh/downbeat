@@ -5,15 +5,15 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::{Timestamp, ZonedDateTime, civil};
 use serde_json::Value;
 
 use crate::dates::{At, Bound};
 use crate::task::{TaskData, decode};
+use crate::zone::IanaZone;
 
 /// A task's `dates` rule, as `.dates(…)` on its pipeline entry takes it: a function of the date,
-/// `fn(NaiveDate) -> bool`, or of the date and the task's input, `fn(NaiveDate, &I) -> bool`, true
+/// `fn(Date) -> bool`, or of the date and the task's input, `fn(Date, &I) -> bool`, true
 /// for the task's dates. `M` tells the two shapes apart and is always inferred. The setter takes
 /// the named function, and shows its name wherever the rule has an effect. A rule that reads
 /// something loaded, such as a holiday calendar, keeps it in a `static` loaded before the
@@ -23,12 +23,11 @@ use crate::task::{TaskData, decode};
 /// ```
 /// use downbeat::prelude::*;
 ///
-/// fn weekdays(date: NaiveDate) -> bool {
-///     use chrono::Datelike as _;
-///     !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+/// fn weekdays(date: Date) -> bool {
+///     !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 /// }
 ///
-/// fn market_days(date: NaiveDate, market: &String) -> bool {
+/// fn market_days(date: Date, market: &String) -> bool {
 ///     market != "closed" && weekdays(date)
 /// }
 ///
@@ -38,7 +37,7 @@ use crate::task::{TaskData, decode};
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a dates rule",
-    label = "not a `fn(NaiveDate) -> bool` or `fn(NaiveDate, &Input) -> bool`",
+    label = "not a `fn(Date) -> bool` or `fn(Date, &Input) -> bool`",
     note = "a task's `dates` rule returns `true` for the task's dates"
 )]
 pub trait DateRule<I, M>: sealed::Erase<I, M, Answer = bool> {}
@@ -46,41 +45,40 @@ pub trait DateRule<I, M>: sealed::Erase<I, M, Answer = bool> {}
 impl<T: sealed::Erase<I, M, Answer = bool>, I, M> DateRule<I, M> for T {}
 
 /// A time function, as `.not_before(…)`, `.start_by(…)` and `.finish_by(…)` on a pipeline entry
-/// take it: a function of the run's date, `fn(NaiveDate) -> T`, or of the date and the task's input,
-/// `fn(NaiveDate, &I) -> T`, where `T` is a [`WindowTime`]. `M` tells the shapes apart and is always
+/// take it: a function of the run's date, `fn(Date) -> T`, or of the date and the task's input,
+/// `fn(Date, &I) -> T`, where `T` is a [`WindowTime`]. `M` tells the shapes apart and is always
 /// inferred. Like a `dates` rule, it is a named function that must not block.
 ///
 /// ```
-/// use downbeat::chrono::{DateTime, NaiveDateTime, Utc};
 /// use downbeat::prelude::*;
 ///
-/// fn after_close(date: NaiveDate) -> NaiveDateTime {
-///     date.and_time(time!("16:30"))
+/// fn after_close(date: Date) -> civil::DateTime {
+///     date.to_datetime(time!("16:30"))
 /// }
 ///
-/// fn deadline_of(_date: NaiveDate, deadline: &Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+/// fn deadline_of(_date: Date, deadline: &Option<Timestamp>) -> Option<Timestamp> {
 ///     *deadline
 /// }
 ///
-/// fn takes<M>(_function: impl downbeat::TimeFunction<Option<DateTime<Utc>>, M>) {}
+/// fn takes<M>(_function: impl downbeat::TimeFunction<Option<Timestamp>, M>) {}
 /// takes(after_close);
 /// takes(deadline_of);
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a time function",
-    label = "not a `fn(NaiveDate) -> T` or `fn(NaiveDate, &Input) -> T`",
-    note = "a time function returns a `NaiveDateTime`, a `DateTime`, or an `Option` of either"
+    label = "not a `fn(Date) -> T` or `fn(Date, &Input) -> T`",
+    note = "a time function returns a `civil::DateTime`, a `Timestamp`, a `ZonedDateTime`, or an `Option` of any"
 )]
 pub trait TimeFunction<I, M>: sealed::Erase<I, M, Answer = sealed::Time> {}
 
 impl<T: sealed::Erase<I, M, Answer = sealed::Time>, I, M> TimeFunction<I, M> for T {}
 
-/// What a [`TimeFunction`] returns for a date: a local time, `NaiveDateTime`, read in the
-/// definition's zone as [`time::at`](crate::time::at) reads one; an instant, `DateTime` in any zone;
-/// or an `Option` of either, whose `None` sets no bound for that date.
+/// What a [`TimeFunction`] returns for a date: a local time, [`civil::DateTime`], read in the
+/// definition's zone as [`time::at`](crate::time::at) reads one; an instant, [`Timestamp`] or
+/// [`ZonedDateTime`]; or an `Option` of any of them, whose `None` sets no bound for that date.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a time a time function may return",
-    note = "return a `NaiveDateTime`, a `DateTime`, or an `Option` of either"
+    note = "return a `civil::DateTime`, a `Timestamp`, a `ZonedDateTime`, or an `Option` of any"
 )]
 pub trait WindowTime: sealed::Answer<Erased = sealed::Time> {}
 
@@ -88,12 +86,12 @@ impl<T: sealed::Answer<Erased = sealed::Time>> WindowTime for T {}
 
 /// The instant a [`WindowTime`] names, a local time read in `zone`; `None` for an `Option` that is
 /// `None`. For the test kit, whose clock takes the same times a time function returns.
-pub(crate) fn instant_of<T: WindowTime>(time: T, zone: Tz) -> Option<DateTime<Utc>> {
+pub(crate) fn instant_of<T: WindowTime>(time: T, zone: &IanaZone) -> Option<Timestamp> {
     sealed::Answer::erase(time).0.map(|at| at.resolve(zone))
 }
 
 mod sealed {
-    use super::{At, DateTime, NaiveDateTime, TimeZone};
+    use super::{At, Timestamp, ZonedDateTime, civil};
 
     /// What a date function returns, as the engine keeps it; private, so only `bool` and the times
     /// below are answers.
@@ -113,28 +111,42 @@ mod sealed {
         }
     }
 
-    impl Answer for NaiveDateTime {
+    impl Answer for civil::DateTime {
         type Erased = Time;
         fn erase(self) -> Time {
             Time(Some(self.into()))
         }
     }
 
-    impl<Z: TimeZone> Answer for DateTime<Z> {
+    impl Answer for Timestamp {
         type Erased = Time;
         fn erase(self) -> Time {
             Time(Some(self.into()))
         }
     }
 
-    impl Answer for Option<NaiveDateTime> {
+    impl Answer for ZonedDateTime {
+        type Erased = Time;
+        fn erase(self) -> Time {
+            Time(Some(self.into()))
+        }
+    }
+
+    impl Answer for Option<civil::DateTime> {
         type Erased = Time;
         fn erase(self) -> Time {
             Time(self.map(At::from))
         }
     }
 
-    impl<Z: TimeZone> Answer for Option<DateTime<Z>> {
+    impl Answer for Option<Timestamp> {
+        type Erased = Time;
+        fn erase(self) -> Time {
+            Time(self.map(At::from))
+        }
+    }
+
+    impl Answer for Option<ZonedDateTime> {
         type Erased = Time;
         fn erase(self) -> Time {
             Time(self.map(At::from))
@@ -159,7 +171,7 @@ mod sealed {
 
 impl<I, R, A> sealed::Erase<I, ()> for R
 where
-    R: Fn(NaiveDate) -> A + Copy + Send + Sync + 'static,
+    R: Fn(civil::Date) -> A + Copy + Send + Sync + 'static,
     A: sealed::Answer,
 {
     type Answer = A::Erased;
@@ -173,7 +185,7 @@ where
 impl<I, R, A> sealed::Erase<I, (I,)> for R
 where
     I: TaskData,
-    R: Fn(NaiveDate, &I) -> A + Copy + Send + Sync + 'static,
+    R: Fn(civil::Date, &I) -> A + Copy + Send + Sync + 'static,
     A: sealed::Answer,
 {
     type Answer = A::Erased;
@@ -200,7 +212,7 @@ pub(crate) fn erase_time<I, M>(function: impl TimeFunction<I, M>, what: &'static
     sealed::Erase::erase(function, what, name).0
 }
 
-type FunctionCall<A> = Arc<dyn Fn(NaiveDate, Option<Value>) -> Result<A, String> + Send + Sync>;
+type FunctionCall<A> = Arc<dyn Fn(civil::Date, Option<Value>) -> Result<A, String> + Send + Sync>;
 
 /// A date function with its types erased: what it answers for each date.
 pub(crate) struct DateFunction<A> {
@@ -228,7 +240,7 @@ impl<A> DateFunction<A> {
     /// What the function answers for a date and this input, guarded: a panic or an input that does
     /// not fit is an error naming the function. One that takes the input fails without one; callers
     /// that may not know it check [`DateFunction::uses_input`] first.
-    pub(crate) fn call(&self, date: NaiveDate, input: Option<&Value>) -> Result<A, String> {
+    pub(crate) fn call(&self, date: civil::Date, input: Option<&Value>) -> Result<A, String> {
         let what = format!("{} {}", self.what, self.name);
         let input = if self.uses_input { input.cloned() } else { None };
         crate::guard::guarded(&what, || (self.call)(date, input))
@@ -238,7 +250,12 @@ impl<A> DateFunction<A> {
 impl TimeFn {
     /// The time the function gives for a date and this input, read in `zone`, the definition's,
     /// with its name; `None` when it sets no bound for the date. Guarded as [`DateFunction::call`].
-    pub(crate) fn bound(&self, date: NaiveDate, input: Option<&Value>, zone: Tz) -> Result<Option<Bound>, String> {
+    pub(crate) fn bound(
+        &self,
+        date: civil::Date,
+        input: Option<&Value>,
+        zone: &IanaZone,
+    ) -> Result<Option<Bound>, String> {
         let time = self.call(date, input)?;
         Ok(time.0.map(|at| Bound { at: at.resolve(zone), function: self.name }))
     }
@@ -247,38 +264,37 @@ impl TimeFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
 
-    fn local_six_pm(date: NaiveDate) -> NaiveDateTime {
-        date.and_time(crate::time!("18:00"))
+    fn local_six_pm(date: civil::Date) -> civil::DateTime {
+        date.to_datetime(crate::time!("18:00"))
     }
 
-    fn noon_utc_unless_sunday(date: NaiveDate) -> Option<DateTime<Utc>> {
-        use chrono::Datelike as _;
-        (date.weekday() != chrono::Weekday::Sun).then(|| date.and_time(crate::time!("12:00")).and_utc())
+    fn noon_utc_unless_sunday(date: civil::Date) -> Option<Timestamp> {
+        (date.weekday() != civil::Weekday::Sunday)
+            .then(|| jiff::tz::TimeZone::UTC.to_timestamp(date.to_datetime(crate::time!("12:00"))).unwrap())
     }
 
     #[test]
     fn a_time_function_gives_a_local_time_in_the_zone_or_an_instant_or_no_bound() {
         let (monday, sunday) = (crate::date!("2030-01-07"), crate::date!("2030-01-06"));
-        let kolkata = chrono_tz::Asia::Kolkata;
+        let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
         let local = erase_time::<(), _>(local_six_pm, "not_before function", "local_six_pm");
-        let bound = local.bound(monday, None, kolkata).unwrap().unwrap();
-        assert_eq!((bound.at.to_rfc3339(), bound.function), ("2030-01-07T12:30:00+00:00".to_owned(), "local_six_pm"));
+        let bound = local.bound(monday, None, &kolkata).unwrap().unwrap();
+        assert_eq!((bound.at.to_string(), bound.function), ("2030-01-07T12:30:00Z".to_owned(), "local_six_pm"));
         let instant = erase_time::<(), _>(noon_utc_unless_sunday, "start_by function", "noon_utc_unless_sunday");
-        let bound = instant.bound(monday, None, kolkata).unwrap().unwrap();
-        assert_eq!(bound.at.to_rfc3339(), "2030-01-07T12:00:00+00:00", "an instant is the same in every zone");
-        assert_eq!(instant.bound(sunday, None, kolkata).unwrap(), None, "None sets no bound");
+        let bound = instant.bound(monday, None, &kolkata).unwrap().unwrap();
+        assert_eq!(bound.at.to_string(), "2030-01-07T12:00:00Z", "an instant is the same in every zone");
+        assert_eq!(instant.bound(sunday, None, &kolkata).unwrap(), None, "None sets no bound");
     }
 
     #[test]
     fn a_time_function_that_panics_is_an_error_naming_it() {
-        fn panics(_date: NaiveDate) -> NaiveDateTime {
+        fn panics(_date: civil::Date) -> civil::DateTime {
             panic!("no time today")
         }
         let function = erase_time::<(), _>(panics, "finish_by function", "panics");
         let error =
-            crate::guard::without_panic_messages(|| function.bound(crate::date!("2030-01-07"), None, chrono_tz::UTC));
+            crate::guard::without_panic_messages(|| function.bound(crate::date!("2030-01-07"), None, &IanaZone::UTC));
         let error = error.unwrap_err();
         assert!(error.contains("finish_by function panics") && error.contains("no time today"), "{error}");
     }

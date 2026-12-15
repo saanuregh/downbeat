@@ -15,9 +15,8 @@ struct Order {
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "a dates rule takes the date by value")]
-fn weekdays(date: NaiveDate) -> bool {
-    use chrono::Datelike as _;
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 fn is_large(order: &Order) -> bool {
@@ -58,7 +57,7 @@ fn every_setting(pipeline: &mut Pipeline) {
 }
 
 fn checked(pipeline: fn(&mut Pipeline)) -> Result<String, Vec<String>> {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("p", pipeline);
     downbeat::testing::check(definition).map(|checked| checked.pipelines).map_err(|problems| problems.lines().to_vec())
 }
@@ -118,12 +117,12 @@ fn accepts_by_pointer(pipeline: &mut Pipeline) {
 }
 
 fn dates_by_pointer(pipeline: &mut Pipeline) {
-    let rule: fn(NaiveDate) -> bool = weekdays;
+    let rule: fn(Date) -> bool = weekdays;
     pipeline.task(place_order).dates(rule);
 }
 
 fn dates_by_closure(pipeline: &mut Pipeline) {
-    pipeline.task(place_order).dates(|_date: NaiveDate| true);
+    pipeline.task(place_order).dates(|_date: Date| true);
 }
 
 #[test]

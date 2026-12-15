@@ -4,16 +4,16 @@
 
 use crate::support;
 
-use chrono::{NaiveDate, Utc};
 use downbeat::rpc::types::{
     AuditEntry, CalendarDay, Done, ErrorCode, OverrideRequest, Page, PageRequest, PauseKind, Preview, RunView,
     RunsQuery, ScheduleView, StartRequest, Started,
 };
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::ScheduleGroup;
+use jiff::civil::Date;
 use serde_json::json;
-use support::Database;
 use support::rpc::{Rpc, input, local_rpc_in, refusal, refusal_message, run_now_call};
+use support::{Database, utc_today};
 
 /// What running `schedule` now would do, starting nothing.
 async fn preview_run_now(rpc: &Rpc, schedule: &str) -> Preview {
@@ -31,15 +31,16 @@ async fn run_now_once(rpc: &Rpc, schedule: &str, key: &str) -> Started {
 
 /// The date a run is for, read from the tables (the run may already have ended) until the run's
 /// view shows it.
-async fn for_date(database: &Database, run: uuid::Uuid) -> Option<NaiveDate> {
-    sqlx::query_scalar(
+async fn for_date(database: &Database, run: uuid::Uuid) -> Option<Date> {
+    let day: Option<jiff_sqlx::Date> = sqlx::query_scalar(
         "SELECT for_date FROM downbeat.run WHERE run_id = $1
          UNION ALL SELECT for_date FROM downbeat.run_history WHERE run_id = $1 LIMIT 1",
     )
     .bind(run)
     .fetch_one(&database.pool)
     .await
-    .unwrap()
+    .unwrap();
+    day.map(jiff_sqlx::Date::to_jiff)
 }
 
 #[tokio::test]
@@ -47,9 +48,9 @@ async fn a_schedule_runs_now_for_today() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
-    let before = Utc::now().date_naive();
+    let before = utc_today();
     let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
-    let after = Utc::now().date_naive();
+    let after = utc_today();
 
     let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
     assert_eq!(view.task, "fails_on_its_day");
@@ -77,7 +78,7 @@ async fn a_dated_task_s_schedule_run_now_on_a_date_it_does_not_have_is_for_its_l
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let preview = preview_run_now(&rpc, "yesterday_at_most").await;
-    let yesterday = Utc::now().date_naive().pred_opt().unwrap();
+    let yesterday = utc_today().yesterday().unwrap();
     let run = rpc.run_now("yesterday_at_most", StartRequest::default()).await.run_id();
 
     assert_eq!(for_date(&database, run).await, Some(yesterday), "today is not one of the task's dates");
@@ -157,8 +158,8 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     // Tomorrow too, in case midnight passes before the preview reads the date.
-    let today = Utc::now().date_naive();
-    let tomorrow = today.succ_opt().unwrap();
+    let today = utc_today();
+    let tomorrow = today.tomorrow().unwrap();
     for date in [today, tomorrow] {
         let off = OverrideRequest::new(["fails_on_its_day"], date, "a holiday");
         let _: Done = rpc.call(Request::OverridesAdd { request: off, preview: false }).await;
@@ -216,7 +217,7 @@ async fn a_replaced_schedule_refuses_run_now_with_the_calendar_s_reason() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
-    let today = Utc::now().date_naive();
+    let today = utc_today();
     let refused = rpc.refused(run_now_call("always_replaced", StartRequest::default())).await;
     let call = Request::SchedulesRunNow {
         name: "always_replaced".into(),
@@ -228,7 +229,7 @@ async fn a_replaced_schedule_refuses_run_now_with_the_calendar_s_reason() {
 
     // Tomorrow too, in case midnight passed during the calls.
     let mut expected = Vec::new();
-    for date in [today, today.succ_opt().unwrap()] {
+    for date in [today, today.tomorrow().unwrap()] {
         let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;
         let off = calendar.days_off.into_iter().find(|off| off.schedule == "always_replaced").expect("the day is off");
         expected.push(format!(

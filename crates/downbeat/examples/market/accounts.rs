@@ -2,7 +2,6 @@
 //! one schedule per account that need a fresh token, statements people and services ask for, and
 //! token expiry per broker on trading days.
 
-use downbeat::chrono::{Datelike, NaiveDateTime};
 use downbeat::prelude::*;
 
 use crate::{Deployment, Market, trading_days};
@@ -57,7 +56,7 @@ const ACCOUNT_IDS: [u32; 3] = [1, 2, 3];
 #[task]
 pub(crate) async fn refresh_token(run: Run) -> TaskResult<RefreshReport> {
     run.progress("asking the brokers for new tokens");
-    let failed = run.today().day() % 2;
+    let failed = u32::from(run.today().day().unsigned_abs() % 2);
     Ok(RefreshReport { refreshed: 3 - failed, failed })
 }
 
@@ -106,10 +105,10 @@ pub(crate) async fn settle_trades(run: Run, date: ForDate, broker: Broker) -> Ta
 
 /// The dates a broker settles: trading days, and for South only Mondays, Wednesdays and Fridays.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> bool {
+pub(crate) fn settlement_days(date: Date, broker: &Broker) -> bool {
     let settles = match broker {
         Broker::North => true,
-        Broker::South => matches!(date.weekday(), Weekday::Mon | Weekday::Wed | Weekday::Fri),
+        Broker::South => matches!(date.weekday(), Weekday::Monday | Weekday::Wednesday | Weekday::Friday),
     };
     settles && trading_days(date)
 }
@@ -117,12 +116,12 @@ pub(crate) fn settlement_days(date: NaiveDate, broker: &Broker) -> bool {
 /// When a broker's books for a date are closed, in the definition's zone: 16:30 for North, 17:30
 /// for South.
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes the input by reference")]
-pub(crate) fn books_closed(date: NaiveDate, broker: &Broker) -> NaiveDateTime {
+pub(crate) fn books_closed(date: Date, broker: &Broker) -> civil::DateTime {
     let closed = match broker {
         Broker::North => time!("16:30"),
         Broker::South => time!("17:30"),
     };
-    date.and_time(closed)
+    date.to_datetime(closed)
 }
 
 /// Whether some of the morning's token refreshes failed.
@@ -136,8 +135,8 @@ fn every_refresh_succeeded(report: &RefreshReport) -> bool {
 }
 
 /// Monday to Friday, when accounts are synced.
-fn weekdays(date: NaiveDate) -> bool {
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) {

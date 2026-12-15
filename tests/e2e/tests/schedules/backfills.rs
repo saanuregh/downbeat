@@ -6,16 +6,17 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done, Started};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 use support::rpc::{Rpc, input, local_rpc_in};
 use support::{Database, SOON, eventually, finished};
 use uuid::Uuid;
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 /// A backfill of `task` that takes each date's input and expiry from `schedule`.
@@ -66,17 +67,22 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
 
     let id = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-03-31", false).await;
     let run = backfill_run(pool).await;
-    let (for_date, covered, due_in, expires_in, backfill_id): (Option<NaiveDate>, bool, f64, Option<f64>, Option<i64>) =
-        sqlx::query_as(
-            "SELECT r.for_date, r.joins_queued_work, extract(epoch FROM r.due_at - r.created_at)::float8,
+    let (for_date, covered, due_in, expires_in, backfill_id): (
+        Option<jiff_sqlx::Date>,
+        bool,
+        f64,
+        Option<f64>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT r.for_date, r.joins_queued_work, extract(epoch FROM r.due_at - r.created_at)::float8,
                 extract(epoch FROM r.expires_at - r.created_at)::float8, c.backfill_id
            FROM downbeat.run r JOIN downbeat.chain c USING (chain_id) WHERE r.run_id = $1",
-        )
-        .bind(run)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(for_date, Some(date("2030-01-31")));
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(for_date.map(jiff_sqlx::Date::to_jiff), Some(date("2030-01-31")));
     assert!(due_in.abs() < 1.0, "due when it was created, not at the occurrence: {due_in}");
     assert_eq!(expires_in, None, "a person asked for it, so the schedule's hour does not apply");
     assert_eq!(backfill_id, Some(id));
@@ -160,17 +166,18 @@ async fn a_backfill_moves_on_at_most_every_poll() {
     )
     .await;
 
-    let created: Vec<DateTime<Utc>> = sqlx::query_scalar(
+    let created: Vec<jiff_sqlx::Timestamp> = sqlx::query_scalar(
         "SELECT created_at FROM downbeat.run_history WHERE task_name = 'backfilled_day' ORDER BY created_at",
     )
     .fetch_all(pool)
     .await
     .unwrap();
+    let created: Vec<Timestamp> = created.into_iter().map(jiff_sqlx::Timestamp::to_jiff).collect();
     assert_eq!(created.len(), 7);
     for pair in created.windows(2) {
-        let gap = pair[1] - pair[0];
-        assert!(gap >= TimeDelta::milliseconds(150), "dates started {gap} apart: {created:?}");
-        assert!(gap <= TimeDelta::seconds(10), "dates started {gap} apart: {created:?}");
+        let gap = pair[1].duration_since(pair[0]);
+        assert!(gap >= SignedDuration::from_millis(150), "dates started {gap} apart: {created:?}");
+        assert!(gap <= SignedDuration::from_secs(10), "dates started {gap} apart: {created:?}");
     }
 }
 

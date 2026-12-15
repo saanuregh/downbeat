@@ -21,8 +21,8 @@ async fn left_out(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-fn sound() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+fn in_zone(zone: &str) -> Definition {
+    let mut definition = Definition::without_state(zone);
     definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
         pipeline.task(left_out);
@@ -30,9 +30,13 @@ fn sound() -> Definition {
     definition
 }
 
+fn sound() -> Definition {
+    in_zone("UTC")
+}
+
 /// `left_out` is named in no pipeline.
 fn broken() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
     });
@@ -72,4 +76,13 @@ async fn in_app_client_refuses_a_definition_with_problems() {
 async fn in_app_client_gets_past_a_sound_definition() {
     let error = downbeat::InAppClient::connect(sound, NO_DATABASE).await.unwrap_err();
     assert!(matches!(error, downbeat::Error::Database(_)), "{error}");
+}
+
+#[test]
+fn check_refuses_unknown_iana_zones() {
+    for zone in ["Mars/Olympus_Mons", "Etc/Unknown"] {
+        let problems = downbeat::testing::check(in_zone(zone)).unwrap_err();
+        assert_eq!(problems.lines().len(), 1, "{zone}: {problems}");
+        assert!(problems.lines()[0].starts_with("zone:") && problems.lines()[0].contains(zone), "{zone}: {problems}");
+    }
 }

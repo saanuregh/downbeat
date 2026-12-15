@@ -5,38 +5,42 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveTime, Utc};
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, RunStatus};
 use downbeat::{InAppClient, measure};
 use downbeat_e2e::*;
+use jiff::civil::Time;
+use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use support::rpc::local_rpc_with;
-use support::{Database, SOON};
+use support::{Database, SOON, utc_at, utc_date, utc_midnight, utc_today};
 use uuid::Uuid;
 
 /// A run's id, priority, due time and expiry.
-type TickerRun = (Uuid, i16, DateTime<Utc>, Option<DateTime<Utc>>);
+type TickerRun = (Uuid, i16, Timestamp, Option<Timestamp>);
 
 /// The one queued run of `ticker`.
 async fn the_ticker_run(pool: &PgPool) -> TickerRun {
-    let runs: Vec<TickerRun> =
+    let runs: Vec<(Uuid, i16, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> =
         sqlx::query_as("SELECT run_id, priority, due_at, expires_at FROM downbeat.run WHERE task_name = 'ticker'")
             .fetch_all(pool)
             .await
             .unwrap();
     assert_eq!(runs.len(), 1, "{runs:?}");
-    runs[0]
+    let (id, priority, due_at, expires_at) = runs[0];
+    (id, priority, due_at.to_jiff(), expires_at.map(jiff_sqlx::Timestamp::to_jiff))
 }
 
 /// Each scheduled request that made no run: schedule, due time, the run it names, and why.
-async fn no_runs(pool: &PgPool) -> Vec<(String, DateTime<Utc>, Uuid, String)> {
-    sqlx::query_as(
+async fn no_runs(pool: &PgPool) -> Vec<(String, Timestamp, Uuid, String)> {
+    let rows: Vec<(String, jiff_sqlx::Timestamp, Uuid, String)> = sqlx::query_as(
         "SELECT schedule, due_at, run_id, skipped_because FROM downbeat.occurrence_without_run ORDER BY schedule, due_at",
     )
     .fetch_all(pool)
     .await
-    .unwrap()
+    .unwrap();
+    rows.into_iter().map(|(schedule, due_at, run_id, because)| (schedule, due_at.to_jiff(), run_id, because)).collect()
 }
 
 /// Moves the run's expiry into the past, sweeps with this definition, and returns how it ended and
@@ -66,7 +70,7 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fire().await.unwrap();
     let (first, ..) = the_ticker_run(&database.pool).await;
-    let far_expiry: DateTime<Utc> = sqlx::query_scalar(
+    let far_expiry: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE downbeat.run SET priority = 9, due_at = now() - interval '1 hour', expires_at = now() + interval '2 hours'
           WHERE run_id = $1
         RETURNING expires_at",
@@ -75,12 +79,13 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     .fetch_one(&database.pool)
     .await
     .unwrap();
+    let far_expiry = far_expiry.to_jiff();
 
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fire().await.unwrap();
     let (run, priority, due_at, expires_at) = the_ticker_run(&database.pool).await;
     assert_eq!((run, priority), (first, 9), "the second occurrence took over the queued run, keeping its priority");
-    let second = Utc::now() - chrono::TimeDelta::minutes(1);
+    let second = Timestamp::now() - SignedDuration::from_mins(1);
     assert!(due_at > second, "the run is due at the second occurrence, not an hour before: {due_at}");
     assert_eq!(expires_at, Some(far_expiry), "take-over never shrinks an existing later expiry");
 }
@@ -99,14 +104,14 @@ async fn a_schedule_s_next_occurrence_takes_over_its_queued_run() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fire().await.unwrap();
     let (run, _, first_due, first_expiry) = the_ticker_run(pool).await;
-    assert_eq!(first_expiry, Some(first_due + chrono::TimeDelta::seconds(1)));
+    assert_eq!(first_expiry, Some(first_due + SignedDuration::from_secs(1)));
     tokio::time::sleep(Duration::from_millis(1100)).await;
     fire().await.unwrap();
 
     let (taken, _, due_at, expires_at) = the_ticker_run(pool).await;
     assert_eq!(taken, run, "the second occurrence joined the queued run");
     assert!(due_at > first_due, "the run is the later occurrence's: {due_at}, first {first_due}");
-    assert_eq!(expires_at, Some(due_at + chrono::TimeDelta::seconds(1)), "one interval after the later occurrence");
+    assert_eq!(expires_at, Some(due_at + SignedDuration::from_secs(1)), "one interval after the later occurrence");
     assert_eq!(no_runs(pool).await, vec![("ticker".to_owned(), first_due, run, "taken_over".to_owned())]);
     let ended = expire(pool, definition_for(ScheduleGroup::Ticker), run).await;
     assert_eq!(ended, ("expired".to_owned(), true), "an `every` run still expires quietly");
@@ -143,11 +148,12 @@ async fn fire_today(pool: &PgPool, schedule: &str) {
 }
 
 /// A run's id, schedule, due time, whether it waits for a later start, and its expiry.
-type WindowRun = (Uuid, Option<String>, DateTime<Utc>, bool, Option<DateTime<Utc>>);
+type WindowRun = (Uuid, Option<String>, Timestamp, bool, Option<Timestamp>);
+type WindowRunRow = (Uuid, Option<String>, jiff_sqlx::Timestamp, bool, Option<jiff_sqlx::Timestamp>);
 
 /// The one unfinished run of `has_a_schedule_window`.
 async fn the_window_run(pool: &PgPool) -> WindowRun {
-    let runs: Vec<WindowRun> = sqlx::query_as(
+    let runs: Vec<WindowRunRow> = sqlx::query_as(
         "SELECT run_id, schedule, due_at, run_at > now(), expires_at FROM downbeat.run
           WHERE task_name = 'has_a_schedule_window'",
     )
@@ -155,14 +161,15 @@ async fn the_window_run(pool: &PgPool) -> WindowRun {
     .await
     .unwrap();
     assert_eq!(runs.len(), 1, "{runs:?}");
-    runs[0].clone()
+    let (id, schedule, due_at, waits, expires_at) = runs[0].clone();
+    (id, schedule, due_at.to_jiff(), waits, expires_at.map(jiff_sqlx::Timestamp::to_jiff))
 }
 
 /// Today's midnight, when the `has_a_schedule_window` schedules fire, and the last second of today,
 /// their `start_by`. The definition's zone is UTC.
-fn today_s_window() -> (DateTime<Utc>, DateTime<Utc>) {
-    let today = Utc::now().date_naive();
-    (today.and_time(NaiveTime::MIN).and_utc(), today.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap()).and_utc())
+fn today_s_window() -> (Timestamp, Timestamp) {
+    let today = utc_today();
+    (utc_midnight(today), utc_at(today, Time::new(23, 59, 59, 0).unwrap()))
 }
 
 // Rule 5.2 and 5.5, two schedules: a scheduled occurrence that joins a queued run another schedule
@@ -192,7 +199,7 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     // Finished, the run is on the calendar under the occurrence it now belongs to.
     assert_eq!(expire(pool, firing(), run).await.0, "expired");
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(midnight.date_naive()) }).await;
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_date(midnight)) }).await;
     let became = |schedule: &str| {
         let entry = calendar.entries.iter().find(|entry| entry.schedule == schedule && entry.at == midnight);
         entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{schedule}: {calendar:?}"))
@@ -235,10 +242,10 @@ async fn a_quiet_schedule_joins_a_loud_run_while_a_loud_schedule_takes_over_a_qu
     let (loud_run, _, loud_due_at, _, loud_expiry) = the_window_run(pool).await;
     assert_eq!((loud_due_at, loud_expiry), (midnight, Some(end_of_the_day)));
     // Move the loud run's due_at earlier so the quiet occurrence is strictly later.
-    let earlier_due = midnight - chrono::TimeDelta::minutes(5);
+    let earlier_due = midnight - SignedDuration::from_mins(5);
     sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
         .bind(loud_run)
-        .bind(earlier_due)
+        .bind(earlier_due.to_sqlx())
         .execute(pool)
         .await
         .unwrap();
@@ -267,7 +274,7 @@ async fn a_scheduled_occurrence_that_joins_a_person_s_run_merges_into_it() {
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
     let started = client
         .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
-        .for_date(midnight.date_naive())
+        .for_date(utc_date(midnight))
         .await
         .unwrap()
         .run_id();
@@ -315,10 +322,10 @@ async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
     fire_today(pool, "starts_by_the_evening").await;
     let (run, ..) = the_window_run(pool).await;
     // As if the run were for an occurrence of 11:00, later than the one that joins it.
-    let later = midnight + chrono::TimeDelta::hours(11);
+    let later = midnight + SignedDuration::from_hours(11);
     sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
         .bind(run)
-        .bind(later)
+        .bind(later.to_sqlx())
         .execute(pool)
         .await
         .unwrap();
@@ -410,10 +417,10 @@ async fn a_manual_start_joining_a_scheduled_run_preserves_its_due_at() {
     let (midnight, _) = today_s_window();
     fire_today(pool, "starts_by_the_evening").await;
     let (run, ..) = the_window_run(pool).await;
-    let earlier_due = midnight - chrono::TimeDelta::minutes(5);
+    let earlier_due = midnight - SignedDuration::from_mins(5);
     sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
         .bind(run)
-        .bind(earlier_due)
+        .bind(earlier_due.to_sqlx())
         .execute(pool)
         .await
         .unwrap();
@@ -421,7 +428,7 @@ async fn a_manual_start_joining_a_scheduled_run_preserves_its_due_at() {
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
     let joined = client
         .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
-        .for_date(midnight.date_naive())
+        .for_date(utc_date(midnight))
         .await
         .unwrap()
         .run_id();
@@ -443,10 +450,10 @@ async fn a_scheduled_occurrence_joining_a_claimed_run_preserves_its_due_at() {
     let (midnight, _) = today_s_window();
     fire_today(pool, "starts_by_the_evening").await;
     let (run, ..) = the_window_run(pool).await;
-    let earlier_due = midnight - chrono::TimeDelta::minutes(5);
+    let earlier_due = midnight - SignedDuration::from_mins(5);
     sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
         .bind(run)
-        .bind(earlier_due)
+        .bind(earlier_due.to_sqlx())
         .execute(pool)
         .await
         .unwrap();

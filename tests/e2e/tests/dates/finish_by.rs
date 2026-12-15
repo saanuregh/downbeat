@@ -4,17 +4,17 @@
 
 use crate::support;
 
-use chrono::{TimeDelta, Utc};
 use downbeat_e2e::dated_tasks::FinishBy;
+use jiff::{SignedDuration, Timestamp};
 use support::rpc::local_rpc;
-use support::{Database, SOON, finished};
+use support::{Database, SOON, finished, utc_today};
 
 /// A deadline this many seconds from now.
-fn in_seconds(seconds: i64) -> chrono::DateTime<Utc> {
-    Utc::now() + TimeDelta::seconds(seconds)
+fn in_seconds(seconds: i64) -> Timestamp {
+    Timestamp::now() + SignedDuration::from_secs(seconds)
 }
 
-fn finish_by(at: chrono::DateTime<Utc>) -> FinishBy {
+fn finish_by(at: Timestamp) -> FinishBy {
     FinishBy { at, start_by: None, first_call_ms: 0 }
 }
 
@@ -27,7 +27,7 @@ async fn a_call_that_could_not_finish_by_the_deadline_expires_with_the_sum_in_it
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
     assert_eq!(done.calls, 0, "its function was never called");
-    let prefix = format!("Expired: its latest start for {} was ", Utc::now().date_naive());
+    let prefix = format!("Expired: its latest start for {} was ", utc_today());
     assert!(done.reason.starts_with(&prefix), "{}", done.reason);
     assert!(
         done.reason.contains(" (finish_by_the_input: a call of up to 6s must finish by "),

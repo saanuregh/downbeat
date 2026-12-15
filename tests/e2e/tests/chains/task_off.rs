@@ -4,20 +4,21 @@
 
 use crate::support;
 
-use chrono::NaiveDate;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, ChainView, ErrorCode, StartRequest, TaskView};
 use downbeat::{Error, InAppClient};
 use downbeat_e2e::chain_tasks::{before_switched_off, needs_switched_off, switched_off};
 use downbeat_e2e::*;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use support::rpc::{local_rpc, refusal, refusal_message};
 use support::{Database, SOON, eventually, finished, finished_task};
 use uuid::Uuid;
 
 const REFUSED: &str = "switched_off is off in this deployment: the tests switch it off";
 
-fn day() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 1, 5).unwrap()
+fn day() -> Date {
+    downbeat::date!("2026-01-05")
 }
 
 /// A failed run of `switched_off` in the history, as one from before the deploy that switched it
@@ -33,7 +34,7 @@ async fn failed_run(database: &Database) -> Uuid {
                 'failed', 'error', 'Failed: an error.', now(), now()
            FROM c RETURNING run_id",
     )
-    .bind(day())
+    .bind(day().to_sqlx())
     .fetch_one(&database.pool)
     .await
     .unwrap()
@@ -121,7 +122,7 @@ async fn a_run_queued_before_its_task_went_off_is_skipped() {
     let queued = rpc.start("before_switched_off", &()).send().await.unwrap().run_id();
     sqlx::query("UPDATE downbeat.run SET task_name = 'switched_off', for_date = $2 WHERE run_id = $1")
         .bind(queued)
-        .bind(day())
+        .bind(day().to_sqlx())
         .execute(&database.pool)
         .await
         .unwrap();
@@ -176,7 +177,7 @@ async fn a_backfill_running_when_its_task_went_off_stops() {
         "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, continue_on_failure, created_by)
          VALUES ('switched_off', $1, $1 + 30, $1, true, 'someone') RETURNING backfill_id",
     )
-    .bind(day())
+    .bind(day().to_sqlx())
     .fetch_one(&database.pool)
     .await
     .unwrap();

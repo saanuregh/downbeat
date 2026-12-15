@@ -73,7 +73,7 @@ pub(super) fn random_token() -> String {
 }
 
 pub(super) fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 fn seconds(duration: std::time::Duration) -> i64 {

@@ -7,22 +7,25 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::InAppClient;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use support::rpc::{input, local_rpc, queued_because};
 use support::{App, Database, Finished, SOON, eventually, finished};
 use uuid::Uuid;
 
 const LONG: Duration = Duration::from_secs(60);
 
-async fn started_at(pool: &sqlx::PgPool, run: Uuid) -> (DateTime<Utc>, DateTime<Utc>) {
-    sqlx::query_as("SELECT started_at, finished_at FROM downbeat.run_history WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+async fn started_at(pool: &sqlx::PgPool, run: Uuid) -> (Timestamp, Timestamp) {
+    let (started, finished): (jiff_sqlx::Timestamp, jiff_sqlx::Timestamp) =
+        sqlx::query_as("SELECT started_at, finished_at FROM downbeat.run_history WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    (started.to_jiff(), finished.to_jiff())
 }
 
 /// The second run, which shared the first's turn, started only after the first finished.
@@ -278,8 +281,8 @@ async fn a_run_whose_turn_was_taken_is_prepared_again_on_its_next_claim() {
     assert!(tested >= 2, "the run that waited its turn was prepared {tested} time(s)");
 }
 
-fn day(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn day(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 #[tokio::test]
@@ -372,7 +375,7 @@ async fn a_retry_waits_while_another_date_s_try_of_the_same_input_runs() {
     let _ = std::fs::remove_file(&file);
     assert_eq!((first.status.as_str(), second.status.as_str()), ("succeeded", "succeeded"), "{}", first.reason);
     assert_eq!(first.failures, 1);
-    let (retried_at, second_ended): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+    let (retried_at, second_ended): (jiff_sqlx::Timestamp, jiff_sqlx::Timestamp) = sqlx::query_as(
         "SELECT (f.call_log->-1->>'started_at')::timestamptz, (s.call_log->-1->>'ended_at')::timestamptz
            FROM downbeat.run_history f, downbeat.run_history s WHERE f.run_id = $1 AND s.run_id = $2",
     )
@@ -381,6 +384,7 @@ async fn a_retry_waits_while_another_date_s_try_of_the_same_input_runs() {
     .fetch_one(pool)
     .await
     .unwrap();
+    let (retried_at, second_ended) = (retried_at.to_jiff(), second_ended.to_jiff());
     assert!(
         retried_at >= second_ended,
         "the retry started at {retried_at}, before the other date's try ended at {second_ended}"
@@ -448,13 +452,14 @@ async fn concurrent_runs_in_the_same_turn_never_overlap() {
         assert_eq!(done.status, "succeeded", "{}", done.reason);
     }
     let _ = std::fs::remove_dir_all(&dir);
-    let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+    let spans: Vec<(jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT started_at, finished_at FROM downbeat.run_history
           WHERE task_name = 'waits_its_turn_for_file' ORDER BY started_at",
     )
     .fetch_all(&database.pool)
     .await
     .unwrap();
+    let mut spans: Vec<(Timestamp, Timestamp)> = spans.into_iter().map(|(s, e)| (s.to_jiff(), e.to_jiff())).collect();
     assert_eq!(spans.len(), 6);
     spans.sort_by_key(|(start, _)| *start);
     for pair in spans.windows(2) {
@@ -583,7 +588,7 @@ async fn assert_chaos_invariants(pool: &sqlx::PgPool, seed: u64, started_ids: &s
 
     // Invariant 3: Rule 2 — zero overlapping runs within each shared lane.
     for lane in ["chaos-a", "chaos-b"] {
-        let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        let spans: Vec<(jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> = sqlx::query_as(
             "SELECT started_at, finished_at FROM downbeat.run_history
               WHERE task_name = 'waits_its_turn_for_file'
                 AND input->>'lane' = $1
@@ -594,6 +599,8 @@ async fn assert_chaos_invariants(pool: &sqlx::PgPool, seed: u64, started_ids: &s
         .fetch_all(pool)
         .await
         .unwrap();
+        let mut spans: Vec<(Timestamp, Timestamp)> =
+            spans.into_iter().map(|(s, e)| (s.to_jiff(), e.to_jiff())).collect();
         spans.sort_by_key(|(start, _)| *start);
         for pair in spans.windows(2) {
             assert!(pair[1].0 >= pair[0].1, "seed {seed}: lane {lane} overlapped: {:?} and {:?}", pair[0], pair[1]);

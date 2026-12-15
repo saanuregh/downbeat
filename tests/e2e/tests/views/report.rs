@@ -44,7 +44,7 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     assert_eq!(summary.zone, "UTC");
     assert_eq!(summary.days.len(), 7);
     let today = *summary.days.last().unwrap();
-    assert_eq!(today, chrono::Utc::now().date_naive());
+    assert_eq!(today, support::utc_today());
 
     assert_eq!(summary.tasks[0].task, "panics", "a task that failed yesterday comes first");
     let panics = &summary.tasks[0].days;
@@ -159,8 +159,8 @@ async fn the_reports_lists_of_yesterday_read_the_attention_index() {
     }
     sqlx::query("ANALYZE downbeat.run_history").execute(&database.pool).await.unwrap();
 
-    let today = chrono::Utc::now().date_naive();
-    let yesterday = today.pred_opt().unwrap();
+    let today = support::utc_today();
+    let yesterday = today.yesterday().unwrap();
     let plans = downbeat::measure::report_list_plans(&database.pool, "UTC", (yesterday, today)).await.unwrap();
     assert_eq!(plans.len(), 3, "failed, expired and warned");
     for plan in plans {

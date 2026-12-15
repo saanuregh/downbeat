@@ -4,40 +4,47 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::{Timestamp, ZonedDateTime, civil};
+
+use crate::zone::IanaZone;
 
 /// How many days before a date the latest of a task's dates is looked for.
 pub(crate) const LOOK_BACK_DAYS: usize = 31;
 
-/// A time a time function gives: an instant, from a `DateTime` in any zone, or a local date-time,
-/// a `NaiveDateTime`, read in the definition's zone. A local time is read by the rule of
-/// [`time::at`](crate::time::at) for clock changes: one that does not exist (clocks moved forward)
-/// is the next valid instant, and one that happens twice (clocks moved back) is the first.
+/// A time a time function gives: an instant, from a [`Timestamp`] or [`ZonedDateTime`], or a local
+/// date-time, [`civil::DateTime`], read in the definition's zone. A local time is read by the rule
+/// of [`time::at`](crate::time::at) for clock changes: one that does not exist (clocks moved
+/// forward) is the next valid instant, and one that happens twice (clocks moved back) is the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct At(Moment);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Moment {
-    Instant(DateTime<Utc>),
-    Local(NaiveDateTime),
+    Instant(Timestamp),
+    Local(civil::DateTime),
 }
 
-impl<Z: TimeZone> From<DateTime<Z>> for At {
-    fn from(at: DateTime<Z>) -> At {
-        At(Moment::Instant(at.to_utc()))
+impl From<Timestamp> for At {
+    fn from(at: Timestamp) -> At {
+        At(Moment::Instant(at))
     }
 }
 
-impl From<NaiveDateTime> for At {
-    fn from(at: NaiveDateTime) -> At {
+impl From<ZonedDateTime> for At {
+    fn from(at: ZonedDateTime) -> At {
+        At(Moment::Instant(at.timestamp()))
+    }
+}
+
+impl From<civil::DateTime> for At {
+    fn from(at: civil::DateTime) -> At {
         At(Moment::Local(at))
     }
 }
 
 impl At {
     /// The instant, with a local time read in `zone`.
-    pub(crate) fn resolve(self, zone: Tz) -> DateTime<Utc> {
+    pub(crate) fn resolve(self, zone: &IanaZone) -> Timestamp {
         match self.0 {
             Moment::Instant(at) => at,
             Moment::Local(local) => crate::schedule::times::resolve(zone, local),
@@ -49,7 +56,7 @@ impl At {
 /// function's name, which the reasons show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Bound {
-    pub(crate) at: DateTime<Utc>,
+    pub(crate) at: Timestamp,
     pub(crate) function: &'static str,
 }
 
@@ -67,7 +74,7 @@ pub(crate) struct Window {
 impl Window {
     /// The window of a run that became due at `from`, with its task's `start_within`, `within`.
     #[must_use]
-    pub(crate) fn with_start_within(self, from: DateTime<Utc>, within: Duration) -> Window {
+    pub(crate) fn with_start_within(self, from: Timestamp, within: Duration) -> Window {
         Window { start_within: Some(StartWithin { from, within }), ..self }
     }
 
@@ -78,15 +85,12 @@ impl Window {
     pub(crate) fn latest_start(&self, longest_call: Option<Duration>) -> Option<LatestStart> {
         let start_by = self.start_by.map(|bound| LatestStart { at: bound.at, set_by: SetBy::StartBy(bound.function) });
         let finishing = self.finish_by.map(|bound| {
-            let room =
-                longest_call.map_or(TimeDelta::zero(), |call| TimeDelta::from_std(call).unwrap_or(TimeDelta::MAX));
-            let at = bound.at.checked_sub_signed(room).unwrap_or(DateTime::<Utc>::MIN_UTC);
+            let at = longest_call.map_or(bound.at, |call| crate::time::minus(bound.at, call));
             let finishing = Finishing { by: bound.at, longest_call };
             LatestStart { at, set_by: SetBy::FinishBy { function: bound.function, finishing } }
         });
         let start_within = self.start_within.map(|start_within| {
-            let within = TimeDelta::from_std(start_within.within).unwrap_or(TimeDelta::MAX);
-            let at = start_within.from.checked_add_signed(within).unwrap_or(DateTime::<Utc>::MAX_UTC);
+            let at = crate::time::plus(start_within.from, start_within.within);
             LatestStart { at, set_by: SetBy::StartWithin(start_within) }
         });
         // `min_by_key` keeps the first of equal keys.
@@ -96,7 +100,7 @@ impl Window {
     /// What the window allows a call of a run at `now`, in the order a run acts on it (spec 6.9): a
     /// latest start that has passed, then a `not_before` still to come. `longest_call` is as
     /// [`Window::latest_start`] takes it.
-    pub(crate) fn call_at(&self, now: DateTime<Utc>, longest_call: Option<Duration>) -> CallAt {
+    pub(crate) fn call_at(&self, now: Timestamp, longest_call: Option<Duration>) -> CallAt {
         match self.latest_start(longest_call) {
             Some(latest) if now > latest.at => CallAt::PastLatestStart(latest),
             _ => match self.not_before {
@@ -110,7 +114,7 @@ impl Window {
 /// The latest time a call of a run for a date may start, and what set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LatestStart {
-    pub(crate) at: DateTime<Utc>,
+    pub(crate) at: Timestamp,
     pub(crate) set_by: SetBy,
 }
 
@@ -129,7 +133,7 @@ pub(crate) enum SetBy {
 /// created, as the server's sweep counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StartWithin {
-    pub(crate) from: DateTime<Utc>,
+    pub(crate) from: Timestamp,
     pub(crate) within: Duration,
 }
 
@@ -137,7 +141,7 @@ pub(crate) struct StartWithin {
 /// timeout and time to stop), or `None` for a call with no timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Finishing {
-    pub(crate) by: DateTime<Utc>,
+    pub(crate) by: Timestamp,
     pub(crate) longest_call: Option<Duration>,
 }
 
@@ -155,18 +159,28 @@ pub(crate) enum CallAt {
 /// The latest date before `date` that `rule` is true for, looking back at most 31 days, as the
 /// engine does for a task's dates; `None` when it is true for none of them. A rule that takes the
 /// task's input is passed as a closure: `|date| sessions(date, &market)`.
-pub fn latest_open_before(rule: impl Fn(NaiveDate) -> bool, date: NaiveDate) -> Option<NaiveDate> {
-    let Ok(found) = latest_on_or_before(date.pred_opt()?, |date| Ok::<_, std::convert::Infallible>(rule(date)));
+pub fn latest_open_before(rule: impl Fn(civil::Date) -> bool, date: civil::Date) -> Option<civil::Date> {
+    let Ok(found) = latest_on_or_before(date.yesterday().ok()?, |date| Ok::<_, std::convert::Infallible>(rule(date)));
     found
+}
+
+/// Every calendar date from `start` onwards, stopping at `Date::MAX`.
+pub(crate) fn days_from(start: civil::Date) -> impl Iterator<Item = civil::Date> {
+    std::iter::successors(Some(start), |date| date.tomorrow().ok())
+}
+
+/// Every calendar date from `first` through `last` inclusive; empty when `first > last`.
+pub(crate) fn days_through(first: civil::Date, last: civil::Date) -> impl Iterator<Item = civil::Date> {
+    days_from(first).take_while(move |date| *date <= last)
 }
 
 /// The latest date on or before `from` that `wanted` accepts, looking back [`LOOK_BACK_DAYS`] days;
 /// `None` when none of them is. An error from `wanted` stops the search.
 pub(crate) fn latest_on_or_before<E>(
-    from: NaiveDate,
-    mut wanted: impl FnMut(NaiveDate) -> Result<bool, E>,
-) -> Result<Option<NaiveDate>, E> {
-    for date in std::iter::successors(Some(from), NaiveDate::pred_opt).take(LOOK_BACK_DAYS + 1) {
+    from: civil::Date,
+    mut wanted: impl FnMut(civil::Date) -> Result<bool, E>,
+) -> Result<Option<civil::Date>, E> {
+    for date in std::iter::successors(Some(from), |d| d.yesterday().ok()).take(LOOK_BACK_DAYS + 1) {
         if wanted(date)? {
             return Ok(Some(date));
         }
@@ -174,8 +188,8 @@ pub(crate) fn latest_on_or_before<E>(
     Ok(None)
 }
 
-/// A `NaiveDate` from a `"YYYY-MM-DD"` literal, checked when the code is built: a malformed or
-/// impossible date, such as `date!("2030-02-30")`, fails `cargo check`.
+/// A [`jiff::civil::Date`] from a `"YYYY-MM-DD"` literal, checked when the code is built: a
+/// malformed or impossible date, such as `date!("2030-02-30")`, fails `cargo check`.
 ///
 /// ```
 /// let date = downbeat::date!("2030-01-07");
@@ -185,10 +199,8 @@ pub(crate) fn latest_on_or_before<E>(
 macro_rules! date {
     ($text:literal) => {{
         // No bindings here: a binding's name could be a unit struct at the call site, such as a task.
-        const PARTS: (i32, u32, u32) = $crate::__private::parse_date($text);
-        const DATE: $crate::__private::NaiveDate =
-            $crate::__private::NaiveDate::from_ymd_opt(PARTS.0, PARTS.1, PARTS.2)
-                .expect("date! names a day that does not exist");
+        const PARTS: (i16, i8, i8) = $crate::__private::parse_date($text);
+        const DATE: $crate::__private::Date = $crate::__private::Date::constant(PARTS.0, PARTS.1, PARTS.2);
         DATE
     }};
 }
@@ -196,20 +208,20 @@ macro_rules! date {
 /// The year, month and day of a `"YYYY-MM-DD"` text, for [`date!`](crate::date), evaluated when the
 /// code is built.
 #[doc(hidden)]
-pub const fn parse_date(text: &str) -> (i32, u32, u32) {
+pub const fn parse_date(text: &str) -> (i16, i8, i8) {
     let bytes = text.as_bytes();
     assert!(bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-', "date! takes a date written YYYY-MM-DD");
     let year = digit(bytes, 0) * 1000 + digit(bytes, 1) * 100 + digit(bytes, 2) * 10 + digit(bytes, 3);
     let month = digit(bytes, 5) * 10 + digit(bytes, 6);
     let day = digit(bytes, 8) * 10 + digit(bytes, 9);
-    #[expect(clippy::cast_possible_wrap, reason = "four digits fit an i32")]
-    (year as i32, month, day)
+    #[expect(clippy::cast_possible_truncation, reason = "two ASCII digits are 0..=99, which fits in i8")]
+    (year, month as i8, day as i8)
 }
 
-const fn digit(bytes: &[u8], index: usize) -> u32 {
+const fn digit(bytes: &[u8], index: usize) -> i16 {
     let byte = bytes[index];
     assert!(byte.is_ascii_digit(), "date! takes a date written YYYY-MM-DD, with digits only");
-    (byte - b'0') as u32
+    (byte - b'0') as i16
 }
 
 #[cfg(test)]
@@ -223,45 +235,50 @@ mod tests {
         #[expect(non_camel_case_types, reason = "named like a task, which is a unit struct")]
         struct day;
         let _ = (year, day);
-        assert_eq!(crate::date!("2030-01-07"), chrono::NaiveDate::from_ymd_opt(2030, 1, 7).unwrap());
+        assert_eq!(crate::date!("2030-01-07"), jiff::civil::date(2030, 1, 7));
     }
 
     use super::*;
-    use chrono::{Datelike as _, Weekday};
+    use jiff::civil::Weekday;
 
-    fn weekdays(date: NaiveDate) -> bool {
-        !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+    fn weekdays(date: civil::Date) -> bool {
+        !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
     }
 
-    fn utc(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    fn utc(text: &str) -> Timestamp {
+        text.parse().unwrap()
     }
 
-    fn bound(at: DateTime<Utc>, function: &'static str) -> Bound {
+    fn bound(at: Timestamp, function: &'static str) -> Bound {
         Bound { at, function }
     }
 
     #[test]
     fn a_local_time_is_read_in_the_zone() {
         let date = crate::date!("2030-01-07");
-        let at = At::from(date.and_time(crate::time!("18:00")));
-        assert_eq!(at.resolve(chrono_tz::Asia::Kolkata), utc("2030-01-07T12:30:00Z"));
+        let at = At::from(date.to_datetime(crate::time!("18:00")));
+        assert_eq!(at.resolve(&IanaZone::parse("Asia/Kolkata").unwrap()), utc("2030-01-07T12:30:00Z"));
     }
 
     #[test]
     fn a_local_time_the_clocks_skip_is_read_as_time_at_reads_it() {
         // 2030-03-31 01:00 GMT becomes 02:00 BST in London, so 01:30 does not exist.
         let (date, time) = (crate::date!("2030-03-31"), crate::time!("01:30"));
-        let zone = chrono_tz::Europe::London;
-        let at = At::from(date.and_time(time)).resolve(zone);
-        assert_eq!(at, crate::time::at(date, time, zone));
+        let zone = IanaZone::parse("Europe/London").unwrap();
+        let at = At::from(date.to_datetime(time)).resolve(&zone);
+        assert_eq!(at, crate::time::at(date, time, "Europe/London"));
         assert_eq!(at, utc("2030-03-31T01:00:00Z"), "the next valid instant");
     }
 
     #[test]
     fn an_instant_in_any_zone_is_the_same_instant_in_every_zone() {
-        let instant = DateTime::parse_from_rfc3339("2030-01-07T18:00:00+05:30").unwrap();
-        assert_eq!(At::from(instant).resolve(chrono_tz::America::New_York), utc("2030-01-07T12:30:00Z"));
+        let instant: Timestamp = "2030-01-07T18:00:00+05:30".parse().unwrap();
+        assert_eq!(
+            At::from(instant).resolve(&IanaZone::parse("America/New_York").unwrap()),
+            utc("2030-01-07T12:30:00Z")
+        );
+        let zoned: ZonedDateTime = "2030-01-07T18:00:00+05:30[Asia/Kolkata]".parse().unwrap();
+        assert_eq!(At::from(zoned).resolve(&IanaZone::parse("America/New_York").unwrap()), utc("2030-01-07T12:30:00Z"));
     }
 
     #[test]
@@ -273,12 +290,13 @@ mod tests {
             finish_by: None,
             start_within: None,
         };
-        let before = opens - TimeDelta::seconds(1);
+        let before = crate::time::minus(opens, Duration::from_secs(1));
         assert_eq!(window.call_at(before, None), CallAt::NotReadyUntil(bound(opens, "opens")));
         assert_eq!(window.call_at(opens, None), CallAt::Go);
-        let late = window.call_at(closes + TimeDelta::seconds(1), None);
+        let late = window.call_at(crate::time::plus(closes, Duration::from_secs(1)), None);
         assert_eq!(late, CallAt::PastLatestStart(LatestStart { at: closes, set_by: SetBy::StartBy("closes") }));
-        let backwards = Window { start_by: Some(bound(opens - TimeDelta::hours(1), "closes")), ..window };
+        let backwards =
+            Window { start_by: Some(bound(crate::time::minus(opens, Duration::from_hours(1)), "closes")), ..window };
         assert!(matches!(backwards.call_at(before, None), CallAt::PastLatestStart(_)), "the latest start comes first");
         assert_eq!(Window::default().call_at(before, None), CallAt::Go);
     }
@@ -338,7 +356,7 @@ mod tests {
             Some(crate::date!("2030-01-04")),
             "a Monday's is the Friday before"
         );
-        let new_year = |date: NaiveDate| date == crate::date!("2030-01-01");
+        let new_year = |date: civil::Date| date == crate::date!("2030-01-01");
         assert_eq!(latest_open_before(new_year, crate::date!("2030-02-02")), Some(crate::date!("2030-01-01")));
         assert_eq!(latest_open_before(new_year, crate::date!("2030-02-03")), None, "32 days back is not looked at");
         assert_eq!(latest_open_before(new_year, crate::date!("2030-01-01")), None, "the date itself is not before it");
@@ -346,7 +364,7 @@ mod tests {
 
     #[test]
     fn date_reads_the_literal() {
-        assert_eq!(crate::date!("2030-12-31"), NaiveDate::from_ymd_opt(2030, 12, 31).unwrap());
+        assert_eq!(crate::date!("2030-12-31"), jiff::civil::date(2030, 12, 31));
         assert_eq!(parse_date("0001-02-03"), (1, 2, 3));
     }
 }

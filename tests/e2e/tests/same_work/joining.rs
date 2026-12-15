@@ -3,15 +3,15 @@
 
 use crate::support;
 
-use chrono::{DateTime, Utc};
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{CalendarDay, ChainView, Done, Page, Report, RunStatus, RunView, RunsQuery, TaskView};
 use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
+use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_in};
-use support::{Database, SOON, finished};
+use support::{Database, SOON, finished, utc_date, utc_today};
 use uuid::Uuid;
 
 fn sha256(text: &str) -> String {
@@ -151,11 +151,8 @@ async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     assert_eq!(reason.as_deref(), Some("Waiting until not_before."));
 
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
-    let joined = client
-        .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
-        .for_date(Utc::now().date_naive())
-        .await
-        .unwrap();
+    let joined =
+        client.start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ()).for_date(utc_today()).await.unwrap();
     assert_eq!(joined, Started::Joined(run));
     let (_, later, because, reason): (Uuid, bool, Option<String>, Option<String>) =
         sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
@@ -166,7 +163,7 @@ async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     // A deliberate ignore_conditions start bypasses `.not_before` as a separate immediate run.
     let deliberate = client
         .start(downbeat_e2e::scheduling_tasks::has_a_schedule_window, ())
-        .for_date(Utc::now().date_naive())
+        .for_date(utc_today())
         .ignore_conditions()
         .await
         .unwrap();
@@ -225,12 +222,13 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
             .await
             .unwrap();
     assert_eq!(only, held, "every occurrence joined the run started by hand");
-    let requests: Vec<(DateTime<Utc>, Uuid)> = sqlx::query_as(
+    let requests: Vec<(jiff_sqlx::Timestamp, Uuid)> = sqlx::query_as(
         "SELECT due_at, run_id FROM downbeat.occurrence_without_run WHERE schedule = 'ticker' ORDER BY due_at",
     )
     .fetch_all(&database.pool)
     .await
     .unwrap();
+    let requests: Vec<(Timestamp, Uuid)> = requests.into_iter().map(|(at, id)| (at.to_jiff(), id)).collect();
     assert!(requests.iter().all(|(_, run_id)| *run_id == held), "each names the run it joined: {requests:?}");
     let in_history: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE skipped_because = 'joined'")
@@ -246,7 +244,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     assert!(delivered.is_empty(), "no finished run was delivered: {delivered:?}");
 
     let (due_at, _) = requests[0];
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(due_at.date_naive()) }).await;
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_date(due_at)) }).await;
     let entry = calendar
         .entries
         .iter()
@@ -301,14 +299,14 @@ async fn a_join_keeps_the_later_due_time_and_the_looser_expiry() {
 
     let joined = client.start(echo, input).await.unwrap();
     assert_eq!(joined, Started::Joined(first));
-    let (later_due, expiry): (bool, Option<chrono::DateTime<chrono::Utc>>) =
+    let (later_due, expiry): (bool, Option<jiff_sqlx::Timestamp>) =
         sqlx::query_as("SELECT due_at > now() - interval '1 minute', expires_at FROM downbeat.run WHERE run_id = $1")
             .bind(first)
             .fetch_one(&database.pool)
             .await
             .unwrap();
     assert!(later_due, "the join's later due time wins");
-    assert_eq!(expiry, None, "a request that never expires lifts the expiry");
+    assert!(expiry.is_none(), "a request that never expires lifts the expiry");
 }
 
 #[tokio::test]
@@ -325,7 +323,7 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
         let again = rpc.start_task_with(task, same()).await;
         assert_eq!(again, Started::Joined(first.run_id()), "a plain request for {task} joins");
     }
-    let later = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+    let later = Timestamp::now() + SignedDuration::from_hours(1);
     let deliberate = [
         ("rehearses", "dry_run", same().dry_run()),
         ("echo", "without_children", same().without_children()),

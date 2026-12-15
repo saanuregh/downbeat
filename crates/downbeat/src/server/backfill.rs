@@ -2,7 +2,7 @@
 //! each date its own chain.
 
 use crate::rpc::types::{BackfillState, StartedBy};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -39,7 +39,8 @@ async fn drive_one(pool: &PgPool, registry: &Registry, backfill_id: i64) -> sqlx
         if let Some(failed) = failed
             && !backfill.continue_on_failure
         {
-            let reason = reasons::backfill_stopped_at(backfill.reached.pred_opt().unwrap_or(backfill.reached), &failed);
+            let reason =
+                reasons::backfill_stopped_at(backfill.reached.yesterday().unwrap_or(backfill.reached), &failed);
             backfills::finish(&mut transaction, backfill.backfill_id, BackfillState::Failed, &reason).await?;
             return transaction.commit().await;
         }
@@ -48,7 +49,7 @@ async fn drive_one(pool: &PgPool, registry: &Registry, backfill_id: i64) -> sqlx
     let next = start_next_date(&mut savepoint, registry, &backfill).await;
     match next {
         Ok(Some((chain, date))) => {
-            backfills::started_date(&mut savepoint, backfill.backfill_id, chain, date.succ_opt().unwrap_or(date))
+            backfills::started_date(&mut savepoint, backfill.backfill_id, chain, date.tomorrow().unwrap_or(date))
                 .await?;
             savepoint.commit().await?;
         }
@@ -76,7 +77,7 @@ async fn start_next_date(
     connection: &mut sqlx::PgConnection,
     registry: &Registry,
     backfill: &BackfillRow,
-) -> Result<Option<(Uuid, NaiveDate)>, String> {
+) -> Result<Option<(Uuid, Date)>, String> {
     let name = &backfill.task_name;
     let task = registry.task(name).ok_or_else(|| format!("task {name} is not in this build"))?;
     if let Some(reason) = task.off() {
@@ -121,7 +122,7 @@ async fn start_next_date(
                 runs::create(connection, &run).await.map_err(|error| error.to_string())?;
             return Ok(Some((chain_id, date)));
         }
-        let Some(next) = date.succ_opt() else {
+        let Ok(next) = date.tomorrow() else {
             break;
         };
         date = next;

@@ -5,25 +5,26 @@
 
 use crate::support;
 
-use chrono::{NaiveDate, Utc};
 use downbeat::Event;
 use downbeat::measure;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done, RunView};
 use downbeat_e2e::dated_tasks::Deadline;
 use downbeat_e2e::{ScheduleGroup, definition_for};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Span, Timestamp};
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished, finished_task};
+use support::{Database, SOON, eventually, finished, finished_task, utc_today};
 use uuid::Uuid;
 
 /// Today in the test product's zone, UTC.
-fn today() -> NaiveDate {
-    Utc::now().date_naive()
+fn today() -> Date {
+    utc_today()
 }
 
 /// The reason a run of `starts_by_midnight` for this date ends with past its latest start.
-fn past_midnight(date: NaiveDate) -> String {
+fn past_midnight(date: Date) -> String {
     format!("Expired: its latest start for {date} was {date} 00:00 (by_its_midnight).")
 }
 
@@ -150,7 +151,7 @@ async fn an_automatic_retry_after_the_latest_start_expires() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let deadline = Deadline { at: Some(Utc::now() + chrono::TimeDelta::seconds(4)) };
+    let deadline = Deadline { at: Some(Timestamp::now() + SignedDuration::from_secs(4)) };
     let run = rpc.start("deadline_in_input", &deadline).send().await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
@@ -164,7 +165,7 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
-    let (first, last) = (today() - chrono::TimeDelta::days(2), today() - chrono::TimeDelta::days(1));
+    let (first, last) = (today().checked_sub(Span::new().days(2)).unwrap(), today().yesterday().unwrap());
 
     // An expired date stops a backfill as a failed one does, unless it goes on.
     let request = BackfillRequest::new("starts_by_midnight", first, last).continue_on_failure();
@@ -172,14 +173,16 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
-    let runs: Vec<(Option<NaiveDate>, String, String)> = sqlx::query_as(
+    let runs: Vec<(Option<jiff_sqlx::Date>, String, String)> = sqlx::query_as(
         "SELECT for_date, status, reason FROM downbeat.run_history
           WHERE task_name = 'starts_by_midnight' AND started_by = 'backfill' ORDER BY for_date",
     )
     .fetch_all(pool)
     .await
     .unwrap();
-    let expected: Vec<(Option<NaiveDate>, String, String)> =
+    let runs: Vec<(Option<Date>, String, String)> =
+        runs.into_iter().map(|(day, status, reason)| (day.map(jiff_sqlx::Date::to_jiff), status, reason)).collect();
+    let expected: Vec<(Option<Date>, String, String)> =
         [first, last].into_iter().map(|day| (Some(day), "expired".to_owned(), past_midnight(day))).collect();
     assert_eq!(runs, expected);
 }
@@ -204,7 +207,7 @@ async fn a_scheduled_run_past_its_latest_start_expires() {
     .await
     .unwrap();
     measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
-    let (run, date): (Uuid, Option<NaiveDate>) =
+    let (run, date): (Uuid, Option<jiff_sqlx::Date>) =
         sqlx::query_as("SELECT run_id, for_date FROM downbeat.run WHERE schedule = $1")
             .bind(schedule)
             .fetch_one(pool)
@@ -212,7 +215,7 @@ async fn a_scheduled_run_past_its_latest_start_expires() {
             .unwrap();
 
     let _worker = local_rpc(&database).await;
-    let date = date.expect("a dated task's scheduled run has a date");
+    let date = date.map(jiff_sqlx::Date::to_jiff).expect("a dated task's scheduled run has a date");
     let done = finished(pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.started_by.as_str()), ("expired", "schedule"), "{}", done.reason);
     assert_eq!(done.reason, past_midnight(date));

@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use super::Simulator;
 use super::engine::{ActiveBackfill, EnqueueOutcome, NewSimRun, done_for};
@@ -17,13 +18,13 @@ use crate::starting::turn_key;
 use crate::task::KeyedInput;
 
 /// Active schedule with no occurrence in 370 days re-checks after 24 hours (matches `server/fire.rs`).
-const RECHECK_WHEN_NONE: TimeDelta = TimeDelta::hours(24);
+const RECHECK_WHEN_NONE: Duration = Duration::from_hours(24);
 /// Failed schedule firing retries after 60 seconds (matches `server/fire.rs`).
-const RETRY_FAILED_AFTER: TimeDelta = TimeDelta::seconds(60);
+const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 
 impl Simulator {
     pub(super) fn fire_due_schedules(&mut self) -> bool {
-        let mut due_names: Vec<(DateTime<Utc>, String)> = self
+        let mut due_names: Vec<(Timestamp, String)> = self
             .schedules
             .iter()
             .filter_map(|(name, state)| state.next_due_at.filter(|at| *at <= self.now).map(|at| (at, name.clone())))
@@ -47,7 +48,7 @@ impl Simulator {
             let own_overrides: Vec<plan::ScheduleOverride> =
                 self.overrides.iter().filter(|o| o.schedule == name).cloned().collect();
 
-            let fire_result: Result<Option<DateTime<Utc>>, String> = (|| {
+            let fire_result: Result<Option<Timestamp>, String> = (|| {
                 if !paused {
                     let caught_up =
                         plan::catch_up_between(&self.registry, &schedule, &own_overrides, watermark, self.now)?;
@@ -66,7 +67,7 @@ impl Simulator {
                     }
                 }
                 let next = plan::next_after(&self.registry, &schedule, &own_overrides, self.now)?
-                    .or_else(|| Some(self.now + RECHECK_WHEN_NONE));
+                    .or_else(|| Some(crate::time::plus(self.now, RECHECK_WHEN_NONE)));
                 Ok(next)
             })();
 
@@ -79,7 +80,7 @@ impl Simulator {
                 }
                 Err(error) => {
                     if let Some(state) = self.schedules.get_mut(&name) {
-                        state.next_due_at = Some(self.now + RETRY_FAILED_AFTER);
+                        state.next_due_at = Some(crate::time::plus(self.now, RETRY_FAILED_AFTER));
                     }
                     self.events.push(SimEvent { at: self.now, event: Event::ScheduleFailed { schedule: name, error } });
                 }
@@ -92,7 +93,7 @@ impl Simulator {
         &mut self,
         schedule: &crate::schedule::CompiledSchedule,
         occurrence: &crate::schedule::Occurrence,
-        for_date: NaiveDate,
+        for_date: Date,
     ) -> Result<(), String> {
         let task = self.registry.task_of(schedule)?;
         let KeyedInput { input, hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
@@ -202,7 +203,7 @@ impl Simulator {
         acted
     }
 
-    pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(DateTime<Utc>, Option<DateTime<Utc>>)> {
+    pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(Timestamp, Option<Timestamp>)> {
         let last_success = self.last_success_by_task.get(task.spec.name).copied();
         let since = if let Some(at) = last_success {
             at
@@ -242,7 +243,7 @@ impl Simulator {
         &self,
         task: &RegisteredTask,
         every: Duration,
-        since: DateTime<Utc>,
+        since: Timestamp,
         paused_schedules: &HashSet<&str>,
     ) -> bool {
         let task_quiet = self.is_paused_for(task.spec.name, task.spec.limits.queue.name());

@@ -26,6 +26,8 @@ pub use simulator::{
 pub use test_chain::{TestChain, Waiting};
 pub use test_run::{TestRun, TestState};
 
+use jiff::civil::Date;
+
 use crate::definition::Definition;
 use crate::registry::Registry;
 
@@ -84,7 +86,7 @@ pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
 /// # Errors
 ///
 /// The problems `check` would report.
-pub fn check_from<S>(definition: Definition<S>, today: chrono::NaiveDate) -> Result<Checked, Problems> {
+pub fn check_from<S>(definition: Definition<S>, today: Date) -> Result<Checked, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
     let warnings = crate::check::look_ahead_from(&registry, today).map_err(|problems| Problems::of_build(&problems))?;
     Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
@@ -104,7 +106,7 @@ pub fn check_from<S>(definition: Definition<S>, today: chrono::NaiveDate) -> Res
 pub fn task_on_date<S>(
     definition: Definition<S>,
     task: &str,
-    date: chrono::NaiveDate,
+    date: Date,
     input: Option<serde_json::Value>,
 ) -> Result<String, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
@@ -123,7 +125,7 @@ pub fn task_on_date<S>(
 /// # Errors
 ///
 /// The problems `check` would report.
-pub fn day<S>(definition: Definition<S>, date: chrono::NaiveDate) -> Result<String, Problems> {
+pub fn day<S>(definition: Definition<S>, date: Date) -> Result<String, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
     Ok(crate::day::timeline(&registry, date).0)
 }

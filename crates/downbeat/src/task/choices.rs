@@ -343,7 +343,7 @@ mod tests {
         assert!(choices_of::<String>().is_empty());
         assert!(choices_of::<u32>().is_empty());
         assert!(choices_of::<bool>().is_empty());
-        assert!(choices_of::<chrono::NaiveDate>().is_empty());
+        assert!(choices_of::<jiff::civil::Date>().is_empty());
     }
 
     #[test]

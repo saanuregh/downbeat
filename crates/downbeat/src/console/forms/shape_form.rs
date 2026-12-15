@@ -4,7 +4,6 @@
 //! `output.<field>`, and the box `input_json` or `output_json`, so they never meet the action's own
 //! fields, such as `note` or `csrf`.
 
-use chrono_tz::Tz;
 use maud::{Markup, html};
 use serde_json::Value;
 
@@ -14,6 +13,7 @@ use super::input::{
 };
 use crate::rpc::types::TaskView;
 use crate::task::Shape;
+use crate::zone::IanaZone;
 
 /// Which of a task's values a form edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,7 @@ impl ShapeForm {
 
     /// The value the posted `fields` give, read in `zone`; `Value::Null` for a task that takes or
     /// returns nothing.
-    pub(crate) fn read(&self, fields: &Fields, zone: Tz) -> Result<Value, FieldErrors> {
+    pub(crate) fn read(&self, fields: &Fields, zone: &IanaZone) -> Result<Value, FieldErrors> {
         let json_box = self.side.json_box();
         match &self.controls {
             Controls::None => Ok(Value::Null),
@@ -138,7 +138,7 @@ impl ShapeForm {
 }
 
 /// The controls of `form`, each with its error from `errors`. Date-times show in `zone`.
-pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: Tz) -> Markup {
+pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: &IanaZone) -> Markup {
     let side = form.side;
     html! {
         @match &form.controls {
@@ -169,7 +169,7 @@ pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: Tz) -
     }
 }
 
-fn control(side: Side, field: &Field, error: Option<FieldError>, zone: Tz) -> Markup {
+fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone) -> Markup {
     let id = format!("{}-{}", side.hook(), field.name);
     let name = format!("{}{}", side.prefix(), field.name);
     let words = field.type_words();
@@ -284,7 +284,7 @@ mod tests {
         let shape = market_shape();
 
         let unset = ShapeForm::from_shape(Side::Input, &shape, None);
-        let rendered = shape_controls(&unset, &FieldErrors::default(), chrono_tz::UTC).into_string();
+        let rendered = shape_controls(&unset, &FieldErrors::default(), &IanaZone::UTC).into_string();
         assert!(rendered.contains(r#"<fieldset class="choices" id="input-holidays_of">"#), "{rendered}");
         assert!(rendered.contains(r#"<legend>holidays_of <span class="muted">any of 3</span></legend>"#), "{rendered}");
         assert!(!rendered.contains(r#"<label for="input-holidays_of">"#), "no dangling label for: {rendered}");
@@ -299,7 +299,7 @@ mod tests {
 
         let picked = ShapeForm::from_shape(Side::Input, &shape, Some(&serde_json::json!({ "holidays_of": ["bse"] })));
         let errors = FieldErrors(vec![("holidays_of".to_owned(), FieldError::ChooseOne)]);
-        let rendered = shape_controls(&picked, &errors, chrono_tz::UTC).into_string();
+        let rendered = shape_controls(&picked, &errors, &IanaZone::UTC).into_string();
         assert!(
             rendered.contains(r#"<fieldset class="choices" id="input-holidays_of">"#),
             "no aria-invalid on fieldset: {rendered}"

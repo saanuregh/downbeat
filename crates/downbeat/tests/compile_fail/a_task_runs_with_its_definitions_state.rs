@@ -9,8 +9,7 @@ async fn reads_other(_run: Run, _other: &Other) -> TaskResult<()> {
 }
 
 fn definition() -> Definition<AppState> {
-    let mut definition =
-        Definition::new(chrono_tz::UTC, || async { Ok::<_, std::convert::Infallible>(AppState) });
+    let mut definition = Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(AppState) });
     definition.pipeline("reports", |pipeline| {
         pipeline.task(reads_other);
     });

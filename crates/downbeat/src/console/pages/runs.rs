@@ -7,8 +7,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
 use maud::{Markup, html};
 use url::form_urlencoded;
 
@@ -16,11 +15,12 @@ use super::humanize;
 use crate::console::components::{
     CURSOR, Clock, breakable, data_table, heading, live, live_mark, pager, path_segment, status_badge, took,
 };
-use crate::console::forms::{wall_time, wall_time_in_zone};
+use crate::console::forms::{parse_date, wall_time, wall_time_in_zone};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 use crate::reasons;
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, RunsQuery, SkippedBecause, StartedBy};
+use crate::zone::IanaZone;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/runs", get(list))
@@ -59,8 +59,8 @@ pub(super) fn is_unfinished(status: RunStatus) -> bool {
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for.
 /// `empty` is the text shown when there are none.
-pub(super) fn run_table(clock: Clock, runs: &[RunView], show_task: bool, empty: &str) -> Markup {
-    let now = Utc::now();
+pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, empty: &str) -> Markup {
+    let now = Timestamp::now();
     let rows: Vec<Row> = runs.iter().map(|run| Row::of(run, clock, now)).collect();
     data_table(
         "runs-table",
@@ -122,7 +122,7 @@ struct Row {
 }
 
 impl Row {
-    fn of(run: &RunView, clock: Clock, now: DateTime<Utc>) -> Row {
+    fn of(run: &RunView, clock: Clock<'_>, now: Timestamp) -> Row {
         let took = took(run.started_at, run.finished_at, now);
         let mut reason = run.reason.clone();
         if !run.warnings.is_empty() {
@@ -175,13 +175,13 @@ impl Filters {
 
     /// The operation's query for these filters; times are read in `zone`. A date is used only
     /// with a task, since each task has its own dates.
-    fn runs_query(&self, zone: Tz) -> Result<RunsQuery, Error> {
+    fn runs_query(&self, zone: &IanaZone) -> Result<RunsQuery, Error> {
         let mut query = RunsQuery::new().limit(PAGE_SIZE);
         if let Some(task) = self.get("task") {
             query = query.task(task);
             if let Some(date) = self.get("for_date") {
-                let date = NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                    .map_err(|_| bad(format!("the date {date} is not a date as YYYY-MM-DD")))?;
+                let date =
+                    parse_date(date).ok_or_else(|| bad(format!("the date {date} is not a date as YYYY-MM-DD")))?;
                 query = query.for_date(date);
             }
         }
@@ -236,13 +236,13 @@ fn with_why(query: RunsQuery, why: &str) -> Result<RunsQuery, Error> {
 }
 
 /// A time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS]`, in `zone`.
-fn instant(text: &str, zone: Tz) -> Result<DateTime<Utc>, Error> {
+fn instant(text: &str, zone: &IanaZone) -> Result<Timestamp, Error> {
     let wall = wall_time(text).ok_or_else(|| bad(format!("the time {text} is not a time as YYYY-MM-DDTHH:MM")))?;
     wall_time_in_zone(wall, zone).map_err(|skipped| bad(skipped.to_string()))
 }
 
 /// The filter form; it submits by `GET`, so the filters land in the address and start a new list.
-fn filter_form(filters: &Filters, zone: Tz) -> Markup {
+fn filter_form(filters: &Filters, zone: &IanaZone) -> Markup {
     let zone = zone.name();
     let status = filters.text("status");
     let started_by = filters.text("started_by");
@@ -365,19 +365,18 @@ fn folded_summary(filters: &Filters) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
     #[test]
     fn the_address_reads_into_the_operations_query() {
         let filters =
             Filters::parse("status=failed&task=echo&for_date=2026-11-08&why=failed_because%3Aerror&cursor=c&empty=");
-        let query = filters.runs_query(chrono_tz::Asia::Kolkata).unwrap();
+        let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+        let query = filters.runs_query(&kolkata).unwrap();
         let expected = RunsQuery::new()
             .limit(PAGE_SIZE)
             .task("echo")
-            .for_date(NaiveDate::from_ymd_opt(2026, 11, 8).unwrap())
+            .for_date(jiff::civil::date(2026, 11, 8))
             .status(RunStatus::Failed)
             .failed_because(FailedBecause::Error)
             .cursor("c");
@@ -386,10 +385,10 @@ mod tests {
 
     #[test]
     fn a_date_without_a_task_is_ignored_and_times_are_in_the_zone() {
-        let query =
-            Filters::parse("for_date=2026-11-08&from=2026-12-04T10%3A00").runs_query(chrono_tz::Asia::Kolkata).unwrap();
+        let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+        let query = Filters::parse("for_date=2026-11-08&from=2026-12-04T10%3A00").runs_query(&kolkata).unwrap();
         assert_eq!(query.for_date, None);
-        assert_eq!(query.from, Some(Utc.with_ymd_and_hms(2026, 12, 4, 4, 30, 0).unwrap()));
+        assert_eq!(query.from, Some("2026-12-04T04:30:00Z".parse().unwrap()));
     }
 
     #[test]
@@ -405,7 +404,7 @@ mod tests {
     #[test]
     fn a_word_outside_its_set_is_refused() {
         for address in ["status=faild", "why=failed_because%3Anope", "why=nope", "input=day", "from=yesterday"] {
-            assert!(Filters::parse(address).runs_query(chrono_tz::UTC).is_err(), "{address}");
+            assert!(Filters::parse(address).runs_query(&IanaZone::UTC).is_err(), "{address}");
         }
     }
 }

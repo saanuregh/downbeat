@@ -29,10 +29,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use chrono_tz::Tz;
 use maud::Markup;
 
 use crate::operations::Operations;
+use crate::zone::IanaZone;
 use components::Clock;
 pub(crate) use config::Config;
 use session::Session;
@@ -71,14 +71,14 @@ pub(crate) enum Access {
 pub(crate) struct Console {
     pub(crate) operations: Operations,
     /// The definition's zone: the console shows every time in it.
-    pub(crate) zone: Tz,
+    pub(crate) zone: IanaZone,
     pub(crate) access: Access,
     pub(crate) cookie_key: cookie::Key,
 }
 
 /// The console with these settings, or for `DOWNBEAT_LOCAL` when `None`: discovers the identity
 /// provider, and returns the console as an axum [`Router`] to merge.
-pub(crate) async fn service(config: Option<Config>, operations: Operations, zone: Tz) -> Result<Router, Error> {
+pub(crate) async fn service(config: Option<Config>, operations: Operations, zone: IanaZone) -> Result<Router, Error> {
     let (access, cookie_key) = match config {
         Some(config) => {
             let key = config.cookie_key.clone();
@@ -172,12 +172,12 @@ impl Page {
         &self.ctx.console.operations
     }
 
-    pub(crate) fn zone(&self) -> Tz {
-        self.ctx.console.zone
+    pub(crate) fn zone(&self) -> &IanaZone {
+        &self.ctx.console.zone
     }
 
-    pub(crate) fn clock(&self) -> Clock {
-        Clock::new(self.ctx.console.zone)
+    pub(crate) fn clock(&self) -> Clock<'_> {
+        Clock::new(&self.ctx.console.zone)
     }
 
     pub(crate) fn session(&self) -> &Session {

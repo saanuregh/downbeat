@@ -2,7 +2,7 @@
 //! removing one.
 
 use crate::rpc::types::{AuditAction, Done, OverrideRequest, OverrideView, Page, PageRequest};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
@@ -16,7 +16,7 @@ use crate::store::{audit, schedules};
 /// is cheap. With `date`, only the overrides of that date.
 pub(crate) async fn overrides(
     ops: &Operations,
-    date: Option<NaiveDate>,
+    date: Option<Date>,
     page: &PageRequest,
 ) -> Result<Page<OverrideView>, Error> {
     let visible: Vec<&str> = ops.registry.schedules.values().map(|schedule| schedule.name.as_str()).collect();
@@ -28,7 +28,7 @@ pub(crate) async fn overrides(
 }
 
 /// The date and schedule an overrides cursor holds, written `2030-01-07/report`.
-fn override_cursor(text: &str) -> Result<(NaiveDate, String), Error> {
+fn override_cursor(text: &str) -> Result<(Date, String), Error> {
     let (date, schedule) = text.split_once('/').ok_or_else(bad_cursor)?;
     Ok((date.parse().map_err(|_| bad_cursor())?, schedule.to_owned()))
 }

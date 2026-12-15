@@ -5,7 +5,7 @@
 //! carries an id that a callback which pages someone should pass on as its de-duplication key.
 
 use crate::rpc::types::{RunStatus, RunView};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -34,14 +34,14 @@ pub enum Event {
         /// The overdue task.
         task: String,
         /// When it last succeeded, if ever.
-        last_success: Option<DateTime<Utc>>,
+        last_success: Option<Timestamp>,
     },
     /// A task told overdue has succeeded again.
     TaskRecovered {
         /// The task that succeeded again.
         task: String,
         /// When it was told overdue.
-        overdue_since: DateTime<Utc>,
+        overdue_since: Timestamp,
     },
     /// Occurrences of a schedule were dropped because no server ran in time. Only occurrences the
     /// schedule's rule would have run count.
@@ -55,9 +55,9 @@ pub enum Event {
         #[serde(default)]
         at_least: bool,
         /// The first dropped occurrence.
-        first: DateTime<Utc>,
+        first: Timestamp,
         /// The last dropped occurrence.
-        last: DateTime<Utc>,
+        last: Timestamp,
     },
     /// Creating a schedule's run failed; it is tried again a minute later.
     ScheduleFailed {
@@ -118,19 +118,19 @@ impl Event {
                 format!("Worker {worker} stopped responding while {task} run {} was executing.", short(*run_id))
             }
             Event::TaskOverdue { task, last_success: Some(at) } => {
-                format!("{task} is overdue: it last succeeded at {}.", at.format("%Y-%m-%d %H:%M UTC"))
+                format!("{task} is overdue: it last succeeded at {}.", at.strftime("%Y-%m-%d %H:%M UTC"))
             }
             Event::TaskOverdue { task, last_success: None } => format!("{task} is overdue: it has never succeeded."),
             Event::TaskRecovered { task, overdue_since } => format!(
                 "{task} has succeeded again after being overdue since {}.",
-                overdue_since.format("%Y-%m-%d %H:%M UTC")
+                overdue_since.strftime("%Y-%m-%d %H:%M UTC")
             ),
             Event::OccurrencesDropped { schedule, count, at_least, first, last } => format!(
                 "Schedule {schedule} dropped {}{count} missed {}, from {} to {}.",
                 if *at_least { "at least " } else { "" },
                 if *count == 1 { "occurrence" } else { "occurrences" },
-                first.format("%Y-%m-%d %H:%M UTC"),
-                last.format("%Y-%m-%d %H:%M UTC")
+                first.strftime("%Y-%m-%d %H:%M UTC"),
+                last.strftime("%Y-%m-%d %H:%M UTC")
             ),
             Event::ScheduleFailed { schedule, error } => format!("Schedule {schedule} cannot fire: {error}"),
             Event::DatabaseUnreachable { worker } => {
@@ -148,19 +148,17 @@ pub struct EventDelivery {
     /// its delivery after being marked as succeeded), the event's record number otherwise.
     pub id: String,
     /// When the event happened.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// What happened.
     pub event: Event,
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
-    fn at(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2030, 1, 2, hour, 0, 0).unwrap()
+    fn at(hour: i8) -> Timestamp {
+        jiff::tz::TimeZone::UTC.to_timestamp(jiff::civil::date(2030, 1, 2).at(hour, 0, 0, 0)).unwrap()
     }
 
     fn run(status: RunStatus, dry_run: bool) -> Event {

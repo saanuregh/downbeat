@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rpc::types::{DayReport, ExpiredRun, FailedRun, Report, TaskReport, WarnedRun};
-use chrono::{Days, NaiveDate};
+use jiff::Span;
+use jiff::civil::Date;
 
 use super::{Error, Operations};
 use crate::store::report::{self, DayRow};
@@ -23,21 +24,22 @@ pub(crate) async fn report(ops: &Operations, days: Option<u32>) -> Result<Report
     let zone = ops.registry.zone.name();
     // Today by the database's clock, like every other time rule.
     let today = report::today(&ops.pool, zone).await?;
-    let yesterday = today - Days::new(1);
+    let yesterday = today.saturating_sub(Span::new().days(1));
     // Yesterday is always read, so tasks that failed or expired then come first even in a one-day
     // report.
-    let first = today - Days::new(u64::from(days.max(2) - 1));
+    let first = today.saturating_sub(Span::new().days(i64::from(days.max(2) - 1)));
     let rows = report::days(&ops.pool, zone, first).await?;
     let failed = report::failed_between(&ops.pool, zone, (yesterday, today), MAX_LISTED).await?;
     let expired = report::expired_between(&ops.pool, zone, (yesterday, today), MAX_LISTED).await?;
     let warned = report::warned_between(&ops.pool, zone, (yesterday, today), MAX_LISTED).await?;
 
-    let dates: Vec<NaiveDate> = (0..days).rev().map(|back| today - Days::new(u64::from(back))).collect();
+    let dates: Vec<Date> =
+        (0..days).rev().map(|back| today.saturating_sub(Span::new().days(i64::from(back)))).collect();
     // Every registered task, and any other task that ran: a removed task's failures still show.
     let mut names: BTreeSet<String> = ops.registry.tasks.keys().map(ToString::to_string).collect();
-    let window_start = today - Days::new(u64::from(days - 1));
+    let window_start = today.saturating_sub(Span::new().days(i64::from(days - 1)));
     names.extend(rows.iter().filter(|row| row.day >= window_start).map(|row| row.task_name.clone()));
-    let by_day: BTreeMap<(&str, NaiveDate), &DayRow> =
+    let by_day: BTreeMap<(&str, Date), &DayRow> =
         rows.iter().map(|row| ((row.task_name.as_str(), row.day), row)).collect();
     let attention_on =
         |task: &str| by_day.get(&(task, yesterday)).map_or((0, 0), |row| (row.failed, row.expired_needing_attention));
@@ -84,7 +86,7 @@ pub(crate) async fn report(ops: &Operations, days: Option<u32>) -> Result<Report
     Ok(Report { zone: zone.to_owned(), days: dates, tasks, failed_yesterday, expired_yesterday, warned_yesterday })
 }
 
-fn day_report(date: NaiveDate, row: Option<&DayRow>) -> DayReport {
+fn day_report(date: Date, row: Option<&DayRow>) -> DayReport {
     let Some(row) = row else {
         return DayReport {
             date,

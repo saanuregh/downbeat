@@ -1,7 +1,9 @@
 //! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
 
 use crate::rpc::types::BackfillState;
-use chrono::{NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -14,15 +16,19 @@ pub(crate) struct BackfillRow {
     pub(crate) schedule: Option<String>,
     /// The task's input for every date.
     pub(crate) input: Option<Value>,
-    pub(crate) from_date: NaiveDate,
-    pub(crate) to_date: NaiveDate,
-    pub(crate) reached: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) from_date: Date,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) to_date: Date,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) reached: Date,
     pub(crate) current_chain_id: Option<Uuid>,
     pub(crate) continue_on_failure: bool,
     pub(crate) state: BackfillState,
     pub(crate) reason: Option<String>,
     pub(crate) created_by: String,
-    pub(crate) created_at: chrono::DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) created_at: Timestamp,
 }
 
 /// A backfill to create.
@@ -30,8 +36,8 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) task: &'a str,
     pub(crate) schedule: Option<&'a str>,
     pub(crate) input: Option<&'a Value>,
-    pub(crate) from: NaiveDate,
-    pub(crate) to: NaiveDate,
+    pub(crate) from: Date,
+    pub(crate) to: Date,
     pub(crate) continue_on_failure: bool,
     pub(crate) by: &'a str,
 }
@@ -82,12 +88,12 @@ pub(crate) async fn started_date(
     connection: &mut PgConnection,
     backfill_id: i64,
     chain_id: Uuid,
-    reached: NaiveDate,
+    reached: Date,
 ) -> sqlx::Result<()> {
     sqlx::query("UPDATE downbeat.backfill SET current_chain_id = $2, reached = $3 WHERE backfill_id = $1")
         .bind(backfill_id)
         .bind(chain_id)
-        .bind(reached)
+        .bind(reached.to_sqlx())
         .execute(connection)
         .await?;
     Ok(())
@@ -118,8 +124,8 @@ pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill
     .bind(backfill.task)
     .bind(backfill.schedule)
     .bind(backfill.input)
-    .bind(backfill.from)
-    .bind(backfill.to)
+    .bind(backfill.from.to_sqlx())
+    .bind(backfill.to.to_sqlx())
     .bind(backfill.continue_on_failure)
     .bind(backfill.by)
     .fetch_one(connection)

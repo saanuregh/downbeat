@@ -89,7 +89,7 @@ impl<J: Task> InAppStart<'_, J> {
     }
 
     /// The date the run is for, in place of the default (the task's latest ready date).
-    pub fn for_date(mut self, date: chrono::NaiveDate) -> Self {
+    pub fn for_date(mut self, date: jiff::civil::Date) -> Self {
         if let Ok(request) = &mut self.request {
             request.for_date = Some(date);
         }

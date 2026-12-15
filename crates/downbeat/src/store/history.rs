@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::rpc::types::DateState;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::ending::HistoryRow;
-use super::interval;
+use super::{interval, pg_time};
 
 /// The task's latest real success, not a dry run, for this date, through the link after
 /// `parents`: when it finished, and what its parent runs handed over, in the link's order. A
@@ -20,7 +22,7 @@ use super::interval;
 pub(crate) async fn last_success_through(
     pool: &PgPool,
     task: &str,
-    for_date: NaiveDate,
+    for_date: Date,
     turn_key: Option<&str>,
     parents: &[&str],
 ) -> sqlx::Result<Option<LastSuccess>> {
@@ -39,7 +41,7 @@ pub(crate) async fn last_success_through(
           ORDER BY child.finished_at DESC LIMIT 1",
     )
     .bind(task)
-    .bind(for_date)
+    .bind(for_date.to_sqlx())
     .bind(turn_key)
     .bind(i32::try_from(parents.len()).unwrap_or(i32::MAX))
     .bind(parents)
@@ -50,37 +52,35 @@ pub(crate) async fn last_success_through(
 /// A child's last success through a link, for `.when_changed()`.
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct LastSuccess {
-    pub(crate) finished_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) finished_at: Timestamp,
     /// What its parent runs handed over, in the link's order; `None` when one of them is gone.
     pub(crate) outputs: Option<Vec<serde_json::Value>>,
 }
 
 /// Whether the task has succeeded for this date, not as a dry run.
-pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: NaiveDate) -> sqlx::Result<bool> {
+pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Date) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
                          WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded' AND NOT dry_run)",
     )
     .bind(task)
-    .bind(for_date)
+    .bind(for_date.to_sqlx())
     .fetch_one(pool)
     .await
 }
 
 /// The newest date after `for_date` the task has succeeded for, not as a dry run, if any.
-pub(crate) async fn newest_success_after(
-    pool: &PgPool,
-    task: &str,
-    for_date: NaiveDate,
-) -> sqlx::Result<Option<NaiveDate>> {
-    sqlx::query_scalar(
+pub(crate) async fn newest_success_after(pool: &PgPool, task: &str, for_date: Date) -> sqlx::Result<Option<Date>> {
+    let newest: Option<jiff_sqlx::Date> = sqlx::query_scalar(
         "SELECT max(for_date) FROM downbeat.run_history WHERE task_name = $1 AND for_date > $2 AND status = 'succeeded'
            AND NOT dry_run",
     )
     .bind(task)
-    .bind(for_date)
+    .bind(for_date.to_sqlx())
     .fetch_one(pool)
-    .await
+    .await?;
+    Ok(newest.map(jiff_sqlx::Date::to_jiff))
 }
 
 /// The latest run that did this work, not as a dry run: the same task and input, succeeded, for
@@ -89,7 +89,7 @@ pub(crate) async fn done_for(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
     input_hash: &str,
-    for_date: NaiveDate,
+    for_date: Date,
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT run_id FROM downbeat.run_history
@@ -98,7 +98,7 @@ pub(crate) async fn done_for(
           ORDER BY finished_at DESC LIMIT 1",
     )
     .bind(task)
-    .bind(for_date)
+    .bind(for_date.to_sqlx())
     .bind(input_hash)
     .fetch_optional(executor)
     .await
@@ -165,10 +165,13 @@ pub(crate) async fn expected_durations(
 pub(crate) struct Wait {
     /// When the wait began: the latest success, or, if there is none, the first run or the first
     /// registration of one of the task's schedules, whichever came first.
-    pub(crate) since: DateTime<Utc>,
-    pub(crate) last_success: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) since: Timestamp,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) last_success: Option<Timestamp>,
     /// The database's clock when the wait was read.
-    pub(crate) now: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) now: Timestamp,
 }
 
 /// A task `expect_success_every` watches: its name and its schedules.
@@ -274,8 +277,8 @@ pub(crate) async fn latest_of_tasks(
 pub(crate) async fn of_occurrences(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    firsts: &[DateTime<Utc>],
-    lasts: &[DateTime<Utc>],
+    firsts: &[Timestamp],
+    lasts: &[Timestamp],
 ) -> sqlx::Result<Vec<HistoryRow>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (h.schedule, h.due_at) h.*
@@ -284,8 +287,8 @@ pub(crate) async fn of_occurrences(
           ORDER BY h.schedule, h.due_at, h.finished_at DESC",
     )
     .bind(schedules)
-    .bind(firsts)
-    .bind(lasts)
+    .bind(pg_time::timestamps(firsts))
+    .bind(pg_time::timestamps(lasts))
     .fetch_all(executor)
     .await
 }
@@ -297,10 +300,10 @@ pub(crate) async fn of_occurrences(
 pub(crate) async fn latest_by_date(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
-    (first, last): (NaiveDate, NaiveDate),
+    (first, last): (Date, Date),
     unfinished: i64,
-) -> sqlx::Result<Vec<(NaiveDate, DateState, Uuid)>> {
-    sqlx::query_as(
+) -> sqlx::Result<Vec<(Date, DateState, Uuid)>> {
+    let rows: Vec<(jiff_sqlx::Date, DateState, Uuid)> = sqlx::query_as(
         "SELECT for_date, status, run_id FROM (
             (SELECT for_date, status, run_id, 0 AS finished, created_at AS at FROM downbeat.run
               WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND NOT dry_run
@@ -314,9 +317,10 @@ pub(crate) async fn latest_by_date(
          ORDER BY for_date, finished, at DESC",
     )
     .bind(task)
-    .bind(first)
-    .bind(last)
+    .bind(first.to_sqlx())
+    .bind(last.to_sqlx())
     .bind(unfinished)
     .fetch_all(executor)
-    .await
+    .await?;
+    Ok(rows.into_iter().map(|(date, state, id)| (date.to_jiff(), state, id)).collect())
 }

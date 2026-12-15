@@ -10,8 +10,7 @@ autotests = false
 
 [dependencies]
 downbeat = { workspace = true, features = ["measure"] }
-chrono.workspace = true
-chrono-tz.workspace = true
+jiff = { workspace = true, default-features = true, features = ["tzdb-bundle-always"] }
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +22,7 @@ base64.workspace = true
 cookie.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+jiff-sqlx.workspace = true
 openidconnect.workspace = true
 reqwest = { workspace = true, features = ["cookies", "form"] }
 scraper.workspace = true

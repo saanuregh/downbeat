@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -142,11 +142,7 @@ struct StoreHistory<'a>(&'a PgPool);
 impl History for StoreHistory<'_> {
     type Error = sqlx::Error;
 
-    fn newest_success_after(
-        &self,
-        task: &str,
-        date: NaiveDate,
-    ) -> impl Future<Output = sqlx::Result<Option<NaiveDate>>> + Send {
+    fn newest_success_after(&self, task: &str, date: Date) -> impl Future<Output = sqlx::Result<Option<Date>>> + Send {
         history::newest_success_after(self.0, task, date)
     }
 
@@ -154,12 +150,12 @@ impl History for StoreHistory<'_> {
         &self,
         task: &str,
         input_hash: &str,
-        date: NaiveDate,
+        date: Date,
     ) -> impl Future<Output = sqlx::Result<Option<Uuid>>> + Send {
         history::done_for(self.0, task, input_hash, date)
     }
 
-    fn succeeded_on_date(&self, task: &str, date: NaiveDate) -> impl Future<Output = sqlx::Result<bool>> + Send {
+    fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = sqlx::Result<bool>> + Send {
         history::succeeded_on_date(self.0, task, date)
     }
 
@@ -170,7 +166,7 @@ impl History for StoreHistory<'_> {
     fn last_success_through(
         &self,
         task: &str,
-        date: NaiveDate,
+        date: Date,
         turn_key: Option<&str>,
         parents: &[&str],
     ) -> impl Future<Output = sqlx::Result<Option<LastSuccess>>> + Send {

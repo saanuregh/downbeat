@@ -184,7 +184,7 @@ fn go(
         due_at: info.due_at,
         for_date: info.for_date,
         dry_run: info.dry_run,
-        zone: registry.zone,
+        zone: registry.zone.clone(),
         clock: None,
         cancelled,
         last_checkpoint: checkpoint,

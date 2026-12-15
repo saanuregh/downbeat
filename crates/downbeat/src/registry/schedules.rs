@@ -1,7 +1,7 @@
 //! The checks of an entry's schedules as the registry takes them in: each schedule's own settings,
 //! and the replacement schedules each `.instead_on(rule, …)` adds.
 
-use chrono_tz::Tz;
+use crate::zone::IanaZone;
 
 use super::Problems;
 use crate::pipeline::unnamed;
@@ -18,7 +18,7 @@ pub(super) fn add_schedule(
     task: &TaskSpec,
     schedule: ScheduleSpec,
     role: ScheduleRole,
-    zone: Tz,
+    zone: IanaZone,
     problems: &mut Problems,
 ) -> CompiledSchedule {
     if schedule.date_pickers.contains(&crate::schedule::DatePicker::LatestDate) && task.dates.is_none() {

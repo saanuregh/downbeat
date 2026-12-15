@@ -95,7 +95,7 @@ async fn the_audit_and_the_calendar_refuse_a_parameter_they_do_not_take() {
         let (_, answer) = rpc.post_as_caller(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":{params}}}"#)).await;
         assert_eq!(answer["error"]["code"], -32_602, "{params}: {answer}");
     }
-    let date = chrono::NaiveDate::from_ymd_opt(2030, 1, 7);
+    let date = Some(downbeat::date!("2030-01-07"));
     rpc.call::<Value>(Request::CalendarGet { date }).await;
 }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::types::{CallEnded, FailedBecause, RunStatus};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sqlx::{Acquire, PgConnection, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -273,12 +273,12 @@ struct LostCall {
 }
 
 impl LostCall {
-    fn new(registry: &Registry, row: &LostRow, worker: &str, started: DateTime<Utc>) -> Self {
+    fn new(registry: &Registry, row: &LostRow, worker: &str, started: Timestamp) -> Self {
         // A task this build does not know gets the default limits.
         let limits = registry.task(&row.task_name).map_or(&Limits::DEFAULT, |task| &task.spec.limits);
         let retries_so_far = u32::try_from(row.failures).unwrap_or(0);
-        let now = Utc::now();
-        let ran_for = (now - started).to_std().unwrap_or_default();
+        let now = Timestamp::now();
+        let ran_for = crate::time::elapsed(started, now);
         let call = Call {
             worker: worker.to_owned(),
             build: String::new(),
@@ -317,8 +317,8 @@ async fn take_back_one(
     let TakeBack::Retry(lost, delay) = take_back else {
         return runs::take_back_unstarted(connection, row.run_id, &reasons::taken_back_unstarted(&worker)).await;
     };
-    let next = Utc::now() + chrono::TimeDelta::from_std(delay).unwrap_or_default();
-    let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, registry.zone);
+    let next = crate::time::plus(Timestamp::now(), delay);
+    let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, &registry.zone);
     runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
     let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
     audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None).await
@@ -355,7 +355,7 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         for row in rows {
             // The query selects only rows whose expiry has passed.
             let Some(expires_at) = row.expires_at else { continue };
-            let reason = reasons::expired(row.due_at, expires_at, sweep.registry.zone, row.queued_because);
+            let reason = reasons::expired(row.due_at, expires_at, &sweep.registry.zone, row.queued_because);
             let ending =
                 Ending::expired(reason, sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()));
             sweep.end(row.run_id, row.chain_id, row.fence, ending).await;

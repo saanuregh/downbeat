@@ -1,10 +1,10 @@
 //! Turning a schedule as written into one ready to fire: its name and its times checked.
 
-use chrono_tz::Tz;
 use serde_json::Value;
 
 use super::{CompiledSchedule, OnRule, ScheduleForm, ScheduleRole, ScheduleSpec, Times};
 use crate::registry::Problems;
+use crate::zone::IanaZone;
 
 /// The schedule's name: its own or the task's.
 pub(crate) fn name_of(spec: &ScheduleSpec, task: &str) -> String {
@@ -22,7 +22,7 @@ pub(crate) fn compile(
     task: &'static str,
     spec: ScheduleSpec,
     role: ScheduleRole,
-    zone: Tz,
+    zone: IanaZone,
     problems: &mut Problems,
 ) -> CompiledSchedule {
     let times = match spec.form {

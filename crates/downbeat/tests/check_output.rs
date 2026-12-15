@@ -3,11 +3,10 @@
 //! every occurrence of the year ahead is a warning, not a problem; pipelines and tasks print in the
 //! order they are written.
 
-use chrono::Datelike as _;
 use downbeat::prelude::*;
 
-fn weekdays_only(date: NaiveDate) -> bool {
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays_only(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 #[task]
@@ -22,12 +21,12 @@ async fn after_weekdays(_run: Run) -> TaskResult<()> {
 }
 
 /// A market that has not opened yet: none of its dates is in the year ahead.
-fn not_open_yet(_date: NaiveDate) -> bool {
+fn not_open_yet(_date: Date) -> bool {
     false
 }
 
 fn definition(with_rule: bool) -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::Europe::London);
+    let mut definition = Definition::without_state("Europe/London");
     definition.pipeline("weekdays", move |pipeline: &mut Pipeline| {
         let task = pipeline.task(on_weekdays);
         let mut task = if with_rule { task.dates(not_open_yet) } else { task.dates(weekdays_only) }

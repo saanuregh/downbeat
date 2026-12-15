@@ -17,7 +17,7 @@ async fn rollup(_run: Run, rows: u32) -> TaskResult<()> {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("prices", |pipeline| {
         pipeline.task(nse_prices);
         pipeline.task(bse_prices);

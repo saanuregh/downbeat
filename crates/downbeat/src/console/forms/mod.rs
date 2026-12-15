@@ -17,7 +17,7 @@ use url::form_urlencoded;
 use super::Console;
 #[cfg(test)]
 pub(crate) use crate::input_fields::SkippedTime;
-pub(crate) use crate::input_fields::{wall_time, wall_time_in_zone};
+pub(crate) use crate::input_fields::{parse_date, wall_time, wall_time_in_zone};
 
 /// Maximum POST form body size (2 MiB).
 const MAX_FORM_BODY: usize = 2 * 1024 * 1024;
@@ -68,17 +68,18 @@ impl FromRequest<Arc<Console>> for Fields {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::Timestamp;
 
     use super::{Fields, SkippedTime, wall_time, wall_time_in_zone};
+    use crate::zone::IanaZone;
 
     #[test]
     fn a_wall_time_is_read_in_the_zone_refusing_a_skipped_one_and_taking_the_earlier_repeated_one() {
-        let london = chrono_tz::Europe::London;
-        let read = |text: &str| wall_time_in_zone(wall_time(text).unwrap(), london);
+        let london = IanaZone::parse("Europe/London").unwrap();
+        let read = |text: &str| wall_time_in_zone(wall_time(text).unwrap(), &london);
         assert_eq!(read("2030-03-31T01:30"), Err(SkippedTime), "the clocks go forward at 01:00");
-        assert_eq!(read("2030-10-27T01:30"), Ok(chrono::Utc.with_ymd_and_hms(2030, 10, 27, 0, 30, 0).unwrap()));
-        assert_eq!(read("2030-07-01T12:00"), Ok(chrono::Utc.with_ymd_and_hms(2030, 7, 1, 11, 0, 0).unwrap()));
+        assert_eq!(read("2030-10-27T01:30"), Ok("2030-10-27T00:30:00Z".parse::<Timestamp>().unwrap()));
+        assert_eq!(read("2030-07-01T12:00"), Ok("2030-07-01T11:00:00Z".parse::<Timestamp>().unwrap()));
     }
 
     #[test]

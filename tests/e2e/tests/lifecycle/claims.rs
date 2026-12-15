@@ -5,7 +5,6 @@ use crate::support;
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use downbeat::InAppClient;
 use downbeat_e2e::*;
 use support::{App, Backlog, Database, SOON, eventually, finished, seed_backlog, seed_queued, start_one_of_turn};
@@ -254,7 +253,7 @@ struct Claimed {
     fence: i64,
     lease_owner: Option<String>,
     lease_seconds: Option<f64>,
-    function_started_at: Option<DateTime<Utc>>,
+    function_started_at: Option<jiff_sqlx::Timestamp>,
 }
 
 async fn claimed(database: &Database, run: Uuid) -> Claimed {
@@ -290,7 +289,7 @@ async fn a_claim_marks_the_run_running_raises_its_fence_sets_its_lease_and_clear
     assert_eq!(after.lease_owner.as_deref(), Some("measure"));
     let lease = after.lease_seconds.unwrap_or_default();
     assert!((170.0..=180.0).contains(&lease), "the lease is now + 180 s: {lease}");
-    assert_eq!(after.function_started_at, None);
+    assert!(after.function_started_at.is_none());
 }
 
 #[tokio::test]

@@ -4,39 +4,41 @@
 
 use crate::support;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use downbeat::measure;
 use downbeat::rpc::types::{BackfillRequest, Done, ErrorCode, Started};
 use downbeat::rpc::{Code, Request};
 use downbeat_e2e::Text;
 use downbeat_e2e::{ScheduleGroup, definition_for};
+use jiff::Span;
+use jiff::civil::Date;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, refusal};
-use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before};
+use support::{Database, SOON, e2e_app, eventually, finished, latest_odd_on_or_before, utc_today};
 use uuid::Uuid;
 
 /// How the RPC refuses a malformed request.
 const BAD_REQUEST: (Code, Option<ErrorCode>) = (Code::InvalidParams, Some(ErrorCode::BadRequest));
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 /// Today in the test product's zone, UTC.
-fn today() -> NaiveDate {
-    Utc::now().date_naive()
+fn today() -> Date {
+    utc_today()
 }
 
-async fn for_date(pool: &PgPool, run_id: Uuid) -> NaiveDate {
-    sqlx::query_scalar(
+async fn for_date(pool: &PgPool, run_id: Uuid) -> Date {
+    let day: jiff_sqlx::Date = sqlx::query_scalar(
         "SELECT for_date FROM downbeat.run WHERE run_id = $1
          UNION ALL SELECT for_date FROM downbeat.run_history WHERE run_id = $1",
     )
     .bind(run_id)
     .fetch_one(pool)
     .await
-    .unwrap()
+    .unwrap();
+    day.to_jiff()
 }
 
 fn text(value: &str) -> Text {
@@ -64,7 +66,7 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_date_its_rule_choos
     .unwrap();
     measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
 
-    let runs: Vec<(String, NaiveDate, bool)> = sqlx::query_as(
+    let runs: Vec<(String, jiff_sqlx::Date, bool)> = sqlx::query_as(
         "SELECT schedule, for_date, joins_queued_work FROM downbeat.run WHERE task_name = 'dated_clock' ORDER BY schedule",
     )
     .fetch_all(pool)
@@ -72,10 +74,10 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_date_its_rule_choos
     .unwrap();
     // Yesterday is not one of the task's dates, so the rule's valid date before today is the day
     // before that.
-    let previous = today() - chrono::TimeDelta::days(2);
+    let previous = today().checked_sub(Span::new().days(2)).unwrap();
     assert_eq!(runs.len(), 2, "the same input on two dates is not joined: {runs:?}");
-    assert_eq!((runs[0].0.as_str(), runs[0].1), ("dated_previous", previous), "{runs:?}");
-    assert_eq!((runs[1].0.as_str(), runs[1].1), ("dated_today", today()), "{runs:?}");
+    assert_eq!((runs[0].0.as_str(), runs[0].1.to_jiff()), ("dated_previous", previous), "{runs:?}");
+    assert_eq!((runs[1].0.as_str(), runs[1].1.to_jiff()), ("dated_today", today()), "{runs:?}");
     assert!(runs[0].2 && runs[1].2, "both are covered by rule 1, each for its own date: {runs:?}");
 }
 
@@ -95,7 +97,7 @@ async fn a_start_without_a_date_is_for_the_default_date_and_joins_the_same_work_
     assert_eq!(again, Started::Joined(first.run_id()), "the same work on the same date joins");
     assert_eq!(for_date(pool, first.run_id()).await, today(), "every date is valid: today");
 
-    let yesterday = today().pred_opt().unwrap();
+    let yesterday = today().yesterday().unwrap();
     let earlier = rpc.start_task_with("dated_parent", input(text("a")).for_date(yesterday)).await;
     assert!(matches!(earlier, Started::New(_)), "{earlier:?}");
     assert_eq!(for_date(pool, earlier.run_id()).await, yesterday);
@@ -162,13 +164,13 @@ async fn when_changed_compares_with_the_last_success_for_the_same_date() {
         SOON,
     )
     .await;
-    let skipped: (NaiveDate, Option<String>) = sqlx::query_as(
+    let skipped: (jiff_sqlx::Date, Option<String>) = sqlx::query_as(
         "SELECT for_date, skipped_because FROM downbeat.run_history WHERE task_name = 'dated_when_changed' AND status = 'skipped'",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(skipped, (date("2030-01-03"), Some("parent_output_unchanged".into())));
+    assert_eq!((skipped.0.to_jiff(), skipped.1), (date("2030-01-03"), Some("parent_output_unchanged".into())));
 }
 
 #[tokio::test]
@@ -177,7 +179,7 @@ async fn done_on_same_date_is_met_only_by_a_success_for_the_run_s_date() {
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
     let day = date("2030-01-03");
-    let needs_on = |day: NaiveDate| {
+    let needs_on = |day: Date| {
         let rpc = &rpc;
         async move {
             let started = rpc.start_task_with("needs_same_date", input(()).for_date(day)).await;
@@ -190,7 +192,7 @@ async fn done_on_same_date_is_met_only_by_a_success_for_the_run_s_date() {
     let parent = rpc.start_task_with("dated_parent", input(text("a")).for_date(day)).await;
     assert_eq!(finished(pool, parent.run_id(), SOON).await.status, "succeeded");
     assert_eq!(needs_on(day).await, ("succeeded".into(), None));
-    assert_eq!(needs_on(day.succ_opt().unwrap()).await, ("skipped".into(), Some("need_not_met".into())));
+    assert_eq!(needs_on(day.tomorrow().unwrap()).await, ("skipped".into(), Some("need_not_met".into())));
 }
 
 #[tokio::test]
@@ -198,8 +200,8 @@ async fn a_latest_date_only_task_skips_a_date_older_than_one_that_ran_and_refuse
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
-    let yesterday = today().pred_opt().unwrap();
-    let before = yesterday.pred_opt().unwrap();
+    let yesterday = today().yesterday().unwrap();
+    let before = yesterday.yesterday().unwrap();
 
     // Nothing newer has run: yesterday's run is the latest, as a morning run for the last session.
     let first = rpc.start_task_with("latest_only", input(()).for_date(yesterday)).await;
@@ -233,16 +235,16 @@ async fn a_task_whose_function_takes_no_date_is_backfilled_one_date_at_a_time() 
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
-    let runs: Vec<(NaiveDate, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+    let runs: Vec<(jiff_sqlx::Date, jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT for_date, started_at, finished_at FROM downbeat.run_history
           WHERE task_name = 'echo' AND started_by = 'backfill' ORDER BY created_at",
     )
     .fetch_all(pool)
     .await
     .unwrap();
-    let dates: Vec<NaiveDate> = runs.iter().map(|run| run.0).collect();
+    let dates: Vec<Date> = runs.iter().map(|run| run.0.to_jiff()).collect();
     assert_eq!(dates, [date("2030-01-03"), date("2030-01-04")]);
-    assert!(runs[1].1 >= runs[0].2, "the second date started before the first ended: {runs:?}");
+    assert!(runs[1].1.to_jiff() >= runs[0].2.to_jiff(), "the second date started before the first ended: {runs:?}");
 }
 
 #[tokio::test]
@@ -256,7 +258,7 @@ async fn a_start_without_a_date_gets_the_task_s_default_date() {
     let today_off = rpc.start_task("undated_today_off", ()).await;
     assert_eq!(
         for_date(pool, today_off.run_id()).await,
-        today().pred_opt().unwrap(),
+        today().yesterday().unwrap(),
         "the latest date up to today its dates rule allows"
     );
 }
@@ -272,14 +274,14 @@ async fn a_backfill_of_a_linked_child_runs_each_valid_date_in_order_with_the_inp
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
-    let runs: Vec<(NaiveDate, Value, Value)> = sqlx::query_as(
+    let runs: Vec<(jiff_sqlx::Date, Value, Value)> = sqlx::query_as(
         "SELECT for_date, input, output FROM downbeat.run_history
           WHERE task_name = 'dated_child' AND started_by = 'backfill' ORDER BY created_at",
     )
     .fetch_all(pool)
     .await
     .unwrap();
-    let dates: Vec<NaiveDate> = runs.iter().map(|run| run.0).collect();
+    let dates: Vec<Date> = runs.iter().map(|run| run.0.to_jiff()).collect();
     assert_eq!(dates, ["2030-01-01", "2030-01-03", "2030-01-05"].map(date), "even dates are off");
     assert!(runs.iter().all(|run| run.1 == json!({ "text": "x" })), "{runs:?}");
     assert_eq!(runs[1].2, json!({ "text": "x then 2030-01-03" }));
@@ -295,13 +297,14 @@ async fn a_follower_without_dates_backfills_every_date_its_parent_s_rule_turns_o
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
-    let dates: Vec<NaiveDate> = sqlx::query_scalar(
+    let dates: Vec<jiff_sqlx::Date> = sqlx::query_scalar(
         "SELECT for_date FROM downbeat.run_history
           WHERE task_name = 'every_date_follower' AND started_by = 'backfill' ORDER BY created_at",
     )
     .fetch_all(pool)
     .await
     .unwrap();
+    let dates: Vec<Date> = dates.into_iter().map(jiff_sqlx::Date::to_jiff).collect();
     assert_eq!(dates, ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04"].map(date), "odd_root's rule is not its");
 }
 
@@ -354,7 +357,7 @@ fn run_once_obeys_the_task_rules_unless_told_to_ignore_them() {
     assert!(ok, "{printed}");
     assert!(printed.contains("NotReady(\"Waiting until 2129-"), "it reports the ready time and stops: {printed}");
 
-    let yesterday = (today() - chrono::Days::new(1)).to_string();
+    let yesterday = today().yesterday().unwrap().to_string();
     let (ok, printed) = e2e_app(&["run-once", "starts_by_midnight", "--for-date", &yesterday]);
     assert!(!ok, "a date past its latest start fails: {printed}");
     assert!(printed.contains(&format!("Expired: its latest start for {yesterday} was")), "{printed}");

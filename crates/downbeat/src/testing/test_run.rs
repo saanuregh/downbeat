@@ -6,14 +6,15 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::task::{Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, TaskEnding, TaskError, TaskResult};
+use crate::zone::IanaZone;
 
 /// A run for a task's test: make it for the task, give it to the task's generated
 /// `.test(&run, …)`, then read what the function did through it. Attempt 1, due now, on the real
@@ -26,11 +27,11 @@ use crate::task::{Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, Task
 /// the state out does not compile.
 pub struct TestRun<J, S = ()> {
     retries_so_far: u32,
-    due_at: DateTime<Utc>,
-    for_date: Option<NaiveDate>,
+    due_at: Timestamp,
+    for_date: Option<Date>,
     dry_run: bool,
-    zone: Tz,
-    clock: Option<DateTime<Utc>>,
+    zone: IanaZone,
+    clock: Option<Timestamp>,
     cancelled: CancellationToken,
     last_checkpoint: Option<Value>,
     records: Arc<Records>,
@@ -63,10 +64,10 @@ impl<J: Task> TestRun<J> {
         let _ = task;
         TestRun {
             retries_so_far: 0,
-            due_at: Utc::now(),
+            due_at: Timestamp::now(),
             for_date: None,
             dry_run: false,
-            zone: Tz::UTC,
+            zone: IanaZone::UTC,
             clock: None,
             cancelled: CancellationToken::new(),
             last_checkpoint: None,
@@ -117,7 +118,7 @@ impl<J: Task, S> TestRun<J, S> {
     /// For this date, which a function that takes `date: ForDate` gets. Without it, the run is for
     /// [`Run::today`].
     #[must_use]
-    pub fn date(mut self, date: NaiveDate) -> Self {
+    pub fn date(mut self, date: Date) -> Self {
         self.for_date = Some(date);
         self
     }
@@ -125,7 +126,7 @@ impl<J: Task, S> TestRun<J, S> {
     /// Due at this instant, which [`Run::due_at`] returns. It does not set [`Run::now`]; see
     /// [`TestRun::clock_at`].
     #[must_use]
-    pub fn due(mut self, at: DateTime<Utc>) -> Self {
+    pub fn due(mut self, at: Timestamp) -> Self {
         self.due_at = at;
         self
     }
@@ -133,16 +134,20 @@ impl<J: Task, S> TestRun<J, S> {
     /// With its clock stopped at this instant: [`Run::now`] returns it and [`Run::today`] its
     /// date. It does not set [`Run::due_at`]; see [`TestRun::due`].
     #[must_use]
-    pub fn clock_at(mut self, at: DateTime<Utc>) -> Self {
+    pub fn clock_at(mut self, at: Timestamp) -> Self {
         self.clock = Some(at);
         self
     }
 
-    /// With [`Run::today`] read in this zone, such as `chrono_tz::Asia::Kolkata`, as the
+    /// With [`Run::today`] read in this IANA time zone, such as `"Asia/Kolkata"`, as the
     /// definition's zone would be.
+    ///
+    /// # Panics
+    ///
+    /// When `zone` is not a known IANA time zone name.
     #[must_use]
-    pub fn in_zone(mut self, zone: Tz) -> Self {
-        self.zone = zone;
+    pub fn in_zone(mut self, zone: &str) -> Self {
+        self.zone = IanaZone::parse(zone).unwrap_or_else(|error| panic!("TestRun::in_zone: {error}"));
         self
     }
 
@@ -233,8 +238,8 @@ impl<J: Task, S> TestRun<J, S> {
     }
 
     /// The date the run is for: the one given with [`TestRun::date`], else its today.
-    pub(crate) fn for_date(&self) -> NaiveDate {
-        self.for_date.unwrap_or_else(|| self.clock.unwrap_or_else(Utc::now).with_timezone(&self.zone).date_naive())
+    pub(crate) fn for_date(&self) -> Date {
+        self.for_date.unwrap_or_else(|| self.zone.date(self.clock.unwrap_or_else(Timestamp::now)))
     }
 
     /// Whether [`TestRun::dry_run`] asked for a dry run.
@@ -251,7 +256,7 @@ impl<J: Task, S> TestRun<J, S> {
             due_at: self.due_at,
             for_date: self.for_date(),
             dry_run: self.dry_run,
-            zone: self.zone,
+            zone: self.zone.clone(),
             clock: self.clock,
             cancelled: self.cancelled.clone(),
             last_checkpoint: self.last_checkpoint.clone(),

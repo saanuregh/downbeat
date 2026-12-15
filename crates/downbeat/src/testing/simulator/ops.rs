@@ -3,7 +3,8 @@
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -26,12 +27,12 @@ use crate::task::{KeyedInput, Started, SupportsDryRun, Task};
 pub struct SimStart<'a, J: Task> {
     sim: &'a mut Simulator,
     input: J::Input,
-    for_date: Option<NaiveDate>,
+    for_date: Option<Date>,
     dry_run: bool,
     ignore_conditions: bool,
     without_children: bool,
     even_if_queued: bool,
-    wait_until: Option<DateTime<Utc>>,
+    wait_until: Option<Timestamp>,
     priority: Option<i16>,
     timeout_override: Option<Timeout>,
     actor: Option<String>,
@@ -61,7 +62,7 @@ impl<'a, J: Task> SimStart<'a, J> {
     }
 
     /// Sets the logical date the run is for.
-    pub fn for_date(mut self, date: NaiveDate) -> Self {
+    pub fn for_date(mut self, date: Date) -> Self {
         self.for_date = Some(date);
         self
     }
@@ -95,7 +96,7 @@ impl<'a, J: Task> SimStart<'a, J> {
 
     /// Delays claiming this run until `at`.
     pub fn wait_until(mut self, at: impl WindowTime) -> Self {
-        self.wait_until = instant_of(at, self.sim.registry.zone);
+        self.wait_until = instant_of(at, &self.sim.registry.zone);
         self
     }
 
@@ -179,7 +180,7 @@ impl<'a, J: Task> SimStart<'a, J> {
 pub struct SimRunNow<'a> {
     sim: &'a mut Simulator,
     schedule: String,
-    for_date: Option<NaiveDate>,
+    for_date: Option<Date>,
     ignore_conditions: bool,
 }
 
@@ -189,7 +190,7 @@ impl<'a> SimRunNow<'a> {
     }
 
     /// Sets the logical date the run is for.
-    pub fn for_date(mut self, date: NaiveDate) -> Self {
+    pub fn for_date(mut self, date: Date) -> Self {
         self.for_date = Some(date);
         self
     }
@@ -217,7 +218,7 @@ impl<'a> SimRunNow<'a> {
         let task = self.sim.active_task(schedule.task)?;
         let KeyedInput { input, hash, turn_value } =
             task.spec.keyed(schedule.input.clone(), false).map_err(SimError::BadInput)?;
-        let occ = crate::schedule::Occurrence::at_instant(self.sim.now, schedule.zone);
+        let occ = crate::schedule::Occurrence::at_instant(self.sim.now, &schedule.zone);
         let chosen = match plan::ask(&schedule, task, &occ).map_err(SimError::RuleFailed)? {
             plan::Decision::Run { for_date } => for_date,
             no_run => {
@@ -248,7 +249,7 @@ impl<'a> SimRunNow<'a> {
 #[must_use = "call .send() to start the simulated backfill"]
 pub struct SimBackfill<'a, J: Task> {
     sim: &'a mut Simulator,
-    dates: RangeInclusive<NaiveDate>,
+    dates: RangeInclusive<Date>,
     input: Option<J::Input>,
     schedule: Option<String>,
     continue_on_failure: bool,
@@ -261,7 +262,7 @@ impl<J: Task> std::fmt::Debug for SimBackfill<'_, J> {
 }
 
 impl<'a, J: Task> SimBackfill<'a, J> {
-    pub(super) fn new(sim: &'a mut Simulator, dates: RangeInclusive<NaiveDate>) -> Self {
+    pub(super) fn new(sim: &'a mut Simulator, dates: RangeInclusive<Date>) -> Self {
         SimBackfill { sim, dates, input: None, schedule: None, continue_on_failure: false }
     }
 
@@ -321,13 +322,11 @@ impl<'a, J: Task> SimBackfill<'a, J> {
         let KeyedInput { input, hash, turn_value } = task.spec.keyed(raw_input, true).map_err(SimError::BadInput)?;
         let mut dates = Vec::new();
         let (start, end) = (*self.dates.start(), *self.dates.end());
-        if start <= end {
-            for date in start.iter_days().take_while(|d| *d <= end) {
-                if !task.has_date(date, Some(&input)).map_err(SimError::RuleFailed)? {
-                    continue;
-                }
-                dates.push(date);
+        for date in crate::dates::days_through(start, end) {
+            if !task.has_date(date, Some(&input)).map_err(SimError::RuleFailed)? {
+                continue;
             }
+            dates.push(date);
         }
         if dates.is_empty() {
             return Err(SimError::EmptyBackfill);
@@ -371,13 +370,13 @@ impl Simulator {
     }
 
     /// Starts an ordered sequential backfill over `dates` (one date at a time).
-    pub fn backfill<J: Task>(&mut self, _task: J, dates: RangeInclusive<NaiveDate>) -> SimBackfill<'_, J> {
+    pub fn backfill<J: Task>(&mut self, _task: J, dates: RangeInclusive<Date>) -> SimBackfill<'_, J> {
         SimBackfill::new(self, dates)
     }
 
     /// Turns off `schedule` on `date` with `note`, and wakes the schedule so `next_due_at` is
     /// recomputed on the next tick.
-    pub fn add_override(&mut self, schedule: &str, date: NaiveDate, note: impl Into<String>) {
+    pub fn add_override(&mut self, schedule: &str, date: Date, note: impl Into<String>) {
         let note = note.into();
         if let Some(existing) = self.overrides.iter_mut().find(|o| o.schedule == schedule && o.date == date) {
             existing.note = note;
@@ -391,7 +390,7 @@ impl Simulator {
 
     /// Removes a dated override for `schedule` on `date`, waking the schedule to recompute
     /// `next_due_at`.
-    pub fn remove_override(&mut self, schedule: &str, date: NaiveDate) {
+    pub fn remove_override(&mut self, schedule: &str, date: Date) {
         self.overrides.retain(|o| !(o.schedule == schedule && o.date == date));
         if let Some(state) = self.schedules.get_mut(schedule) {
             state.next_due_at = Some(self.now);
@@ -405,7 +404,7 @@ impl Simulator {
 
     /// Pauses `target` until `until`.
     pub fn pause_until(&mut self, target: Pause, until: impl WindowTime) {
-        let until = instant_of(until, self.registry.zone);
+        let until = instant_of(until, &self.registry.zone);
         self.pauses.insert(target.into_key(), ActivePause { until });
     }
 
@@ -643,10 +642,10 @@ impl Simulator {
     pub(super) fn record_no_run(
         &mut self,
         schedule: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         run_id: Uuid,
         because: SimNoRunBecause,
-        taken_by: Option<(String, DateTime<Utc>)>,
+        taken_by: Option<(String, Timestamp)>,
     ) {
         self.no_runs.push(SimNoRun { schedule, due_at, run_id, at: self.now, because, taken_by });
     }

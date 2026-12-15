@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::rpc::types::{CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -214,7 +214,7 @@ fn stored_or_no_free_worker(row: &RunRow, serving: i64, due_later: bool) -> (Que
     if let (Some(because), true) = (stored, due_later) {
         return (because, row.queued_reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
     }
-    let waited = running_since(row.run_at.min(Utc::now()));
+    let waited = running_since(row.run_at.min(Timestamp::now()));
     (QueuedBecause::NoFreeWorker, reasons::no_free_worker(waited, &row.queue, serving > 0))
 }
 
@@ -283,20 +283,20 @@ pub(crate) fn summary(row: &HistoryRow) -> RunSummary {
 }
 
 /// How long ago `at` was.
-fn running_since(at: DateTime<Utc>) -> std::time::Duration {
-    (Utc::now() - at).to_std().unwrap_or_default()
+fn running_since(at: Timestamp) -> std::time::Duration {
+    crate::time::elapsed(at, Timestamp::now())
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
     use super::*;
     use crate::events::Event;
     use crate::rpc::types::StartedBy;
 
     fn row(status: RunStatus, [warned, marked, expired_quietly, dry_run]: [bool; 4]) -> HistoryRow {
-        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let at = Timestamp::UNIX_EPOCH;
         HistoryRow {
             run_id: Uuid::nil(),
             task_name: "nightly".to_owned(),
@@ -309,7 +309,7 @@ mod tests {
             parents: Vec::new(),
             input: None,
             input_hash: None,
-            for_date: NaiveDate::MIN,
+            for_date: Date::MIN,
             turn_key: None,
             dry_run,
             without_children: false,
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_summary_needs_attention_exactly_when_its_finished_event_does() {
-        let registry = Registry::build(crate::Definition::without_state(chrono_tz::UTC)).unwrap();
+        let registry = Registry::build(crate::Definition::without_state("UTC")).unwrap();
         let mut answers = Vec::new();
         for status in
             [RunStatus::Succeeded, RunStatus::Failed, RunStatus::Skipped, RunStatus::Cancelled, RunStatus::Expired]

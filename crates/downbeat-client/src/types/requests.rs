@@ -7,7 +7,7 @@
 //! field that is not set, so a newer client still talks to an older server while it uses only
 //! what that server knows.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ pub struct StartRequest {
     pub priority: Option<i16>,
     /// The run waits in the queue until this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_until: Option<DateTime<Utc>>,
+    pub wait_until: Option<Timestamp>,
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
@@ -42,7 +42,7 @@ pub struct StartRequest {
     pub timeout_seconds: Option<u64>,
     /// The date the run is for; default the task's latest valid date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub for_date: Option<NaiveDate>,
+    pub for_date: Option<Date>,
 }
 
 impl StartRequest {
@@ -62,7 +62,7 @@ pub struct PauseRequest {
     pub note: String,
     /// When the pause ends. Required unless `until_resumed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub until_resumed: bool,
@@ -77,7 +77,7 @@ impl PauseRequest {
 
     /// The pause ends at this time.
     #[must_use]
-    pub fn until(mut self, at: DateTime<Utc>) -> Self {
+    pub fn until(mut self, at: Timestamp) -> Self {
         self.until = Some(at);
         self
     }
@@ -122,14 +122,14 @@ pub struct OverrideRequest {
     /// The schedules to change.
     pub schedules: Vec<String>,
     /// The date it turns off.
-    pub date: NaiveDate,
+    pub date: Date,
     /// Why, for the people who see the override.
     pub note: String,
 }
 
 impl OverrideRequest {
     /// An override turning these schedules off on one date.
-    pub fn new<I, S>(schedules: I, date: NaiveDate, note: impl Into<String>) -> Self
+    pub fn new<I, S>(schedules: I, date: Date, note: impl Into<String>) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -178,9 +178,9 @@ pub struct BackfillRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
     /// The first date, included.
-    pub from: NaiveDate,
+    pub from: Date,
     /// The last date, included.
-    pub to: NaiveDate,
+    pub to: Date,
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_failure: bool,
@@ -194,7 +194,7 @@ impl BackfillRequest {
     /// A backfill of a task over `from` to `to`, both included, that stops at the first
     /// failure. A task that takes an input needs [`BackfillRequest::input`] or
     /// [`BackfillRequest::schedule`].
-    pub fn new(task: impl Into<String>, from: NaiveDate, to: NaiveDate) -> Self {
+    pub fn new(task: impl Into<String>, from: Date, to: Date) -> Self {
         BackfillRequest { task: task.into(), schedule: None, from, to, continue_on_failure: false, input: None }
     }
 
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_request_sends_only_the_options_that_are_set() {
-        let date = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+        let date = jiff::civil::date(2030, 1, 7);
         assert_eq!(sent(&StartRequest::new(json!({ "n": 1 }))), json!({ "input": { "n": 1 } }));
         assert_eq!(sent(&StartRequest::default()), json!({}));
         assert_eq!(

@@ -3,19 +3,16 @@
 //! outages, `not_ready`, `when_changed`, programs, overrides, pauses, backfills, and overdue
 //! alerting without Postgres.
 
-use downbeat::chrono::NaiveDate;
+use downbeat::jiff::SignedDuration;
 use downbeat::prelude::*;
 use downbeat::testing::{BackfillState, Pause, SimRunStatus, Simulator};
 use downbeat::{Event, Outcome, StartedBy, time};
 
+use super::date;
 use crate::{
     Candles, Deployment, Exchange, HEAVY, Market, Prices, build_candles, daily_report, definition_for, export_csv,
     fetch_prices, housekeeping,
 };
-
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
-}
 
 #[tokio::test]
 async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
@@ -28,7 +25,7 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     let mut sim = Simulator::with_state(
         definition_for(Deployment::Production),
         Market { exchange: Exchange },
-        thursday.and_time(time!("00:00")) - downbeat::chrono::TimeDelta::seconds(1),
+        thursday.to_datetime(time!("00:00")) - SignedDuration::from_secs(1),
     )
     .unwrap();
 
@@ -67,8 +64,8 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     }
 
     // 1. Simulate a Thursday morning outage from 09:00 to 10:30 IST -> catches up 10:15 and drops 09:15 & 09:45!
-    sim.advance_to(thursday.and_time(time!("09:00"))).await;
-    sim.outage_until(thursday.and_time(time!("10:30"))).await;
+    sim.advance_to(thursday.to_datetime(time!("09:00"))).await;
+    sim.outage_until(thursday.to_datetime(time!("10:30"))).await;
     assert!(
         sim.events().iter().any(|e| matches!(
             &e.event,
@@ -117,7 +114,7 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     let bf = sim.backfill(daily_report, thursday..=monday).send().unwrap();
     assert!(sim.advance_until(|s| s.backfill_state(bf) != BackfillState::Running, 1.hours()).await);
     assert_eq!(sim.backfill_state(bf), BackfillState::Done);
-    let backfill_dates: Vec<NaiveDate> = sim
+    let backfill_dates: Vec<Date> = sim
         .runs_of(daily_report)
         .into_iter()
         .filter(|r| r.started_by == StartedBy::Backfill)

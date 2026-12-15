@@ -3,19 +3,21 @@
 
 use crate::support;
 
-use chrono::{Days, NaiveDate, Utc};
 use downbeat::rpc::types::{
     BackfillRequest, BackfillView, DateState, Done, ErrorCode, Page, PageRequest, Preview, RunStatus, RunView,
     RunsQuery, TaskView,
 };
 use downbeat::rpc::{Code, Request};
+use jiff::Span;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use serde_json::json;
 use support::rpc::{input, local_rpc_without_worker, refusal};
-use support::{Database, latest_odd_on_or_before};
+use support::{Database, latest_odd_on_or_before, utc_today};
 use uuid::Uuid;
 
-fn before(day: NaiveDate, days: u64) -> NaiveDate {
-    day.checked_sub_days(Days::new(days)).unwrap()
+fn before(day: Date, days: i32) -> Date {
+    day.checked_sub(Span::new().days(days)).unwrap()
 }
 
 fn id(n: u128) -> Uuid {
@@ -26,7 +28,7 @@ fn id(n: u128) -> Uuid {
 /// - d: queued; d-2: running, after an older success;
 /// - d-4: succeeded after a failure; d-6: failed after a success;
 /// - d-8: only skipped, which counts as decided; d-1: off (even), though a run for it succeeded.
-async fn seed(database: &Database, latest: NaiveDate) {
+async fn seed(database: &Database, latest: Date) {
     let pool = &database.pool;
     sqlx::query(
         "INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
@@ -47,7 +49,7 @@ async fn seed(database: &Database, latest: NaiveDate) {
         )
         .bind(id(n))
         .bind(state)
-        .bind(before(latest, days_before))
+        .bind(before(latest, days_before).to_sqlx())
         .execute(pool)
         .await
         .unwrap();
@@ -72,7 +74,7 @@ async fn seed(database: &Database, latest: NaiveDate) {
         .bind(id(n))
         .bind(status)
         .bind(f64::from(minutes_ago))
-        .bind(before(latest, days_before))
+        .bind(before(latest, days_before).to_sqlx())
         .execute(pool)
         .await
         .unwrap();
@@ -82,7 +84,7 @@ async fn seed(database: &Database, latest: NaiveDate) {
 #[tokio::test]
 async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_none() {
     let database = Database::fresh().await;
-    let latest = latest_odd_on_or_before(Utc::now().date_naive());
+    let latest = latest_odd_on_or_before(utc_today());
     seed(&database, latest).await;
     // A dry run did none of the date's work, so its success leaves the date missing.
     sqlx::query(
@@ -92,7 +94,7 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
                  now(), 'succeeded', 'Seeded.', now(), now(), true, $2)",
     )
     .bind(id(17))
-    .bind(before(latest, 10))
+    .bind(before(latest, 10).to_sqlx())
     .execute(&database.pool)
     .await
     .unwrap();
@@ -127,7 +129,7 @@ async fn a_task_whose_function_takes_no_date_shows_its_dates_too() {
     let rpc = local_rpc_without_worker(&database).await;
     let task = rpc.task("echo").await;
     assert_eq!((task.reads_date, task.latest_date_only, task.dates), (false, false, None));
-    let today = Utc::now().date_naive();
+    let today = utc_today();
     assert_eq!(task.recent_dates.len(), 30, "every date is one of its dates");
     assert_eq!(task.recent_dates.last().map(|day| (day.date, day.state)), Some((today, DateState::Missing)));
 }
@@ -135,17 +137,17 @@ async fn a_task_whose_function_takes_no_date_shows_its_dates_too() {
 #[tokio::test]
 async fn the_runs_of_one_date_need_the_task_and_carry_their_date() {
     let database = Database::fresh().await;
-    let latest = latest_odd_on_or_before(Utc::now().date_naive());
+    let latest = latest_odd_on_or_before(utc_today());
     seed(&database, latest).await;
     let rpc = local_rpc_without_worker(&database).await;
 
     let page: Page<RunView> =
         rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(before(latest, 4)))).await;
-    let runs: Vec<(Uuid, NaiveDate)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
+    let runs: Vec<(Uuid, Date)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
     assert_eq!(runs, [(id(12), before(latest, 4)), (id(11), before(latest, 4))]);
 
     let page: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(latest))).await;
-    let queued: Vec<(Uuid, RunStatus, NaiveDate)> =
+    let queued: Vec<(Uuid, RunStatus, Date)> =
         page.items.iter().map(|run| (run.run_id, run.status, run.for_date)).collect();
     assert_eq!(queued, [(id(1), RunStatus::Queued, latest)]);
     assert_eq!(rpc.run(id(1)).await.for_date, latest);
@@ -178,7 +180,7 @@ async fn a_start_preview_says_when_the_date_is_not_one_of_the_tasks_dates() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
     let start = |day: &str| {
-        let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap();
+        let day: Date = day.parse().unwrap();
         Request::TasksStart {
             name: "dated_child".into(),
             request: input(json!({ "text": "x" })).for_date(day),

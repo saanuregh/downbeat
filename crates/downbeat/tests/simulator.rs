@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use downbeat::chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
+use downbeat::jiff::tz::TimeZone;
 use downbeat::prelude::*;
 use downbeat::rpc::types::{FailedBecause, QueuedBecause};
 use downbeat::testing::{BackfillState, Pause, SimError, SimNoRunBecause, SimRunStatus, Simulator};
@@ -80,27 +80,27 @@ async fn flaky_task(_run: Run) -> TaskResult<String> {
     Ok("ok".into())
 }
 
-fn weekdays(d: NaiveDate) -> bool {
-    !matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
+fn weekdays(d: Date) -> bool {
+    !matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
-fn is_wednesday(d: NaiveDate) -> bool {
-    d.weekday() == Weekday::Wed
+fn is_wednesday(d: Date) -> bool {
+    d.weekday() == Weekday::Wednesday
 }
 
-fn four_pm(d: NaiveDate) -> NaiveDateTime {
-    d.and_time(time!("16:00"))
+fn four_pm(d: Date) -> civil::DateTime {
+    d.to_datetime(time!("16:00"))
 }
 
-fn five_pm(d: NaiveDate) -> NaiveDateTime {
-    d.and_time(time!("17:00"))
+fn five_pm(d: Date) -> civil::DateTime {
+    d.to_datetime(time!("17:00"))
 }
 
-fn ten_am(d: NaiveDate) -> NaiveDateTime {
-    d.and_time(time!("10:00"))
+fn ten_am(d: Date) -> civil::DateTime {
+    d.to_datetime(time!("10:00"))
 }
 
-fn sim_definition(zone: downbeat::chrono_tz::Tz) -> Definition<FakeState> {
+fn sim_definition(zone: &str) -> Definition<FakeState> {
     let mut def =
         Definition::new(zone, || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("core", |p| {
@@ -140,9 +140,7 @@ fn sim_definition(zone: downbeat::chrono_tz::Tz) -> Definition<FakeState> {
 async fn with_state_runs_real_tasks_replacements_off_tasks_and_programs() {
     let monday = date!("2026-11-23");
     let state = FakeState { calls: AtomicU32::new(0) };
-    let mut sim =
-        Simulator::with_state(sim_definition(downbeat::chrono_tz::UTC), state, monday.and_time(time!("08:00")))
-            .unwrap();
+    let mut sim = Simulator::with_state(sim_definition("UTC"), state, monday.to_datetime(time!("08:00"))).unwrap();
 
     // Pause frequent_sched/parked_every so this test focuses on core schedules.
     sim.pause(Pause::schedule("frequent_sched"));
@@ -164,7 +162,7 @@ async fn with_state_runs_real_tasks_replacements_off_tasks_and_programs() {
     assert_eq!(daily_runs[0].schedule.as_deref(), Some("daily_task_usual"));
     assert_eq!(daily_runs[1].schedule.as_deref(), Some("daily_task_usual"));
     assert_eq!(daily_runs[2].schedule.as_deref(), Some("daily_task_wed"));
-    assert_eq!(daily_runs[2].due_at, date!("2026-11-25").and_hms_opt(12, 0, 0).unwrap().and_utc());
+    assert_eq!(daily_runs[2].due_at, downbeat::time::at(date!("2026-11-25"), time!("12:00"), "UTC"));
 
     // Real task calling run.run_program via sim.on_program:
     sim.on_program(run_cli, |spec| {
@@ -182,14 +180,13 @@ async fn with_state_runs_real_tasks_replacements_off_tasks_and_programs() {
 #[tokio::test]
 async fn rule_1_quiet_joins_loud_and_not_before_park_does_not_churn() {
     let monday = date!("2026-11-23");
-    let mut sim =
-        Simulator::stubbed(sim_definition(downbeat::chrono_tz::UTC), monday.and_time(time!("08:55"))).unwrap();
+    let mut sim = Simulator::stubbed(sim_definition("UTC"), monday.to_datetime(time!("08:55"))).unwrap();
     sim.pause(Pause::schedule("feed_morning"));
     sim.pause(Pause::schedule("daily_task_usual"));
 
     // Hold workers offline while durable (loud, no expiry) fires at 09:00 and frequent (quiet, 10m expiry) fires at 09:10.
     sim.set_workers_online(false);
-    sim.advance_to(monday.and_time(time!("09:15"))).await;
+    sim.advance_to(monday.to_datetime(time!("09:15"))).await;
 
     let runs = sim.runs_of(durable_and_frequent);
     assert_eq!(runs.len(), 1, "one deduplicated run");
@@ -201,16 +198,16 @@ async fn rule_1_quiet_joins_loud_and_not_before_park_does_not_churn() {
 
     // Bring workers online and let parked_task park until 16:00 across multiple 30-minute ticks.
     sim.set_workers_online(true);
-    sim.advance_to(monday.and_time(time!("11:00"))).await;
+    sim.advance_to(monday.to_datetime(time!("11:00"))).await;
     let parked = sim.runs_of(parked_task);
     assert_eq!(parked.len(), 1);
     assert_eq!(parked[0].status, SimRunStatus::Queued);
     assert_eq!(parked[0].queued_because, Some(QueuedBecause::ScheduledLater));
-    assert_eq!(parked[0].run_at, monday.and_hms_opt(16, 0, 0).unwrap().and_utc());
+    assert_eq!(parked[0].run_at, downbeat::time::at(monday, time!("16:00"), "UTC"));
     assert_eq!(parked[0].calls, 0, "no churn before 16:00");
 
     // Advance past 16:00 -> parked_task runs once and succeeds!
-    sim.advance_to(monday.and_time(time!("16:05"))).await;
+    sim.advance_to(monday.to_datetime(time!("16:05"))).await;
     let parked = sim.runs_of(parked_task);
     assert_eq!(parked[0].status, SimRunStatus::Succeeded);
     assert_eq!(parked[0].calls, 1);
@@ -219,8 +216,7 @@ async fn rule_1_quiet_joins_loud_and_not_before_park_does_not_churn() {
 #[tokio::test]
 async fn rule_2_turns_queue_slots_priority_retries_timeouts_crashes_and_latest_start() {
     let monday = date!("2026-11-23");
-    let mut sim =
-        Simulator::stubbed(sim_definition(downbeat::chrono_tz::UTC), monday.and_time(time!("09:00"))).unwrap();
+    let mut sim = Simulator::stubbed(sim_definition("UTC"), monday.to_datetime(time!("09:00"))).unwrap();
     sim.pause(Pause::schedule("feed_morning"));
     sim.pause(Pause::schedule("daily_task_usual"));
     sim.pause(Pause::schedule("durable_sched"));
@@ -261,11 +257,11 @@ async fn rule_2_turns_queue_slots_priority_retries_timeouts_crashes_and_latest_s
     assert_eq!(finished.output_as::<String>().as_deref(), Some("attempt-3"));
 
     // Retry expiring past `start_by(10:00)` via `conditions::check_latest_start`:
-    sim.advance_to(monday.and_time(time!("09:57"))).await;
+    sim.advance_to(monday.to_datetime(time!("09:57"))).await;
     sim.stub(flaky_task, |_| Err(TaskError::msg("transient")));
     sim.set_duration(flaky_task, 1.seconds());
     let late = sim.start(flaky_task, ()).for_date(monday).even_if_queued().send().unwrap().run_id();
-    sim.advance_to(monday.and_time(time!("10:05"))).await;
+    sim.advance_to(monday.to_datetime(time!("10:05"))).await;
     let late_run = sim.run(late).unwrap();
     assert_eq!(late_run.status, SimRunStatus::Expired, "retry at 10:02 expired past 10:00 start_by");
 }
@@ -273,8 +269,7 @@ async fn rule_2_turns_queue_slots_priority_retries_timeouts_crashes_and_latest_s
 #[tokio::test]
 async fn outage_catchup_dropped_occurrences_overrides_pauses_backfills_and_overdue() {
     let monday = date!("2026-11-23");
-    let mut sim =
-        Simulator::stubbed(sim_definition(downbeat::chrono_tz::UTC), monday.and_time(time!("08:00"))).unwrap();
+    let mut sim = Simulator::stubbed(sim_definition("UTC"), monday.to_datetime(time!("08:00"))).unwrap();
     sim.pause(Pause::schedule("durable_sched"));
     sim.pause(Pause::schedule("parked_every"));
     sim.stub_ok(fetch_feed, 1);
@@ -282,8 +277,8 @@ async fn outage_catchup_dropped_occurrences_overrides_pauses_backfills_and_overd
     sim.stub_ok(daily_task, "ok".into());
 
     // Outage across 09:00..09:35 on frequent_sched (every 10m): fires 09:30 and drops 09:00, 09:10, 09:20.
-    sim.advance_to(monday.and_time(time!("08:55"))).await;
-    sim.outage_until(monday.and_time(time!("09:35"))).await;
+    sim.advance_to(monday.to_datetime(time!("08:55"))).await;
+    sim.outage_until(monday.to_datetime(time!("09:35"))).await;
     assert!(sim.events().iter().any(|e| matches!(
         &e.event,
         Event::OccurrencesDropped { schedule, count: 3, .. } if schedule == "frequent_sched"
@@ -348,7 +343,7 @@ async fn outage_catchup_dropped_occurrences_overrides_pauses_backfills_and_overd
 #[tokio::test]
 async fn dst_spring_forward_and_queue_slots_with_priority() {
     // America/New_York springs forward on 2026-03-08 (02:00 -> 03:00).
-    let zone = downbeat::chrono_tz::America::New_York;
+    let zone = "America/New_York";
     let mut def =
         Definition::new(zone, || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("dst", |p| {
@@ -363,11 +358,15 @@ async fn dst_spring_forward_and_queue_slots_with_priority() {
         p.task(off_task);
         p.task(flaky_task);
     });
-    let mut sim = Simulator::stubbed(def, date!("2026-03-08").and_time(time!("00:00"))).unwrap();
+    let mut sim = Simulator::stubbed(def, date!("2026-03-08").to_datetime(time!("00:00"))).unwrap();
     sim.run_day(date!("2026-03-08")).await;
     let runs = sim.runs_of(durable_and_frequent);
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].due_at.with_timezone(&zone).time(), time!("03:00"), "skipped 02:30 fires at 03:00 EDT");
+    assert_eq!(
+        TimeZone::get(zone).unwrap().to_datetime(runs[0].due_at).time(),
+        time!("03:00"),
+        "skipped 02:30 fires at 03:00 EDT"
+    );
 
     // Queue capacity = 1 with priority ordering: higher priority runs before lower priority.
     sim.queue_slots(HEAVY, 1);
@@ -386,13 +385,12 @@ async fn dst_spring_forward_and_queue_slots_with_priority() {
 
 #[tokio::test]
 async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
-    fn wednesday_only(d: NaiveDate) -> bool {
-        d.weekday() == Weekday::Wed
+    fn wednesday_only(d: Date) -> bool {
+        d.weekday() == Weekday::Wednesday
     }
 
-    let mut def = Definition::new(chrono_tz::UTC, || async {
-        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
-    });
+    let mut def =
+        Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("sim_parity", |p| {
         p.task(fetch_feed);
         p.task(process_feed);
@@ -410,7 +408,7 @@ async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
     });
 
     // Monday 2026-11-23: `flaky_wed` is skipped by `.on(wednesday_only)`, so `run_now` returns Conflict.
-    let mut sim = Simulator::stubbed(def, date!("2026-11-23").and_time(time!("08:00"))).unwrap();
+    let mut sim = Simulator::stubbed(def, date!("2026-11-23").to_datetime(time!("08:00"))).unwrap();
     sim.stub_ok(flaky_task, "ok".to_owned());
     assert!(matches!(sim.run_now("flaky_wed").send(), Err(SimError::Conflict(_))));
 
@@ -423,7 +421,7 @@ async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
         sim.backfill(flaky_task, date!("2026-11-23")..=date!("2026-11-25")).for_schedule("flaky_wed").send().unwrap();
     sim.run_until_idle().await;
     assert_eq!(sim.backfill_state(bf), BackfillState::Done);
-    let bf_dates: Vec<NaiveDate> = sim.runs_of(flaky_task).into_iter().map(|r| r.for_date).collect();
+    let bf_dates: Vec<Date> = sim.runs_of(flaky_task).into_iter().map(|r| r.for_date).collect();
     assert_eq!(bf_dates, [date!("2026-11-23"), date!("2026-11-24"), date!("2026-11-25")]);
 
     // `mark_succeeded` on a failed parent spawns its downstream child in the same chain.
@@ -440,16 +438,15 @@ async fn mark_succeeded_run_now_and_backfill_match_production_rules() {
     assert_eq!(child.map(|r| r.status), Some(SimRunStatus::Succeeded), "mark_succeeded spawned downstream child");
 
     // On Saturday 2026-11-28, `run_now("parked_daily")` (no `.on` rule) falls back to Friday's default_date.
-    sim.advance_to(date!("2026-11-28").and_time(time!("12:00"))).await;
+    sim.advance_to(date!("2026-11-28").to_datetime(time!("12:00"))).await;
     let sat_id = sim.run_now("parked_daily").send().unwrap().run_id();
     assert_eq!(sim.run(sat_id).unwrap().for_date, date!("2026-11-27"));
 }
 
 #[tokio::test]
 async fn high_frequency_ten_day_simulation_runs_every_tick() {
-    let mut def = Definition::new(chrono_tz::UTC, || async {
-        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
-    });
+    let mut def =
+        Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("high_freq", |p| {
         p.task(fetch_feed);
         p.task(process_feed);
@@ -462,7 +459,7 @@ async fn high_frequency_ten_day_simulation_runs_every_tick() {
         p.task(off_task);
         p.task(flaky_task);
     });
-    let mut sim = Simulator::stubbed(def, date!("2026-11-01").and_time(time!("00:00"))).unwrap();
+    let mut sim = Simulator::stubbed(def, date!("2026-11-01").to_datetime(time!("00:00"))).unwrap();
     sim.run_days(date!("2026-11-01"), 10).await;
     // Watermark starts at 00:00:00, so ticks run from 00:00:30 through day 10 23:59:30 (28,799).
     assert_eq!(sim.runs_of(durable_and_frequent).len(), 10 * 2_880 - 1);
@@ -473,9 +470,8 @@ async fn high_frequency_ten_day_simulation_runs_every_tick() {
 #[tokio::test]
 async fn expired_queued_runs_expire_instead_of_executing() {
     let monday = date!("2026-11-23");
-    let mut def = Definition::new(chrono_tz::UTC, || async {
-        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
-    });
+    let mut def =
+        Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("expiry_parity", |p| {
         p.task(fetch_feed);
         p.task(process_feed);
@@ -492,8 +488,8 @@ async fn expired_queued_runs_expire_instead_of_executing() {
     });
 
     // Caught-up occurrence whose `expires_at == now` (09:10) must expire, never execute.
-    let mut sim = Simulator::stubbed(def, monday.and_time(time!("08:55"))).unwrap();
-    sim.outage_until(monday.and_time(time!("09:10"))).await;
+    let mut sim = Simulator::stubbed(def, monday.to_datetime(time!("08:55"))).unwrap();
+    sim.outage_until(monday.to_datetime(time!("09:10"))).await;
     let runs = sim.runs_of(durable_and_frequent);
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, SimRunStatus::Expired, "caught-up run at exact expires_at must expire");
@@ -503,10 +499,10 @@ async fn expired_queued_runs_expire_instead_of_executing() {
     // not execute.
     let tuesday = date!("2026-11-24");
     sim.queue_slots(HEAVY, 1);
-    sim.advance_to(tuesday.and_time(time!("08:59"))).await;
+    sim.advance_to(tuesday.to_datetime(time!("08:59"))).await;
     sim.set_duration(parked_task, 11.minutes());
     sim.start(parked_task, ()).for_date(tuesday).send().unwrap();
-    sim.advance_to(tuesday.and_time(time!("09:15"))).await;
+    sim.advance_to(tuesday.to_datetime(time!("09:15"))).await;
     let tue_run = sim.runs_of(durable_and_frequent).into_iter().find(|r| r.for_date == tuesday).unwrap();
     assert_eq!(tue_run.status, SimRunStatus::Expired, "run blocked until exact expires_at must expire");
     assert_eq!(tue_run.calls, 0, "expired run must not execute");
@@ -515,9 +511,8 @@ async fn expired_queued_runs_expire_instead_of_executing() {
 #[tokio::test]
 async fn run_program_failed_retries_and_stopped_cancels_token() {
     let monday = date!("2026-11-23");
-    let mut def = Definition::new(chrono_tz::UTC, || async {
-        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
-    });
+    let mut def =
+        Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("program_parity", |p| {
         p.task(fetch_feed);
         p.task(process_feed);
@@ -531,7 +526,7 @@ async fn run_program_failed_retries_and_stopped_cancels_token() {
         p.task(flaky_task);
     });
 
-    let mut sim = Simulator::of(def, monday.and_time(time!("09:00"))).unwrap();
+    let mut sim = Simulator::of(def, monday.to_datetime(time!("09:00"))).unwrap();
 
     // Outcome::Failed maps to TaskEnding::ProgramFailed -> retries under Failure::Error.
     let attempts = Arc::new(AtomicU32::new(0));
@@ -571,9 +566,8 @@ async fn run_program_failed_retries_and_stopped_cancels_token() {
 #[tokio::test]
 async fn mark_succeeded_enforces_failed_status_output_validation_and_reason() {
     let monday = date!("2026-11-23");
-    let mut def = Definition::new(chrono_tz::UTC, || async {
-        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
-    });
+    let mut def =
+        Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("mark_guards", |p| {
         p.task(fetch_feed);
         p.task(process_feed);
@@ -587,7 +581,7 @@ async fn mark_succeeded_enforces_failed_status_output_validation_and_reason() {
         p.task(flaky_task).retries(0).start_within(5.minutes());
     });
 
-    let mut sim = Simulator::stubbed(def, monday.and_time(time!("09:00"))).unwrap();
+    let mut sim = Simulator::stubbed(def, monday.to_datetime(time!("09:00"))).unwrap();
 
     // Queued run cannot be marked succeeded.
     sim.set_workers_online(false);
@@ -676,9 +670,8 @@ async fn mark_succeeded_enforces_failed_status_output_validation_and_reason() {
 #[tokio::test]
 async fn manual_join_preserves_scheduled_due_at() {
     let monday = date!("2026-11-23");
-    let mut def = Definition::new(chrono_tz::UTC, || async {
-        Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) })
-    });
+    let mut def =
+        Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(FakeState { calls: AtomicU32::new(0) }) });
     def.pipeline("join_due_at", |p| {
         p.task(fetch_feed);
         p.task(process_feed);
@@ -692,11 +685,11 @@ async fn manual_join_preserves_scheduled_due_at() {
         p.task(flaky_task);
     });
 
-    let mut sim = Simulator::stubbed(def, monday.and_time(time!("08:55"))).unwrap();
+    let mut sim = Simulator::stubbed(def, monday.to_datetime(time!("08:55"))).unwrap();
     sim.set_workers_online(false);
-    sim.advance_to(monday.and_time(time!("09:05"))).await;
+    sim.advance_to(monday.to_datetime(time!("09:05"))).await;
 
-    let sched_due = monday.and_hms_opt(9, 0, 0).unwrap().and_utc();
+    let sched_due = downbeat::time::at(monday, time!("09:00"), "UTC");
     let sched_runs = sim.runs_of(daily_task);
     assert_eq!(sched_runs.len(), 1);
     let sched_id = sched_runs[0].run_id;
@@ -709,12 +702,12 @@ async fn manual_join_preserves_scheduled_due_at() {
 
     // Non-scheduled queued run still widens due_at when joined by a later manual start.
     let manual1 = sim.start(parked_task, ()).for_date(monday).send().unwrap().run_id();
-    sim.advance_to(monday.and_time(time!("09:10"))).await;
+    sim.advance_to(monday.to_datetime(time!("09:10"))).await;
     let manual2 = sim.start(parked_task, ()).for_date(monday).send().unwrap();
     assert_eq!(manual2, Started::Joined(manual1));
     assert_eq!(
         sim.run(manual1).unwrap().due_at,
-        monday.and_hms_opt(9, 10, 0).unwrap().and_utc(),
+        downbeat::time::at(monday, time!("09:10"), "UTC"),
         "non-scheduled queued run widens due_at on join"
     );
 }

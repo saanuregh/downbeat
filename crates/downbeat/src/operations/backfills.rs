@@ -36,7 +36,7 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
         // `reached` is the day after the latest date started, so that date is the one before;
         // before any has started, it is the first date.
         reached: if row.reached > row.from_date {
-            row.reached.pred_opt().unwrap_or(row.reached)
+            row.reached.yesterday().unwrap_or(row.reached)
         } else {
             row.from_date
         },

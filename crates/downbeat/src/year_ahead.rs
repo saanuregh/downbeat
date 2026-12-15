@@ -12,7 +12,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
+use jiff::civil::{Date, Time};
+use jiff::{Span, Timestamp};
 use serde_json::Value;
 
 use crate::dates::{Bound, LatestStart, SetBy, Window};
@@ -23,9 +24,9 @@ use crate::schedule::{CompiledSchedule, Occurrence, Replacement, ScheduleRole, T
 use crate::units::format_duration;
 
 /// How many days a `daily_at` schedule is looked at, from today: a year, and a leap day.
-const DAILY_DAYS: u64 = 366;
+const DAILY_DAYS: i64 = 366;
 /// How many days an `every` schedule is looked at, from today.
-const EVERY_DAYS: u64 = 7;
+const EVERY_DAYS: i64 = 7;
 /// The most occurrences the pass decides for one schedule, so `every(1.seconds())` stays quick.
 const MOST_CALLS: usize = 100_000;
 
@@ -37,7 +38,7 @@ pub(crate) struct Found {
 }
 
 /// Looks at every schedule from `today`, a local date in the definition's zone.
-pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
+pub(crate) fn check(registry: &Registry, today: Date) -> Found {
     // A rule that panics is reported as a problem.
     let mut found = Found::default();
     crate::guard::without_panic_messages(|| {
@@ -58,13 +59,8 @@ pub(crate) fn check(registry: &Registry, today: NaiveDate) -> Found {
 /// known, which leaves out the time functions that read it): a time function that fails, or a
 /// latest start that is not after the `not_before`, so every run for the date would wait for the
 /// `not_before` and then expire.
-fn window_problem(
-    registry: &Registry,
-    task: &RegisteredTask,
-    date: NaiveDate,
-    input: Option<&Value>,
-) -> Option<String> {
-    match task.window(date, input, registry.zone) {
+fn window_problem(registry: &Registry, task: &RegisteredTask, date: Date, input: Option<&Value>) -> Option<String> {
+    match task.window(date, input, &registry.zone) {
         Ok(window) => backwards(registry, task, task.spec.name, &window, date),
         Err(error) => Some(format!("on {date}, {error}")),
     }
@@ -73,13 +69,7 @@ fn window_problem(
 /// The problem with `window`, a window of `task`'s on `date` that the problem names after `name`,
 /// when its latest start is not after its `not_before`: its `start_by`, or its `finish_by` less a
 /// call of the task's own timeout and time to stop.
-fn backwards(
-    registry: &Registry,
-    task: &RegisteredTask,
-    name: &str,
-    window: &Window,
-    date: NaiveDate,
-) -> Option<String> {
+fn backwards(registry: &Registry, task: &RegisteredTask, name: &str, window: &Window, date: Date) -> Option<String> {
     let not_before = window.not_before?;
     let latest = window.latest_start(registry.longest_call(task, None))?;
     let opens = not_before.function;
@@ -108,8 +98,8 @@ fn backwards(
 /// `dates` rule and time functions are called for each day of the year. A task whose `dates` rule
 /// reads the input is left out, and so is a time function that reads it, because only a
 /// schedule's input is known before a run exists.
-fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
-    let last = today.checked_add_days(Days::new(DAILY_DAYS - 1)).unwrap_or(NaiveDate::MAX);
+fn check_unscheduled(registry: &Registry, today: Date, found: &mut Found) {
+    let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
     for (name, task) in &registry.tasks {
         let spec = &task.spec;
         let has_window = spec.not_before.is_some() || spec.start_by.is_some() || spec.finish_by.is_some();
@@ -120,12 +110,11 @@ fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
         if spec.dates.is_none() && !has_window {
             continue;
         }
-        let first =
-            today.iter_days().take_while(|date| *date <= last).find_map(|date| match task.has_date(date, None) {
-                Ok(true) => window_problem(registry, task, date, None),
-                Ok(false) => None,
-                Err(error) => Some(format!("on {date}, {error}")),
-            });
+        let first = crate::dates::days_through(today, last).find_map(|date| match task.has_date(date, None) {
+            Ok(true) => window_problem(registry, task, date, None),
+            Ok(false) => None,
+            Err(error) => Some(format!("on {date}, {error}")),
+        });
         if let Some(message) = first {
             found.problems.push(Problem { subject: (*name).to_owned(), message });
         }
@@ -136,8 +125,8 @@ fn check_unscheduled(registry: &Registry, today: NaiveDate, found: &mut Found) {
 /// one the product meant cannot be told, so the first such date in the year is a problem. The
 /// search stops at the first date a rule panics on; [`check_occurrences`] reports that panic only
 /// when one of the entry's schedules asks the rule on that date.
-fn check_replacements(registry: &Registry, today: NaiveDate, found: &mut Found) {
-    let last = today.checked_add_days(Days::new(DAILY_DAYS - 1)).unwrap_or(NaiveDate::MAX);
+fn check_replacements(registry: &Registry, today: Date, found: &mut Found) {
+    let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
     for task in registry.tasks.values().filter(|task| task.off().is_none()) {
         // Every usual schedule of the entry holds the same rules.
         let rules =
@@ -156,8 +145,8 @@ fn check_replacements(registry: &Registry, today: NaiveDate, found: &mut Found) 
 
 /// The first date from `today` to `last` on which two of `rules` are true, in words; `None` when
 /// there is none, or a rule fails first.
-fn first_overlap(rules: &[Replacement], today: NaiveDate, last: NaiveDate) -> Option<String> {
-    for date in today.iter_days().take_while(|date| *date <= last) {
+fn first_overlap(rules: &[Replacement], today: Date, last: Date) -> Option<String> {
+    for date in crate::dates::days_through(today, last) {
         let mut true_ones = Vec::new();
         for replacement in rules {
             if replacement.rule.is_true(replacement.rule.name, date).ok()? {
@@ -207,20 +196,20 @@ fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut F
 /// as [`window_problem`] checks the entry's; a daily time past that window's latest start on every
 /// date it fires is reported, because it can never start a run, and so is a daily time whose run
 /// expires while it waits for the entry's `not_before` on every date it fires.
-fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: NaiveDate, found: &mut Found) {
+fn check_occurrences(registry: &Registry, schedule: &CompiledSchedule, today: Date, found: &mut Found) {
     let Some(task) = registry.task(schedule.task) else { return };
     let days = match schedule.times {
         Times::DailyAt(_) => DAILY_DAYS,
         Times::Every { .. } => EVERY_DAYS,
     };
-    let last = today.checked_add_days(Days::new(days - 1)).unwrap_or(NaiveDate::MAX);
+    let last = today.checked_add(Span::new().days(days - 1)).unwrap_or(Date::MAX);
     let longest_call = registry.longest_call(task, None);
     let mut calls = 0;
     let mut runs = false;
     let mut off_on_chosen_date = None;
-    let mut window_of: Option<(NaiveDate, Window)> = None;
+    let mut window_of: Option<(Date, Window)> = None;
     let mut times = DailyTimes::default();
-    for date in today.iter_days().take_while(|date| *date <= last) {
+    for date in crate::dates::days_through(today, last) {
         let plan = match plan::plan_for(registry, schedule, &[], date) {
             Ok((plan, _)) => plan,
             Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
@@ -274,11 +263,11 @@ fn run_window(
     registry: &Registry,
     task: &RegisteredTask,
     schedule: &CompiledSchedule,
-    date: NaiveDate,
+    date: Date,
     occurrence: &Occurrence,
 ) -> Result<Window, String> {
     let entry =
-        task.window(date, Some(&schedule.input), registry.zone).map_err(|error| format!("on {date}, {error}"))?;
+        task.window(date, Some(&schedule.input), &registry.zone).map_err(|error| format!("on {date}, {error}"))?;
     if let Some(message) = backwards(registry, task, task.spec.name, &entry, date) {
         return Err(message);
     }
@@ -303,8 +292,8 @@ fn run_window(
 /// `expires`, `within` after it is due, which is not after its `not_before`.
 #[derive(Clone, Copy)]
 struct ExpiresWaiting {
-    date: NaiveDate,
-    expires: DateTime<Utc>,
+    date: Date,
+    expires: Timestamp,
     within: Duration,
     not_before: Bound,
 }
@@ -317,23 +306,20 @@ fn expires_while_waiting(
     task: &RegisteredTask,
     schedule: &CompiledSchedule,
     occurrence: &Occurrence,
-    date: NaiveDate,
+    date: Date,
     window: &Window,
 ) -> Option<ExpiresWaiting> {
     let not_before = window.not_before?;
     let entry_s = task.spec.limits.start_within;
     let within = schedule.window.start_within.map_or(entry_s, |own| own.min(entry_s));
-    let expires = TimeDelta::from_std(within)
-        .ok()
-        .and_then(|within| occurrence.at.checked_add_signed(within))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    let expires = crate::time::plus(occurrence.at, within);
     (expires <= not_before.at).then_some(ExpiresWaiting { date, expires, within, not_before })
 }
 
 /// For each of a `daily_at` schedule's times, whether it fired in the pass, whether it was past its
 /// run's latest start every time it did, and whether its run expired while it waited every time.
 #[derive(Default)]
-struct DailyTimes(BTreeMap<NaiveTime, TimeSeen>);
+struct DailyTimes(BTreeMap<Time, TimeSeen>);
 
 struct TimeSeen {
     always_late: bool,
@@ -358,7 +344,7 @@ impl DailyTimes {
         let Times::DailyAt(times) = &schedule.times else { return };
         let late = latest.filter(|latest| occurrence.at > latest.at);
         for time in times {
-            if resolve(schedule.zone, occurrence.date.and_time(*time)) != occurrence.at {
+            if resolve(&schedule.zone, occurrence.date.to_datetime(*time)) != occurrence.at {
                 continue;
             }
             let seen = self.0.entry(*time).or_insert(TimeSeen {
@@ -375,7 +361,7 @@ impl DailyTimes {
     }
 
     /// A problem for each time that was late every time it fired from `today` to `last`.
-    fn never_in_time(&self, today: NaiveDate, last: NaiveDate) -> Vec<String> {
+    fn never_in_time(&self, today: Date, last: Date) -> Vec<String> {
         let late = self.0.iter().filter(|(_, seen)| seen.always_late);
         late.map(|(time, seen)| {
             let set_by = match seen.set_by {
@@ -385,7 +371,7 @@ impl DailyTimes {
             };
             format!(
                 "its time {} is after the latest start, set by {set_by}, on every date it fires from {today} to {last}, so it can never start a run; move it earlier or remove it",
-                time.format("%H:%M")
+                time.strftime("%H:%M")
             )
         })
         .collect()
@@ -393,14 +379,14 @@ impl DailyTimes {
 
     /// A problem for each time whose run expired while it waited every time it fired from `today`
     /// to `last`.
-    fn always_expire(&self, today: NaiveDate, last: NaiveDate) -> Vec<String> {
+    fn always_expire(&self, today: Date, last: Date) -> Vec<String> {
         let expiring = self.0.iter().filter(|(_, seen)| seen.always_expires);
         expiring
             .filter_map(|(time, seen)| Some((time, seen.expired?)))
             .map(|(time, ExpiresWaiting { date, expires, within, not_before })| {
                 format!(
                     "its time {} makes a run that expires, start_within {} after it is due, before its not_before {} on every date it fires from {today} to {last}, so it can never start a run (on {date} it expires at {expires} and the not_before is {}); move it later or give it a longer start_within",
-                    time.format("%H:%M"),
+                    time.strftime("%H:%M"),
                     format_duration(within),
                     not_before.function,
                     not_before.at

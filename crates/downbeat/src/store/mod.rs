@@ -9,6 +9,8 @@ mod migrate;
 
 use std::time::Duration;
 
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -63,8 +65,9 @@ pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 
 /// "Now" by the database's clock, which every rule uses (spec, preamble). Inside a transaction it
 /// is the transaction's start.
-pub(crate) async fn database_now(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<chrono::DateTime<chrono::Utc>> {
-    sqlx::query_scalar("SELECT now()").fetch_one(executor).await
+pub(crate) async fn database_now(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Timestamp> {
+    let now: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT now()").fetch_one(executor).await?;
+    Ok(now.to_jiff())
 }
 
 /// Whether the database answers, for `/readyz`.
@@ -74,11 +77,8 @@ pub(crate) async fn ping(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<()
 }
 
 /// Whether a time is after the database's now.
-pub(crate) async fn in_future(
-    executor: impl sqlx::PgExecutor<'_>,
-    at: chrono::DateTime<chrono::Utc>,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT $1 > now()").bind(at).fetch_one(executor).await
+pub(crate) async fn in_future(executor: impl sqlx::PgExecutor<'_>, at: Timestamp) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT $1 > now()").bind(at.to_sqlx()).fetch_one(executor).await
 }
 
 /// A Postgres interval from a duration.
@@ -101,6 +101,7 @@ pub(crate) mod history;
 pub(crate) mod idempotency;
 pub(crate) mod overrides;
 pub(crate) mod pauses;
+pub(crate) mod pg_time;
 pub(crate) mod pruning;
 pub(crate) mod queues;
 pub(crate) mod report;

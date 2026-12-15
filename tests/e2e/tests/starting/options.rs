@@ -17,7 +17,7 @@ async fn an_in_app_start_can_wait_until_later() {
     let rpc = local_rpc(&database).await;
     let tasks = InAppClient::connect(definition, &database.url).await.unwrap();
 
-    let later = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
     let started = tasks.start(echo, Text { text: "later".into() }).wait_until(later).await.unwrap();
 
     let view = rpc.call::<RunView>(Request::RunsGet { id: started.run_id() }).await;

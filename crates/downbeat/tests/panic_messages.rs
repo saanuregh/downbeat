@@ -13,14 +13,14 @@ async fn ticks(_run: Run) -> TaskResult<()> {
 }
 
 /// True on every date, a millisecond later.
-fn slowly_every_day(_date: NaiveDate) -> bool {
+fn slowly_every_day(_date: Date) -> bool {
     std::thread::sleep(Duration::from_millis(1));
     true
 }
 
 /// A definition whose schedule rule is slow, so that two checks of it overlap.
 fn slow_definition() -> Definition {
-    let mut definition = Definition::without_state(chrono_tz::UTC);
+    let mut definition = Definition::without_state("UTC");
     definition.pipeline("slow", |pipeline| {
         pipeline.task(ticks).schedule(daily_at(time!("09:00")).on(slowly_every_day));
     });

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
+use jiff::Timestamp;
 use maud::html;
 
 use super::pipelines::latest_statuses;
@@ -21,7 +22,7 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
     let page = ctx.section(Section::Pipelines);
     let view = pipelines::pipeline(page.ops(), &name).await.map_err(|error| page.err(error))?;
-    let (clock, now) = (page.clock(), chrono::Utc::now());
+    let (clock, now) = (page.clock(), Timestamp::now());
     let statuses = latest_statuses(&view.recent_chains);
     let order = |task: &str| view.tasks.iter().position(|node| node.task == task).unwrap_or(view.tasks.len());
     let tasks: Vec<_> = view

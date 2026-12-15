@@ -14,6 +14,9 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::{Text, echo};
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
+use jiff::tz::{Offset, TimeZone};
 use uuid::Uuid;
 
 pub use app::*;
@@ -23,12 +26,31 @@ pub use waiting::*;
 
 pub const SOON: Duration = Duration::from_secs(20);
 
+/// Today's date in UTC.
+pub fn utc_today() -> Date {
+    utc_date(Timestamp::now())
+}
+
+/// The UTC calendar date of `at`.
+pub fn utc_date(at: Timestamp) -> Date {
+    TimeZone::UTC.to_datetime(at).date()
+}
+
+/// The UTC instant of `date` at `time`.
+pub fn utc_at(date: Date, time: Time) -> Timestamp {
+    Offset::UTC.to_timestamp(date.to_datetime(time)).unwrap()
+}
+
+/// Midnight (00:00:00) UTC on `date`.
+pub fn utc_midnight(date: Date) -> Timestamp {
+    utc_at(date, Time::MIN)
+}
+
 /// The latest odd date on or before this one: the latest date of the test product's `odd_days`
 /// rule, such as `dated_child`'s default date for today (the test product's zone is UTC).
-pub fn latest_odd_on_or_before(mut day: chrono::NaiveDate) -> chrono::NaiveDate {
-    use chrono::Datelike as _;
-    while day.day().is_multiple_of(2) {
-        day = day.pred_opt().unwrap();
+pub fn latest_odd_on_or_before(mut day: Date) -> Date {
+    while day.day() % 2 == 0 {
+        day = day.yesterday().unwrap();
     }
     day
 }

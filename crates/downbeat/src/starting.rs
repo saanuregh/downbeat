@@ -2,7 +2,8 @@
 //! product. One path, so every request follows the same rules.
 
 use crate::rpc::types::{AuditAction, StartedBy};
-use chrono::{NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -31,7 +32,7 @@ pub(crate) struct CheckedStart {
     pub(crate) schedule: Option<String>,
     /// The date asked for: by the request, the run that starts it, or the schedule of a run now.
     /// Without one, the task's default date.
-    pub(crate) for_date: Option<NaiveDate>,
+    pub(crate) for_date: Option<Date>,
 }
 
 /// The key a run takes turns on (rule 2), given its task's limits. Only the same work is per date:
@@ -39,7 +40,7 @@ pub(crate) struct CheckedStart {
 pub(crate) fn turn_key(
     task: &str,
     limits: &Limits,
-    for_date: NaiveDate,
+    for_date: Date,
     input_hash: &str,
     turn_value: Option<&str>,
 ) -> String {
@@ -79,7 +80,7 @@ pub(crate) async fn start(
     let task = operations::task(registry, &request.task)?;
     refuse_dry_run(task, request.options.dry_run).map_err(operations::Error::BadInput)?;
     let now = match request.for_date {
-        Some(_) => Utc::now(),
+        Some(_) => Timestamp::now(),
         None => crate::store::database_now(pool).await?,
     };
     let date = registry
@@ -94,7 +95,7 @@ async fn create_started(
     pool: &PgPool,
     task: &RegisteredTask,
     request: &CheckedStart,
-    for_date: NaiveDate,
+    for_date: Date,
 ) -> sqlx::Result<Started> {
     let mut transaction = pool.begin().await?;
     // The key is claimed before the run is created. A second request with the same key waits on the
@@ -158,13 +159,12 @@ async fn create_started(
 mod tests {
     use super::turn_key;
     use crate::task::{Limits, OneAtATimePerField, Turn};
-    use chrono::NaiveDate;
 
     #[test]
     fn turn_keys_of_different_kinds_never_overlap() {
         let limits = |turn| Limits { turn, ..Limits::DEFAULT };
         let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-        let day = NaiveDate::from_ymd_opt(2030, 1, 7).unwrap();
+        let day = jiff::civil::date(2030, 1, 7);
         let keys = [
             turn_key("task", &limits(Turn::SameWork), day, hash, None),
             turn_key("task", &limits(Turn::SameWork), day, "", None),
@@ -182,8 +182,7 @@ mod tests {
     #[test]
     fn only_the_same_work_turn_is_per_date() {
         let limits = |turn| Limits { turn, ..Limits::DEFAULT };
-        let (monday, tuesday) =
-            (NaiveDate::from_ymd_opt(2030, 1, 7).unwrap(), NaiveDate::from_ymd_opt(2030, 1, 8).unwrap());
+        let (monday, tuesday) = (jiff::civil::date(2030, 1, 7), jiff::civil::date(2030, 1, 8));
         let same_work = |date| turn_key("task", &limits(Turn::SameWork), date, "abc", None);
         assert_eq!(same_work(monday), "task@2030-01-07:abc");
         assert_ne!(same_work(monday), same_work(tuesday));
