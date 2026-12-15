@@ -11,11 +11,9 @@ Rust API, run `cargo doc --open` or read the [market example](../crates/downbeat
 
 ## Add the dependency
 
-downbeat is not published yet. Depend on the repository:
-
 ```toml
 [dependencies]
-downbeat = { git = "https://github.com/downbeat-rs/downbeat" }
+downbeat = "0.1"
 serde = { version = "1", features = ["derive"] }
 ```
 

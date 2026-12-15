@@ -3,15 +3,14 @@
 ## Reporting a vulnerability
 
 Please do not open a public issue for a security problem. Report it through GitHub's
-[private vulnerability reporting](https://github.com/downbeat-rs/downbeat/security/advisories/new)
+[private vulnerability reporting](https://github.com/saanuregh/downbeat/security/advisories/new)
 with a description, the affected version or commit, and steps to reproduce. Only the maintainers
 see it. We aim to acknowledge a report within a few working days, and to agree a disclosure date
 with you.
 
 ## Supported versions
 
-downbeat is not yet released. Until 1.0, only the latest release (and the default branch)
-receives security fixes.
+Until 1.0, only the latest release (and the default branch) receives security fixes.
 
 ## Threat model in brief
 

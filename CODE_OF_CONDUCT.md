@@ -7,7 +7,7 @@ Harassment of any kind is not tolerated, in issues, pull requests, reviews or an
 project meets.
 
 To report a problem privately, use GitHub's
-[private vulnerability reporting](https://github.com/downbeat-rs/downbeat/security/advisories/new)
+[private vulnerability reporting](https://github.com/saanuregh/downbeat/security/advisories/new)
 form and say that it is a conduct report, or contact a maintainer directly. Reports are kept
 confidential, and the maintainers will act on them as the Covenant's enforcement guidelines
 describe.

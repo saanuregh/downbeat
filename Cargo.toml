@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-repository = "https://github.com/downbeat-rs/downbeat"
+repository = "https://github.com/saanuregh/downbeat"
 authors = ["The downbeat authors"]
 
 [workspace.dependencies]

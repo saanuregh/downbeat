@@ -1,6 +1,6 @@
 # downbeat
 
-The engine of [downbeat](https://github.com/downbeat-rs/downbeat): tasks written as typed async Rust functions, pipelines that chain them, schedules, and the server and worker roles that run them, with Postgres as the only dependency.
+The engine of [downbeat](https://github.com/saanuregh/downbeat): tasks written as typed async Rust functions, pipelines that chain them, schedules, and the server and worker roles that run them, with Postgres as the only dependency.
 
 ```rust
 use downbeat::prelude::*;
@@ -16,6 +16,6 @@ fn reports(pipeline: &mut Pipeline) {
 }
 ```
 
-Start with [getting started](https://github.com/downbeat-rs/downbeat/blob/main/docs/getting-started.md).
+Start with [getting started](https://github.com/saanuregh/downbeat/blob/main/docs/getting-started.md).
 
 Licensed under the MIT license.

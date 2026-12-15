@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify tag matches Cargo.toml
+        run: |
+          python3 -c '
+          import os, sys, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          version = data["workspace"]["package"]["version"]
+          expected = f"v{version}"
+          if tag != expected:
+              sys.exit(f"tag {tag!r} does not match Cargo.toml workspace version {expected!r}")
+          for crate in ("downbeat-macros", "downbeat-client", "downbeat"):
+              dep_version = data["workspace"]["dependencies"][crate]["version"]
+              if dep_version != version:
+                  sys.exit(f"workspace dependency {crate} version {dep_version!r} != {version!r}")
+          '
+
+      # Reads the version and components from rust-toolchain.toml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The same checks as `mise run check`.
+      - name: Check
+        run: mise-tasks/check
+
+  publish:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify crates.io token is configured
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "CARGO_REGISTRY_TOKEN secret is not set" >&2
+            exit 1
+          fi
+
+      # Reads the version and components from rust-toolchain.toml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Publish crates to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked -p downbeat-macros -p downbeat-client -p downbeat
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(--verify-tag --generate-notes)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${args[@]}"
