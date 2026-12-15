@@ -7,13 +7,13 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::Error;
 use crate::definition::Definition;
 use crate::operations::start::Idempotency;
 use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::task::{Started, SupportsDryRun, Task};
+use crate::{Error, Postgres};
 
 /// Starts tasks from inside the product's binary.
 #[derive(Clone)]
@@ -28,15 +28,22 @@ impl fmt::Debug for InAppClient {
 }
 
 impl InAppClient {
-    /// Connects to the product's database, where the engine's tables are.
+    /// Connects to the product's database, where the engine's tables are: a [`Postgres`] or its
+    /// URL.
     ///
     /// # Errors
     ///
-    /// When the definition has problems `check` would report, the URL is not a Postgres URL, the
-    /// database cannot be reached, or its `downbeat` schema cannot be brought up to date.
-    pub async fn connect<S>(definition: fn() -> Definition<S>, database_url: &str) -> Result<InAppClient, Error> {
+    /// When the definition has problems `check` would report; when the database is not a Postgres
+    /// URL, gives its password twice, or a variable the database library would read (`PGHOST`,
+    /// `PGPASSWORD`…) is set; when it cannot be reached, runs a Postgres older than 15, or its
+    /// `downbeat` schema cannot be brought up to date.
+    pub async fn connect<S>(
+        definition: fn() -> Definition<S>,
+        database: impl Into<Postgres>,
+    ) -> Result<InAppClient, Error> {
         let registry = Registry::build_or_explain(definition())?;
-        let store = Store::connect(database_url, 4, registry.migrations).await?;
+        let options = database.into().connect_options_here()?;
+        let store = Store::connect(options, 4, registry.migrations).await?;
         let registry = Arc::new(registry);
         Ok(InAppClient { operations: Operations::new(store.pool, registry) })
     }

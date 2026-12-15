@@ -106,3 +106,13 @@ println!("{}", started.run_id());
 ```
 
 `InAppClient` applies the same validation, deduplication, and audit rules as `tasks.start`.
+
+`InAppClient::connect` and `downbeat::migrate` take the database's URL or a `downbeat::Postgres`,
+which keeps the password apart from the URL. They follow the rules for `DOWNBEAT_DATABASE_URL` and
+`DOWNBEAT_DATABASE_PASSWORD` in [Running and deploying](running.md#core-environment-variables)
+but read neither variable:
+
+```rust
+let database = downbeat::Postgres::url(&database_url).password(std::env::var("APP_DATABASE_PASSWORD")?);
+let tasks = downbeat::InAppClient::connect(definition, database).await?;
+```

@@ -106,7 +106,7 @@ cargo run -- day 2026-11-19
 Run both server and worker locally against Postgres (with no sign-in on `127.0.0.1:7400`):
 
 ```sh
-export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
+export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct  # the password, if any, can go in DOWNBEAT_DATABASE_PASSWORD
 export DOWNBEAT_QUEUES=default=4
 export DOWNBEAT_LOCAL=true
 cargo run -- server worker

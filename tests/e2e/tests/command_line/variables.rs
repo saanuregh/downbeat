@@ -37,13 +37,14 @@ fn downbeat_environment_is_refused_as_unknown() {
 }
 
 /// What a process started with this command and these variables printed when it refused to start.
-/// Its database is never reached: these refusals come first.
+/// Its database is never reached: these refusals come first. The variables may replace the
+/// unreachable `DOWNBEAT_DATABASE_URL`.
 fn refused_at_start(command_name: &str, variables: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
     command
         .arg(command_name)
-        .envs(variables.iter().copied())
         .env("DOWNBEAT_DATABASE_URL", "postgres://127.0.0.1:1/unused")
+        .envs(variables.iter().copied())
         .env("RUST_LOG", "warn");
     let (status, stderr) = support::run_to_exit(command, &format!("{command_name} started with {variables:?}"));
     assert!(!status.success(), "{command_name} started with {variables:?}: {stderr}");
@@ -68,6 +69,43 @@ fn a_setting_it_cannot_read_is_refused_naming_the_variable_not_the_value() {
     for queues in ["default", "default=0", "default=many"] {
         let stderr = refused_at_start("worker", &[("DOWNBEAT_QUEUES", queues)]);
         assert!(stderr.contains("DOWNBEAT_QUEUES should be queues and their slots"), "{queues}: {stderr}");
+    }
+}
+
+#[test]
+fn the_database_settings_are_refused_naming_the_variable_not_the_value() {
+    for command_name in ["server", "worker", "migrate", "health"] {
+        let stderr = refused_at_start(command_name, &[("PGPASSWORD", "hunter2")]);
+        assert!(
+            stderr.contains(
+                "PGPASSWORD is set; downbeat takes its Postgres settings only from DOWNBEAT_DATABASE_URL and \
+                 DOWNBEAT_DATABASE_PASSWORD, so unset it"
+            ),
+            "{command_name}: {stderr}"
+        );
+        assert!(!stderr.contains("hunter2"), "{command_name}: the refusal shows the value: {stderr}");
+
+        let stderr = refused_at_start(command_name, &[("DOWNBEAT_DATABASE_URL", "mysql://127.0.0.1:1/unused")]);
+        assert!(
+            stderr.contains("DOWNBEAT_DATABASE_URL should start with postgres:// or postgresql://"),
+            "{command_name}: {stderr}"
+        );
+
+        let stderr = refused_at_start(
+            command_name,
+            &[
+                ("DOWNBEAT_DATABASE_URL", "postgres://u:hunter2@127.0.0.1:1/unused"),
+                ("DOWNBEAT_DATABASE_PASSWORD", "sekrit"),
+            ],
+        );
+        assert!(
+            stderr.contains(
+                "DOWNBEAT_DATABASE_URL gives a password, and DOWNBEAT_DATABASE_PASSWORD is set; give the password in \
+                 one place"
+            ),
+            "{command_name}: {stderr}"
+        );
+        assert!(!stderr.contains("hunter2") && !stderr.contains("sekrit"), "{command_name}: {stderr}");
     }
 }
 

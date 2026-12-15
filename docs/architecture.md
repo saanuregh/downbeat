@@ -52,7 +52,7 @@ flowchart LR
 
 | Area | Key modules |
 | --- | --- |
-| Public API & CLI | `lib.rs`, `definition.rs`, `cli.rs`, `env.rs`, `in_app_client.rs` |
+| Public API & CLI | `lib.rs`, `definition.rs`, `cli.rs`, `env.rs`, `postgres.rs`, `in_app_client.rs` |
 | Authoring & validation | `task/`, `pipeline/`, `schedule/`, `dates.rs`, `registry/`, `year_ahead.rs` |
 | Conditions & evaluation | `evaluate.rs`, `conditions.rs`, `overdue.rs`, `reasons.rs` |
 | Worker & child execution | `worker/`, `child_process/`, `process.rs`, `program_runner.rs` |

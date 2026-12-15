@@ -24,13 +24,24 @@ for all CLI commands and flags. The source of truth for environment variables is
 
 | Variable | Read by | Default | Purpose |
 | --- | --- | --- | --- |
-| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | Postgres 15+ connection URL (`downbeat` schema). |
+| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 15+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
+| `DOWNBEAT_DATABASE_PASSWORD` | `server`, `worker`, `migrate`, `health` | None | The database password, taken exactly as written (no URL-encoding), so it can come from an existing secret; a trailing newline counts as part of it. Read only from the environment. |
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
 | `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL`. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. |
 | `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`). |
+
+downbeat takes its Postgres settings only from these two variables:
+
+- Give the password in one place: in the URL (`postgres://engine:secret@db/product`) or in
+  `DOWNBEAT_DATABASE_PASSWORD`. Both at once is refused.
+- Every command that connects refuses to start while a libpq variable the database library would
+  read is set: `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGHOSTADDR`, `PGPASSWORD`, `PGSSLMODE`,
+  `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGAPPNAME`, `PGOPTIONS`, `PGPASSFILE`. `~/.pgpass` is
+  never read.
+- A server older than Postgres 15 is refused when downbeat connects.
 
 ## Console and TLS
 

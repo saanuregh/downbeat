@@ -73,6 +73,16 @@ async fn the_migrate_command_migrates_once_however_often_and_however_many_run() 
 }
 
 #[tokio::test]
+async fn migrate_takes_the_password_apart_from_the_url() {
+    // The test cluster trusts every connection, so this shows the setting is read and the
+    // connection made with it, not that the server checked the password.
+    let database = Database::empty().await;
+    let (status, stderr) = run_product(&database, &["migrate"], &[("DOWNBEAT_DATABASE_PASSWORD", "p@ss:w/rd é")]);
+    assert!(status.success(), "migrate with a separate password failed: {stderr}");
+    assert!(has_schema(&database).await);
+}
+
+#[tokio::test]
 async fn migrate_refuses_a_schema_with_a_newer_breaking_migration() {
     let database = Database::fresh().await;
     sqlx::query("INSERT INTO downbeat.migration (version, name, breaking) VALUES (999, 'from the future', true)")

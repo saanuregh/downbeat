@@ -15,7 +15,7 @@ exclude = ["examples/"]
 default = ["console"]
 # The built-in server-rendered console and its OIDC sign-in. Disable with `default-features = false`
 # for headless or worker-only binaries.
-console = ["dep:cookie", "dep:maud", "dep:openidconnect", "dep:reqwest", "dep:url"]
+console = ["dep:cookie", "dep:maud", "dep:openidconnect", "dep:reqwest"]
 # Hidden entry points that run one engine step against a database, for the end-to-end tests and the
 # measurements. Not part of the API.
 measure = []
@@ -48,7 +48,7 @@ tokio-util.workspace = true
 maud = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-url = { workspace = true, optional = true }
+url.workspace = true
 uuid.workspace = true
 
 [lints]
