@@ -6,6 +6,8 @@ use std::ffi::OsString;
 
 /// The engine's Postgres database.
 pub(crate) const DATABASE_URL: &str = "DOWNBEAT_DATABASE_URL";
+/// The engine's Postgres password, apart from the URL. Read only from the environment.
+pub(crate) const DATABASE_PASSWORD: &str = "DOWNBEAT_DATABASE_PASSWORD";
 /// A worker's queues and their slots: `name=slots,…`.
 pub(crate) const QUEUES: &str = "DOWNBEAT_QUEUES";
 /// The size of the engine's connection pool.
@@ -51,6 +53,7 @@ pub(crate) const CHILD_FD: &str = "DOWNBEAT_CHILD_FD";
 /// Every name above.
 pub(crate) const ALL: &[&str] = &[
     DATABASE_URL,
+    DATABASE_PASSWORD,
     QUEUES,
     CONNECTIONS,
     LISTEN,

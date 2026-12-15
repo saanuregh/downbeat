@@ -28,6 +28,7 @@ mod operations;
 mod overdue;
 mod periodic;
 mod pipeline;
+mod postgres;
 mod process;
 mod process_error;
 mod program_runner;
@@ -60,6 +61,7 @@ pub use pipeline::{
     HandsOver, HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder, When, WhenChanged,
     WhenExt, WithInput,
 };
+pub use postgres::Postgres;
 pub use schedule::{DateRule, IntoTimes, Occurrence, Schedule, TimeFunction, WindowTime, daily_at, every};
 pub use task::{
     Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, Json, MAX_VALUE_BYTES, Outcome, Program,
@@ -124,11 +126,16 @@ pub fn child_process<S>(definition: fn() -> Definition<S>) -> Option<std::proces
 /// [`Migrations`]. Every role does this at start unless the definition says
 /// [`Migrations::Manual`]; call it, or run `<binary> migrate`, to migrate as a separate deploy step.
 ///
+/// `database` is a [`Postgres`] or its URL.
+///
 /// # Errors
 ///
-/// When the URL is not a Postgres URL, the database cannot be reached, or a migration fails.
-pub async fn migrate(database_url: &str) -> std::result::Result<(), Error> {
-    store::Store::connect(database_url, 1, Migrations::Automatic).await.map(|_| ())
+/// When the database is not a Postgres URL, gives its password twice, or a variable the database
+/// library would read (`PGHOST`, `PGPASSWORD`…) is set; when it cannot be reached, runs a Postgres
+/// older than 15, or a migration fails.
+pub async fn migrate(database: impl Into<Postgres>) -> std::result::Result<(), Error> {
+    let options = database.into().connect_options_here()?;
+    store::Store::connect(options, 1, Migrations::Automatic).await.map(|_| ())
 }
 
 /// Everything a product's task and pipeline code uses, in one import.

@@ -24,10 +24,21 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    /// Connects, and brings the schema up to date, or with [`Migrations::Manual`] checks that it
-    /// is.
-    pub(crate) async fn connect(url: &str, connections: u32, migrations: Migrations) -> Result<Store, crate::Error> {
-        let pool = open(url, connections).await?;
+    /// Connects, refuses a server older than Postgres 15, and brings the schema up to date, or
+    /// with [`Migrations::Manual`] checks that it is.
+    pub(crate) async fn connect(
+        options: PgConnectOptions,
+        connections: u32,
+        migrations: Migrations,
+    ) -> Result<Store, crate::Error> {
+        let pool = open(options, connections).await?;
+        let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
+            .fetch_one(&pool)
+            .await
+            .map_err(crate::Error::database)?;
+        if let Some(refusal) = too_old(version) {
+            return Err(crate::Error::database(sqlx::Error::Configuration(refusal.into())));
+        }
         match migrations {
             Migrations::Automatic => migrate(&pool).await?,
             Migrations::Manual => migrate::check(&pool).await?,
@@ -36,9 +47,14 @@ impl Store {
     }
 }
 
+/// The refusal of a server whose `server_version_num` is this, when it is older than Postgres 15.
+fn too_old(version_num: i32) -> Option<String> {
+    (version_num < 150_000)
+        .then(|| format!("the database runs Postgres {}; downbeat needs Postgres 15 or newer", version_num / 10_000))
+}
+
 /// A pool of at most this many connections to the engine's database.
-pub(crate) async fn open(url: &str, connections: u32) -> Result<PgPool, crate::Error> {
-    let options: PgConnectOptions = url.parse().map_err(crate::Error::database)?;
+pub(crate) async fn open(options: PgConnectOptions, connections: u32) -> Result<PgPool, crate::Error> {
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(10))
@@ -110,3 +126,18 @@ pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod sweeps;
 pub(crate) mod workers;
+
+#[cfg(test)]
+mod tests {
+    use super::too_old;
+
+    #[test]
+    fn too_old_refuses_before_15() {
+        assert_eq!(
+            too_old(140_010).as_deref(),
+            Some("the database runs Postgres 14; downbeat needs Postgres 15 or newer")
+        );
+        assert_eq!(too_old(150_000), None);
+        assert_eq!(too_old(180_007), None);
+    }
+}

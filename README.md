@@ -71,7 +71,7 @@ Without mise, against an existing Postgres:
 
 ```sh
 createdb downbeat_demo
-export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo
+export DOWNBEAT_DATABASE_URL=postgres://localhost/downbeat_demo  # a password can go in DOWNBEAT_DATABASE_PASSWORD
 export MARKET_ENV=dev
 export DOWNBEAT_QUEUES=default=4,heavy=1
 export DOWNBEAT_LOCAL=true
