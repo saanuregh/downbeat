@@ -781,7 +781,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downbeat"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "downbeat-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jiff 1.1.1",
  "reqwest",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "downbeat-e2e"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "downbeat-guide-check"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "downbeat",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "downbeat-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",

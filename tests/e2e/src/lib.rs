@@ -326,6 +326,12 @@ pub async fn tells_today(run: Run) -> TaskResult<Date> {
     Ok(run.today())
 }
 
+/// Returns the name of the task its run is of.
+#[task]
+pub async fn tells_its_name(run: Run) -> TaskResult<String> {
+    Ok(run.task().to_owned())
+}
+
 /// Its child process's id, to see whether runs share a child.
 #[task]
 pub async fn child_pid(_run: Run, input: Number) -> TaskResult<u32> {
@@ -499,6 +505,7 @@ fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(empty);
     pipeline.task(noop);
     pipeline.task(tells_today);
+    pipeline.task(tells_its_name);
     pipeline.task(child_pid);
     pipeline.task(child_and_parent);
     pipeline.task(leaves_a_tokio_task);

@@ -252,6 +252,7 @@ impl<J: Task, S> TestRun<J, S> {
     pub(crate) fn to_run(&self) -> Run {
         Run {
             id: Uuid::nil(),
+            task: J::NAME,
             retries_so_far: self.retries_so_far,
             due_at: self.due_at,
             for_date: self.for_date(),

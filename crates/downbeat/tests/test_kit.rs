@@ -41,6 +41,12 @@ async fn read_clock(run: Run) -> TaskResult<(Timestamp, Date, Timestamp)> {
     Ok((run.now(), run.today(), run.due_at()))
 }
 
+/// Returns the name of the task its run is of.
+#[task]
+async fn tells_its_name(run: Run) -> TaskResult<String> {
+    Ok(run.task().to_owned())
+}
+
 /// Counts up from its last checkpoint, saving each step, until asked to stop.
 #[task]
 async fn count_up(run: Run, steps: u32) -> TaskResult<u32> {
@@ -99,6 +105,7 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
         .schedule(every(1.hours()).named("hourly_ping"))
         .schedule(daily_at(time!("12:00")).named("weekday_ping").on(weekdays));
     pipeline.task(read_clock);
+    pipeline.task(tells_its_name);
     pipeline.task(reads_its_date);
     pipeline.task(count_up);
     pipeline.task(write_report);
@@ -233,6 +240,12 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
         panic!("the clock reads")
     };
     assert_eq!(today, monday(), "a test run's zone is UTC unless given");
+}
+
+#[tokio::test]
+async fn a_test_run_names_its_task() {
+    let run = TestRun::new(tells_its_name);
+    assert_eq!(tells_its_name.test(&run).await, Outcome::Succeeded("tells_its_name".to_owned()));
 }
 
 /// The date its run is for.

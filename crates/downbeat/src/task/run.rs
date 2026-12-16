@@ -23,6 +23,7 @@ use crate::zone::IanaZone;
 #[allow(clippy::struct_field_names)] // `dry_run` is the term the API uses.
 pub struct Run {
     pub(crate) id: Uuid,
+    pub(crate) task: &'static str,
     pub(crate) retries_so_far: u32,
     pub(crate) due_at: Timestamp,
     /// The date the run is for.
@@ -41,6 +42,7 @@ impl fmt::Debug for Run {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Run")
             .field("id", &self.id)
+            .field("task", &self.task)
             .field("retries_so_far", &self.retries_so_far)
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
@@ -187,10 +189,23 @@ impl Run {
         self.id
     }
 
-    /// A run for `run-once`, for this date: its first try, due now.
-    pub(crate) fn for_run_once(for_date: Date, zone: IanaZone, dry_run: bool, program_env: ProgramEnv) -> Self {
+    /// The name of the run's task. A helper that several tasks share can read it here, such as to
+    /// label its log lines, so no caller has to pass it.
+    pub fn task(&self) -> &'static str {
+        self.task
+    }
+
+    /// A run of `task` for `run-once`, for this date: its first try, due now.
+    pub(crate) fn for_run_once(
+        task: &'static str,
+        for_date: Date,
+        zone: IanaZone,
+        dry_run: bool,
+        program_env: ProgramEnv,
+    ) -> Self {
         Run {
             id: Uuid::nil(),
+            task,
             retries_so_far: 0,
             due_at: Timestamp::now(),
             for_date,
