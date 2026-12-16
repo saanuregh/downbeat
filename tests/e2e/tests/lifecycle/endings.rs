@@ -30,6 +30,17 @@ async fn a_chain_hands_each_output_to_the_next_task_and_joins_branches() {
 }
 
 #[tokio::test]
+async fn a_worker_gives_the_run_its_tasks_name() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let started = client.start(tells_its_name, ()).await.unwrap();
+    let named = finished(&database.pool, started.run_id(), SOON).await;
+    assert_eq!(named.output.unwrap(), "tells_its_name");
+}
+
+#[tokio::test]
 async fn conditions_skip_with_a_reason() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();

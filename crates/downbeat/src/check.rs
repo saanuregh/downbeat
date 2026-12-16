@@ -140,7 +140,7 @@ pub(crate) async fn run_once(
     if !ignore_conditions && let Some(stopped) = stopped_by_task_rules(registry, found, date, &input) {
         return Ok(print_outcome(&stopped));
     }
-    let run = Run::for_run_once(date, registry.zone.clone(), dry_run, registry.program_env.clone());
+    let run = Run::for_run_once(found.spec.name, date, registry.zone.clone(), dry_run, registry.program_env.clone());
     let result = (found.spec.body)(run, input).await;
     Ok(print_outcome(&result.into()))
 }

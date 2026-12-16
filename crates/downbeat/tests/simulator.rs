@@ -24,7 +24,7 @@ struct Account {
 #[task]
 async fn fetch_feed(run: Run, date: ForDate, state: &FakeState) -> TaskResult<u32> {
     let n = state.calls.fetch_add(1, Ordering::SeqCst) + 1;
-    run.progress(format!("fetch #{n} for {date}"));
+    run.progress(format!("{} #{n} for {date}", run.task()));
     Ok(n)
 }
 
@@ -152,6 +152,7 @@ async fn with_state_runs_real_tasks_replacements_off_tasks_and_programs() {
 
     assert_eq!(sim.runs_of(off_task).len(), 0, "off task never runs");
     assert_eq!(sim.runs_of(fetch_feed).len(), 6, "2 morning fetches x 3 weekdays");
+    assert_eq!(sim.runs_of(fetch_feed)[0].progress, vec!["fetch_feed #1 for 2026-11-23"]);
     assert_eq!(sim.runs_of(process_feed).len(), 6, "output increments each fetch so when_changed always runs");
     assert_eq!(sim.runs_of(process_feed)[0].output_as::<u32>(), Some(10));
     assert_eq!(sim.runs_of(process_feed)[0].warnings, vec!["processed 1"]);

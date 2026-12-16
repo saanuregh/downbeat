@@ -348,6 +348,7 @@ impl Simulator {
             });
             let run = Run {
                 id: self.runs[idx].run_id,
+                task: task.spec.name,
                 retries_so_far: self.runs[idx].failures,
                 due_at: self.runs[idx].due_at,
                 for_date: self.runs[idx].for_date,

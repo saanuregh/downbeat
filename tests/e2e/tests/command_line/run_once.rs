@@ -16,6 +16,13 @@ fn run_once_runs_a_dry_run_only_of_a_task_that_supports_one() {
 }
 
 #[test]
+fn run_once_gives_the_run_its_tasks_name() {
+    let (ok, printed) = support::e2e_app(&["run-once", "tells_its_name"]);
+    assert!(ok, "{printed}");
+    assert!(printed.contains(r#"String("tells_its_name")"#), "{printed}");
+}
+
+#[test]
 fn run_once_refuses_a_task_that_is_off_even_ignoring_conditions() {
     let (ok, printed) =
         support::e2e_app(&["run-once", "switched_off", "--for-date", "2026-01-05", "--ignore-conditions"]);
