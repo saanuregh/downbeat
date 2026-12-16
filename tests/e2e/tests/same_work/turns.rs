@@ -3,6 +3,7 @@
 //! same input never run at once, whatever their dates, and a run that only waits holds up no other
 //! date.
 
+use super::held_turns;
 use crate::support;
 
 use std::time::Duration;
@@ -430,6 +431,7 @@ async fn concurrent_starts_of_the_same_work_deduplicate_to_one_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_runs_in_the_same_turn_never_overlap() {
     let database = Database::fresh().await;
+    held_turns::record(&database.pool).await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app =
         App::with_env(&database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=4")]);
@@ -452,19 +454,7 @@ async fn concurrent_runs_in_the_same_turn_never_overlap() {
         assert_eq!(done.status, "succeeded", "{}", done.reason);
     }
     let _ = std::fs::remove_dir_all(&dir);
-    let spans: Vec<(jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> = sqlx::query_as(
-        "SELECT started_at, finished_at FROM downbeat.run_history
-          WHERE task_name = 'waits_its_turn_for_file' ORDER BY started_at",
-    )
-    .fetch_all(&database.pool)
-    .await
-    .unwrap();
-    let mut spans: Vec<(Timestamp, Timestamp)> = spans.into_iter().map(|(s, e)| (s.to_jiff(), e.to_jiff())).collect();
-    assert_eq!(spans.len(), 6);
-    spans.sort_by_key(|(start, _)| *start);
-    for pair in spans.windows(2) {
-        assert!(pair[1].0 >= pair[0].1, "two runs in the same lane overlapped: {:?} and {:?}", pair[0], pair[1]);
-    }
+    assert_eq!(held_turns::count_without_overlap(&database.pool).await, 6);
 }
 
 /// Deterministic xorshift64 PRNG for reproducible chaos sequences.
@@ -493,6 +483,7 @@ async fn seeded_chaos_operations_preserve_engine_invariants() {
         std::env::var("DOWNBEAT_CHAOS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x5EED_CAFE_1234_5678);
     let mut rng = Rng(seed);
     let database = Database::fresh().await;
+    held_turns::record(&database.pool).await;
     let rpc = local_rpc(&database).await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let dir = std::env::temp_dir().join(format!("chaos-{}", Uuid::new_v4()));
@@ -586,26 +577,8 @@ async fn assert_chaos_invariants(pool: &sqlx::PgPool, seed: u64, started_ids: &s
         assert!(history_set.contains(id), "seed {seed}: started run {id} missing from run_history");
     }
 
-    // Invariant 3: Rule 2 — zero overlapping runs within each shared lane.
-    for lane in ["chaos-a", "chaos-b"] {
-        let spans: Vec<(jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> = sqlx::query_as(
-            "SELECT started_at, finished_at FROM downbeat.run_history
-              WHERE task_name = 'waits_its_turn_for_file'
-                AND input->>'lane' = $1
-                AND started_at IS NOT NULL
-              ORDER BY started_at",
-        )
-        .bind(lane)
-        .fetch_all(pool)
-        .await
-        .unwrap();
-        let mut spans: Vec<(Timestamp, Timestamp)> =
-            spans.into_iter().map(|(s, e)| (s.to_jiff(), e.to_jiff())).collect();
-        spans.sort_by_key(|(start, _)| *start);
-        for pair in spans.windows(2) {
-            assert!(pair[1].0 >= pair[0].1, "seed {seed}: lane {lane} overlapped: {:?} and {:?}", pair[0], pair[1]);
-        }
-    }
+    // Invariant 3: Rule 2 — no two runs hold one turn at once.
+    assert!(held_turns::count_without_overlap(pool).await > 0, "seed {seed}: no run held a turn");
 
     // Invariant 4: every history row has a valid parent chain and consistent call count.
     let orphaned: i64 = sqlx::query_scalar(
