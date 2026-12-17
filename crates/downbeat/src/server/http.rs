@@ -11,7 +11,11 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
+use hyper_util::service::TowerToHyperService;
 use sqlx::PgPool;
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::env;
@@ -25,6 +29,11 @@ pub(crate) const LOCAL_LISTEN: &str = "127.0.0.1:7400";
 
 /// How long a single HTTP request may run before the server answers `504 Gateway Timeout`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a connection may take to send a request's headers, and how long an idle one is kept.
+/// Longer than the 60 seconds common proxies and load balancers keep an idle connection, so it is
+/// the proxy that closes it and never sends a request on one the server is closing.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// Where the server listens, and who may call its RPC.
 #[derive(Debug, Clone)]
@@ -101,9 +110,8 @@ pub(crate) async fn serve(
     let local = config.local;
     let operations = Operations::new(pool.clone(), registry);
     let state = Arc::new(ServerState { pool, operations, api_keys: config.api_keys });
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
+    let listener =
+        TcpListener::bind(listen).await.map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
     tracing::info!(%listen, "listening");
     let health = Router::new()
         .route("/healthz", get(super::health::healthz))
@@ -118,10 +126,67 @@ pub(crate) async fn serve(
         protected = protected.layer(middleware::from_fn(move |request, next| local_host_guard(port, request, next)));
     }
     let app = with_request_timeout(health.merge(protected), REQUEST_TIMEOUT);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move { stop.cancelled().await })
-        .await
-        .map_err(|source| ProcessError::io(format!("serving on {listen}"), source))
+    serve_until(listener, app, HEADER_READ_TIMEOUT, stop).await;
+    Ok(())
+}
+
+/// Serves `app` on `listener` as `axum::serve` does, until `stop`, then waits for the requests in
+/// flight. Unlike `axum::serve`, a connection that does not send a request's headers within
+/// `header_read_timeout` is closed, so slow or idle connections cannot hold the listener's sockets.
+async fn serve_until(listener: TcpListener, app: Router, header_read_timeout: Duration, stop: CancellationToken) {
+    // Every connection holds a receiver; once all are dropped, every connection has closed.
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(());
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    wait_after_accept_error(error).await;
+                    continue;
+                }
+            },
+            () = stop.cancelled() => break,
+        };
+        let (app, stop, closed) = (app.clone(), stop.clone(), closed_rx.clone());
+        tokio::spawn(async move {
+            // HTTP/1 only: HTTP/2 has no such timeout, and would turn on with a product's own features.
+            let mut builder = Builder::new(TokioExecutor::new()).http1_only();
+            builder.http1().timer(TokioTimer::new()).header_read_timeout(header_read_timeout);
+            let connection =
+                builder.serve_connection_with_upgrades(TokioIo::new(stream), TowerToHyperService::new(app));
+            let mut connection = std::pin::pin!(connection);
+            tokio::select! {
+                served = connection.as_mut() => log_connection_end(served),
+                () = stop.cancelled() => {
+                    connection.as_mut().graceful_shutdown();
+                    log_connection_end(connection.await);
+                }
+            }
+            drop(closed);
+        });
+    }
+    drop(listener);
+    drop(closed_rx);
+    closed_tx.closed().await;
+}
+
+fn log_connection_end(served: Result<(), Box<dyn std::error::Error + Send + Sync>>) {
+    if let Err(error) = served {
+        tracing::trace!(error, "a connection ended with an error");
+    }
+}
+
+/// After a failed accept, as `axum::serve` does: a connection that failed before it was accepted
+/// is passed over; any other error, such as too many open files, is logged and waited out for a
+/// second, as the sockets in use may close meanwhile.
+async fn wait_after_accept_error(error: std::io::Error) {
+    use std::io::ErrorKind;
+    if matches!(error.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset)
+    {
+        return;
+    }
+    tracing::error!(%error, "accepting a connection failed");
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 fn with_request_timeout(app: Router, timeout: Duration) -> Router {
@@ -136,7 +201,8 @@ async fn request_timeout(timeout: Duration, request: Request, next: Next) -> Res
 }
 
 async fn local_host_guard(port: u16, request: Request, next: Next) -> Response {
-    let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok());
+    let headers = request.headers();
+    let host = headers.get(header::HOST).and_then(|value| value.to_str().ok());
     if !host.is_some_and(|host| is_this_machine(host, port)) {
         return (
             StatusCode::FORBIDDEN,
@@ -144,7 +210,22 @@ async fn local_host_guard(port: u16, request: Request, next: Next) -> Response {
         )
             .into_response();
     }
+    if came_through_a_proxy(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            "in DOWNBEAT_LOCAL mode this server answers no request that came through a proxy",
+        )
+            .into_response();
+    }
     next.run(request).await
+}
+
+/// Whether a request names a proxy it came through. A proxy on this machine would pass the `Host`
+/// check, and in `DOWNBEAT_LOCAL` mode the console signs no one in and the RPC key is public.
+fn came_through_a_proxy(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key(header::FORWARDED)
+        || headers.contains_key(header::VIA)
+        || headers.keys().any(|name| name.as_str().starts_with("x-forwarded-"))
 }
 
 /// Whether `host`, a request's `Host` header, names this machine on `port`. In `DOWNBEAT_LOCAL` mode
@@ -168,7 +249,9 @@ mod tests {
     use axum::routing::get;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::{is_this_machine, with_request_timeout};
+    use tokio_util::sync::CancellationToken;
+
+    use super::{is_this_machine, serve_until, with_request_timeout};
 
     #[test]
     fn only_this_machines_own_names_on_its_port_are_answered() {
@@ -203,9 +286,7 @@ mod tests {
             ),
             Duration::from_millis(50),
         );
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let server = tokio::spawn(serve_until(listener, app, Duration::from_secs(10), CancellationToken::new()));
 
         let fast = get_raw(addr, "/fast").await;
         assert!(fast.starts_with("HTTP/1.1 200 OK\r\n"), "{fast}");
@@ -216,6 +297,22 @@ mod tests {
             .expect("the timed-out request returns promptly");
         assert!(slow.starts_with("HTTP/1.1 504 Gateway Timeout\r\n"), "{slow}");
         assert!(slow.ends_with("\r\n\r\nthe request timed out"), "{slow}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_finishes_its_headers_is_closed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        let server = tokio::spawn(serve_until(listener, app, Duration::from_millis(200), CancellationToken::new()));
+
+        let mut slow = tokio::net::TcpStream::connect(addr).await.unwrap();
+        slow.write_all(b"GET / HTTP/1.1\r\nHost: here\r\n").await.unwrap();
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(3), slow.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the server closes a connection whose headers stop coming");
 
         server.abort();
     }

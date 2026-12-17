@@ -7,6 +7,7 @@ use sqlx::postgres::types::PgInterval;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::history::{fresh_success, succeeded_at};
 use super::interval;
 use super::workers::seen_gone;
 use crate::registry::Registry;
@@ -20,6 +21,10 @@ const AUX_BATCH: i64 = 5_000;
 /// keeps up with far more than the tens of thousands of runs a day the engine is sized for, and
 /// whatever is left waits for the next pass.
 const PASS_BUDGET: Duration = Duration::from_secs(300);
+/// The least time chains are kept whose first task this build does not have: it was removed or
+/// renamed, or belongs to a newer build in a rolling deploy, whose chains are recent. A build rolled back
+/// past a task's addition keeps that task's chains by this too, not by its own `keep_runs_for`.
+const KEEP_UNKNOWN_TASKS_FOR: Duration = Duration::from_hours(90 * 24);
 
 pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let started = Instant::now();
@@ -60,9 +65,10 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         "DELETE FROM downbeat.audit
           WHERE ctid IN (
               SELECT a.ctid FROM downbeat.audit a
-               WHERE a.at < now() - interval '1 year'
+               WHERE a.audit_id IN (SELECT audit_id FROM downbeat.audit ORDER BY audit_id LIMIT $1)
+                 AND a.at < now() - interval '1 year'
                  AND NOT EXISTS (SELECT 1 FROM downbeat.event_delivery d WHERE d.audit_id = a.audit_id)
-               LIMIT $1 FOR UPDATE OF a SKIP LOCKED)",
+               FOR UPDATE OF a SKIP LOCKED)",
     ] {
         delete_batched(pool, sql, started).await?;
     }
@@ -88,30 +94,29 @@ async fn delete_batched(pool: &PgPool, sql: &'static str, started: Instant) -> s
 
 /// The chains a task started that may go: nothing in them is unfinished, nothing in them is waiting
 /// for a callback, and none holds a task's latest success, by the rule `expect_success_every` reads
-/// (`store::history::waits_for_success`). The latest end and the latest mark are
-/// compared apart: the first reads the index by task and end, and only a success at least that late
-/// pays for the second, which has no index.
-const PRUNABLE: &str = "
-    NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id)
-    AND NOT EXISTS (SELECT 1 FROM downbeat.run_history h JOIN downbeat.run_delivery d ON d.run_id = h.run_id
-                     WHERE h.chain_id = c.chain_id)
+/// (`store::history::waits_for_success`), which a backfill's success never is.
+const PRUNABLE: &str = concat!(
+    "
+    NOT EXISTS (SELECT 1 FROM downbeat.run r LEFT JOIN downbeat.run_delivery d ON d.run_id = r.run_id
+                 WHERE r.chain_id = c.chain_id AND (r.finished_at IS NULL OR d.run_id IS NOT NULL))
     AND NOT EXISTS (
-        SELECT 1 FROM downbeat.run_history h
-         WHERE h.chain_id = c.chain_id AND h.status = 'succeeded' AND NOT h.dry_run
-           AND GREATEST(h.finished_at, h.marked_at) >= COALESCE((
-                   SELECT l.finished_at FROM downbeat.run_history l
-                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run
-                    ORDER BY l.finished_at DESC LIMIT 1), '-infinity')
-           AND GREATEST(h.finished_at, h.marked_at) >= COALESCE((
-                   SELECT l.marked_at FROM downbeat.run_history l
-                    WHERE l.task_name = h.task_name AND l.status = 'succeeded' AND NOT l.dry_run
-                      AND l.marked_at IS NOT NULL
-                    ORDER BY l.marked_at DESC LIMIT 1), '-infinity'))";
+        SELECT 1 FROM downbeat.run h
+         WHERE h.chain_id = c.chain_id AND c.backfill_id IS NULL AND h.status = 'succeeded' AND NOT h.dry_run
+           AND ",
+    succeeded_at!("h"),
+    " >= (SELECT ",
+    succeeded_at!("l"),
+    " FROM downbeat.run l WHERE l.task_name = h.task_name AND ",
+    fresh_success!("l"),
+    " ORDER BY ",
+    succeeded_at!("l"),
+    " DESC LIMIT 1))"
+);
 
 /// Ends a query that names candidate chains (as `c`) so that it returns only those whose lock it
 /// took, without waiting: the chain row's, `FOR UPDATE`, which conflicts with every other lock on
 /// it. A chain whose row another transaction locks (one that holds the chain's lock, or inserts a
-/// run or history row in it) is passed over until the next pass.
+/// run in it) is passed over until the next pass.
 const LOCKING: &str = "FOR UPDATE OF c SKIP LOCKED";
 
 /// Removes the locked chains that may still go, and commits; returns how many chains went.
@@ -143,12 +148,14 @@ async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx
 }
 
 /// The first step of [`prune_older_than`]: locks one batch of chains older than the retention of
-/// their first task, of the tasks in `retention`, that may go, and returns them. One statement serves
+/// their first task that may go, and returns them. A chain whose first task is not in `retention`
+/// is kept for the longest retention there is, and at least [`KEEP_UNKNOWN_TASKS_FOR`]. One statement serves
 /// every task, so a pass reads the chains once rather than once per task.
 pub(crate) async fn lock_older_than(
     transaction: &mut Transaction<'_, Postgres>,
     retention: &[(&str, Duration)],
 ) -> sqlx::Result<Vec<Uuid>> {
+    let keep_unknown_for = retention.iter().map(|(_, keep_for)| *keep_for).fold(KEEP_UNKNOWN_TASKS_FOR, Duration::max);
     let (tasks, keep_for): (Vec<&str>, Vec<PgInterval>) =
         retention.iter().map(|(task, keep_for)| (*task, interval(*keep_for))).unzip();
     // The old chains are found first, apart: left to join them with the tasks under the `LIMIT`,
@@ -160,9 +167,9 @@ pub(crate) async fn lock_older_than(
     let candidates = format!(
         "WITH old AS MATERIALIZED (
              SELECT c.chain_id FROM downbeat.chain c
-               JOIN unnest($1::text[], $2::interval[]) AS kept(task, keep_for) ON kept.task = c.first_task
-              WHERE c.started_at < now() - kept.keep_for
-                AND c.started_at < now() - (SELECT min(keep_for) FROM unnest($2::interval[]) AS keep_for))
+               LEFT JOIN unnest($1::text[], $2::interval[]) AS kept(task, keep_for) ON kept.task = c.first_task
+              WHERE c.started_at < now() - COALESCE(kept.keep_for, $4)
+                AND c.started_at < now() - (SELECT LEAST(min(keep_for), $4) FROM unnest($2::interval[]) AS keep_for))
          SELECT c.chain_id FROM old JOIN downbeat.chain c ON c.chain_id = old.chain_id
           WHERE {PRUNABLE}
           LIMIT $3 {LOCKING}"
@@ -171,6 +178,7 @@ pub(crate) async fn lock_older_than(
         .bind(tasks)
         .bind(keep_for)
         .bind(BATCH)
+        .bind(interval(keep_unknown_for))
         .fetch_all(&mut **transaction)
         .await
 }
@@ -182,8 +190,8 @@ async fn prune_beyond_count(pool: &PgPool, task: &str, keep: i64) -> sqlx::Resul
         "SELECT c.chain_id FROM (
             SELECT chain_id FROM (
                 SELECT DISTINCT ON (h.chain_id) h.chain_id, h.status, h.finished_at
-                  FROM downbeat.run_history h JOIN downbeat.chain c ON c.chain_id = h.chain_id
-                 WHERE c.first_task = $1 AND h.task_name = $1
+                  FROM downbeat.run h JOIN downbeat.chain c ON c.chain_id = h.chain_id
+                 WHERE c.first_task = $1 AND h.task_name = $1 AND h.finished_at IS NOT NULL
                  ORDER BY h.chain_id, h.finished_at) first_runs
              WHERE status <> 'failed'
              ORDER BY finished_at DESC

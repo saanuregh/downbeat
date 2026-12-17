@@ -1,7 +1,7 @@
 //! The reaper and sweeps: recovery that runs in every engine process, safe in several at once.
 //!
-//! It takes back runs whose worker stopped renewing, expires queued runs past their expiry or their
-//! task's `start_within`, and prunes the history on a clock of its own.
+//! It takes back runs whose worker stopped renewing, expires queued runs past their expiry,
+//! and prunes old finished runs on a clock of its own.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,72 +53,21 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
     on_two_clocks(sweep, prune, stop).await;
 }
 
-/// A session-scoped Postgres advisory lock held on a dedicated pooled connection.
-///
-/// Unless [`release`](Self::release) unlocks the session cleanly, dropping the guard marks the
-/// connection [`close_on_drop`](sqlx::pool::PoolConnection::close_on_drop) so cancellation,
-/// panics, or unlock errors never return a still-locked session to the pool.
-struct AdvisoryLock {
-    key: i64,
-    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
-}
-
-impl AdvisoryLock {
-    /// Tries to acquire `key` without waiting. Returns `Ok(None)` when another session holds it.
-    async fn try_acquire(pool: &PgPool, key: i64) -> sqlx::Result<Option<Self>> {
-        let conn = pool.acquire().await?;
-        let mut guard = Self { key, conn: Some(conn) };
-        let acquired: bool = if let Some(conn) = guard.conn.as_mut() {
-            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(key).fetch_one(&mut **conn).await?
-        } else {
-            false
-        };
-        if acquired {
-            Ok(Some(guard))
-        } else {
-            // Lock was not taken; disarm so `Drop` returns the connection cleanly to the pool.
-            drop(guard.conn.take());
-            Ok(None)
-        }
-    }
-
-    /// Unlocks the advisory lock so the connection can return to the pool cleanly.
-    ///
-    /// Keeps `self.conn` armed across the `.await` so dropping the future mid-unlock still closes
-    /// the connection in [`Drop`].
-    async fn release(mut self) -> sqlx::Result<()> {
-        if let Some(conn) = self.conn.as_mut() {
-            let unlocked: bool =
-                sqlx::query_scalar("SELECT pg_advisory_unlock($1)").bind(self.key).fetch_one(&mut **conn).await?;
-            if unlocked {
-                drop(self.conn.take());
-            } else {
-                tracing::warn!(key = self.key, "advisory lock was not held when releasing; closing connection");
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for AdvisoryLock {
-    fn drop(&mut self) {
-        if let Some(mut conn) = self.conn.take() {
-            conn.close_on_drop();
-        }
-    }
-}
-
-/// Prunes history only if this process acquires the non-blocking advisory lock, preventing
+/// Prunes old finished runs only if this process acquires the non-blocking advisory lock, preventing
 /// N-process stampedes on startup and on the hourly tick.
 pub(crate) async fn prune_if_leader(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let Some(lock) = AdvisoryLock::try_acquire(pool, PRUNE_LOCK_KEY).await? else {
+    let mut session = pool.acquire().await?;
+    // The session holds the lock, so however this ends, the connection is closed rather than returned
+    // to the pool with the lock still held.
+    session.close_on_drop();
+    let leads: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(PRUNE_LOCK_KEY).fetch_one(&mut *session).await?;
+    if !leads {
         return Ok(());
-    };
-    let result = crate::store::pruning::prune(pool, registry).await;
-    if let Err(error) = lock.release().await {
-        tracing::warn!(%error, "could not release prune advisory lock; connection closed");
     }
-    result
+    crate::store::pruning::prune(pool, registry).await?;
+    sqlx::query("SELECT pg_advisory_unlock($1)").bind(PRUNE_LOCK_KEY).execute(&mut *session).await?;
+    Ok(())
 }
 
 /// Calls `sweep` every five seconds and `prune` every hour, each first at once, until stopped. The
@@ -165,8 +114,6 @@ pub(crate) async fn sweep_once(pool: &PgPool, registry: &Registry) -> Vec<SweepE
     sweep.note("taking back runs of lost workers", result);
     let result = expire(&mut sweep).await;
     sweep.note("expiring queued runs", result);
-    let result = expire_past_start_within(&mut sweep).await;
-    sweep.note("expiring queued runs past start_within", result);
     sweep.failed
 }
 
@@ -186,8 +133,8 @@ impl Sweep<'_> {
 
     /// Ends one run and says whether it did; a failure is noted and the step goes on with its
     /// other runs.
-    async fn end(&mut self, run_id: Uuid, chain_id: Uuid, fence: i64, ending: Ending) -> bool {
-        match ending::end(self.pool, self.registry, run_id, chain_id, fence, ending).await {
+    async fn end(&mut self, task_name: &str, run_id: Uuid, chain_id: Uuid, fence: i64, ending: Ending) -> bool {
+        match ending::end(self.pool, self.registry, task_name, run_id, chain_id, fence, ending).await {
             Ok(ended) => ended.is_some(),
             Err(source) => {
                 self.failed.push(SweepError { what: format!("ending run {run_id}"), source });
@@ -215,7 +162,7 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
     let mut to_end = Vec::new();
     for row in rows {
         let worker = row.lease_owner.clone().unwrap_or_else(|| "unknown".to_owned());
-        // Someone asked for a cancel: the run is not requeued (spec 3.7), it ends as cancelled.
+        // Someone asked for a cancel: the run is not requeued, it ends as cancelled.
         if let Some(by) = &row.cancel_requested_by {
             let ending = Ending::new(RunStatus::Cancelled, reasons::cancelled(by));
             to_end.push((row, ending, None));
@@ -248,7 +195,7 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
             let result = end_and_report_lost(sweep.pool, sweep.registry, &row, ending, worker).await;
             sweep.note(&format!("ending and reporting the lost worker of run {}", row.run_id), result);
         } else {
-            sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
+            sweep.end(&row.task_name, row.run_id, row.chain_id, row.fence, ending).await;
         }
     }
     Ok(next)
@@ -277,7 +224,7 @@ impl LostCall {
         // A task this build does not know gets the default limits.
         let limits = registry.task(&row.task_name).map_or(&Limits::DEFAULT, |task| &task.spec.limits);
         let retries_so_far = u32::try_from(row.failures).unwrap_or(0);
-        let now = Timestamp::now();
+        let now = row.db_now;
         let ran_for = crate::time::elapsed(started, now);
         let call = Call {
             worker: worker.to_owned(),
@@ -317,7 +264,7 @@ async fn take_back_one(
     let TakeBack::Retry(lost, delay) = take_back else {
         return runs::take_back_unstarted(connection, row.run_id, &reasons::taken_back_unstarted(&worker)).await;
     };
-    let next = crate::time::plus(Timestamp::now(), delay);
+    let next = crate::time::plus(row.db_now, delay);
     let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, &registry.zone);
     runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
     let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
@@ -353,42 +300,11 @@ async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
         let rows = sweeps::expired(sweep.pool, BATCH, from).await?;
         after = next_batch(&rows, |row| row.run_id);
         for row in rows {
-            // The query selects only rows whose expiry has passed.
-            let Some(expires_at) = row.expires_at else { continue };
-            let reason = reasons::expired(row.due_at, expires_at, &sweep.registry.zone, row.queued_because);
+            let zone = &sweep.registry.zone;
+            let reason = reasons::expired(row.due_at, row.expires_at, zone, row.queued_because, row.reason.as_deref());
             let ending =
                 Ending::expired(reason, sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()));
-            sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
-        }
-    }
-    Ok(())
-}
-
-/// Queued runs not started within their task's `start_within` after they became due expire, each
-/// saying what it last waited for ([`sweeps::waited_too_long`]). A run of a task this build does
-/// not have waits the default `start_within`, then fails as `task_not_registered`.
-async fn expire_past_start_within(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
-    let tasks = &sweep.registry.tasks;
-    let unknown_task_limit = Limits::DEFAULT.start_within;
-    let shortest = tasks.values().map(|task| task.spec.limits.start_within).fold(unknown_task_limit, Duration::min);
-    let (names, limits): (Vec<&str>, Vec<_>) =
-        tasks.iter().map(|(name, task)| (*name, crate::store::interval(task.spec.limits.start_within))).unzip();
-    let (unknown_task_interval, shortest) =
-        (crate::store::interval(unknown_task_limit), crate::store::interval(shortest));
-    let mut after = Some(Uuid::nil());
-    while let Some(from) = after {
-        let rows =
-            sweeps::waited_too_long(sweep.pool, &names, &limits, unknown_task_interval, shortest, BATCH, from).await?;
-        after = next_batch(&rows, |row| row.run_id);
-        for row in rows {
-            let ending = match sweep.registry.task(&row.task_name) {
-                Some(task) => Ending::expired(
-                    reasons::not_started_within(task.spec.limits.start_within, row.queued_reason.as_deref()),
-                    sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()),
-                ),
-                None => Ending::failed(FailedBecause::TaskNotRegistered, reasons::not_registered(unknown_task_limit)),
-            };
-            sweep.end(row.run_id, row.chain_id, row.fence, ending).await;
+            sweep.end(&row.task_name, row.run_id, row.chain_id, row.fence, ending).await;
         }
     }
     Ok(())

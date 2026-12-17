@@ -18,14 +18,14 @@ pub struct Finished {
     pub skipped_because: Option<String>,
     pub failed_because: Option<String>,
     pub output: Option<Value>,
-    pub failures: i16,
-    pub interruptions: i16,
+    pub failures: i32,
+    pub interruptions: i32,
     pub calls: i32,
     pub started_by: String,
     pub stderr_tail: Option<String>,
 }
 
-/// Waits until the run is in the history.
+/// Waits until the run has finished.
 pub async fn finished(pool: &PgPool, run_id: Uuid, within: Duration) -> Finished {
     finished_or_explain(pool, run_id, within, String::new).await
 }
@@ -40,11 +40,12 @@ pub async fn finished_or_explain(
 ) -> Finished {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        let row: Option<Finished> = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1")
-            .bind(run_id)
-            .fetch_optional(pool)
-            .await
-            .unwrap();
+        let row: Option<Finished> =
+            sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+                .bind(run_id)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
         if let Some(row) = row {
             return row;
         }
@@ -62,12 +63,13 @@ pub async fn finished_or_explain(
 pub async fn finished_task(pool: &PgPool, task: &str, within: Duration) -> Finished {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        let row: Option<Finished> =
-            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = $1 ORDER BY finished_at LIMIT 1")
-                .bind(task)
-                .fetch_optional(pool)
-                .await
-                .unwrap();
+        let row: Option<Finished> = sqlx::query_as(
+            "SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 ORDER BY finished_at LIMIT 1",
+        )
+        .bind(task)
+        .fetch_optional(pool)
+        .await
+        .unwrap();
         if let Some(row) = row {
             return row;
         }
@@ -89,8 +91,14 @@ pub async fn eventually(pool: &PgPool, sql: &str, within: Duration) {
     }
 }
 
+/// Waits until `condition` holds for the run, finished or not.
+pub async fn until_run(pool: &PgPool, run_id: Uuid, condition: &str) {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run_id}' AND {condition})");
+    eventually(pool, &sql, super::SOON).await;
+}
+
 async fn unfinished(pool: &PgPool, run_id: Uuid) -> Option<(String, Option<String>, Option<String>)> {
-    sqlx::query_as("SELECT status, queued_because, queued_reason FROM downbeat.run WHERE run_id = $1")
+    sqlx::query_as("SELECT status, queued_because, reason FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
         .bind(run_id)
         .fetch_optional(pool)
         .await

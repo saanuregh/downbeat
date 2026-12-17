@@ -265,6 +265,21 @@ pub async fn names_its_downbeat_variables(_run: Run) -> TaskResult<Text> {
     Ok(Text { text: names.join(",") })
 }
 
+/// Writes a message its worker cannot read straight onto the child's socket, then waits for the
+/// worker to kill it.
+#[task]
+pub async fn sends_a_broken_message(_run: Run) -> TaskResult<()> {
+    // A frame of five bytes that are not JSON.
+    let frame = [0, 0, 0, 5, b'o', b'o', b'p', b's', b'!'];
+    // SAFETY: descriptor 3 is the child's socket to its worker, open while the child runs; `write`
+    // only sends these bytes on it.
+    #[allow(unsafe_code)]
+    let written = unsafe { libc::write(3, frame.as_ptr().cast(), frame.len()) };
+    assert_eq!(written, 9, "the frame was written whole");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    Ok(())
+}
+
 pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_its_runtime);
     pipeline.task(names_its_downbeat_variables);
@@ -286,4 +301,5 @@ pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(takes_fragile).one_at_a_time_per("account");
     pipeline.task(names_a_huge_program);
     pipeline.task(says_too_much);
+    pipeline.task(sends_a_broken_message);
 }

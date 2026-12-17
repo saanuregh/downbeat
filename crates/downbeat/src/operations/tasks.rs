@@ -2,18 +2,17 @@
 
 use std::collections::HashMap;
 
-use crate::rpc::types::{DateState, PauseKind, RecentDate, TaskKind, TaskView};
+use crate::rpc::types::{DateState, PauseKind, RecentDate, TaskView};
 use jiff::civil::Date;
 use jiff::{Span, Timestamp};
 use uuid::Uuid;
 
 use super::{Error, Operations};
 use crate::registry::RegisteredTask;
-use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::{CompiledSchedule, plan};
-use crate::store::ending::HistoryRow;
 use crate::store::history::{self, Watched};
 use crate::store::overrides;
+use crate::store::runs::RunRow;
 use crate::views;
 
 pub(crate) async fn tasks(ops: &Operations) -> Result<Vec<TaskView>, Error> {
@@ -86,17 +85,14 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
 async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<TaskView>, Error> {
     let names: Vec<String> = tasks.iter().map(|task| task.spec.name.to_owned()).collect();
     let last_runs = history::latest_of_tasks(&ops.pool, &names).await?;
-    let mut last_runs: HashMap<String, HistoryRow> =
+    let mut last_runs: HashMap<String, RunRow> =
         last_runs.into_iter().map(|row| (row.task_name.clone(), row)).collect();
     let schedules: Vec<&CompiledSchedule> =
         tasks.iter().flat_map(|task| &task.schedules).filter_map(|name| ops.registry.schedules.get(name)).collect();
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     let now = Timestamp::now();
-    let ahead = overrides::in_look_ahead(&ops.pool, &schedule_names, now)
-        .await?
-        .into_iter()
-        .map(ScheduleOverride::from)
-        .collect();
+    let (from, to) = overrides::look_ahead(now);
+    let ahead = overrides::in_range(&ops.pool, &schedule_names, from, to).await?;
     let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now);
     let expected = history::expected_durations(&ops.pool, &names).await?;
     let mut paused_tasks = views::active_pauses_of_kind(&ops.pool, PauseKind::Task, &names).await?;
@@ -111,7 +107,6 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
             description: task.spec.description.map(str::to_owned),
             pipeline: task.pipeline.clone(),
             parents: super::parents(task),
-            kind: TaskKind::Function,
             queue: task.spec.limits.queue.name().to_owned(),
             triggers: crate::describe::triggers_and_conditions(&ops.registry, task),
             limits: task.spec.describe_limits(),

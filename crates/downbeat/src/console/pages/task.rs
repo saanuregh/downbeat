@@ -1,10 +1,9 @@
 //! One task: its facts, what starts it, its limits, its input and output, its schedules, its
 //! recent runs and backfills, and its actions: start ([`start`]), run a schedule now, pause and
-//! resume the task or a schedule ([`pause`]), and backfill ([`backfill`]). The runs, backfills and
+//! resume the task or a schedule ([`super::pause`]), and backfill ([`backfill`]). The runs, backfills and
 //! last run refresh themselves while any of them is unfinished.
 
 mod backfill;
-mod pause;
 mod start;
 
 use std::sync::Arc;
@@ -18,6 +17,7 @@ use maud::{Markup, html};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::pause::pause_path;
 use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
@@ -27,12 +27,11 @@ use crate::console::components::{
 };
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
-use crate::rpc::types::{BackfillState, BackfillView, PageRequest, RunStatus, RunsQuery, ScheduleView, TaskView};
+use crate::rpc::types::{BackfillState, BackfillView, PageRequest, PauseKind, RunsQuery, ScheduleView, TaskView};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = router.route("/tasks/{name}", get(task));
     let router = start::register(router);
-    let router = pause::register(router);
     backfill::register(router)
 }
 
@@ -42,7 +41,7 @@ const RECENT_RUNS: u32 = 20;
 const BACKFILLS_SHOWN: u32 = 10;
 
 /// The task's page.
-fn task_path(name: &str) -> String {
+pub(super) fn task_path(name: &str) -> String {
     format!("/tasks/{}", path_segment(name))
 }
 
@@ -56,15 +55,17 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let ops = page.ops();
     let runs_query = RunsQuery::new().task(&name).limit(RECENT_RUNS);
     let backfills_page = PageRequest { limit: Some(BACKFILLS_SHOWN), cursor: page.query(query)?.cursor };
+    // The pause of everything shows outside the live section, so its refresh does not read it.
+    let everything = async { if page.is_live_refresh() { Ok(None) } else { pause_of_everything(ops).await } };
     let (shown, schedules, runs, backfills, everything) = tokio::try_join!(
         tasks::task(ops, &name),
         schedules::schedules(ops, Some(&name)),
         runs::runs(ops, &runs_query),
         backfills::backfills(ops, Some(&name), &backfills_page),
-        pause_of_everything(ops),
+        everything,
     )
     .map_err(|error| page.err(error))?;
-    let unfinished = runs.items.iter().any(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running))
+    let unfinished = runs.items.iter().any(|run| run.status.is_unfinished())
         || backfills.items.iter().any(|backfill| backfill.state == BackfillState::Running);
     let (clock, now) = (page.clock(), Timestamp::now());
     let subtitle = subtitle(&shown);
@@ -205,12 +206,12 @@ fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Markup {
                 a.button href=(format!("{path}/backfill")) id="backfill" data-test="backfill" { "Backfill…" }
             }
             @if shown.paused.is_some() {
-                form.inline method="post" action=(format!("{path}/resume")) {
+                form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Task, &shown.name))) {
                     (csrf_field(page.session()))
                     button id="resume" data-test="resume" { "Resume" }
                 }
             } @else {
-                a.button href=(format!("{path}/pause")) id="pause" data-test="pause" { "Pause…" }
+                a.button href=(pause_path(PauseKind::Task, &shown.name)) id="pause" data-test="pause" { "Pause…" }
             }
         }
     }
@@ -290,12 +291,12 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                                 }
                             }
                             @if schedule.paused.is_some() {
-                                form.inline method="post" action=(format!("{schedule_path}/resume")) {
+                                form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Schedule, &schedule.name))) {
                                     (csrf_field(page.session()))
                                     button data-test="resume-schedule" { "Resume" }
                                 }
                             } @else {
-                                a.button href=(format!("{schedule_path}/pause")) data-test="pause-schedule" {
+                                a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) data-test="pause-schedule" {
                                     "Pause…"
                                 }
                             }

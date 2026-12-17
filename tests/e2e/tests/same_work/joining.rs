@@ -9,7 +9,6 @@ use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_in};
 use support::{Database, SOON, finished, utc_date, utc_today};
 use uuid::Uuid;
@@ -19,39 +18,11 @@ fn sha256(text: &str) -> String {
 }
 
 async fn keys(database: &Database, run: Uuid) -> (Option<String>, Option<String>) {
-    sqlx::query_as("SELECT input_hash, turn_key FROM downbeat.run WHERE run_id = $1")
+    sqlx::query_as("SELECT input_hash, turn_key FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn the_same_work_is_the_task_and_the_input_hash() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-
-    let run = client.start(echo, Text { text: "hashed".into() }).await.unwrap().run_id();
-    let (input_hash, _) = keys(&database, run).await;
-    assert_eq!(input_hash, Some(sha256(r#"{"text":"hashed"}"#)));
-    let joined = client.start(echo, Text { text: "hashed".into() }).await.unwrap().run_id();
-    assert_eq!(joined, run, "the same task and input hash is the same work");
-}
-
-#[tokio::test]
-async fn a_join_leaves_no_new_chain() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-
-    let first = client.start(echo, Text { text: "once".into() }).await.unwrap().run_id();
-    let second = client.start(echo, Text { text: "once".into() }).await.unwrap().run_id();
-    assert_eq!(second, first, "the second start joined the first");
-    let (runs, chains): (i64, i64) =
-        sqlx::query_as("SELECT (SELECT count(*) FROM downbeat.run), (SELECT count(*) FROM downbeat.chain)")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!((runs, chains), (1, 1));
 }
 
 #[tokio::test]
@@ -68,51 +39,59 @@ async fn the_turn_key_of_each_limit_is_exact() {
     assert_eq!(keys(&database, one_at_a_time_per).await.1.as_deref(), Some(r#"per_account:account="acme""#));
 }
 
-/// The queued run's priority, whether its due time is still about an hour ahead, and whether its
-/// expiry is still about two hours ahead (null when it has none).
-async fn kept_values(pool: &PgPool, run: Uuid) -> (i16, bool, Option<bool>) {
-    sqlx::query_as(
-        "SELECT priority, due_at > now() + interval '50 minutes',
-                expires_at > now() + interval '110 minutes'
-           FROM downbeat.run WHERE run_id = $1",
-    )
-    .bind(run)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-/// Gives a queued run a high priority, a due time an hour ahead and an expiry two hours ahead.
-async fn raise(pool: &PgPool, run: Uuid) {
-    sqlx::query(
-        "UPDATE downbeat.run SET priority = 9, due_at = now() + interval '1 hour', expires_at = now() + interval '2 hours'
-          WHERE run_id = $1",
-    )
-    .bind(run)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-// Rule 5.2: a plain request that joins keeps the queued run's higher priority and later due time.
 #[tokio::test]
-async fn a_plain_request_that_joins_keeps_the_higher_priority_and_the_later_due_time() {
+async fn a_request_for_work_already_queued_joins_it() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let input = Text { text: "raised".into() };
-    let first = client.start(echo, input.clone()).await.unwrap().run_id();
-    raise(&database.pool, first).await;
 
-    assert_eq!(client.start(echo, input).await.unwrap(), Started::Joined(first));
-    let (priority, later_due, expiry) = kept_values(&database.pool, first).await;
-    assert_eq!(priority, 9, "the join kept the greater priority");
-    assert!(later_due, "the join kept the later due time");
-    assert_eq!(expiry, None, "a request that never expires lifts the expiry");
+    let input = Text { text: "once".into() };
+    let first = client.start(echo, input.clone()).await.unwrap();
+    assert!(matches!(first, Started::New(_)));
+    let (input_hash, _) = keys(&database, first.run_id()).await;
+    assert_eq!(input_hash, Some(sha256(r#"{"text":"once"}"#)));
+    assert_eq!(client.start(echo, input).await.unwrap(), Started::Joined(first.run_id()));
+    let (runs, chains): (i64, i64) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM downbeat.run), (SELECT count(*) FROM downbeat.chain)")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!((runs, chains), (1, 1), "a join leaves no new chain");
+
+    let other = client.start(echo, Text { text: "different".into() }).await.unwrap();
+    assert!(matches!(other, Started::New(id) if id != first.run_id()));
 }
 
-// Rule 5.2: a run parked for its task's `.not_before` (`scheduled_later`) keeps its wait when a
-// plain start or another schedule joins it (avoiding claim/re-park churn); `.ignore_conditions()`
-// is deliberate and starts an immediate separate run.
+#[tokio::test]
+async fn a_join_keeps_the_higher_priority_the_later_due_time_and_the_later_expiry() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let input = Text { text: "merged".into() };
+    let run = client.start(echo, input.clone()).await.unwrap().run_id();
+
+    for (queued, due_in_minutes, due_after_minutes) in [("a later", 60, 50), ("an earlier", -60, -1)] {
+        sqlx::query(
+            "UPDATE downbeat.run SET priority = 9, due_at = now() + make_interval(mins => $2),
+                    expires_at = now() + interval '2 hours' WHERE run_id = $1",
+        )
+        .bind(run)
+        .bind(due_in_minutes)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(client.start(echo, input.clone()).await.unwrap(), Started::Joined(run));
+        let kept: (i16, bool, bool) = sqlx::query_as(
+            "SELECT priority, due_at > now() + make_interval(mins => $2), expires_at > now() + interval '23 hours'
+               FROM downbeat.run WHERE run_id = $1",
+        )
+        .bind(run)
+        .bind(due_after_minutes)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, (9, true, true), "joining a run with {queued} due time");
+    }
+}
+
 #[tokio::test]
 async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     let database = Database::fresh().await;
@@ -136,14 +115,14 @@ async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     sqlx::query(
         "UPDATE downbeat.run
             SET run_at = now() + interval '1 hour', queued_because = 'scheduled_later',
-                queued_reason = 'Waiting until not_before.'
+                reason = 'Waiting until not_before.'
           WHERE task_name = 'has_a_schedule_window'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
-    let waiting = "SELECT run_id, run_at > now(), queued_because, queued_reason
-                     FROM downbeat.run WHERE task_name = 'has_a_schedule_window' ORDER BY run_id";
+    let waiting = "SELECT run_id, run_at > now(), queued_because, reason
+                     FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'has_a_schedule_window' ORDER BY run_id";
     let (run, later, because, reason): (Uuid, bool, Option<String>, Option<String>) =
         sqlx::query_as(waiting).fetch_one(&database.pool).await.unwrap();
     assert!(later, "the run waits");
@@ -171,44 +150,25 @@ async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
 }
 
 #[tokio::test]
-async fn a_request_for_work_already_queued_joins_it() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-
-    let input = Text { text: "once".into() };
-    let first = client.start(echo, input.clone()).await.unwrap();
-    let second = client.start(echo, input.clone()).await.unwrap();
-    assert!(matches!(first, Started::New(_)));
-    assert_eq!(second, Started::Joined(first.run_id()));
-
-    let deliberate = client.start(echo, input).even_if_queued().await.unwrap();
-    assert!(matches!(deliberate, Started::New(id) if id != first.run_id()));
-
-    let other = client.start(echo, Text { text: "different".into() }).await.unwrap();
-    assert!(matches!(other, Started::New(id) if id != first.run_id()));
-}
-
-#[tokio::test]
 async fn an_idempotency_key_returns_the_first_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
 
     let first = client.start(echo, Text { text: "a".into() }).idempotency_key("order-1").await.unwrap();
-    let again =
-        client.start(echo, Text { text: "a".into() }).idempotency_key("order-1").even_if_queued().await.unwrap();
+    let again = client.start(echo, Text { text: "a".into() }).idempotency_key("order-1").await.unwrap();
     assert!(matches!(first, Started::New(_)), "{first:?}");
-    assert_eq!(again, Started::Repeated(first.run_id()), "a repeat says it is one");
+    assert_eq!(again, Started::Repeated(first.run_id()), "a repeat says it is one, rather than joining the queued run");
 }
 
-// Rule 5.5: a scheduled request that joins is not a run. The calendar shows its occurrence as
+// A scheduled request that joins is not a run. The calendar shows its occurrence as
 // skipped, pointing at the run it joined; no run list, chain, latest run, report or on_event sees
 // it; and it goes after two days.
 #[tokio::test]
 async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_two_days() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
-    // Started by hand first, so the held run never expires: a scheduled run expires after one
-    // interval, and the reaper could end it between two occurrences. A join keeps no expiry.
+    // Started by hand first, so the held run has a day to start: a scheduled run expires after one
+    // interval, and the reaper could end it between two occurrences. A join keeps the later expiry.
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let held = client.start(ticker, ()).await.unwrap().run_id();
     let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
@@ -217,7 +177,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     let joined = "SELECT count(*) >= 2 FROM downbeat.occurrence_without_run WHERE schedule = 'ticker'";
     support::eventually(&database.pool, joined, SOON).await;
     let (only, chain): (Uuid, Uuid) =
-        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE task_name = 'ticker'")
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'ticker'")
             .fetch_one(&database.pool)
             .await
             .unwrap();
@@ -230,11 +190,12 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     .unwrap();
     let requests: Vec<(Timestamp, Uuid)> = requests.into_iter().map(|(at, id)| (at.to_jiff(), id)).collect();
     assert!(requests.iter().all(|(_, run_id)| *run_id == held), "each names the run it joined: {requests:?}");
-    let in_history: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE skipped_because = 'joined'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let in_history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND skipped_because = 'joined'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(in_history, 0, "a joined request is not a finished run, so on_event never gets it");
     let delivered: Vec<_> = std::fs::read_dir(&rpc.app.finished_dir)
         .unwrap()
@@ -286,30 +247,6 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
 }
 
 #[tokio::test]
-async fn a_join_keeps_the_later_due_time_and_the_looser_expiry() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let input = Text { text: "merged".into() };
-    let first = client.start(echo, input.clone()).await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET due_at = now() - interval '1 hour', expires_at = now() + interval '1 hour' WHERE run_id = $1")
-        .bind(first)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-
-    let joined = client.start(echo, input).await.unwrap();
-    assert_eq!(joined, Started::Joined(first));
-    let (later_due, expiry): (bool, Option<jiff_sqlx::Timestamp>) =
-        sqlx::query_as("SELECT due_at > now() - interval '1 minute', expires_at FROM downbeat.run WHERE run_id = $1")
-            .bind(first)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert!(later_due, "the join's later due time wins");
-    assert!(expiry.is_none(), "a request that never expires lifts the expiry");
-}
-
-#[tokio::test]
 async fn each_deliberate_request_creates_a_run_instead_of_joining() {
     let database = Database::fresh().await;
     for task in ["echo", "rehearses"] {
@@ -335,10 +272,12 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
         let started = rpc.start_task_with(task, request).await;
         assert!(!matches!(started, Started::Joined(_)), "{task} with {flag} joined queued work: {started:?}");
     }
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name IN ('echo', 'rehearses')")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name IN ('echo', 'rehearses')",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(runs, 2 + 5, "each deliberate request made its own run");
 }
 
@@ -359,9 +298,10 @@ async fn a_retry_or_an_even_if_queued_start_never_joins_queued_work() {
     assert!(!matches!(started, Started::Joined(_)), "{started:?}");
     let created = std::collections::BTreeSet::from([queued.run_id(), retried, started.run_id()]);
     assert_eq!(created.len(), 3, "{created:?}");
-    let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'echo'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let queued_runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'echo'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(queued_runs, 3, "the queued run, the retry and the start");
 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/downbeat", "crates/downbeat-client", "crates/downbeat-macros", "tests/e2e", "tests/guide"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -11,9 +11,9 @@ repository = "https://github.com/saanuregh/downbeat"
 authors = ["The downbeat authors"]
 
 [workspace.dependencies]
-downbeat = { path = "crates/downbeat", version = "0.2.1" }
-downbeat-macros = { path = "crates/downbeat-macros", version = "0.2.1" }
-downbeat-client = { path = "crates/downbeat-client", version = "0.2.1" }
+downbeat = { path = "crates/downbeat", version = "0.3.0" }
+downbeat-macros = { path = "crates/downbeat-macros", version = "0.3.0" }
+downbeat-client = { path = "crates/downbeat-client", version = "0.3.0" }
 
 anyhow = "1"
 axum = "0.8"
@@ -22,7 +22,7 @@ clap = { version = "4", features = ["derive", "env"] }
 cookie = { version = "0.18", features = ["private"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
-inventory = "0.3"
+hyper-util = { version = "0.1.22", default-features = false, features = ["http1", "server", "service", "tokio"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 jiff-sqlx = { version = "1.0.0", features = ["postgres"] }
 openidconnect = { version = "4", default-features = false }

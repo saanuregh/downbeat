@@ -34,10 +34,11 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
-    pub(crate) fn keep(pool: &PgPool, held: Held, heartbeat: Duration, length: Duration) -> Lease {
+    /// Keeps the lease the claim sent at `claimed` took, for `length` from then.
+    pub(crate) fn keep(pool: &PgPool, held: Held, heartbeat: Duration, length: Duration, claimed: Instant) -> Lease {
         let progress: Arc<Mutex<Option<String>>> = Arc::default();
         let (signal, stop) = watch::channel(None);
-        let beating = Beating { pool: pool.clone(), held, heartbeat, length };
+        let beating = Beating { pool: pool.clone(), held, heartbeat, length, claimed };
         let heartbeat_loop = tokio::spawn(beat(beating, Arc::clone(&progress), signal));
         Lease { progress, stop, heartbeat_loop, pool: pool.clone(), held }
     }
@@ -66,15 +67,17 @@ struct Beating {
     held: Held,
     heartbeat: Duration,
     length: Duration,
+    /// When the claim that took the lease was sent.
+    claimed: Instant,
 }
 
 /// Sends heartbeats until the run is lost or the database unreachable.
 async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: watch::Sender<Option<StopReason>>) {
-    let Beating { pool, held, heartbeat, length } = beating;
-    // Timed from when a heartbeat that succeeded was sent, not from its reply, so the worker never
-    // believes it holds the run for longer than the database does.
-    let mut last_good_send = Instant::now();
-    let mut next_beat = Instant::now() + heartbeat;
+    let Beating { pool, held, heartbeat, length, claimed } = beating;
+    // Timed from when the claim or a heartbeat that succeeded was sent, not from its reply, so the
+    // worker never believes it holds the run for longer than the database does.
+    let mut last_good_send = claimed;
+    let mut next_beat = claimed + heartbeat;
     let mut cancel_sent = false;
     loop {
         // Wake for the next beat, or when the lease would run out without one, whichever is first,

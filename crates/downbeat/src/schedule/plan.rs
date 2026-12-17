@@ -374,7 +374,7 @@ pub(crate) fn next_runs(
 
 /// The next run of each of these schedules after `after`, for the lists, through each schedule's
 /// rule ([`next_runs`]), from the overrides of all of them in the days the walk looks at
-/// ([`crate::store::overrides::in_look_ahead`]). A schedule with no run within the walk's bounds, or
+/// ([`crate::store::overrides::look_ahead`]). A schedule with no run within the walk's bounds, or
 /// whose rule fails, has none. Each schedule costs at most [`MOST_OCCURRENCES_AHEAD`] rule calls.
 pub(crate) fn next_occurrences(
     registry: &Registry,

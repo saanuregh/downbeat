@@ -36,7 +36,7 @@ impl Queue {
     #[must_use]
     pub const fn named(name: &'static str) -> Queue {
         assert!(!name.is_empty(), "a queue name has at least one character");
-        assert!(is_queue_name(name), "a queue name has only ASCII letters, digits, `_` and `-`");
+        assert!(is_name(name), "a queue name has only ASCII letters, digits, `_` and `-`");
         Queue(name)
     }
 
@@ -47,9 +47,11 @@ impl Queue {
     }
 }
 
-/// Whether `name` is a queue name: ASCII letters, digits, `_` and `-`, at least one. The one rule
-/// for [`Queue::named`] and `DOWNBEAT_QUEUES`.
-pub(crate) const fn is_queue_name(name: &str) -> bool {
+/// Whether `name` is a name the engine stores and people type: ASCII letters, digits, `_` and `-`,
+/// at least one. The one rule for queue names ([`Queue::named`] and `DOWNBEAT_QUEUES`), task names
+/// and schedule names, so each can be written on a command line, in a URL and in a list such as
+/// `DOWNBEAT_QUEUES` without quoting.
+pub(crate) const fn is_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     if bytes.is_empty() {
         return false;

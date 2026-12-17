@@ -4,7 +4,7 @@
 
 use crate::support;
 
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 
 use support::{Database, free_port};
 
@@ -60,23 +60,6 @@ async fn local_with_an_address_beyond_this_machine_is_refused() {
 }
 
 #[tokio::test]
-async fn an_api_key_with_no_hash_is_refused() {
-    let database = Database::fresh().await;
-    let stderr = refused_api_keys(&database, "billing=");
-    assert!(stderr.contains("API key billing has no hash"), "{stderr}");
-}
-
-#[tokio::test]
-async fn an_api_key_name_or_hash_listed_twice_is_refused() {
-    let database = Database::fresh().await;
-    let ((_, first), (_, second)) = (support::rpc::new_key(), support::rpc::new_key());
-    let stderr = refused_api_keys(&database, &format!("billing={first},billing={second}"));
-    assert!(stderr.contains("API key billing is listed twice"), "{stderr}");
-    let stderr = refused_api_keys(&database, &format!("billing={first},portal={first}"));
-    assert!(stderr.contains("API keys billing and portal have the same hash"), "{stderr}");
-}
-
-#[tokio::test]
 async fn a_malformed_api_keys_item_is_refused_without_echoing_it() {
     let database = Database::fresh().await;
     let (key, hash) = support::rpc::new_key();
@@ -104,27 +87,4 @@ async fn a_console_variable_without_the_console_url_is_refused() {
         assert!(stderr.contains(variable) && stderr.contains("DOWNBEAT_CONSOLE_URL"), "{variable}: {stderr}");
         assert!(!stderr.contains("https://id.example.com"), "{variable}: the refusal shows the value: {stderr}");
     }
-}
-
-/// Runs the test app with these arguments and variables, and waits for it to end.
-fn app(args: &[&str], variables: &[(&str, &str)]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(args)
-        .envs(variables.iter().copied())
-        .env_remove("DOWNBEAT_CHILD_FD")
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .expect("the test app runs")
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-#[test]
-fn run_once_runs_the_task() {
-    let output = app(&["run-once", "counts_letters", "--input", r#"{"n":3}"#], &[]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(text(&output.stdout).contains('3'), "{}", text(&output.stdout));
 }

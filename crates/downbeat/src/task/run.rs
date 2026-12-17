@@ -79,6 +79,29 @@ pub(crate) fn without_nul(text: String) -> String {
     if text.contains('\0') { text.replace('\0', "\u{fffd}") } else { text }
 }
 
+/// Whether a value holds a NUL character in a text or a key, which Postgres cannot store. A value is
+/// refused for it, not changed, since it is the product's data.
+pub(crate) fn holds_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(holds_nul),
+        Value::Object(fields) => fields.iter().any(|(key, value)| key.contains('\0') || holds_nul(value)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Why the engine cannot store a value of `what`: it is too large, or holds a NUL character.
+pub(crate) fn refuse_unstorable(value: &Value, what: &str) -> Result<(), String> {
+    let size = value.to_string().len();
+    if size > MAX_VALUE_BYTES {
+        return Err(format!("the {what} is {size} bytes; the limit is {MAX_VALUE_BYTES}"));
+    }
+    if holds_nul(value) {
+        return Err(format!("the {what} holds a NUL character, which cannot be stored"));
+    }
+    Ok(())
+}
+
 /// Text from product code made storable: without NUL characters, and cut on a character boundary
 /// to at most `max_bytes`, marked when cut.
 pub(crate) fn storable_text(text: String, max_bytes: usize) -> String {
@@ -222,10 +245,7 @@ impl Run {
 fn encode_small<T: Serialize + ?Sized>(value: &T, what: &str) -> TaskResult<Value> {
     let value = serde_json::to_value(value)
         .map_err(|error| TaskError::msg(format!("the {what} could not be encoded: {error}")))?;
-    let size = value.to_string().len();
-    if size > MAX_VALUE_BYTES {
-        return Err(TaskError::msg(format!("the {what} is {size} bytes; the limit is {MAX_VALUE_BYTES}")));
-    }
+    refuse_unstorable(&value, what).map_err(TaskError::msg)?;
     Ok(value)
 }
 

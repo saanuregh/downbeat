@@ -55,7 +55,7 @@ pub(crate) async fn total_counts(executor: impl sqlx::PgExecutor<'_>, queues: &[
     sqlx::query_as(
         "SELECT count(*) FILTER (WHERE status = 'running'), count(*) FILTER (WHERE status = 'queued')
            FROM downbeat.run
-          WHERE queue = ANY($1) AND status IN ('running', 'queued')",
+          WHERE queue = ANY($1) AND finished_at IS NULL",
     )
     .bind(queues)
     .fetch_one(executor)

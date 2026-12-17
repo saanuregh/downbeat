@@ -1,0 +1,150 @@
+//! What [`ChainTest`](super::ChainTest) and [`Simulator`](super::Simulator) share: the record of
+//! successes that answers the conditions' questions in memory, as the queries in
+//! `store/history.rs` answer them, and the rule that says which followers a success creates.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::{Future, ready};
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::conditions::{History, SameInput};
+use crate::registry::Registry;
+use crate::store::history::LastSuccess;
+
+/// A success, not a dry run's, with what the history queries read about it.
+#[derive(Debug, Clone)]
+pub(super) struct Success {
+    pub(super) id: Uuid,
+    pub(super) date: Date,
+    pub(super) input_hash: String,
+    pub(super) turn_key: String,
+    /// The tasks of its parent runs and their outputs, in its link's order; empty for a run no
+    /// link started.
+    pub(super) parents: Vec<String>,
+    pub(super) handed_over: Vec<Value>,
+    pub(super) finished_at: Timestamp,
+    /// When it was recorded: when it finished, or when it was marked as succeeded.
+    pub(super) succeeded_at: Timestamp,
+    /// It is in a backfill's chain, which redoes the past, so it does not say the task is up to
+    /// date.
+    pub(super) in_backfill: bool,
+}
+
+/// Every success so far, by task, in the order they were recorded.
+#[derive(Debug, Default)]
+pub(super) struct Successes(HashMap<String, Vec<Success>>);
+
+impl Successes {
+    pub(super) fn add(&mut self, task: &str, success: Success) {
+        self.0.entry(task.to_owned()).or_default().push(success);
+    }
+
+    /// When the task last succeeded, as `expect_success_every` counts it.
+    pub(super) fn last_fresh(&self, task: &str) -> Option<Timestamp> {
+        self.0.get(task)?.iter().rev().find(|success| !success.in_backfill).map(|success| success.succeeded_at)
+    }
+
+    /// The record as the conditions ask it at `now`.
+    pub(super) fn at(&self, now: Timestamp) -> Record<'_> {
+        Record { successes: self, now }
+    }
+}
+
+/// The successes recorded by `now`. A run decided at the end of its wait, a time the clock has
+/// passed, must not see a success recorded after that time.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Record<'a> {
+    successes: &'a Successes,
+    now: Timestamp,
+}
+
+impl<'a> Record<'a> {
+    fn of_task(&self, task: &str) -> impl DoubleEndedIterator<Item = &'a Success> + use<'a> {
+        let now = self.now;
+        let all = self.successes.0.get(task).map_or(&[][..], Vec::as_slice);
+        all.iter().filter(move |success| success.succeeded_at <= now)
+    }
+}
+
+impl History for Record<'_> {
+    type Error = Infallible;
+
+    fn newest_success_after(
+        &self,
+        task: &str,
+        date: Date,
+        same: SameInput<'_>,
+    ) -> impl Future<Output = Result<Option<Date>, Infallible>> + Send {
+        let later = self.of_task(task).filter(|success| success.date > date);
+        let same = later.filter(|success| same.is(&success.turn_key, &success.input_hash));
+        ready(Ok(same.map(|success| success.date).max()))
+    }
+
+    fn done_for(
+        &self,
+        task: &str,
+        input_hash: &str,
+        date: Date,
+    ) -> impl Future<Output = Result<Option<Uuid>, Infallible>> + Send {
+        let same_work = self.of_task(task).filter(|success| success.date == date && success.input_hash == input_hash);
+        ready(Ok(same_work.max_by_key(|success| success.finished_at).map(|success| success.id)))
+    }
+
+    fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = Result<bool, Infallible>> + Send {
+        ready(Ok(self.of_task(task).rev().any(|success| success.date == date)))
+    }
+
+    fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Infallible>> + Send {
+        let since = crate::time::minus(self.now, within);
+        ready(Ok(self.of_task(task).rev().any(|success| !success.in_backfill && success.succeeded_at > since)))
+    }
+
+    fn last_success_through(
+        &self,
+        task: &str,
+        date: Date,
+        turn_key: Option<&str>,
+        parents: &[&str],
+    ) -> impl Future<Output = Result<Option<LastSuccess>, Infallible>> + Send {
+        let through = self.of_task(task).filter(|success| {
+            success.date == date
+                && turn_key.is_none_or(|key| success.turn_key == key)
+                && success.parents.as_slice() == parents
+        });
+        let last = through.max_by_key(|success| success.finished_at).map(|success| LastSuccess {
+            finished_at: success.finished_at,
+            outputs: Some(success.handed_over.clone()),
+        });
+        ready(Ok(last))
+    }
+}
+
+/// Each follower the success of `parent` creates in a chain, with its parent runs, as
+/// `store/ending.rs` creates them: one whose link now has every parent succeeded there, unless the
+/// chain has a run of it already.
+pub(super) fn followers(
+    registry: &Registry,
+    parent: &str,
+    dry_run: bool,
+    has_run: impl Fn(&str) -> bool,
+    succeeded: impl Fn(&str) -> Option<Uuid>,
+) -> Vec<(&'static str, Vec<Uuid>)> {
+    let created = registry.children_created(parent, dry_run).filter(|child| !has_run(child.spec.name));
+    let due = created.filter_map(|child| {
+        let link = child.links.iter().find(|link| link.parents.contains(&parent))?;
+        let parents = link.parents.iter().map(|task| succeeded(task)).collect::<Option<Vec<Uuid>>>()?;
+        Some((child.spec.name, parents))
+    });
+    due.collect()
+}
+
+/// Answers a question the record answers at once.
+pub(super) fn answered<T>(question: impl Future<Output = Result<T, Infallible>>) -> T {
+    let Ok(answer) = futures_util::FutureExt::now_or_never(question).expect("the record answers at once");
+    answer
+}

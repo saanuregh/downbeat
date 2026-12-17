@@ -32,14 +32,12 @@ async fn run_now_once(rpc: &Rpc, schedule: &str, key: &str) -> Started {
 /// The date a run is for, read from the tables (the run may already have ended) until the run's
 /// view shows it.
 async fn for_date(database: &Database, run: uuid::Uuid) -> Option<Date> {
-    let day: Option<jiff_sqlx::Date> = sqlx::query_scalar(
-        "SELECT for_date FROM downbeat.run WHERE run_id = $1
-         UNION ALL SELECT for_date FROM downbeat.run_history WHERE run_id = $1 LIMIT 1",
-    )
-    .bind(run)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let day: Option<jiff_sqlx::Date> =
+        sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE run_id = $1 LIMIT 1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     day.map(jiff_sqlx::Date::to_jiff)
 }
 
@@ -210,7 +208,7 @@ async fn a_rule_that_skips_refuses_run_now_and_its_preview_with_the_reason() {
     assert!(runs.items.is_empty(), "nothing started");
 }
 
-// Spec 14.7: a replaced schedule refuses Run now as a false `.on` rule does, with the reason the
+// A replaced schedule refuses Run now as a false `.on` rule does, with the reason the
 // calendar shows for the day, since one helper decides both.
 #[tokio::test]
 async fn a_replaced_schedule_refuses_run_now_with_the_calendar_s_reason() {

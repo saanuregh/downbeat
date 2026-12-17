@@ -5,36 +5,11 @@ use crate::support;
 
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{
-    ActivePause, AuditEntry, Done, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
+    AuditEntry, ChainView, Done, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
 };
 use downbeat_e2e::*;
-use support::rpc::{LOCAL, Rpc, local_rpc, pause, resume};
+use support::rpc::{local_rpc, pause, resume};
 use support::{Database, SOON, finished};
-
-async fn pauses(rpc: &Rpc, limit: Option<u32>, cursor: Option<String>) -> Page<ActivePause> {
-    rpc.call(Request::PausesList { page: PageRequest { limit, cursor } }).await
-}
-
-#[tokio::test]
-async fn the_rpc_lists_pauses_by_kind_and_name() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    assert!(pauses(&rpc, None, None).await.items.is_empty());
-
-    let request = PauseRequest::new("maintenance").until_resumed();
-    let _: Done = rpc.call(pause(PauseKind::All, None, request.clone())).await;
-    let _: Done = rpc.call(pause(PauseKind::Task, Some("echo"), request)).await;
-    let first = pauses(&rpc, Some(1), None).await;
-    assert_eq!((first.items[0].kind, first.items[0].name.as_str()), (PauseKind::All, "all"), "everything comes first");
-    assert_eq!((first.items[0].pause.paused_by.as_str(), first.items[0].pause.note.as_str()), (LOCAL, "maintenance"));
-    let cursor = first.next_cursor.expect("a second page");
-    let second = pauses(&rpc, Some(1), Some(cursor)).await;
-    assert_eq!((second.items[0].kind, second.items[0].name.as_str()), (PauseKind::Task, "echo"));
-
-    let _: Done = rpc.call(resume(PauseKind::All, None)).await;
-    let _: Done = rpc.call(resume(PauseKind::Task, Some("echo"))).await;
-    assert!(pauses(&rpc, None, None).await.items.is_empty());
-}
 
 #[tokio::test]
 async fn runs_filters_by_status_and_an_input_with_special_characters() {
@@ -70,4 +45,45 @@ async fn the_audit_list_pages_by_cursor() {
     let by_cursor: Page<AuditEntry> =
         rpc.call(Request::AuditList { page: PageRequest { limit: Some(1), cursor: Some(next) } }).await;
     assert_ne!(by_cursor.items[0].audit_id, first.items[0].audit_id);
+}
+
+#[tokio::test]
+async fn finished_runs_follow_a_page_that_unfinished_runs_fill_exactly() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let runs = async |query: RunsQuery| -> Page<RunView> { rpc.call(Request::RunsList(query)).await };
+    database.hold("echo").await;
+    let waiting = rpc.start_task("echo", Text { text: "waiting".into() }).await.run_id();
+    let alone = runs(RunsQuery::new().task("echo").limit(1)).await;
+    assert_eq!(alone.items.iter().map(|run| run.run_id).collect::<Vec<_>>(), [waiting]);
+    assert_eq!(alone.next_cursor, None, "no finished run follows, so no page does");
+
+    database.release().await;
+    finished(&database.pool, waiting, SOON).await;
+    let done = rpc.start_task("echo", Text { text: "done".into() }).await.run_id();
+    finished(&database.pool, done, SOON).await;
+    database.hold("echo").await;
+    let queued = rpc.start_task("echo", Text { text: "queued".into() }).await.run_id();
+    let first = runs(RunsQuery::new().task("echo").limit(1)).await;
+    assert_eq!(first.items.iter().map(|run| run.run_id).collect::<Vec<_>>(), [queued]);
+    let cursor = first.next_cursor.expect("the finished runs are on a later page");
+    let second = runs(RunsQuery::new().task("echo").limit(1).cursor(cursor)).await;
+    assert_eq!(second.items.iter().map(|run| run.run_id).collect::<Vec<_>>(), [done]);
+    let cursor = second.next_cursor.expect("one more finished run");
+    let third = runs(RunsQuery::new().task("echo").limit(1).cursor(cursor)).await;
+    assert_eq!(third.items.iter().map(|run| run.run_id).collect::<Vec<_>>(), [waiting]);
+    assert_eq!(third.next_cursor, None);
+}
+
+#[tokio::test]
+async fn a_chain_shows_the_newest_twenty_runs_of_each_task() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let minutes_ago: Vec<i64> = (1..=25).rev().collect();
+    let chain = support::finished_chain(&database.pool, "basics", "echo", &minutes_ago, false).await;
+    let view: ChainView = rpc.call(Request::ChainsGet { id: chain }).await;
+    let node = view.nodes.iter().find(|node| node.task == "echo").expect("echo's node");
+    assert_eq!(node.runs.len(), 20, "{:?}", node.runs);
+    assert!(node.runs.windows(2).all(|pair| pair[0].at >= pair[1].at), "newest first");
+    assert!(view.nodes.iter().filter(|node| node.task != "echo").all(|node| node.runs.is_empty()));
 }

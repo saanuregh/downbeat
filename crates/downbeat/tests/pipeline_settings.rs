@@ -1,6 +1,5 @@
 //! A task's settings written on its pipeline entry: each reaches `check`'s output, a second call
-//! of a setter replaces the first, and `check` refuses what cannot work. Every test names both
-//! tasks, because `check` refuses a task no pipeline names.
+//! of a setter replaces the first, and `check` refuses what cannot work.
 
 use downbeat::prelude::*;
 use downbeat::{Failure, Queue};
@@ -111,14 +110,38 @@ fn one_at_a_time_per_names_a_field_of_the_input() {
     assert!(problems.iter().any(|problem| problem == expected), "{problems:#?}");
 }
 
+/// Read as `account` and written as `acct`: a run's stored input holds `acct`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct Transfer {
+    #[serde(rename(serialize = "acct", deserialize = "account"))]
+    account: String,
+}
+
+#[task]
+async fn transfer(_run: Run, sent: Transfer) -> TaskResult<()> {
+    let _ = sent;
+    Ok(())
+}
+
+fn one_at_a_time_per_written_name(pipeline: &mut Pipeline) {
+    pipeline.task(transfer).one_at_a_time_per("acct");
+}
+
+fn one_at_a_time_per_read_name(pipeline: &mut Pipeline) {
+    pipeline.task(transfer).one_at_a_time_per("account");
+}
+
+#[test]
+fn one_at_a_time_per_names_the_field_as_the_input_is_written() {
+    assert!(checked(one_at_a_time_per_written_name).is_ok(), "{:#?}", checked(one_at_a_time_per_written_name));
+    let problems = problems_of(one_at_a_time_per_read_name);
+    let expected = "transfer: one_at_a_time_per names \"account\", which is not a field of its input (Transfer); its fields are acct";
+    assert!(problems.iter().any(|problem| problem == expected), "{problems:#?}");
+}
+
 fn accepts_by_pointer(pipeline: &mut Pipeline) {
     let rule: fn(&Order) -> bool = is_large;
     pipeline.task(place_order).accepts(rule);
-}
-
-fn dates_by_pointer(pipeline: &mut Pipeline) {
-    let rule: fn(Date) -> bool = weekdays;
-    pipeline.task(place_order).dates(rule);
 }
 
 fn dates_by_closure(pipeline: &mut Pipeline) {
@@ -129,7 +152,6 @@ fn dates_by_closure(pipeline: &mut Pipeline) {
 fn a_rule_must_be_a_named_function() {
     let pointer = "a function pointer or reference; write it as a named function";
     assert!(problems_of(accepts_by_pointer).contains(&format!("place_order: its accepts rule is {pointer}")));
-    assert!(problems_of(dates_by_pointer).contains(&format!("place_order: its dates rule is {pointer}")));
     assert!(
         problems_of(dates_by_closure)
             .contains(&"place_order: its dates rule is a closure; write it as a named function".to_owned())

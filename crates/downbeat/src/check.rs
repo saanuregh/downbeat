@@ -98,7 +98,7 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
 /// Things that are allowed but worth a second look. They do not fail `check`.
 fn warnings(registry: &Registry) -> Vec<String> {
     // A shutdown cannot wait longer than the platform allows, so such a task is cut short there.
-    registry
+    let cut_short = registry
         .tasks
         .values()
         .filter_map(|task| {
@@ -112,8 +112,8 @@ fn warnings(registry: &Registry) -> Vec<String> {
                     crate::units::format_duration(registry.settings.time_to_stop)
                 )
             })
-        })
-        .collect()
+        });
+    cut_short.chain(registry.waits_worth_a_look()).chain(registry.latest_dates_worth_a_look()).collect()
 }
 
 /// Calls one task's function here, in the foreground.
@@ -151,9 +151,10 @@ fn print_outcome(outcome: &Outcome<Value>) -> ExitCode {
     if matches!(outcome, Outcome::Failed(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
-/// What stops `run-once` before its call, as preparing a run stops it before its first call (spec
-/// 6.3 and 6.9): the task's `dates` rule and window about the run's date, then its `accepts` rule. A date not ready yet is reported, not waited for,
-/// because a person at a terminal can run it again. `None` lets the call go ahead.
+/// What stops `run-once` before its call, as preparing a run stops it before its first call: the
+/// task's `dates` rule and window about the run's date, then its `accepts` rule. A date not ready
+/// yet is reported, not waited for, because a person at a terminal can run it again. `None` lets
+/// the call go ahead.
 fn stopped_by_task_rules(
     registry: &Registry,
     task: &RegisteredTask,

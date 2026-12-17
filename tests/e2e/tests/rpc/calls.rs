@@ -4,38 +4,17 @@
 
 use crate::support;
 
-use downbeat::rpc::types::{
-    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, ErrorCode,
-    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView,
-    Preview, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, StartRequest, Started, TaskView,
-};
+use downbeat::rpc::types::{Done, ErrorCode, OverrideRequest, Preview, RunView, StartRequest, Started, TaskView};
 use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::Text;
 use serde_json::{Value, json};
-use support::rpc::{CALLER, Rpc, keyed_rpc, refusal};
+use support::rpc::{keyed_rpc, refusal};
 use support::{Database, with_api_keys};
-use uuid::Uuid;
 
 downbeat::declare_task!(echo: Text);
 
-/// How many audit rows name this actor.
-async fn audit_rows_of(database: &Database, actor: &str) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE actor = $1")
-        .bind(actor)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap()
-}
-
 fn start_echo(text: &str) -> StartRequest {
     StartRequest::new(json!({ "text": text }))
-}
-
-/// Starts `echo`, which the test holds queued with `Database::hold`.
-async fn queued_echo(rpc: &Rpc, text: &str) -> Uuid {
-    let request =
-        Request::TasksStart { name: "echo".into(), request: start_echo(text), idempotency_key: None, preview: false };
-    rpc.call::<Started>(request).await.run_id()
 }
 
 #[tokio::test]
@@ -99,18 +78,9 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
 }
 
 #[tokio::test]
-async fn tasks_and_pipelines_are_read_and_a_start_with_an_idempotency_key_creates_one_run() {
+async fn a_start_with_an_idempotency_key_creates_one_run() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
-
-    let tasks: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
-    assert!(tasks.iter().any(|task| task.name == "echo"));
-    let both: TaskView = rpc.call(Request::TasksGet { name: "both".into() }).await;
-    assert_eq!(both.parents, ["echo", "shout"]);
-    let pipelines: Vec<PipelineView> = rpc.call(Request::PipelinesList {}).await;
-    assert!(pipelines.iter().any(|pipeline| pipeline.name == "basics"));
-    let basics: PipelineView = rpc.call(Request::PipelinesGet { name: "basics".into() }).await;
-    assert!(basics.tasks.iter().any(|node| node.task == "echo"));
 
     let start = |key: &str| Request::TasksStart {
         name: "echo".into(),
@@ -130,160 +100,57 @@ async fn tasks_and_pipelines_are_read_and_a_start_with_an_idempotency_key_create
     assert_eq!(again, Started::Repeated(first.run_id()));
     let other: Started = rpc.call(start("order-8")).await;
     assert_ne!(other.run_id(), first.run_id(), "another key starts another run");
-
-    let mistyped = Request::TasksStart {
+    let preview = |request: StartRequest| Request::TasksStart {
         name: "echo".into(),
-        request: StartRequest::new(json!({ "txt": "typo" })),
-        idempotency_key: None,
-        preview: false,
+        request,
+        idempotency_key: Some("order-7".into()),
+        preview: true,
     };
-    let refused = rpc.refused(mistyped).await;
-    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
+    let repeated: Preview = rpc.call(preview(start_echo("once").even_if_queued())).await;
+    assert!(repeated.effects.iter().any(|effect| effect.contains("earlier start with this key")), "{repeated:?}");
+    let day = downbeat::date!("2030-01-07");
+    for (request, what) in [
+        (start_echo("twice").even_if_queued(), "another input"),
+        (start_echo("once").even_if_queued().for_date(day), "another date"),
+        (start_echo("once").even_if_queued().without_children(), "another option"),
+    ] {
+        let conflict = (Code::Application, Some(ErrorCode::Conflict));
+        let previewed = rpc.refused(preview(request.clone())).await;
+        assert_eq!(refusal(&previewed), conflict, "the preview of {what}: {previewed}");
+        let refused = rpc
+            .refused(Request::TasksStart {
+                name: "echo".into(),
+                request,
+                idempotency_key: Some("order-7".into()),
+                preview: false,
+            })
+            .await;
+        assert_eq!(refusal(&refused), conflict, "{what}: {refused}");
+    }
+
     let unknown = rpc.refused(Request::TasksGet { name: "nope".into() }).await;
     assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)), "{unknown}");
     assert!(unknown.to_string().starts_with("there is no task named nope"), "{unknown}");
 }
 
 #[tokio::test]
-async fn a_preview_writes_nothing_and_a_change_is_audited_under_the_caller() {
+async fn an_override_removed_many_times_at_once_is_removed_once() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
-    database.hold("echo").await;
-    let run = queued_echo(&rpc, "held").await;
-    let audited = audit_rows_of(&database, CALLER).await;
-
-    let preview: Preview = rpc.call(Request::RunsCancel { id: run, preview: true }).await;
-    assert!(!preview.effects.is_empty(), "{preview:?}");
-    let still: RunView = rpc.call(Request::RunsGet { id: run }).await;
-    assert_eq!(still.status, RunStatus::Queued, "a preview cancels nothing");
-    assert_eq!(audit_rows_of(&database, CALLER).await, audited, "a preview writes no audit row");
-
-    let done: Done = rpc.call(Request::RunsCancel { id: run, preview: false }).await;
-    assert!(!done.message.is_empty());
-    let cancelled: RunView = rpc.call(Request::RunsGet { id: run }).await;
-    assert_eq!(cancelled.status, RunStatus::Cancelled);
-    assert_eq!(audit_rows_of(&database, CALLER).await, audited + 1, "the cancel is audited");
-
-    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { page: PageRequest::new().limit(1) }).await;
-    let newest = &audit.items[0];
-    assert_eq!((newest.actor.as_str(), newest.run_id), (CALLER, Some(run)), "{newest:?}");
-    assert!(audit.next_cursor.is_some(), "a page of one has a next page");
-}
-
-#[tokio::test]
-async fn runs_and_chains_are_listed_and_acted_on() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    database.hold("echo").await;
-    let run = queued_echo(&rpc, "chained").await;
-
-    let listed: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().task("echo"))).await;
-    assert_eq!(listed.items.iter().map(|item| item.run_id).collect::<Vec<_>>(), [run]);
-    let none: Page<RunView> =
-        rpc.call(Request::RunsList(RunsQuery::new().task("echo").status(RunStatus::Failed))).await;
-    assert!(none.items.is_empty(), "the filters are sent: {none:?}");
-
-    let not_failed =
-        Request::RunsMarkSucceeded { id: run, request: MarkSucceededRequest::new("fixed"), preview: false };
-    let refused = rpc.refused(not_failed).await;
-    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
-
-    let chain_id = listed.items[0].chain_id;
-    let chain: ChainView = rpc.call(Request::ChainsGet { id: chain_id }).await;
-    assert_eq!(chain.first_task, "echo");
-    let _: Done = rpc.call(Request::ChainsCancel { id: chain_id, preview: false }).await;
-    let cancelled: RunView = rpc.call(Request::RunsGet { id: run }).await;
-    assert_eq!(cancelled.status, RunStatus::Cancelled);
-    let chain: ChainView = rpc.call(Request::ChainsGet { id: chain_id }).await;
-    assert_eq!(chain.cancelled_by.as_deref(), Some(CALLER));
-}
-
-#[tokio::test]
-async fn schedules_the_calendar_and_overrides_are_read_and_changed() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    let day = downbeat::date!("2030-01-07");
-
-    let schedules: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("report".into()) }).await;
-    assert_eq!(schedules.iter().map(|schedule| schedule.task.as_str()).collect::<Vec<_>>(), ["report"]);
-    let run_now = |key: &str| Request::SchedulesRunNow {
-        name: schedules[0].name.clone(),
-        request: StartRequest::default(),
-        idempotency_key: Some(key.into()),
-        preview: false,
-    };
-    let first: Started = rpc.call(run_now("now-1")).await;
-    let again: Started = rpc.call(run_now("now-1")).await;
-    assert_eq!(again, Started::Repeated(first.run_id()));
-
-    let calendar: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
-    assert_eq!(calendar.entries.iter().filter(|entry| entry.schedule == "report").count(), 2);
-
-    let request = OverrideRequest::new(["report"], day, "exchange holiday");
-    let preview: Preview = rpc.call(Request::OverridesAdd { request: request.clone(), preview: true }).await;
-    assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
+    let request = OverrideRequest::new(["report"], downbeat::date!("2030-01-07"), "exchange holiday");
     let added: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
-    let listed: Page<OverrideView> =
-        rpc.call(Request::OverridesList { date: Some(day), page: PageRequest::new() }).await;
-    assert_eq!(listed.items.len(), 1);
-    assert_eq!((listed.items[0].override_id, listed.items[0].created_by.as_str()), (added.ids[0], CALLER));
-    let off: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
-    assert!(off.entries.iter().all(|entry| entry.schedule != "report"));
-    assert!(off.days_off.iter().any(|gap| gap.schedule == "report" && gap.reason.contains("exchange holiday")));
 
-    let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0] }).await;
-    let listed: Page<OverrideView> =
-        rpc.call(Request::OverridesList { date: Some(day), page: PageRequest::new() }).await;
-    assert!(listed.items.is_empty());
-}
-
-#[tokio::test]
-async fn pauses_queues_backfills_and_the_report_are_read_and_changed() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-
-    let pause = Request::PausesAdd {
-        kind: PauseKind::Task,
-        name: Some("echo".into()),
-        request: PauseRequest::new("bad upstream data").until_resumed(),
-        preview: false,
-    };
-    let _: Done = rpc.call(pause).await;
-    let pauses: Page<ActivePause> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
-    assert_eq!(
-        pauses.items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
-        [(PauseKind::Task, "echo")]
-    );
-    let _: Done = rpc.call(Request::PausesRemove { kind: PauseKind::Task, name: Some("echo".into()) }).await;
-    let pauses: Page<ActivePause> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
-    assert!(pauses.items.is_empty());
-    let unnamed = rpc.refused(Request::PausesRemove { kind: PauseKind::Task, name: None }).await;
-    assert_eq!(refusal(&unnamed).0, Code::InvalidParams, "{unnamed}");
-    let everything: Preview = rpc
-        .call(Request::PausesAdd {
-            kind: PauseKind::All,
-            name: None,
-            request: PauseRequest::new("maintenance").until_resumed(),
-            preview: true,
-        })
-        .await;
-    assert!(!everything.effects.is_empty(), "{everything:?}");
-
-    let queues: Vec<QueueView> = rpc.call(Request::QueuesList {}).await;
-    assert!(queues.iter().any(|queue| queue.name == "default"), "{queues:?}");
-
-    // Held, so the backfill's run stays queued and the backfill can still be cancelled.
-    database.hold("dated").await;
-    let day = downbeat::date!("2030-01-07");
-    let started: Done =
-        rpc.call(Request::BackfillsStart { request: BackfillRequest::new("dated", day, day), preview: false }).await;
-    let backfill_id = started.id.unwrap();
-    let listed: Page<BackfillView> =
-        rpc.call(Request::BackfillsList { task: Some("dated".into()), page: PageRequest::new() }).await;
-    assert_eq!(listed.items.iter().map(|item| item.backfill_id).collect::<Vec<_>>(), [backfill_id]);
-    let _: Done = rpc.call(Request::BackfillsCancel { id: backfill_id }).await;
-
-    let _: Report = rpc.call(Request::ReportGet { days: Some(1) }).await;
+    let removals = (0..8).map(|_| rpc.client.call_as::<Done>(Request::OverridesRemove { id: added.ids[0] }));
+    let removals = futures_util::future::join_all(removals).await;
+    assert_eq!(removals.iter().filter(|removal| removal.is_ok()).count(), 1, "{removals:?}");
+    for refused in removals.iter().filter_map(|removal| removal.as_ref().err()) {
+        assert_eq!(refusal(refused), (Code::Application, Some(ErrorCode::NotFound)), "{refused}");
+    }
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE action = 'remove_override'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(audited, 1, "only the removal that removed it is audited");
 }
 
 #[tokio::test]
@@ -292,6 +159,7 @@ async fn the_api_keys_listed_are_trusted_and_no_other() {
     let ((billing_key, billing_hash), (portal_key, portal_hash)) = (support::rpc::new_key(), support::rpc::new_key());
     // Whitespace around an item and empty items are ignored.
     let (_app, base) = with_api_keys(&database, &format!(" billing={billing_hash} ,, portal={portal_hash},")).await;
+    let billing_key_again = billing_key.clone();
     for key in [billing_key, portal_key] {
         let tasks: Vec<TaskView> = Client::new(&base, key).call_as(Request::TasksList {}).await.unwrap();
         assert!(!tasks.is_empty());
@@ -306,6 +174,15 @@ async fn the_api_keys_listed_are_trusted_and_no_other() {
         .await
         .unwrap();
     assert_eq!(unlisted.status(), 401, "another key is refused");
+    let lower_case = reqwest::Client::new()
+        .post(format!("{base}/rpc"))
+        .header("content-type", "application/json")
+        .header("authorization", format!("bearer {billing_key_again}"))
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lower_case.status(), 200, "the scheme is read in any case");
 }
 
 #[tokio::test]

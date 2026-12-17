@@ -7,6 +7,7 @@ use crate::rpc::types::QueuedBecause;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use serde_json::Value;
+use sqlx::types::Json;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -32,7 +33,7 @@ pub(crate) struct Claimed {
 /// read, and the tasks it may take (its own, less the paused ones) are an index condition, so the
 /// runs of other tasks ahead of them are passed over inside the index. Runs waiting for a turn are
 /// still read one by one: a run is passed over while another run holds its turn key, or while
-/// another try of its task with its input runs, whatever its date (rule 2). A linked run not yet
+/// another try of its task with its input runs, whatever its date (the turn rule). A linked run not yet
 /// prepared has neither, so it is claimed and finds a taken turn when its function would start.
 ///
 /// The `run_at` and `expires_at` tests are the rule `conditions::before_claim` states for the test
@@ -51,7 +52,7 @@ pub(crate) async fn claim(
           WHERE run_id = (
                 SELECT c.run_id FROM downbeat.run c
                  WHERE c.status = 'queued' AND c.queue = $1 AND c.run_at <= now()
-                   AND (c.expires_at IS NULL OR c.expires_at > now())
+                   AND c.expires_at > now()
                    AND NOT EXISTS (SELECT 1 FROM downbeat.pause p
                                     WHERE (p.kind = 'all' OR (p.kind = 'queue' AND p.name = $1))
                                       AND ",
@@ -65,7 +66,8 @@ pub(crate) async fn claim(
         ")))
                    AND (c.turn_key IS NULL OR NOT EXISTS (
                           SELECT 1 FROM downbeat.run x
-                           WHERE x.turn_key = c.turn_key AND x.calls > 0 AND x.run_id <> c.run_id))
+                           WHERE x.turn_key = c.turn_key AND x.calls > 0 AND x.finished_at IS NULL
+                             AND x.run_id <> c.run_id))
                    AND (c.input_hash IS NULL OR NOT EXISTS (
                           SELECT 1 FROM downbeat.run y
                            WHERE y.task_name = c.task_name AND y.input_hash = c.input_hash
@@ -91,8 +93,8 @@ pub(crate) struct Held {
 }
 
 /// Stores what preparing a run produced: its input, input hash and turn. A run whose new hash is
-/// the same work as another queued run that rule 1 covers stops being covered, rather than break
-/// rule 1's index; both run.
+/// the same work as another queued run that the same-work rule covers stops being covered, rather than break
+/// the same-work rule's index; both run.
 pub(crate) async fn prepared(
     pool: &PgPool,
     held: Held,
@@ -105,7 +107,8 @@ pub(crate) async fn prepared(
                 joins_queued_work = joins_queued_work AND NOT EXISTS (
                     SELECT 1 FROM downbeat.run o
                      WHERE o.task_name = r.task_name AND o.for_date = r.for_date
-                       AND o.input_hash = $4 AND o.calls = 0 AND o.joins_queued_work AND o.run_id <> r.run_id)
+                       AND o.input_hash = $4 AND o.calls = 0 AND o.joins_queued_work
+                       AND o.finished_at IS NULL AND o.run_id <> r.run_id)
           WHERE run_id = $1 AND fence = $2",
     )
     .bind(held.run_id)
@@ -223,11 +226,10 @@ pub(crate) enum Requeued {
 /// cancelled. The raised fence makes every later write of this hold, such as a heartbeat in
 /// flight, change nothing.
 pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sqlx::Result<Requeued> {
-    let call = requeue.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
     let done = sqlx::query(
         "UPDATE downbeat.run
             SET status = 'queued', fence = fence + 1, run_at = COALESCE($9, now() + $3), lease_owner = NULL, lease_expires_at = NULL,
-                function_started_at = NULL, queued_because = $4, queued_reason = $5,
+                function_started_at = NULL, queued_because = $4, reason = $5,
                 failures = failures + CASE WHEN $6 THEN 1 ELSE 0 END,
                 interruptions = interruptions + CASE WHEN $7 THEN 1 ELSE 0 END,
                 call_log = CASE WHEN $8::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $8::jsonb) END
@@ -240,7 +242,7 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     .bind(&requeue.reason)
     .bind(requeue.counts == Counts::Failure)
     .bind(requeue.counts == Counts::Interruption)
-    .bind(call)
+    .bind(requeue.call.as_ref().map(Json))
     .bind(requeue.until.map(ToSqlx::to_sqlx))
     .execute(pool)
     .await?;

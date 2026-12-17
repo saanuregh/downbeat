@@ -22,8 +22,8 @@ async fn two_parents_ending_together_create_their_child_once() {
     eventually(
         &database.pool,
         &format!(
-            "SELECT count(*) = {CHAINS} FROM downbeat.run_history WHERE task_name = 'chorus'
-              AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name IN ('sings_loud', 'sings_soft', 'chorus'))"
+            "SELECT count(*) = {CHAINS} FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'chorus'
+              AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND task_name IN ('sings_loud', 'sings_soft', 'chorus'))"
         ),
         SOON,
     )
@@ -31,9 +31,9 @@ async fn two_parents_ending_together_create_their_child_once() {
 
     for (index, root) in roots.iter().enumerate() {
         let choruses: Vec<(Option<serde_json::Value>, i64)> = sqlx::query_as(
-            "SELECT h.output, cardinality(h.parents)::bigint FROM downbeat.run_history h
-              WHERE h.task_name = 'chorus'
-                AND h.chain_id = (SELECT chain_id FROM downbeat.run_history WHERE run_id = $1)",
+            "SELECT h.output, cardinality(h.parents)::bigint FROM downbeat.run h
+              WHERE h.finished_at IS NOT NULL AND h.task_name = 'chorus'
+                AND h.chain_id = (SELECT chain_id FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1)",
         )
         .bind(root)
         .fetch_all(&database.pool)

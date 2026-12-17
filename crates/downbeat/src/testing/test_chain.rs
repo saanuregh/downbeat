@@ -11,13 +11,16 @@ use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::chain_test::{Shared, Success, answered, lock};
+use super::chain_test::{Shared, lock};
+use super::record::{Success, answered, followers};
 use crate::conditions::{self, Fate, RunFacts};
 use crate::evaluate::{self, HandedOver};
 use crate::reasons::{self, NotInChain, ParentRun};
 use crate::rpc::types::{RunStatus, StartedBy};
 use crate::starting::turn_key;
+use crate::store::claim::Counts;
 use crate::task::{Task, decode};
+use crate::worker::{Decision, DecisionEnv, decide_fate};
 
 /// One chain of a [`ChainTest`](super::ChainTest): its runs, each decided by the engine's own
 /// conditions, which the test ends one at a time with [`TestChain::succeeds`],
@@ -47,7 +50,8 @@ struct Runs {
 pub struct Waiting {
     /// The run's task.
     pub task: &'static str,
-    /// When it is decided again: its date's `not_before`.
+    /// When it is decided again: its date's `not_before`, or when a date rule that failed is
+    /// tried again.
     pub until: Timestamp,
     /// Why it waits, as the engine words it.
     pub reason: String,
@@ -62,6 +66,7 @@ pub(super) struct NewRun {
     pub(super) input: Option<Value>,
     pub(super) due_at: Timestamp,
     pub(super) run_at: Timestamp,
+    /// Its schedule's own expiry, if that set one.
     pub(super) expires_at: Option<Timestamp>,
 }
 
@@ -70,12 +75,14 @@ pub(super) struct NewRun {
 struct ChainRun {
     id: Uuid,
     new: NewRun,
-    created_at: Timestamp,
+    expires_at: Timestamp,
     /// Its parent runs, in its link's order; empty for the chain's first run.
     parents: Vec<Uuid>,
     /// Its input as preparing built it, with its hash and turn; `None` until then, and when it
     /// could not be built.
     prepared: Option<(Value, String, String)>,
+    /// How many of its tries failed, as the engine counts them toward its task's `retries`.
+    failures: i32,
     state: RunState,
 }
 
@@ -208,15 +215,16 @@ impl Runs {
         let (_, input_hash, turn_key) = run.prepared.clone().unwrap_or_default();
         let success = Success {
             id: run.id,
-            task,
             date: self.date,
             input_hash,
             turn_key,
-            parents: self.parent_runs(run).map(|parent| parent.new.task).collect(),
+            parents: self.parent_runs(run).map(|parent| parent.new.task.to_owned()).collect(),
             handed_over: self.handed_over(run).map_or_default(|handed| handed.outputs),
             finished_at: shared.clock,
+            succeeded_at: shared.clock,
+            in_backfill: false,
         };
-        shared.record_success(success);
+        shared.successes.add(task, success);
         self.list[index].state = RunState::Ended { status: RunStatus::Succeeded, reason: None, output: Some(output) };
         self.create_followers(shared, task);
         self.catch_up(shared);
@@ -287,19 +295,19 @@ impl Runs {
         let run = &self.list[index];
         let new = &run.new;
         if let Some(fate @ Fate::Expired { .. }) =
-            conditions::before_claim(registry, new.due_at, new.run_at, new.expires_at, now)
+            conditions::before_claim(registry, new.due_at, new.run_at, run.expires_at, now)
         {
-            self.list[index].state = state_of(fate);
+            self.list[index].state = self.state_of(shared, index, now, fate);
             return;
         }
         let task = shared.task(new.task);
         let input = run.prepared.as_ref().map(|(input, _, _)| input).or(new.input.as_ref()).unwrap_or(&Value::Null);
-        let became_due = new.due_at.max(run.created_at);
-        match conditions::check_latest_start(registry, task, self.date, input, became_due, None, now) {
-            Ok(Some(reason)) => self.list[index].state = state_of(Fate::Expired { reason }),
-            Ok(None) => {}
-            Err(error) => self.list[index].state = state_of(Fate::DateRuleFailed(error)),
-        }
+        let fate = match conditions::check_latest_start(registry, task, self.date, input, None, now) {
+            Ok(Some(reason)) => Fate::Expired { reason },
+            Ok(None) => return,
+            Err(error) => Fate::DateRuleFailed(error),
+        };
+        self.list[index].state = self.state_of(shared, index, now, fate);
     }
 
     /// The index of `task`'s run, which must be ready for the test to end it.
@@ -323,27 +331,19 @@ impl Runs {
         let id = shared.new_id();
         let now = shared.clock;
         let state = RunState::Waiting { until: now, reason: String::new() };
-        self.list.push(ChainRun { id, new, created_at: now, parents, prepared: None, state });
+        let start_within = shared.task(new.task).spec.limits.start_within;
+        let expires_at = conditions::expiry(new.expires_at, new.due_at, now, start_within);
+        self.list.push(ChainRun { id, new, expires_at, parents, prepared: None, failures: 0, state });
     }
 
     /// Creates each follower of `parent` one of whose links has every parent succeeded in the
     /// chain, unless the chain has a run of it already, as `store/ending.rs` does.
     fn create_followers(&mut self, shared: &mut Shared, parent: &str) {
-        let mut created = Vec::new();
-        for child in shared.registry.children_created(parent, false) {
-            let Some(link) = child.links.iter().find(|link| link.parents.contains(&parent)) else { continue };
-            if self.run_of(child.spec.name).is_some() {
-                continue;
-            }
-            let succeeded = |task: &&str| {
-                self.run_of(task)
-                    .filter(|run| matches!(run.state, RunState::Ended { status: RunStatus::Succeeded, .. }))
-                    .map(|run| run.id)
-            };
-            if let Some(parents) = link.parents.iter().map(succeeded).collect::<Option<Vec<Uuid>>>() {
-                created.push((child.spec.name, parents));
-            }
-        }
+        let succeeded = |task: &str| {
+            let ended = |run: &&ChainRun| matches!(run.state, RunState::Ended { status: RunStatus::Succeeded, .. });
+            self.run_of(task).filter(ended).map(|run| run.id)
+        };
+        let created = followers(&shared.registry, parent, false, |task| self.run_of(task).is_some(), succeeded);
         let now = shared.clock;
         for (task, parents) in created {
             let new = NewRun {
@@ -382,13 +382,13 @@ impl Runs {
         let registry = &shared.registry;
         let run = &self.list[index];
         let new = &run.new;
-        if let Some(fate) = conditions::before_claim(registry, new.due_at, new.run_at, new.expires_at, now) {
-            return state_of(fate);
+        if let Some(fate) = conditions::before_claim(registry, new.due_at, new.run_at, run.expires_at, now) {
+            return self.state_of(shared, index, now, fate);
         }
         let task = shared.task(new.task);
         let prepared = match evaluate::evaluate(task, new.input.clone(), self.handed_over(run), false) {
             Ok(prepared) => prepared,
-            Err(error) => return state_of(Fate::not_evaluated(error)),
+            Err(error) => return self.state_of(shared, index, now, Fate::not_evaluated(error)),
         };
         let turn =
             turn_key(new.task, &task.spec.limits, self.date, &prepared.input_hash, prepared.turn_value.as_deref());
@@ -399,26 +399,31 @@ impl Runs {
             has_actor: new.started_by == StartedBy::Person,
             ignore_conditions: false,
             chain_ignores_conditions: false,
-            became_due: new.due_at.max(run.created_at),
             timeout: None,
             turn_key: &turn,
         };
-        let fate = answered(conditions::decide(registry, task, &facts, &prepared, now, &shared.record_at(now)));
+        let fate = answered(conditions::decide(registry, task, &facts, &prepared, now, &shared.successes.at(now)));
         self.list[index].prepared = Some((prepared.input, prepared.input_hash, turn));
-        state_of(fate)
+        self.state_of(shared, index, now, fate)
     }
-}
 
-/// A run's state after the conditions decided it, with the reason the engine would store.
-fn state_of(fate: Fate) -> RunState {
-    let ended = |status, reason| RunState::Ended { status, reason: Some(reason), output: None };
-    match fate {
-        Fate::Go => RunState::Ready,
-        Fate::Skipped { reason, .. } => ended(RunStatus::Skipped, reason),
-        Fate::Expired { reason } => ended(RunStatus::Expired, reason),
-        Fate::WaitsUntil { at, reason } => RunState::Waiting { until: at, reason },
-        Fate::BadInput(error) => ended(RunStatus::Failed, reasons::bad_input(&error)),
-        Fate::Panicked(message) => ended(RunStatus::Failed, reasons::code_panicked(&message)),
-        Fate::DateRuleFailed(error) => ended(RunStatus::Failed, reasons::date_rule_failed(&error)),
+    /// The run's state after the conditions decided it at `now`, as the worker's decision has it
+    /// (`worker::decide_fate`): a date rule that failed is a failed try, tried again after its
+    /// task's backoff while retries are left.
+    fn state_of(&mut self, shared: &Shared, index: usize, now: Timestamp, fate: Fate) -> RunState {
+        let run = &mut self.list[index];
+        let (task, schedule) = (shared.task(run.new.task), run.new.schedule.as_deref());
+        let env = DecisionEnv { worker: "chain-test", build: "chain-test", zone: &shared.registry.zone, now };
+        match decide_fate(env, &shared.registry, task, schedule, run.failures, fate) {
+            Decision::Nothing => RunState::Ready,
+            Decision::Requeue(requeue) | Decision::PutBack(requeue) => {
+                run.failures += i32::from(requeue.counts == Counts::Failure);
+                let until = requeue.until.unwrap_or_else(|| crate::time::plus(now, requeue.delay));
+                RunState::Waiting { until, reason: requeue.reason }
+            }
+            Decision::End(ending) => {
+                RunState::Ended { status: ending.status, reason: Some(ending.reason), output: None }
+            }
+        }
     }
 }

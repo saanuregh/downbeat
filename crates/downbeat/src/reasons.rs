@@ -24,6 +24,10 @@ fn clock(at: Timestamp, zone: &IanaZone) -> String {
     zone.local(at).strftime("%H:%M").to_string()
 }
 
+pub(crate) fn unused_queue(name: &str) -> String {
+    format!("no task in this build uses queue {name}")
+}
+
 pub(crate) fn succeeded() -> String {
     "Succeeded.".to_owned()
 }
@@ -179,7 +183,7 @@ pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     }
 }
 
-/// A run waiting while another date's try of its task with the same input runs (rule 2).
+/// A run waiting while another date's try of its task with the same input runs (the turn rule).
 pub(crate) fn waiting_for_try(holder: Uuid, holder_date: Date) -> String {
     format!(
         "Queued: waiting for run {}, which is running this task with the same input for {holder_date}.",
@@ -275,10 +279,6 @@ pub(crate) fn requeued(reason: &str) -> String {
 /// A lost run whose function never started, taken back from its worker.
 pub(crate) fn taken_back_unstarted(worker: &str) -> String {
     format!("Re-queued: worker {worker} stopped responding before the function started.")
-}
-
-pub(crate) fn shut_down_while_preparing() -> String {
-    "Re-queued: the worker shut down while the run was being prepared.".to_owned()
 }
 
 pub(crate) fn date_rule_failed(error: &str) -> String {
@@ -418,40 +418,27 @@ pub(crate) fn worker_lost(worker: &str, running_for: Duration) -> String {
 }
 
 /// A queued run that expired, saying what it was waiting for by its queued-because code, read as
-/// `paused` when a pause held it.
+/// `paused` when a pause held it, and by `last_reason` when that says more than the code.
 pub(crate) fn expired(
     due_at: Timestamp,
     expires_at: Timestamp,
     zone: &IanaZone,
     queued_because: Option<QueuedBecause>,
+    last_reason: Option<&str>,
 ) -> String {
-    let why = match queued_because {
-        Some(QueuedBecause::Paused) => "it was paused",
-        Some(QueuedBecause::WaitingTurn) => "it was waiting its turn",
-        Some(QueuedBecause::BackingOff) => "it was waiting to try again",
-        Some(QueuedBecause::NotReady) => "it was not ready",
+    let why = match (queued_because, last_reason) {
+        (Some(QueuedBecause::Paused), _) => "it was paused",
+        (Some(QueuedBecause::WaitingTurn), _) => "it was waiting its turn",
+        (Some(QueuedBecause::BackingOff | QueuedBecause::NotReady | QueuedBecause::ScheduledLater), Some(reason)) => {
+            reason.trim_end_matches('.')
+        }
+        (Some(QueuedBecause::BackingOff), None) => "it was waiting to try again",
+        (Some(QueuedBecause::NotReady), None) => "it was not ready",
         _ => "no worker started it in time",
     };
-    format!("Expired: due at {}, not started by {} ({why}).", clock(due_at, zone), clock(expires_at, zone))
-}
-
-/// A queued run the server's sweep ended because it was not started within its task's
-/// `start_within`, `within`, after it became due, with the reason it last waited for.
-pub(crate) fn not_started_within(within: Duration, last_reason: Option<&str>) -> String {
-    let within = format_duration(within);
-    match last_reason {
-        Some(reason) => {
-            format!(
-                "Expired: not started within {within} (start_within); last reason: {}.",
-                reason.trim_end_matches('.')
-            )
-        }
-        None => format!("Expired: not started within {within} (start_within)."),
-    }
-}
-
-pub(crate) fn not_registered(after: Duration) -> String {
-    format!("Failed: gave up after {}; this build does not have the task.", format_duration(after))
+    let (due, expires) = (zone.local(due_at), zone.local(expires_at));
+    let time = if due.date() == expires.date() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
+    format!("Expired: due at {}, not started by {} ({why}).", due.strftime(time), expires.strftime(time))
 }
 
 pub(crate) fn joined(run_id: Uuid) -> String {
@@ -493,6 +480,15 @@ pub(crate) fn backfill_done() -> String {
 
 pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
     format!("Stopped: {error}.")
+}
+
+/// A running backfill of a task or schedule that the servers still running do not have, which
+/// nothing has moved for `for_at_least`.
+pub(crate) fn backfill_not_in_any_build(for_at_least: std::time::Duration) -> String {
+    format!(
+        "Stopped: nothing has moved it for {}, and no running server has its task or schedule.",
+        format_duration(for_at_least)
+    )
 }
 
 #[cfg(test)]

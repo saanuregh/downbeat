@@ -12,7 +12,7 @@ use downbeat::rpc::{Code, Error, Request};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{LOCAL, input, keyed_rpc, local_rpc, pause, refusal, resume};
-use support::{Database, SOON, eventually, finished};
+use support::{Database, SOON, eventually, finished, until_run};
 
 /// The sentence of a refused call.
 fn message(error: &Error) -> &str {
@@ -43,12 +43,7 @@ async fn a_running_task_can_be_cancelled() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let started = rpc.start_task("counts", Seconds { seconds: 30 }).await;
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND calls > 0)", started.run_id()),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, started.run_id(), "calls > 0").await;
     let _: Done = rpc.call(Request::RunsCancel { id: started.run_id(), preview: false }).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
@@ -56,29 +51,25 @@ async fn a_running_task_can_be_cancelled() {
 }
 
 #[tokio::test]
-async fn a_paused_task_holds_its_runs_until_resumed() {
+async fn a_pause_of_a_task_or_of_everything_holds_runs_until_resumed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
-    let _: Done =
-        rpc.call(pause(PauseKind::Task, Some("echo"), PauseRequest::new("bad upstream data").until(until))).await;
+    for (kind, name, request) in [
+        (PauseKind::Task, Some("echo"), PauseRequest::new("bad upstream data").until(until)),
+        (PauseKind::All, None, PauseRequest::new("database maintenance").until_resumed()),
+    ] {
+        let note = request.note.clone();
+        let _: Done = rpc.call(pause(kind, name, request)).await;
+        let started = rpc.start_task("echo", Text { text: note.clone() }).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let held = rpc.run(started.run_id()).await;
+        assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
+        assert!(held.reason.contains(&note), "{}", held.reason);
 
-    let started = rpc.start_task("echo", Text { text: "held".into() }).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let held = rpc.run(started.run_id()).await;
-    assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
-    assert!(held.reason.contains("bad upstream data"), "{}", held.reason);
-
-    let _: Done = rpc.call(resume(PauseKind::Task, Some("echo"))).await;
-    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
-}
-
-#[tokio::test]
-async fn a_pause_needs_an_end_or_an_explicit_until_resumed() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let refused = rpc.refused(pause(PauseKind::Task, Some("echo"), PauseRequest::new("why"))).await;
-    assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
+        let _: Done = rpc.call(resume(kind, name)).await;
+        assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
+    }
 }
 
 #[tokio::test]
@@ -128,11 +119,12 @@ async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
         Duration::from_secs(30),
     )
     .await;
-    let days: Vec<serde_json::Value> =
-        sqlx::query_scalar("SELECT output FROM downbeat.run_history WHERE task_name = 'dated' ORDER BY finished_at")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
+    let days: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT output FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'dated' ORDER BY finished_at",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(days, [json!("2030-01-04"), json!("2030-01-07")]);
 }
 
@@ -204,21 +196,4 @@ async fn concurrent_retries_with_one_idempotency_key_create_one_run() {
     let results = futures_util::future::join_all(attempts).await;
     let ids: std::collections::BTreeSet<_> = results.into_iter().map(|result| result.unwrap().run_id()).collect();
     assert_eq!(ids.len(), 1, "{ids:?}");
-}
-
-#[tokio::test]
-async fn pausing_everything_holds_every_task_until_resumed() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let _: Done =
-        rpc.call(pause(PauseKind::All, None, PauseRequest::new("database maintenance").until_resumed())).await;
-
-    let started = rpc.start_task("echo", Text { text: "held".into() }).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let held = rpc.run(started.run_id()).await;
-    assert_eq!(held.queued_because, Some(QueuedBecause::Paused));
-    assert!(held.reason.contains("database maintenance"), "{}", held.reason);
-
-    let _: Done = rpc.call(resume(PauseKind::All, None)).await;
-    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
 }

@@ -2,7 +2,8 @@
 //! answers its result or error. Every JSON-RPC answer is HTTP 200, except a missing or unknown key,
 //! which is 401 with a JSON-RPC error.
 
-use crate::rpc::types::ErrorCode;
+use crate::rpc::types::{ErrorCode, PauseKind};
+use crate::task::holds_nul;
 use axum::Json;
 use axum::extract::{Request as HttpRequest, State as Extract};
 use axum::http::{StatusCode, header};
@@ -52,11 +53,7 @@ impl Failure {
 
 pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest) -> Response {
     let (parts, body) = request.into_parts();
-    let key = parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
+    let key = parts.headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(bearer_key);
     let caller = match key {
         None => Err("every call needs `Authorization: Bearer <key>`, with a key DOWNBEAT_API_KEYS lists"),
         Some(key) => state.api_keys.named_by_key(key).ok_or("the key is not one DOWNBEAT_API_KEYS lists"),
@@ -87,6 +84,13 @@ pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest)
         }
     };
     Json(answer).into_response()
+}
+
+/// The key of an `Authorization` header that uses the `Bearer` scheme, whose name is read in any
+/// case (RFC 9110).
+fn bearer_key(header: &str) -> Option<&str> {
+    let (scheme, key) = header.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(key)
 }
 
 fn too_large() -> Value {
@@ -139,6 +143,10 @@ fn envelope(body: Value) -> Result<(Value, Request), (Value, Failure)> {
     }
     if !params.is_object() {
         return Err((id, Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, "`params` must be an object")));
+    }
+    if holds_nul(&params) {
+        let message = "the params hold a NUL character, which cannot be stored";
+        return Err((id, Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, message)));
     }
     match serde_json::from_value(json!({ "method": method, "params": params })) {
         Ok(call) => Ok((id, call)),
@@ -213,11 +221,11 @@ fn idempotency(actor: &Actor, key: Option<String>) -> Option<Idempotency> {
     key.map(|key| Idempotency::of(actor, key))
 }
 
-/// The name a pause is stored under: the one given, or `all` for the pause of everything.
-fn pause_name(kind: crate::rpc::types::PauseKind, name: Option<String>) -> Result<String, Failure> {
-    use crate::rpc::types::PauseKind;
+/// The name a pause is stored under: the one given, or [`PauseKind::EVERYTHING`] for the pause of
+/// everything.
+fn pause_name(kind: PauseKind, name: Option<String>) -> Result<String, Failure> {
     match (kind, name) {
-        (PauseKind::All, None) => Ok("all".to_owned()),
+        (PauseKind::All, None) => Ok(PauseKind::EVERYTHING.to_owned()),
         (PauseKind::All, Some(_)) => Err(Failure::with_word(
             Code::InvalidParams,
             ErrorCode::BadRequest,

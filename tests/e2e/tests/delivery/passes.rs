@@ -8,48 +8,12 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use sqlx::PgPool;
-use support::{ALL_DELIVERED, App, Database, SOON, eventually, finished, finished_chain, queued_echo};
+use support::{App, Database, SOON, eventually, finished, finished_chain, queued_echo};
 use uuid::Uuid;
 
+// A run that finished over a day ago is not delivered, and dropping it writes an error line to the log.
 #[tokio::test]
-async fn a_finished_run_delivery_for_a_run_that_finished_over_a_day_ago_is_dropped() {
-    let database = Database::fresh().await;
-    let chain = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'basics', 'echo')")
-        .bind(chain)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    let (stale, recent) = (Uuid::new_v4(), Uuid::new_v4());
-    for (run, finished_ago) in [(stale, "25 hours"), (recent, "1 minute")] {
-        sqlx::query(
-            "WITH h AS (INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
-                    created_at, status, reason, finished_at, for_date)
-             VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - $3::interval, 'succeeded', 'Succeeded.',
-                     now() - $3::interval, CURRENT_DATE) RETURNING run_id)
-             INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
-        )
-        .bind(run)
-        .bind(chain)
-        .bind(finished_ago)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    }
-    let app = App::start(&database);
-
-    for run in [stale, recent] {
-        let delivered = format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = '{run}')");
-        eventually(&database.pool, &delivered, SOON).await;
-    }
-    assert!(app.finished_dir.join(recent.to_string()).exists(), "a recent run is delivered");
-    assert!(!app.finished_dir.join(stale.to_string()).exists(), "a run that finished over a day ago is dropped");
-}
-
-// 12.4: dropping a stale delivery writes an error line to the log.
-#[tokio::test]
-async fn dropping_a_stale_delivery_logs_an_error() {
+async fn a_stale_delivery_is_dropped_with_an_error_in_the_log() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let chain = Uuid::new_v4();
@@ -58,19 +22,22 @@ async fn dropping_a_stale_delivery_logs_an_error() {
         .execute(pool)
         .await
         .unwrap();
-    let stale = Uuid::new_v4();
-    sqlx::query(
-        "WITH h AS (INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
-                created_at, status, reason, finished_at, for_date)
-         VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - interval '25 hours', 'succeeded',
-                 'Succeeded.', now() - interval '25 hours', CURRENT_DATE) RETURNING run_id)
-         INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
-    )
-    .bind(stale)
-    .bind(chain)
-    .execute(pool)
-    .await
-    .unwrap();
+    let (stale, recent) = (Uuid::new_v4(), Uuid::new_v4());
+    for (run, finished_ago) in [(stale, "25 hours"), (recent, "1 minute")] {
+        sqlx::query(
+            "WITH h AS (INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+                    created_at, status, reason, finished_at, for_date)
+             VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now() - $3::interval, 'succeeded', 'Succeeded.',
+                     now() - $3::interval, CURRENT_DATE) RETURNING run_id)
+             INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
+        )
+        .bind(run)
+        .bind(chain)
+        .bind(finished_ago)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
 
     // Started here rather than with `App`, to keep its standard error.
     let dir = std::env::temp_dir().join(format!("stale-delivery-{}", Uuid::new_v4()));
@@ -86,15 +53,14 @@ async fn dropping_a_stale_delivery_logs_an_error() {
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
-    let delivered = format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = '{stale}')");
-    eventually(pool, &delivered, SOON).await;
+    eventually(pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
     let _ = process.kill();
     let _ = process.wait();
 
     let text = std::fs::read_to_string(&log).unwrap();
-    let called = dir.join(stale.to_string()).exists();
+    let called = [stale, recent].map(|run| dir.join(run.to_string()).exists());
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(!called, "a stale row is not delivered");
+    assert_eq!(called, [false, true], "only the run that finished within a day is delivered");
     let line = text.lines().find(|line| line.contains(&stale.to_string()));
     assert!(
         line.is_some_and(|line| line.contains("ERROR") && line.contains("dropped")),
@@ -103,51 +69,96 @@ async fn dropping_a_stale_delivery_logs_an_error() {
 }
 
 /// Records a pending event; returns its id.
-async fn pending_event(pool: &PgPool) -> i64 {
+async fn pending_event(executor: impl sqlx::PgExecutor<'_>) -> i64 {
     sqlx::query_scalar(
         "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
          VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}') RETURNING audit_id),
          d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
          SELECT audit_id FROM a",
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .unwrap()
 }
 
-// 12.1: events are delivered twenty a pass, as runs are (tested below).
+// An alert is not held up behind a backlog of finished runs whose callbacks are slow: each pass
+// takes a batch of events before each batch of runs.
 #[tokio::test]
-async fn one_delivery_pass_handles_at_most_twenty_events() {
+async fn an_event_is_delivered_before_a_backlog_of_slow_finished_runs() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let app = App::start(&database);
+    // Each finished run's callback now takes three seconds, so a batch of twenty takes a minute.
+    std::fs::write(app.finished_dir.join("slow"), "").unwrap();
+    let mut together = pool.begin().await.unwrap();
+    let chain = Uuid::new_v4();
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'basics', 'echo')")
+        .bind(chain)
+        .execute(&mut *together)
+        .await
+        .unwrap();
+    for _ in 0..25 {
+        sqlx::query(
+            "WITH h AS (INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by,
+                    chain_id, created_at, status, reason, finished_at, for_date)
+             VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now(), 'succeeded', 'Succeeded.', now(),
+                     CURRENT_DATE) RETURNING run_id)
+             INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
+        )
+        .bind(Uuid::new_v4())
+        .bind(chain)
+        .execute(&mut *together)
+        .await
+        .unwrap();
+    }
+    let event = pending_event(&mut *together).await;
+    together.commit().await.unwrap();
+
+    let delivered = app.finished_dir.join(format!("event-{event}"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !delivered.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(delivered.exists(), "the event is delivered within ten seconds");
+    let runs_owed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_delivery").fetch_one(pool).await.unwrap();
+    assert!(runs_owed > 0, "the slow runs were still being delivered");
+}
+
+// Each pass delivers at most twenty events and twenty finished runs.
+#[tokio::test]
+async fn one_delivery_pass_handles_at_most_twenty_of_each_kind() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     for _ in 0..25 {
         pending_event(pool).await;
     }
+    finished_chain(pool, "basics", "echo", &(1..=25).collect::<Vec<_>>(), false).await;
+    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()").execute(pool).await.unwrap();
     downbeat::measure::deliver_callbacks(pool, definition()).await.unwrap();
 
-    let (handled, untouched): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE d.deliver_after IS NULL OR d.deliver_after > now()),
-                count(*) FILTER (WHERE d.deliver_after <= now())
-           FROM downbeat.audit a LEFT JOIN downbeat.event_delivery d ON d.audit_id = a.audit_id
-          WHERE a.action = 'event'",
+    let untouched: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM downbeat.event_delivery WHERE deliver_after <= now()),
+                (SELECT count(*) FROM downbeat.run_delivery WHERE deliver_after <= now())",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!((handled, untouched), (20, 5));
+    assert_eq!(untouched, (5, 5), "(events, runs) of twenty-five each");
 }
 
-// 12.1: a row another transaction holds is skipped, without waiting for it.
+// A row another transaction holds is skipped, without waiting for it.
 #[tokio::test]
 async fn delivery_skips_rows_another_transaction_holds() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     finished_chain(pool, "basics", "echo", &[2, 1], false).await;
-    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run_history ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()").execute(pool).await.unwrap();
-    let runs: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run_history ORDER BY finished_at")
-        .fetch_all(pool)
-        .await
-        .unwrap();
+    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()").execute(pool).await.unwrap();
+    let runs: Vec<Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL ORDER BY finished_at")
+            .fetch_all(pool)
+            .await
+            .unwrap();
     let events = [pending_event(pool).await, pending_event(pool).await];
 
     let mut holder = pool.begin().await.unwrap();
@@ -181,13 +192,13 @@ async fn delivery_skips_rows_another_transaction_holds() {
             .await
             .unwrap()
     };
-    assert!(run_pending(runs[0]).await, "the held history row is still owed");
-    assert!(!run_pending(runs[1]).await, "the other history row is delivered");
+    assert!(run_pending(runs[0]).await, "the held run is still owed");
+    assert!(!run_pending(runs[1]).await, "the other run is delivered");
     assert!(event_pending(events[0]).await, "the held event is still owed");
     assert!(!event_pending(events[1]).await, "the other event is delivered");
 }
 
-// 12.1: only the server role delivers.
+// Only the server role delivers.
 #[tokio::test]
 async fn an_app_with_only_the_worker_role_delivers_no_callbacks() {
     let database = Database::fresh().await;
@@ -211,33 +222,4 @@ async fn an_app_with_only_the_worker_role_delivers_no_callbacks() {
     .unwrap();
     assert!(run_pending && event_pending, "(run, event) pending: ({run_pending}, {event_pending})");
     assert_eq!(std::fs::read_dir(&app.finished_dir).unwrap().count(), 0, "no callback was called");
-}
-
-#[tokio::test]
-async fn one_delivery_pass_handles_at_most_twenty_rows() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
-    let mut runs = Vec::new();
-    for i in 0..25 {
-        runs.push(client.start(noop, Number { n: i }).await.unwrap().run_id());
-    }
-    for run in &runs {
-        finished(&database.pool, *run, SOON).await;
-    }
-    eventually(&database.pool, ALL_DELIVERED, SOON).await;
-    app.stop();
-
-    sqlx::query("INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run_history ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()").execute(&database.pool).await.unwrap();
-    downbeat::measure::deliver_callbacks(&database.pool, definition()).await.unwrap();
-
-    let (handled, untouched): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE d.deliver_after IS NULL OR d.deliver_after > now()),
-                count(*) FILTER (WHERE d.deliver_after <= now())
-           FROM downbeat.run_history h LEFT JOIN downbeat.run_delivery d ON d.run_id = h.run_id",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!((handled, untouched), (20, 5));
 }

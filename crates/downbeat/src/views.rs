@@ -5,32 +5,33 @@ use std::collections::HashMap;
 use crate::rpc::types::{CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView};
 use jiff::Timestamp;
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::reasons;
 use crate::registry::Registry;
-use crate::store::ending::HistoryRow;
 use crate::store::pauses::PauseRow;
 use crate::store::runs::{self, RunRow};
 use crate::store::{chains, pauses, workers};
+use crate::time::elapsed;
 
-/// A finished run.
-pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunDetail>) -> RunView {
-    let attempts = registry.task(&row.task_name).map_or(1, |task| i32::from(task.spec.limits.retries) + 1);
+/// A run as stored, without the detail only its own view returns. For an unfinished one, [`unfinished`]
+/// adds what is not stored.
+pub(crate) fn run(registry: &Registry, row: RunRow) -> RunView {
+    let task = registry.task(&row.task_name);
     // Failures count failed calls; a run that ended any other way was on the attempt after them. A
     // run marked as succeeded failed first, so its failures already count its last call.
-    let attempt = i32::from(row.failures) + i32::from(row.status != RunStatus::Failed && row.marked_by.is_none());
+    let attempt = row.failures.saturating_add(i32::from(row.status != RunStatus::Failed && row.marked_by.is_none()));
     RunView {
-        pipeline: registry.task(&row.task_name).map(|task| task.pipeline.clone()),
+        pipeline: task.map(|task| task.pipeline.clone()),
         log_link: registry.log_link_for(row.run_id),
+        attempts: task.map_or(1, |task| i32::from(task.spec.limits.retries) + 1),
         run_id: row.run_id,
         task: row.task_name,
         chain_id: row.chain_id,
         status: row.status,
-        queued_because: None,
+        queued_because: row.queued_because,
         skipped_because: row.skipped_because,
         failed_because: row.failed_because,
-        reason: row.reason,
+        reason: row.reason.unwrap_or_default(),
         warnings: row.warnings.unwrap_or_default(),
         started_by: row.started_by,
         actor: row.actor,
@@ -40,14 +41,13 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
         due_at: row.due_at,
         created_at: row.created_at,
         started_at: row.started_at,
-        finished_at: Some(row.finished_at),
+        finished_at: row.finished_at,
         attempt,
-        attempts,
         calls: row.calls,
-        interruptions: i32::from(row.interruptions),
+        interruptions: row.interruptions,
         dry_run: row.dry_run,
-        progress: None,
-        has_checkpoint: false,
+        progress: row.progress,
+        has_checkpoint: row.checkpoint.is_some(),
         slow: false,
         expected_seconds: None,
         input: row.input,
@@ -57,14 +57,21 @@ pub(crate) fn finished(registry: &Registry, row: HistoryRow, detail: Option<RunD
         note: row.note,
         for_date: row.for_date,
         expired_quietly: row.expired_quietly,
-        detail,
+        detail: None,
     }
 }
 
 /// Queued or running runs, in the order given, with the reason worked out now for states that are
 /// not stored. However many rows there are, this costs at most four queries: one per kind of fact
-/// the reasons and expected durations need, for every row at once.
-pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<RunRow>) -> sqlx::Result<Vec<RunView>> {
+/// the reasons and expected durations need, for every row at once. `read_at` is the database's
+/// time when the rows were read, which says how long a running run has run, so a server whose clock
+/// is off does not misjudge it; without it, a running run says nothing of how long.
+pub(crate) async fn unfinished(
+    pool: &PgPool,
+    registry: &Registry,
+    rows: Vec<RunRow>,
+    read_at: Option<Timestamp>,
+) -> sqlx::Result<Vec<RunView>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -77,50 +84,12 @@ pub(crate) async fn unfinished(pool: &PgPool, registry: &Registry, rows: Vec<Run
         let (status, queued_because, reason, slow) = if let Some((because, reason)) = queued {
             (RunStatus::Queued, Some(because), reason, false)
         } else {
-            let running_for = row.function_started_at.map(running_since);
+            let running_for = row.function_started_at.zip(read_at).map(|(started, now)| elapsed(started, now));
             let slow = matches!((running_for, expected), (Some(running_for), Some(&(_, slow_after))) if running_for > slow_after);
             (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for), slow)
         };
-        let task = registry.task(&row.task_name);
-        views.push(RunView {
-            pipeline: task.map(|task| task.pipeline.clone()),
-            log_link: registry.log_link_for(row.run_id),
-            attempts: task.map_or(1, |task| i32::from(task.spec.limits.retries) + 1),
-            run_id: row.run_id,
-            task: row.task_name,
-            chain_id: row.chain_id,
-            status,
-            queued_because,
-            skipped_because: None,
-            failed_because: None,
-            reason,
-            started_by: row.started_by,
-            actor: row.actor,
-            schedule: row.schedule,
-            queue: row.queue,
-            priority: row.priority,
-            due_at: row.due_at,
-            created_at: row.created_at,
-            started_at: row.started_at,
-            finished_at: None,
-            attempt: i32::from(row.failures) + 1,
-            calls: row.calls,
-            interruptions: i32::from(row.interruptions),
-            dry_run: row.dry_run,
-            progress: row.progress,
-            has_checkpoint: row.checkpoint.is_some(),
-            slow,
-            expected_seconds: expected.map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX)),
-            input: row.input,
-            output: None,
-            marked_by: None,
-            marked_at: None,
-            note: None,
-            for_date: row.for_date,
-            expired_quietly: false,
-            detail: None,
-            warnings: Vec::new(),
-        });
+        let expected_seconds = expected.map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX));
+        views.push(RunView { status, queued_because, reason, slow, expected_seconds, ..run(registry, row) });
     }
     Ok(views)
 }
@@ -139,7 +108,7 @@ async fn queued_reasons(
         return Ok(reasons);
     }
 
-    let mut asked = vec![(PauseKind::All, "all".to_owned())];
+    let mut asked = vec![(PauseKind::All, PauseKind::EVERYTHING.to_owned())];
     for row in rows.iter().filter(|row| waiting(row)) {
         asked.push((PauseKind::Task, row.task_name.clone()));
         asked.push((PauseKind::Queue, row.queue.clone()));
@@ -147,14 +116,14 @@ async fn queued_reasons(
     let pauses = active_pauses(pool, &asked).await?;
     let pause_of = |kind: PauseKind, name: &str| pauses.get(&(kind, name.to_owned()));
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, _)| waiting(row)) {
-        let pause = pause_of(PauseKind::All, "all")
+        let pause = pause_of(PauseKind::All, PauseKind::EVERYTHING)
             .or(pause_of(PauseKind::Task, &row.task_name))
             .or(pause_of(PauseKind::Queue, &row.queue));
         *reason = pause
             .map(|pause| (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
     }
 
-    // Rule 2's two cases: another run holds the turn key, or has a try of the same task and input
+    // The turn rule's two cases: another run holds the turn key, or has a try of the same task and input
     // running for another date.
     let unexplained: Vec<&RunRow> = rows
         .iter()
@@ -194,27 +163,27 @@ async fn queued_reasons(
     if queues.is_empty() {
         return Ok(reasons);
     }
-    // Whether a run is due later is judged by the database's clock, read in the same query.
+    // Whether a run is due later, and how long it has waited, is judged by the database's clock,
+    // read in the same query, which answers a row for every queue asked.
     let counted = workers::serving(pool, &queues).await?;
-    let now = counted.first().map(|(_, _, now)| *now);
+    let now = counted.first().map_or_else(Timestamp::now, |(_, _, now)| *now);
     let serving: HashMap<String, i64> = counted.into_iter().map(|(queue, count, _)| (queue, count)).collect();
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
-        let due_later = now.is_some_and(|now| row.run_at > now);
-        *reason = Some(stored_or_no_free_worker(row, serving.get(&row.queue).copied().unwrap_or(0), due_later));
+        *reason = Some(stored_or_no_free_worker(row, serving.get(&row.queue).copied().unwrap_or(0), now));
     }
     Ok(reasons)
 }
 
 /// A queued run that is neither paused nor waiting its turn: its stored reason while it is due
-/// later, otherwise whether any worker serves its queue.
-fn stored_or_no_free_worker(row: &RunRow, serving: i64, due_later: bool) -> (QueuedBecause, String) {
+/// later, otherwise whether any worker serves its queue. `now` is the database's time.
+fn stored_or_no_free_worker(row: &RunRow, serving: i64, now: Timestamp) -> (QueuedBecause, String) {
     let stored = row
         .queued_because
         .filter(|because| !matches!(because, QueuedBecause::NoFreeWorker | QueuedBecause::WaitingTurn));
-    if let (Some(because), true) = (stored, due_later) {
-        return (because, row.queued_reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
+    if let (Some(because), true) = (stored, row.run_at > now) {
+        return (because, row.reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
     }
-    let waited = running_since(row.run_at.min(Timestamp::now()));
+    let waited = elapsed(row.run_at.min(now), now);
     (QueuedBecause::NoFreeWorker, reasons::no_free_worker(waited, &row.queue, serving > 0))
 }
 
@@ -243,61 +212,74 @@ pub(crate) async fn active_pauses_of_kind(
 }
 
 /// The detail only the single-run view returns.
-pub(crate) async fn detail(
-    pool: &PgPool,
-    (run_id, chain_id): (Uuid, Uuid),
-    parents: Vec<Uuid>,
-    call_log: &serde_json::Value,
-    error_chain: Option<Vec<String>>,
-    stderr_tail: Option<String>,
-) -> sqlx::Result<RunDetail> {
+pub(crate) async fn detail(pool: &PgPool, row: &RunRow) -> sqlx::Result<RunDetail> {
     let (children, backfill_id) =
-        tokio::try_join!(chains::children_of(pool, run_id, chain_id), chains::backfill_of(pool, chain_id))?;
-    let call_log: Vec<CallView> = serde_json::from_value(call_log.clone()).unwrap_or_default();
+        tokio::try_join!(chains::children_of(pool, row.run_id, row.chain_id), chains::backfill_of(pool, row.chain_id))?;
+    let call_log: Vec<CallView> = serde_json::from_value(row.call_log.clone()).unwrap_or_default();
     Ok(RunDetail {
-        error_chain: error_chain.unwrap_or_default(),
-        stderr_tail,
+        error_chain: row.error_chain.clone().unwrap_or_default(),
+        stderr_tail: row.stderr_tail.clone(),
         call_log,
-        parents,
+        parents: row.parents.clone(),
         children,
         backfill_id,
     })
 }
 
-pub(crate) fn summary(row: &HistoryRow) -> RunSummary {
-    let facts = RunView {
+/// A finished run, in short.
+pub(crate) fn summary(row: &RunRow) -> RunSummary {
+    let facts = Finished {
         status: row.status,
-        warnings: row.warnings.clone().unwrap_or_default(),
-        marked_by: row.marked_by.clone(),
+        warnings: row.warnings.as_ref(),
+        marked_by: row.marked_by.as_ref(),
         expired_quietly: row.expired_quietly,
         dry_run: row.dry_run,
-        ..RunView::default()
     };
     RunSummary {
         run_id: row.run_id,
         status: row.status,
-        reason: row.reason.clone(),
-        at: row.finished_at,
+        reason: row.reason.clone().unwrap_or_default(),
+        at: row.finished_at.unwrap_or(row.created_at),
         needs_attention: facts.needs_attention(),
     }
 }
 
-/// How long ago `at` was.
-fn running_since(at: Timestamp) -> std::time::Duration {
-    crate::time::elapsed(at, Timestamp::now())
+/// The facts of a finished run that say whether it needs attention.
+pub(crate) struct Finished<'a> {
+    pub(crate) status: RunStatus,
+    pub(crate) warnings: Option<&'a Vec<String>>,
+    pub(crate) marked_by: Option<&'a String>,
+    pub(crate) expired_quietly: bool,
+    pub(crate) dry_run: bool,
+}
+
+impl Finished<'_> {
+    /// Whether the run needs attention, as [`RunView::needs_attention`] says.
+    pub(crate) fn needs_attention(&self) -> bool {
+        RunView {
+            status: self.status,
+            warnings: self.warnings.cloned().unwrap_or_default(),
+            marked_by: self.marked_by.cloned(),
+            expired_quietly: self.expired_quietly,
+            dry_run: self.dry_run,
+            ..RunView::default()
+        }
+        .needs_attention()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use jiff::civil::Date;
+    use uuid::Uuid;
 
     use super::*;
     use crate::events::Event;
     use crate::rpc::types::StartedBy;
 
-    fn row(status: RunStatus, [warned, marked, expired_quietly, dry_run]: [bool; 4]) -> HistoryRow {
+    fn row(status: RunStatus, [warned, marked, expired_quietly, dry_run]: [bool; 4]) -> RunRow {
         let at = Timestamp::UNIX_EPOCH;
-        HistoryRow {
+        RunRow {
             run_id: Uuid::nil(),
             task_name: "nightly".to_owned(),
             queue: "default".to_owned(),
@@ -312,7 +294,16 @@ mod tests {
             for_date: Date::MIN,
             turn_key: None,
             dry_run,
+            ignore_conditions: false,
             without_children: false,
+            run_at: at,
+            timeout_override: None,
+            fence: 0,
+            lease_owner: None,
+            function_started_at: None,
+            queued_because: None,
+            progress: None,
+            checkpoint: None,
             calls: 1,
             failures: 0,
             interruptions: 0,
@@ -322,13 +313,13 @@ mod tests {
             status,
             skipped_because: None,
             failed_because: None,
-            reason: "It ended.".to_owned(),
+            reason: Some("It ended.".to_owned()),
             error_chain: None,
             output: None,
             stderr_tail: None,
             warnings: warned.then(|| vec!["fell back to the last good copy".to_owned()]),
             started_at: Some(at),
-            finished_at: at,
+            finished_at: Some(at),
             marked_by: marked.then(|| "alice".to_owned()),
             marked_at: marked.then_some(at),
             note: None,
@@ -345,7 +336,7 @@ mod tests {
         {
             for facts in 0..16_u8 {
                 let row = row(status, [1, 2, 4, 8].map(|bit| facts & bit != 0));
-                let event = Event::Finished(finished(&registry, row.clone(), None));
+                let event = Event::Finished(run(&registry, row.clone()));
                 assert_eq!(summary(&row).needs_attention, event.needs_attention(), "{row:?}");
                 answers.push(event.needs_attention());
             }

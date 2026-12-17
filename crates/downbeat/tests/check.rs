@@ -33,11 +33,6 @@ async fn waits_on_itself(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-#[task]
-async fn forgotten(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
 fn open_days(_date: Date) -> bool {
     true
 }
@@ -65,7 +60,6 @@ fn check_names_each_problem_and_its_fix() {
         "needs_both: its .map function after first and second is a closure; write it as a named function",
         "needs_both: its parents can never end in the same chain",
         "loop_a: its links form a cycle",
-        "forgotten: no pipeline names this task",
         "waits_on_itself: a task cannot need itself",
     ];
     for expected in expect {
@@ -103,7 +97,141 @@ fn undated_with_dates(pipeline: &mut Pipeline) {
 fn a_task_that_does_not_read_its_date_may_have_a_dates_rule() {
     let mut definition = Definition::without_state("UTC");
     definition.pipeline("undated", undated_with_dates);
-    let problems = downbeat::testing::check(definition).unwrap_err();
-    let problems = problems.lines();
-    assert!(!problems.iter().any(|problem| problem.starts_with("undated:")), "{problems:#?}");
+    downbeat::testing::check(definition).unwrap();
+}
+
+// ---- Tasks that wait on each other through needs and links.
+
+#[task]
+async fn opens(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn closes(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn settles(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn weekdays(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
+}
+
+fn checked(pipeline: impl Fn(&mut Pipeline) + Send + Sync + 'static) -> Result<Vec<String>, Vec<String>> {
+    let mut definition = Definition::without_state("UTC");
+    definition.pipeline("p", pipeline);
+    downbeat::testing::check(definition).map(|checked| checked.warnings).map_err(|problems| problems.lines().to_vec())
+}
+
+#[test]
+fn tasks_that_need_each_other_on_the_same_date_are_refused() {
+    let problems = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_on_same_date());
+        pipeline.task(closes).schedule(daily_at(time!("17:00"))).needs(settles.done_on_same_date());
+        pipeline.task(settles).schedule(daily_at(time!("18:00"))).needs(opens.done_on_same_date());
+    })
+    .unwrap_err();
+    let expected = "closes: closes needs settles done on the same date, settles needs opens done on the same date \
+                    and opens needs closes done on the same date, so none of them can succeed first: each of their \
+                    runs is skipped or never created. Remove one of these needs or links";
+    assert!(problems.iter().any(|problem| problem == expected), "{problems:#?}");
+}
+
+#[test]
+fn a_task_that_needs_a_task_linked_after_it_is_refused() {
+    let problems = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_on_same_date());
+        pipeline.task(closes).after(opens);
+    })
+    .unwrap_err();
+    let expected = "opens: opens needs closes done on the same date and closes runs only after opens, so none of \
+                    them can succeed first: each of their runs is skipped or never created. Remove one of these needs \
+                    or links";
+    assert!(problems.iter().any(|problem| problem == expected), "{problems:#?}");
+}
+
+#[test]
+fn tasks_that_need_each_other_within_a_time_are_a_warning() {
+    let warnings = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_within(1.days()));
+        pipeline.task(closes).schedule(daily_at(time!("17:00"))).needs(opens.done_within(1.days()));
+    })
+    .unwrap();
+    let expected = "closes: closes needs opens done within 1d and opens needs closes done within 1d, so none of them \
+                    can succeed first until one of them runs with ignore_conditions, and none can again once one of \
+                    these needs goes unmet";
+    assert!(warnings.iter().any(|warning| warning == expected), "{warnings:#?}");
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
+struct Statement {
+    account: u32,
+    day: Date,
+}
+
+#[task]
+async fn makes_statement(_run: Run, date: ForDate) -> TaskResult<Statement> {
+    Ok(Statement { account: 7, day: *date })
+}
+
+#[task]
+async fn files_statement(_run: Run, statement: Statement) -> TaskResult<()> {
+    let _ = statement;
+    Ok(())
+}
+
+#[test]
+fn latest_date_only_on_an_input_its_parents_hand_over_is_a_warning_until_a_field_is_named() {
+    let whole_input = checked(|pipeline| {
+        pipeline.task(makes_statement);
+        pipeline.task(files_statement).latest_date_only().after(makes_statement);
+    })
+    .unwrap();
+    assert!(
+        matches!(&whole_input[..], [warning] if warning.starts_with("files_statement: latest_date_only compares")),
+        "{whole_input:#?}"
+    );
+    let one_field = checked(|pipeline| {
+        pipeline.task(makes_statement);
+        pipeline.task(files_statement).latest_date_only().one_at_a_time_per("account").after(makes_statement);
+    });
+    assert_eq!(one_field, Ok(Vec::new()));
+}
+
+#[test]
+fn needs_that_can_be_met_are_not_a_cycle() {
+    let off_task = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_on_same_date());
+        pipeline.task(closes).off_if(true, "no market here").needs(opens.done_on_same_date());
+    });
+    assert_eq!(off_task, Ok(Vec::new()), "a need on a task that is off is met");
+
+    let child_with_a_schedule = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_on_same_date());
+        pipeline.task(closes).after(opens).schedule(daily_at(time!("08:00")));
+    });
+    assert_eq!(child_with_a_schedule, Ok(Vec::new()), "the child's own schedule can meet the need");
+
+    let child_with_another_link = checked(|pipeline| {
+        pipeline.task(settles).schedule(daily_at(time!("08:00")));
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_on_same_date());
+        pipeline.task(closes).after(opens).or_after(settles);
+    });
+    assert_eq!(child_with_another_link, Ok(Vec::new()), "the child's other link can meet the need");
+}
+
+#[test]
+fn same_date_needs_on_a_task_with_a_dates_rule_are_a_warning() {
+    let warnings = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00"))).needs(closes.done_on_same_date());
+        pipeline.task(closes).dates(weekdays).schedule(daily_at(time!("17:00"))).needs(opens.done_on_same_date());
+    })
+    .unwrap();
+    let expected = "closes: closes needs opens done on the same date and opens needs closes done on the same date, \
+                    so none of them can succeed first on a date every one of them has";
+    assert!(warnings.iter().any(|warning| warning == expected), "{warnings:#?}");
 }

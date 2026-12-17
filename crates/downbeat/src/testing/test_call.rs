@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use crate::task::{MAX_VALUE_BYTES, Outcome, TaskData, TaskResult, decode, decode_input, encode_output, normalize};
+use crate::task::{Outcome, TaskData, TaskResult, decode, decode_input, encode_output, normalize, refuse_unstorable};
 
 /// Calls a `#[task]` function with `input` as a run would receive it, and returns how the run
 /// would end, with the output as a reader would decode it. A failure once the run was asked to stop
@@ -45,9 +45,8 @@ fn as_read<O: TaskData>(output: &O) -> Outcome<O> {
         Ok(value) => value,
         Err(error) => return Outcome::from(Err(error)),
     };
-    let size = value.to_string().len();
-    if size > MAX_VALUE_BYTES {
-        return Outcome::Failed(format!("the output is {size} bytes; the limit is {} KiB", MAX_VALUE_BYTES / 1024));
+    if let Err(error) = refuse_unstorable(&value, "output") {
+        return Outcome::Failed(error);
     }
     match decode(value) {
         Ok(output) => Outcome::Succeeded(output),

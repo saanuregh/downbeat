@@ -138,34 +138,6 @@ impl OverrideRequest {
     }
 }
 
-/// What a pause holds: one schedule's occurrences, every run of one task or on one queue, or every
-/// run of every task. A word this version does not know is refused.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PauseKind {
-    /// One schedule's occurrences.
-    Schedule,
-    /// Every run of one task.
-    #[default]
-    Task,
-    /// Every run on one queue.
-    Queue,
-    /// Every run of every task; its name is `all`.
-    All,
-}
-
-impl PauseKind {
-    /// The word, as the RPC and the database write it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PauseKind::Schedule => "schedule",
-            PauseKind::Task => "task",
-            PauseKind::Queue => "queue",
-            PauseKind::All => "all",
-        }
-    }
-}
-
 /// `backfills.start`: a task, run for each of its dates in a range. Unknown fields are
 /// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +146,7 @@ pub struct BackfillRequest {
     /// The task.
     pub task: String,
     /// One of the task's schedules: each date's input comes from it, when `input` is not given.
-    /// Backfill runs have no expiry.
+    /// The schedule's window does not apply to them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
     /// The first date, included.
@@ -199,7 +171,7 @@ impl BackfillRequest {
     }
 
     /// Which of the task's schedules supplies the input, when [`BackfillRequest::input`] is not
-    /// given. Backfill runs have no expiry.
+    /// given. The schedule's window does not apply to the runs.
     #[must_use]
     pub fn schedule(mut self, schedule: impl Into<String>) -> Self {
         self.schedule = Some(schedule.into());

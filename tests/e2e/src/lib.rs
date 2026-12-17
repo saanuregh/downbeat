@@ -261,12 +261,6 @@ pub async fn report(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Follows `dated`, so a backfill's chain reaches a second task.
-#[task]
-pub async fn files_dated(_run: Run, day: Date) -> TaskResult<Date> {
-    Ok(day)
-}
-
 /// Weekdays are the dates `dated` has.
 /// Monday to Friday, as a schedule's `.on` rule.
 fn monday_to_friday(date: Date) -> bool {
@@ -491,11 +485,6 @@ pub async fn times_out_with_a_helper(run: Run, input: Text) -> TaskResult<()> {
     .await
 }
 
-#[task]
-pub async fn leaves_a_process_behind(run: Run) -> TaskResult<()> {
-    run.run_program(shell("sleep 300 & echo started")).await
-}
-
 fn basics(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(echo);
     pipeline.task(shout).after(echo);
@@ -541,7 +530,6 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(per_account).one_at_a_time_per("account");
     pipeline.task(exits);
     pipeline.task(fails_with_a_text_output);
-    pipeline.task(leaves_a_process_behind);
     pipeline.task(times_out_with_a_helper).timeout(1.seconds());
     pipeline.task(panics_while_prepared).accepts(tested_then_panics).retries(1).retry_after(1.seconds()).retry_on([
         Failure::Error,
@@ -605,7 +593,6 @@ fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
         .keep_chains_at_most(20)
         .schedule(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
     pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
-    pipeline.task(files_dated).after(dated);
     pipeline.task(notes_dated).after(dated);
     pipeline.task(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
     pipeline.task(dated).dates(weekdays).schedule(daily_at(time!("06:00")).on(monday_to_friday));

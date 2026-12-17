@@ -9,7 +9,7 @@ use downbeat::rpc::types::CalendarDay;
 use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::rpc::{Rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished, utc_today};
+use support::{Database, SOON, eventually, finished, until_run, utc_today};
 use uuid::Uuid;
 
 const READS_NO_DATE: &str = "tries_unless_already_done";
@@ -42,19 +42,14 @@ async fn fire(database: &Database, schedule: &str) {
 
 /// The run `schedule` created; it must create one.
 async fn scheduled_run(database: &Database, schedule: &str) -> Uuid {
-    let created = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE schedule = '{schedule}' AND started_by = 'schedule'
-                 UNION ALL SELECT 1 FROM downbeat.run_history WHERE schedule = '{schedule}' AND started_by = 'schedule')"
-    );
+    let created =
+        format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE schedule = '{schedule}' AND started_by = 'schedule')");
     eventually(&database.pool, &created, SOON).await;
-    sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE schedule = $1 AND started_by = 'schedule'
-         UNION ALL SELECT run_id FROM downbeat.run_history WHERE schedule = $1 AND started_by = 'schedule'",
-    )
-    .bind(schedule)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE schedule = $1 AND started_by = 'schedule'")
+        .bind(schedule)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
 }
 
 /// How the run `schedule` created ended: its status and skip code.
@@ -69,37 +64,23 @@ fn ran() -> (String, Option<String>) {
 }
 
 #[tokio::test]
-async fn a_scheduled_run_goes_ahead_after_a_failure() {
+async fn only_a_real_success_with_the_same_input_for_the_same_date_counts() {
     let database = Database::fresh().await;
     let rpc = product(&database).await;
     let fail = rpc.app.finished_dir.join("fail-tries");
     std::fs::write(&fail, "").unwrap();
     assert_eq!(by_hand(&rpc, &database, "same").await.1, "failed");
     std::fs::remove_file(&fail).unwrap();
-
-    fire(&database, READS_NO_DATE).await;
-    assert_eq!(scheduled_outcome(&database, READS_NO_DATE).await, ran(), "a failure is not the work done");
-}
-
-#[tokio::test]
-async fn a_dry_run_success_does_not_count() {
-    let database = Database::fresh().await;
-    let rpc = product(&database).await;
-    let rehearsal = rpc.start(READS_NO_DATE, &json!({ "text": "same" })).dry_run().send().await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, rehearsal, SOON).await.status, "succeeded");
-
-    fire(&database, READS_NO_DATE).await;
-    assert_eq!(scheduled_outcome(&database, READS_NO_DATE).await, ran(), "a dry run did none of the work");
-}
-
-#[tokio::test]
-async fn another_input_does_not_count() {
-    let database = Database::fresh().await;
-    let rpc = product(&database).await;
     assert_eq!(by_hand(&rpc, &database, "other").await.1, "succeeded");
+    let same = || json!({ "text": "same" });
+    let rehearsal = rpc.start(READS_NO_DATE, &same()).dry_run().send().await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, rehearsal, SOON).await.status, "succeeded");
+    let yesterday = utc_today().yesterday().unwrap();
+    let earlier = rpc.start(READS_NO_DATE, &same()).for_date(yesterday).send().await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
 
     fire(&database, READS_NO_DATE).await;
-    assert_eq!(scheduled_outcome(&database, READS_NO_DATE).await, ran(), "the schedule's input is `same`");
+    assert_eq!(scheduled_outcome(&database, READS_NO_DATE).await, ran(), "none of the four is this work done");
 }
 
 #[tokio::test]
@@ -110,8 +91,7 @@ async fn a_scheduled_run_waits_for_the_same_work_then_skips() {
     std::fs::write(&hold_file, "").unwrap();
     let held = rpc.start(READS_NO_DATE, &json!({ "text": "same" })).send().await.unwrap().run_id();
     // Begun: its function has been called, so a later request cannot join it.
-    let begun = format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{held}' AND calls > 0)");
-    eventually(&database.pool, &begun, SOON).await;
+    until_run(&database.pool, held, "calls > 0").await;
 
     fire(&database, READS_NO_DATE).await;
     let waiting = scheduled_run(&database, READS_NO_DATE).await;
@@ -142,19 +122,6 @@ async fn run_now_is_not_skipped() {
 }
 
 #[tokio::test]
-async fn a_task_whose_function_takes_no_date_counts_only_its_date() {
-    let database = Database::fresh().await;
-    let rpc = product(&database).await;
-    let yesterday = utc_today().yesterday().unwrap();
-    let earlier =
-        rpc.start(READS_NO_DATE, &json!({ "text": "same" })).for_date(yesterday).send().await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, earlier, SOON).await.status, "succeeded");
-
-    fire(&database, READS_NO_DATE).await;
-    assert_eq!(scheduled_outcome(&database, READS_NO_DATE).await, ran(), "yesterday's success is another date's work");
-}
-
-#[tokio::test]
 async fn a_dated_task_counts_only_its_date() {
     let database = Database::fresh().await;
     let rpc = product(&database).await;
@@ -182,14 +149,12 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
                              WHERE schedule = '{schedule}' AND run_id = '{by}' AND skipped_because = 'already_done')"
         );
         eventually(&database.pool, &recorded, SOON).await;
-        let made: i64 = sqlx::query_scalar(
-            "SELECT (SELECT count(*) FROM downbeat.run WHERE schedule = $1 AND started_by = 'schedule')
-                  + (SELECT count(*) FROM downbeat.run_history WHERE schedule = $1 AND started_by = 'schedule')",
-        )
-        .bind(schedule)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+        let made: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE schedule = $1 AND started_by = 'schedule'")
+                .bind(schedule)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
         assert_eq!(made, 0, "{schedule}: the work was done, so the occurrence made no run");
     }
 
@@ -207,7 +172,7 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
 
 /// How many runs of `task` have finished.
 async fn finished_runs(database: &Database, task: &str) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = $1")
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1")
         .bind(task)
         .fetch_one(&database.pool)
         .await
@@ -220,8 +185,8 @@ async fn a_child_runs_once_for_the_day_s_work_and_not_for_a_skipped_occurrence()
     let _product = product(&database).await;
     fire(&database, READS_NO_DATE).await;
     assert_eq!(scheduled_outcome(&database, READS_NO_DATE).await, ran());
-    let child = "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                                 WHERE task_name = 'after_tries_unless_already_done' AND status = 'succeeded')";
+    let child = "SELECT EXISTS (SELECT 1 FROM downbeat.run
+                                 WHERE finished_at IS NOT NULL AND task_name = 'after_tries_unless_already_done' AND status = 'succeeded')";
     eventually(&database.pool, child, SOON).await;
 
     // The same occurrence again: its work is done, so it makes no run and starts no child.
@@ -231,7 +196,7 @@ async fn a_child_runs_once_for_the_day_s_work_and_not_for_a_skipped_occurrence()
                          WHERE schedule = '{READS_NO_DATE}' AND skipped_because = 'already_done')"
     );
     eventually(&database.pool, &recorded, SOON).await;
-    let settled = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)";
+    let settled = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL)";
     eventually(&database.pool, settled, SOON).await;
     assert_eq!(finished_runs(&database, READS_NO_DATE).await, 1, "one run of the task");
     assert_eq!(finished_runs(&database, "after_tries_unless_already_done").await, 1, "one run of its child");
@@ -244,12 +209,12 @@ async fn a_run_its_link_started_counts_as_the_work_done() {
     let parent = rpc.start("hands_over_same", &json!(null)).send().await.unwrap().run_id();
     let chain = finished(&database.pool, parent, SOON).await.chain_id;
     let linked = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE task_name = 'linked_unless_already_done' AND chain_id = '{chain}' AND status = 'succeeded')"
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run
+                         WHERE finished_at IS NOT NULL AND task_name = 'linked_unless_already_done' AND chain_id = '{chain}' AND status = 'succeeded')"
     );
     eventually(&database.pool, &linked, SOON).await;
     let by: Uuid = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run_history WHERE task_name = 'linked_unless_already_done' AND chain_id = $1",
+        "SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'linked_unless_already_done' AND chain_id = $1",
     )
     .bind(chain)
     .fetch_one(&database.pool)

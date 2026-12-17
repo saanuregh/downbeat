@@ -24,14 +24,16 @@ for all CLI commands and flags. The source of truth for environment variables is
 
 | Variable | Read by | Default | Purpose |
 | --- | --- | --- | --- |
-| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 15+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
+| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 17+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
 | `DOWNBEAT_DATABASE_PASSWORD` | `server`, `worker`, `migrate`, `health` | None | The database password, taken exactly as written (no URL-encoding), so it can come from an existing secret; a trailing newline counts as part of it. Read only from the environment. |
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
 | `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL`. |
-| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. |
-| `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`). |
+| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats; an `InAppClient` opens up to 4 of its own. |
+| `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
+| `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and modification time | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit when hosts can get the same build with different file times. |
+| `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start` | None | The server to call and the key to call it with. |
 
 downbeat takes its Postgres settings only from these two variables:
 
@@ -41,7 +43,7 @@ downbeat takes its Postgres settings only from these two variables:
   read is set: `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGHOSTADDR`, `PGPASSWORD`, `PGSSLMODE`,
   `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGAPPNAME`, `PGOPTIONS`, `PGPASSFILE`. `~/.pgpass` is
   never read.
-- A server older than Postgres 15 is refused when downbeat connects.
+- A server older than Postgres 17 is refused when downbeat connects.
 
 ## Console and TLS
 
@@ -56,7 +58,9 @@ Setting `DOWNBEAT_CONSOLE_URL` enables the web console with OpenID Connect sign-
 - `DOWNBEAT_COOKIE_KEY` — 64 random bytes in base64 (`openssl rand -base64 64`), shared across all
   servers behind the same console URL.
 - `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in (optional
-  `DOWNBEAT_GROUPS_CLAIM`, `DOWNBEAT_SESSION_IDLE_HOURS`, `DOWNBEAT_SESSION_ABSOLUTE_HOURS`).
+  `DOWNBEAT_GROUPS_CLAIM`, by default `groups`; `DOWNBEAT_SESSION_IDLE_HOURS`, 12; and
+  `DOWNBEAT_SESSION_ABSOLUTE_HOURS`, 24, which is also how long someone removed at the provider may keep
+  access).
 
 To keep console secrets out of task code, run `server` and `worker` as separate processes and pass
 console variables only to `server`.
@@ -69,8 +73,14 @@ console variables only to `server`.
   within `Settings::stop_within` minus `time_to_stop` minus 5 s, ask remaining tasks to stop
   (`run.asked_to_stop()`), kill their process groups after `time_to_stop`, and release unfinished
   runs back to the queue. Match `Settings::stop_within` to your platform's SIGTERM-to-SIGKILL
-  timeout. On an unclean crash (`SIGKILL` or OOM), leased runs wait for `Settings::lease` (default
-  3 min) to expire before the reaper re-queues them.
+  timeout.
+- **Crashes**: when a worker dies (`SIGKILL` or OOM), the reaper takes its runs back about 15 seconds
+  after `Settings::lease` (default 3 min) runs out. A run whose function had not started goes back to
+  the queue. One whose function had started counts a failed try: it runs again while the task has
+  `retries` left, and otherwise ends as failed. The default is no retries.
+- **systemd**: set `KillMode=mixed`, and `TimeoutStopSec` to at least `Settings::stop_within`, so only
+  the worker gets SIGTERM and stops its runs itself. With the default `KillMode=control-group`, the
+  programs that tasks started are stopped at once and their runs fail.
 - **Containers and PID 1**: when a worker runs as PID 1, it reaps killed run process groups itself
   so interrupted `run_program` subprocesses do not stay zombies. Running containers with an init
   process (`docker --init`, ECS `initProcessEnabled`, or `tini`) is still recommended for PID 1
@@ -78,5 +88,14 @@ console variables only to `server`.
 - **Migrations**: by default, roles apply pending `downbeat` schema migrations on start under an
   advisory lock. To migrate in a separate deploy step instead, set
   `definition.migrations(Migrations::Manual)` and run `<binary> migrate` before deploying.
-- **Observability**: attach `definition.on_event(callback)` for finished runs and engine events,
+  `InAppClient::connect` migrates by default too. A schema made by downbeat 0.2 or older cannot be
+  upgraded, and is refused: drop the `downbeat` schema, which deletes its runs and history, and migrate again.
+- **Database privileges**: migrating an empty database needs `CREATE` on the database. Once the schema
+  is up to date, a role needs only `USAGE` on the `downbeat` schema and `SELECT`, `INSERT`, `UPDATE`
+  and `DELETE` on its tables.
+- **Retention**: finished runs are kept for each task's `keep_runs_for` (default 30 days), and those of
+  tasks no longer in the product for at least 90 days. A task's latest success is always kept. Audit
+  rows are kept a year, idempotency keys 7 days, and ended backfills and past overrides 30 days.
+- **Observability**: workers log one `run ended` line for each run they end, with its id, task, status
+  and duration. Attach `definition.on_event(callback)` for finished runs and engine events,
   and `definition.log_link("https://logs.example/runs/{run_id}")` to link runs in the console.

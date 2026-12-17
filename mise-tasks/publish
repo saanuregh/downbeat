@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Publish the crates to crates.io; the release workflow runs this"
+#MISE hide=true
+# Plain bash, so CI runs it without mise. Each crate is published after the ones it depends on, and
+# a version crates.io already has is skipped, so a release that failed halfway can be run again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for crate in downbeat-macros downbeat-client downbeat; do
+  id="$(cargo pkgid --locked -p "$crate")"
+  version="${id##*[#@]}"
+  # The sparse index lists every published version, one JSON object per line. A crate never
+  # published has no file (404); any other failure stops the release.
+  index="$(curl --silent --show-error --write-out '\n%{http_code}' \
+    "https://index.crates.io/${crate:0:2}/${crate:2:2}/${crate}")"
+  status="${index##*$'\n'}"
+  case "$status" in
+    200) published="$(grep -cF "\"vers\":\"${version}\"" <<<"$index" || true)" ;;
+    404) published=0 ;;
+    *)
+      echo "crates.io index answered HTTP $status for $crate" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$published" != 0 ]; then
+    echo "$crate $version is already on crates.io; skipping it"
+    continue
+  fi
+  # Waits until crates.io serves the crate, so the next crate can depend on it.
+  # The index may lag a few minutes behind a publish, so cargo's own answer that the version exists
+  # is a skip too.
+  log="$(mktemp)"
+  if ! cargo publish --locked -p "$crate" 2>&1 | tee "$log"; then
+    grep -qE 'already (exists|uploaded)' "$log" || exit 1
+    echo "$crate $version is already on crates.io; skipping it"
+  fi
+done

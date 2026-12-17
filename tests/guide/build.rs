@@ -1,4 +1,4 @@
-//! Pulls every Rust sample out of the README and every page under `docs/` and writes it into a module the
+//! Pulls every Rust sample out of the READMEs and every page under `docs/` and writes it into a module the
 //! crate compiles. A sample's top-level pieces (separated by blank lines) that parse as items stay
 //! items; the rest become the body of an async function with the usual variables in scope.
 //! Samples that contain "…" are templates of syntax, not code, and are skipped.
@@ -8,7 +8,11 @@ use std::path::Path;
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = vec![root.join("README.md")];
+    let mut files = vec![
+        root.join("README.md"),
+        root.join("crates/downbeat/README.md"),
+        root.join("crates/downbeat-client/README.md"),
+    ];
     let mut pages = Vec::new();
     markdown_under(&root.join("docs"), &mut pages);
     pages.sort();

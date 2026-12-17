@@ -11,7 +11,8 @@
 //!    and a Back link.
 //! 2. With `confirm=yes`, the operation runs (with [`Mode::Apply`]) and the browser is sent on
 //!    (`303 See Other`) to the address `done` gives for its result.
-//! 3. When the operation refuses or fails, the page shows why, with the Back link.
+//! 3. When the operation refuses or fails, the page shows why, with the Back link; with
+//!    [`act_or_form`], the action's own form shows again instead, with why and what was typed.
 
 use std::future::Future;
 
@@ -77,16 +78,61 @@ where
     Fut: Future<Output = Result<Acted<T>, Error>>,
     Done: FnOnce(T) -> String,
 {
+    match moved_on(fields, run, done).await {
+        Ok(moved) => moved,
+        Err(shown) => render_action(page, action, fields, shown),
+    }
+}
+
+/// As [`act`], for an action posted from a form a person types into: a refusal shows that form
+/// again, as `form` renders it from the refusal's status and sentence, so nothing typed is lost.
+pub(crate) async fn act_or_form<T, Run, Fut, Done, Form, FormFut>(
+    page: &Page,
+    action: &Action<'_>,
+    fields: &Fields,
+    run: Run,
+    done: Done,
+    form: Form,
+) -> Response
+where
+    Run: FnOnce(Mode) -> Fut,
+    Fut: Future<Output = Result<Acted<T>, Error>>,
+    Done: FnOnce(T) -> String,
+    Form: FnOnce(StatusCode, String) -> FormFut,
+    FormFut: Future<Output = Response>,
+{
+    match moved_on(fields, run, done).await {
+        Ok(moved) => moved,
+        Err(Shown::Refused(status, message)) => form(status, message).await,
+        Err(shown) => render_action(page, action, fields, shown),
+    }
+}
+
+/// Runs the action in the mode the fields ask for: the redirect after it applied, or what the
+/// page shows instead.
+async fn moved_on<T, Run, Fut, Done>(fields: &Fields, run: Run, done: Done) -> Result<Response, Shown>
+where
+    Run: FnOnce(Mode) -> Fut,
+    Fut: Future<Output = Result<Acted<T>, Error>>,
+    Done: FnOnce(T) -> String,
+{
     let confirmed = fields.get(CONFIRM_FIELD) == Some("yes");
-    let answer = run(if confirmed { Mode::Apply } else { Mode::Preview }).await;
-    let shown = match answer {
-        Ok(Acted::Done(result)) => return Page::see_other(&done(result)),
+    match run(if confirmed { Mode::Apply } else { Mode::Preview }).await {
+        Ok(Acted::Done(result)) => Ok(Page::see_other(&done(result))),
         Ok(Acted::Previewed(preview)) => {
-            Shown::Preview { effects: preview.effects, false_conditions: preview.false_conditions }
+            Err(Shown::Preview { effects: preview.effects, false_conditions: preview.false_conditions })
         }
-        Err(error) => refused(&error),
-    };
-    render_action(page, action, fields, shown)
+        Err(error) => Err(refused(&error)),
+    }
+}
+
+/// Why a form's action was refused, above the form shown again.
+pub(crate) fn refusal(message: &str) -> maud::Markup {
+    html! {
+        div.panel.failed data-test="refused" {
+            p { (message) }
+        }
+    }
 }
 
 /// The same flow for an operation with nothing to preview: unconfirmed, the page shows `effect`;

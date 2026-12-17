@@ -9,7 +9,7 @@ use std::process::{Command, ExitStatus};
 
 use downbeat::{Error, InAppClient};
 use downbeat_e2e::*;
-use support::Database;
+use support::{App, Database, SOON, finished};
 
 /// Runs the test product with these arguments until it exits; its exit status and standard error.
 fn run_product(database: &Database, args: &[&str], env: &[(&str, &str)]) -> (ExitStatus, String) {
@@ -97,10 +97,74 @@ async fn migrate_refuses_a_schema_with_a_newer_breaking_migration() {
     assert!(error.to_string().contains("deploy a newer build"), "{error}");
 }
 
+// 0.2 and older made schema version 1, and its tables are not these.
+#[tokio::test]
+async fn a_schema_made_by_0_2_or_older_is_refused_by_migrate_and_at_start() {
+    let database = Database::fresh().await;
+    sqlx::query("UPDATE downbeat.migration SET version = 1, name = 'initial', breaking = false")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+    let error = downbeat::migrate(&database.url).await.unwrap_err();
+    assert!(matches!(error, downbeat::Error::ReplacedSchema), "{error}");
+    let (status, stderr) = run_product(&database, &["server"], &[]);
+    assert!(!status.success() && stderr.contains("made by downbeat 0.2 or older"), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_newer_migration_that_is_not_breaking_lets_a_server_and_a_client_start() {
+    let database = Database::fresh().await;
+    sqlx::query("INSERT INTO downbeat.migration (version, name, breaking) VALUES (999, 'from the future', false)")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+    let app = App::logging(&database, &["server", "worker"], ScheduleGroup::Base);
+    app.wait_until_logged("server started").await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let run = client.start(noop, Number { n: 1 }).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+}
+
 #[tokio::test]
 async fn migrate_reports_a_database_it_cannot_reach() {
     let error = downbeat::migrate("postgres://nobody@127.0.0.1:1/nothing").await.unwrap_err();
     let downbeat::Error::Database(database) = &error else { panic!("not a database error: {error}") };
     let source = std::error::Error::source(database).expect("the database library's error is kept");
     assert_eq!(source.to_string(), database.to_string());
+}
+
+#[tokio::test]
+async fn a_role_that_may_not_create_schemas_starts_on_a_migrated_database() {
+    let database = Database::fresh().await;
+    let role = format!("engine_{}", uuid::Uuid::new_v4().simple());
+    for statement in [
+        format!("CREATE ROLE {role} LOGIN"),
+        format!("GRANT USAGE ON SCHEMA downbeat TO {role}"),
+        format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA downbeat TO {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement)).execute(&database.pool).await.unwrap();
+    }
+    let url = database.url.replacen("postgres://downbeat@", &format!("postgres://{role}@"), 1);
+    assert_ne!(url, database.url);
+    let client = InAppClient::connect(definition, &url).await.unwrap();
+    client.start(noop, Number { n: 1 }).await.unwrap();
+    client.start(noop, Number { n: 2 }).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP OWNED BY {role}"))).execute(&database.pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn every_constraint_of_the_schema_is_named() {
+    let database = Database::fresh().await;
+    // The endings Postgres gives the names it makes up. Its names for NOT NULL are left alone.
+    let unnamed: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint
+          WHERE connamespace = 'downbeat'::regnamespace AND contype <> 'n' AND conname ~ '_(pkey|fkey|key|check|excl)[0-9]*$'",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(unnamed, Vec::<String>::new());
 }

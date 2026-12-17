@@ -5,7 +5,8 @@
 
 use downbeat::jiff::SignedDuration;
 use downbeat::prelude::*;
-use downbeat::testing::{BackfillState, Pause, SimRunStatus, Simulator};
+use downbeat::rpc::types::{BackfillState, RunStatus};
+use downbeat::testing::{Pause, Schedules, Simulator};
 use downbeat::{Event, Outcome, StartedBy, time};
 
 use super::date;
@@ -38,29 +39,11 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
         assert_eq!(spec.program(), "/bin/sh");
         Outcome::Succeeded(())
     });
-    // Pause unrelated demo pipelines so assertions focus cleanly on market_hours + after_close + upkeep.
-    for sched in [
-        "sync_north",
-        "sync_south",
-        "sync_east",
-        "settle_north",
-        "settle_south",
-        "refresh_tokens",
-        "expire_tokens",
-        "clear_intraday_quotes",
-        "next_morning_summary",
-        "send_invoices",
-        "close_ledger",
-        "close_ledger_saturday",
-        "poll_feed",
-        "backup_database",
-        "refresh_scrip_master",
-        "import_trades",
-        "upload_report",
-        "fail_once",
-        "time_out_once",
-    ] {
-        sim.pause(Pause::schedule(sched));
+    // Pause the other pipelines' schedules, so the assertions see only these.
+    for schedule in Schedules::of(definition_for(Deployment::Production)).unwrap().names() {
+        if !["fetch_prices", "daily_report", "housekeeping"].contains(&schedule.as_str()) {
+            sim.pause(Pause::schedule(schedule)).unwrap();
+        }
     }
 
     // 1. Simulate a Thursday morning outage from 09:00 to 10:30 IST -> catches up 10:15 and drops 09:15 & 09:45!
@@ -79,9 +62,9 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     //    and real `daily_report` runs at 16:00 once `fetch_prices.done_on_same_date()` is met.
     sim.run_day(thursday).await;
     assert_eq!(sim.runs_of(daily_report).len(), 1);
-    assert_eq!(sim.runs_of(daily_report)[0].status, SimRunStatus::Succeeded);
+    assert_eq!(sim.runs_of(daily_report)[0].status, RunStatus::Succeeded);
     assert_eq!(sim.runs_of(daily_report)[0].output_as::<String>().as_deref(), Some("report for 2026-12-24 written"));
-    assert!(sim.runs_of(export_csv).iter().all(|r| r.status == SimRunStatus::Succeeded));
+    assert!(sim.runs_of(export_csv).iter().all(|r| r.status == RunStatus::Succeeded));
     assert!(!sim.is_overdue(daily_report));
 
     // 3. Run through the 3-day holiday weekend (Fri Dec 25 holiday + Sat 26 + Sun 27):
@@ -107,7 +90,7 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     });
     sim.run_day(monday).await;
     assert_eq!(sim.runs_of(daily_report).len(), 2, "Monday daily_report succeeded");
-    assert_eq!(sim.runs_of(daily_report)[1].status, SimRunStatus::Succeeded);
+    assert_eq!(sim.runs_of(daily_report)[1].status, RunStatus::Succeeded);
     assert!(!sim.is_overdue(daily_report));
 
     // 5. Ordered backfill over Thu..Mon skips holiday + weekend automatically and runs Thu then Mon in order.

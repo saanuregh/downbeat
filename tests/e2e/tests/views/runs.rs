@@ -7,12 +7,10 @@ use crate::support;
 
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{
-    Page, PauseKind, PauseRequest, QueueView, QueuedBecause, RunStatus, RunView, RunsQuery, ScheduleView, StartedBy,
-    TaskView,
+    Page, PauseKind, PauseRequest, QueueView, QueuedBecause, RunStatus, RunView, RunsQuery, ScheduleView, TaskView,
 };
-use downbeat_e2e::Number;
-use support::rpc::{Rpc, input, local_rpc, local_rpc_without_worker};
-use support::{Database, SOON, eventually, finished};
+use support::Database;
+use support::rpc::{Rpc, local_rpc_without_worker};
 use uuid::Uuid;
 
 fn id(n: u128) -> Uuid {
@@ -32,7 +30,7 @@ INSERT INTO downbeat.pause (kind, name, until, paused_by, note) VALUES
     ('queue', 'quick', '2999-01-01 00:00:00+00', 'bob', 'maintenance'),
     ('task', 'noop', '2020-01-01 00:00:00+00', 'carol', 'ended long ago');
 
-INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                   status, reason, started_at, finished_at, dry_run, for_date)
 SELECT gen_random_uuid(), 'noop', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000c00'::uuid, now(),
        'succeeded', 'Succeeded.', now() - interval '10 seconds', now(), false, CURRENT_DATE
@@ -47,7 +45,7 @@ SELECT gen_random_uuid(), 'single', 'default', 0, now(), 'client', '00000000-000
   FROM generate_series(1, 5);
 
 INSERT INTO downbeat.run (run_id, task_name, queue, status, run_at, due_at, started_by, chain_id, input, turn_key,
-                          calls, failures, queued_because, queued_reason, lease_owner, lease_expires_at,
+                          calls, failures, queued_because, reason, lease_owner, lease_expires_at,
                           function_started_at, started_at, progress, checkpoint, created_at, for_date)
 SELECT run_id::uuid, task, queue, state, run_at, now() - interval '1 second' * n, 'client',
        '00000000-0000-0000-0000-000000000c00'::uuid, '{\"n\": 1}'::jsonb, turn_key, calls, failures, because, reason, owner,
@@ -300,7 +298,7 @@ async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_
     .unwrap();
     // `expected_often` has waited since a failure an hour ago, so it is overdue.
     sqlx::query(
-        "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, started_at, finished_at, dry_run, for_date)
          VALUES (gen_random_uuid(), 'expected_often', 'default', 0, now(), 'client',
                  '00000000-0000-0000-0000-000000000c00', now() - interval '1 hour', 'failed', 'Failed.',
@@ -377,7 +375,7 @@ async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_wait
     assert_eq!(default.queued_because.values().sum::<i64>(), 500, "{:?}", default.queued_because);
 }
 
-/// 16.4 in the API: a scheduled task that never ran is overdue once its expected wait has passed
+/// A scheduled task that never ran is overdue once its expected wait has passed
 /// since its schedule was first registered, in the tasks list and the single task alike.
 #[tokio::test]
 async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
@@ -403,26 +401,4 @@ async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
         listed,
         "the list and the single task agree, but for the dates only the single task reads"
     );
-}
-
-#[tokio::test]
-async fn the_api_shows_a_queued_run_as_queued_and_a_running_run_as_running() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    database.hold("naps").await;
-
-    let run = rpc.start_task_with("naps", input(&Number { n: 4000 })).await.run_id();
-    let queued = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
-    assert_eq!((queued.status, queued.started_by), (RunStatus::Queued, StartedBy::Client));
-
-    database.release().await;
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND calls > 0)"),
-        SOON,
-    )
-    .await;
-    assert_eq!(rpc.call::<RunView>(Request::RunsGet { id: run }).await.status, RunStatus::Running);
-    finished(&database.pool, run, SOON).await;
-    assert_eq!(rpc.call::<RunView>(Request::RunsGet { id: run }).await.status, RunStatus::Succeeded);
 }

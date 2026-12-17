@@ -5,7 +5,6 @@
 use crate::rpc::types::QueuedBecause;
 use jiff::Timestamp;
 use sqlx::PgConnection;
-use sqlx::postgres::types::PgInterval;
 use uuid::Uuid;
 
 use super::interval;
@@ -19,10 +18,14 @@ pub(crate) struct LostRow {
     pub(crate) chain_id: Uuid,
     pub(crate) fence: i64,
     pub(crate) lease_owner: Option<String>,
-    pub(crate) failures: i16,
+    pub(crate) failures: i32,
     #[sqlx(try_from = "super::pg_time::OptTimestamp")]
     pub(crate) function_started_at: Option<Timestamp>,
     pub(crate) cancel_requested_by: Option<String>,
+    /// The database's now, read in the same statement, so a lost call's times never use this
+    /// host's clock.
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) db_now: Timestamp,
 }
 
 /// A queued run a sweep may end.
@@ -35,9 +38,9 @@ pub(crate) struct QueuedRow {
     pub(crate) schedule: Option<String>,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) due_at: Timestamp,
-    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
-    pub(crate) expires_at: Option<Timestamp>,
-    pub(crate) queued_reason: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) expires_at: Timestamp,
+    pub(crate) reason: Option<String>,
     pub(crate) queued_because: Option<QueuedBecause>,
 }
 
@@ -50,7 +53,8 @@ pub(crate) async fn lost(
     after: Uuid,
 ) -> sqlx::Result<Vec<LostRow>> {
     sqlx::query_as(
-        "SELECT run_id, task_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by
+        "SELECT run_id, task_name, chain_id, fence, lease_owner, failures, function_started_at, cancel_requested_by,
+                now() AS db_now
            FROM downbeat.run
           WHERE status = 'running' AND lease_expires_at < now() - $1 AND run_id > $3
           ORDER BY run_id LIMIT $2 FOR UPDATE SKIP LOCKED",
@@ -77,7 +81,7 @@ pub(crate) async fn expired(
     after: Uuid,
 ) -> sqlx::Result<Vec<QueuedRow>> {
     sqlx::query_as(concat!(
-        "SELECT run_id, task_name, chain_id, fence, schedule, due_at, expires_at, queued_reason,
+        "SELECT run_id, task_name, chain_id, fence, schedule, due_at, expires_at, reason,
                     CASE WHEN (queued_because IS NULL OR queued_because IN ('no_free_worker', 'scheduled_later'))
                               AND EXISTS (SELECT 1 FROM downbeat.pause p
                                            WHERE ((p.kind = 'task' AND p.name = r.task_name)
@@ -92,41 +96,6 @@ pub(crate) async fn expired(
     ))
     .bind(limit)
     .bind(after)
-    .fetch_all(executor)
-    .await
-}
-
-/// Up to `limit` queued runs after `after`, each created and due longer ago than its task's
-/// `start_within`: `limits` for `tasks` (in the same order), `unknown_task_limit` for a task not in
-/// `tasks`. A run counts from the later of the two, so one created after its due time, such as a
-/// schedule's occurrence fired late after downtime, still gets its whole `start_within`. `shortest`,
-/// the least of all the limits, bounds the read of the `run_waiting` index on `created_at`, so one
-/// statement serves every limit.
-pub(crate) async fn waited_too_long(
-    executor: impl sqlx::PgExecutor<'_>,
-    tasks: &[&str],
-    limits: &[PgInterval],
-    unknown_task_limit: PgInterval,
-    shortest: PgInterval,
-    limit: i64,
-    after: Uuid,
-) -> sqlx::Result<Vec<QueuedRow>> {
-    sqlx::query_as(
-        "SELECT r.run_id, r.task_name, r.chain_id, r.fence, r.schedule, r.due_at, r.expires_at, r.queued_reason,
-                r.queued_because
-           FROM downbeat.run r
-           LEFT JOIN unnest($1::text[], $2::interval[]) AS l(task_name, waited) ON l.task_name = r.task_name
-          WHERE r.status = 'queued' AND r.created_at < now() - $5
-            AND r.created_at < now() - COALESCE(l.waited, $6) AND r.due_at < now() - COALESCE(l.waited, $6)
-            AND r.run_id > $4
-          ORDER BY r.run_id LIMIT $3 FOR UPDATE OF r SKIP LOCKED",
-    )
-    .bind(tasks)
-    .bind(limits)
-    .bind(limit)
-    .bind(after)
-    .bind(shortest)
-    .bind(unknown_task_limit)
     .fetch_all(executor)
     .await
 }

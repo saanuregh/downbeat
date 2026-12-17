@@ -1,4 +1,4 @@
-//! A schedule's own window (spec section 5, rule 7): stored on each run it makes when it fires, as
+//! A schedule's own window: stored on each run it makes when it fires, as
 //! the run's expiry, with the `Firing` schedule group. A run that expires alerts
 //! unless its entry or the schedule that made it says `.expire_quietly()`.
 
@@ -15,12 +15,13 @@ use super::firing::{due_only, events, fire, firing, registered};
 
 /// The run the schedule made: its id, due time and expiry.
 async fn made_by(pool: &PgPool, schedule: &str) -> (Uuid, Timestamp, Option<Timestamp>) {
-    let (id, due_at, expires_at): (Uuid, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>) =
-        sqlx::query_as("SELECT run_id, due_at, expires_at FROM downbeat.run WHERE schedule = $1")
-            .bind(schedule)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let (id, due_at, expires_at): (Uuid, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>) = sqlx::query_as(
+        "SELECT run_id, due_at, expires_at FROM downbeat.run WHERE finished_at IS NULL AND schedule = $1",
+    )
+    .bind(schedule)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     (id, due_at.to_jiff(), expires_at.map(jiff_sqlx::Timestamp::to_jiff))
 }
 
@@ -33,7 +34,7 @@ async fn expire(pool: &PgPool, run: Uuid) -> (String, bool) {
         .unwrap();
     let engine = measure::Engine::new(firing()).unwrap();
     assert_eq!(engine.sweep(pool).await, Vec::<String>::new());
-    sqlx::query_as("SELECT status, expired_quietly FROM downbeat.run_history WHERE run_id = $1")
+    sqlx::query_as("SELECT status, expired_quietly FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
         .bind(run)
         .fetch_one(pool)
         .await
@@ -77,10 +78,12 @@ async fn catching_up_stops_at_an_occurrence_past_its_schedule_s_start_by() {
     due_only(pool, &["starts_by_midnight"], Timestamp::now() - SignedDuration::from_hours(24)).await;
     fire(pool).await;
 
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE schedule = 'starts_by_midnight'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'starts_by_midnight'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(runs, 0, "its latest start has passed, so the occurrence makes no run");
     let dropped = events(pool, "starts_by_midnight", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");

@@ -45,6 +45,7 @@ pub(crate) async fn pause(
                 "Would hold every run of every task {until_text}. Running ones continue; schedules still create runs, which wait."
             ),
             PauseKind::Queue => format!("Would hold every run on queue {name} {until_text}. Running ones continue."),
+            PauseKind::Unknown => unreachable!("known_target refuses an unknown kind"),
         };
         return Ok(Acted::preview(vec![effect], Vec::new()));
     }
@@ -103,10 +104,18 @@ pub(crate) fn known_target(ops: &Operations, kind: PauseKind, name: &str) -> Res
         PauseKind::Schedule => known_schedule(&ops.registry, name).map(|_| ()),
         PauseKind::Task => task(&ops.registry, name).map(|_| ()),
         PauseKind::Queue => {
-            let known = ops.registry.tasks.values().any(|task| task.spec.limits.queue.name() == name);
-            if known { Ok(()) } else { Err(Error::NotFound(format!("no task in this build uses queue {name}"))) }
+            if ops.registry.uses_queue(name) {
+                Ok(())
+            } else {
+                Err(Error::NotFound(reasons::unused_queue(name)))
+            }
+        }
+        // Any other name would hold every run and show nowhere.
+        PauseKind::All if name != PauseKind::EVERYTHING => {
+            Err(Error::NotFound(format!("the pause of everything is named {}, not {name}", PauseKind::EVERYTHING)))
         }
         PauseKind::All => Ok(()),
+        PauseKind::Unknown => Err(Error::BadRequest("a pause of an unknown kind".to_owned())),
     }
 }
 

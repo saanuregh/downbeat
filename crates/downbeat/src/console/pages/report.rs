@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::console::components::{Clock, data_table, duration, heading, path_segment, with_query};
 use crate::console::{Console, PageCtx, PageResult, Section};
-use crate::rpc::types::{DayReport, Report, TaskReport};
+use crate::rpc::types::{DayReport, ReportedRun, TaskReport};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/report", get(report))
@@ -61,7 +61,6 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             _ => date.strftime("%a %d").to_string(),
         })
         .collect();
-    let [failed, expired, warned] = yesterday_runs(report, clock, now);
     page.ok(html! {
         (heading(clock, "Report", Some("How each task did, day by day")))
         nav.filters data-test="spans" {
@@ -99,75 +98,42 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             }
         }))
         h2 { "Failed yesterday" }
-        (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &failed))
+        (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &report.failed_yesterday, clock, now))
         h2 { "Expired yesterday" }
         (yesterday_table(
             "expired-yesterday",
             "No expired run from yesterday that needs attention is in the history.",
-            &expired,
+            &report.expired_yesterday,
+            clock,
+            now,
         ))
         h2 { "Warned yesterday" }
         (yesterday_table(
             "warned-yesterday",
             "No run from yesterday that succeeded with warnings is in the history.",
-            &warned,
+            &report.warned_yesterday,
+            clock,
+            now,
         ))
     })
 }
 
-/// One of yesterday's failed, expired or warned runs, as the tables show it.
-struct YesterdayRun {
-    id: uuid::Uuid,
-    task: String,
-    reason: String,
-    ended: String,
-    log: Option<String>,
-}
-
-/// The report's lists of yesterday's failed, expired and warned runs, as the tables show them.
-fn yesterday_runs(daily: Report, clock: Clock<'_>, now: Timestamp) -> [Vec<YesterdayRun>; 3] {
-    let listed = |id, task, reason, finished_at, log| YesterdayRun {
-        id,
-        task,
-        reason,
-        ended: clock.short(finished_at, now),
-        log,
-    };
-    [
-        daily
-            .failed_yesterday
-            .into_iter()
-            .map(|run| listed(run.run_id, run.task, run.reason, run.finished_at, run.log_link))
-            .collect(),
-        daily
-            .expired_yesterday
-            .into_iter()
-            .map(|run| listed(run.run_id, run.task, run.reason, run.finished_at, run.log_link))
-            .collect(),
-        daily
-            .warned_yesterday
-            .into_iter()
-            .map(|run| listed(run.run_id, run.task, run.reason, run.finished_at, run.log_link))
-            .collect(),
-    ]
-}
-
 /// Yesterday's failed, expired or warned runs.
-fn yesterday_table(test: &str, empty: &str, runs: &[YesterdayRun]) -> Markup {
+fn yesterday_table(test: &str, empty: &str, runs: &[ReportedRun], clock: Clock<'_>, now: Timestamp) -> Markup {
     data_table(
         test,
         runs.len(),
         empty,
         html! {
             tr { th { "Reason" } th { "Task" } th { "Ended" } th { "Run" } }
-            @for YesterdayRun { id, task, reason, ended, log } in runs {
+            @for ReportedRun { run_id: id, task, reason, finished_at, log_link, .. } in runs {
                 tr {
                     td { (reason) }
                     td { a href=(format!("/tasks/{}", path_segment(task))) { (task) } }
-                    td { (ended) }
+                    td { (clock.short(*finished_at, now)) }
                     td {
                         a.mono href=(format!("/runs/{id}")) { (crate::reasons::short(*id)) }
-                        @if let Some(log) = log {
+                        @if let Some(log) = log_link {
                             " "
                             a href=(log) rel="noreferrer" { "Logs" }
                         }

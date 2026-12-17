@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Before any cargo command that may rewrite Cargo.lock, so a stale lockfile fails here and not at
+# release time, where publishing uses --locked.
+cargo metadata --locked --format-version 1 >/dev/null
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 # The workspace turns on downbeat-client's sqlx feature; services build it without, so check that too.
@@ -12,9 +15,13 @@ cargo clippy -p downbeat-client --all-targets -- -D warnings
 # and headless/worker-only binaries may disable the default console feature.
 cargo clippy -p downbeat --all-targets -- -D warnings
 cargo clippy -p downbeat --no-default-features --all-targets -- -D warnings
+# A product's build: this crate's own test targets turn the `testing` feature on, so leave them out.
+cargo clippy -p downbeat --no-default-features -- -D warnings
+cargo clippy -p downbeat -- -D warnings
 cargo test -q -p downbeat-client
-shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust mise-tasks/demo mise-tasks/postgres.sh
-# mise installs actionlint; CI's runners do not have it, and GitHub reads the workflow itself.
+shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust \
+  mise-tasks/demo mise-tasks/postgres.sh mise-tasks/publish mise-tasks/audit .github/install-tools.sh
+# mise and CI install actionlint; a plain checkout may lack it, and GitHub reads the workflows itself.
 if command -v actionlint >/dev/null; then
   actionlint
 fi
@@ -22,5 +29,13 @@ mise-tasks/check-links
 mise-tasks/check-vocabulary
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p downbeat -p downbeat-client -p downbeat-macros
 cargo run -q -p downbeat --example market -- check >/dev/null
+# Packages each crate, so a missing file or field fails here and not at release time. Not built from
+# the packages: between releases a sibling resolves to the last one made with the same version.
+# --allow-dirty, so it runs on uncommitted changes too.
+cargo package --locked --allow-dirty --no-verify -q -p downbeat-macros -p downbeat-client -p downbeat
 
 mise-tasks/test-rust
+# Last, so a new advisory against a dependency does not hide other failures.
+if command -v cargo-audit >/dev/null; then
+  mise-tasks/audit
+fi

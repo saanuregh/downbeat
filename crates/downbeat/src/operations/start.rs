@@ -11,10 +11,11 @@ use crate::evaluate;
 use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::plan::{PlanSource, ScheduleOverride};
+use crate::schedule::plan::PlanSource;
 use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::start_options::StartOptions;
-use crate::starting::{self, CheckedStart};
+use crate::starting::{self, CheckedStart, StartKey};
+use crate::store::idempotency::{self, Earlier};
 use crate::store::{history, overrides, pauses, runs};
 use crate::task::KeyedInput;
 
@@ -107,11 +108,7 @@ pub(crate) async fn start_schedule(
         if pauses::schedule_paused(&ops.pool, name).await? {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }
-        let overrides = overrides::on_date(&ops.pool, &[name], occurrence.date())
-            .await?
-            .into_iter()
-            .map(ScheduleOverride::from)
-            .collect::<Vec<_>>();
+        let overrides = overrides::in_range(&ops.pool, &[name], occurrence.date(), occurrence.date()).await?;
         match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()) {
             Ok((DayPlan::Off(reason), PlanSource::Override)) => {
                 effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
@@ -157,7 +154,43 @@ async fn start_asked(
         .map_err(|error| Error::BadInput(format!("the input does not match {name}'s input type: {error}")))?;
     starting::refuse_dry_run(found, request.dry_run).map_err(Error::BadInput)?;
     let options = StartOptions::from_request(request);
+    if let Some(Idempotency { scope, key }) = &idempotency {
+        starting::check_key(scope, key)?;
+    }
+    // A schedule run now keys on its schedule too, so one key cannot cross a task's schedules. The
+    // date compared is the one the request named, so a retry the next day is still the same request.
+    let idempotency = idempotency.map(|Idempotency { scope, key }| StartKey {
+        scope,
+        key: match &schedule {
+            Some(schedule) => format!("schedule {schedule}: {key}"),
+            None => key,
+        },
+        for_date: request.for_date,
+    });
+    let request = CheckedStart {
+        task: name.to_owned(),
+        input,
+        input_hash,
+        turn_value,
+        options,
+        started_by: actor.started_by(),
+        actor: Some(actor.audit_name().to_owned()),
+        idempotency,
+        schedule,
+        for_date,
+    };
     if mode == Mode::Preview {
+        if let Some(keyed) = request.keyed() {
+            match idempotency::earlier(&ops.pool, &keyed).await? {
+                Some(Earlier::Same(run_id)) => {
+                    effects.push(repeated_effect(run_id));
+                    return Ok(Acted::preview(effects, Vec::new()));
+                }
+                Some(Earlier::Different) => return Err(starting::key_used_for_another_request()),
+                None => {}
+            }
+        }
+        let CheckedStart { input, input_hash, options, .. } = request;
         let registry = &ops.registry;
         let now = Timestamp::now();
         let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;
@@ -167,27 +200,16 @@ async fn start_asked(
         effects.extend(date_effects(registry, found, Some(&input), date, ignore, options.timeout, due)?);
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
     }
-    let request = CheckedStart {
-        task: name.to_owned(),
-        input,
-        input_hash,
-        turn_value,
-        options,
-        started_by: actor.started_by(),
-        actor: Some(actor.audit_name().to_owned()),
-        // A schedule run now keys on its schedule too, so one key cannot cross a task's schedules.
-        idempotency: idempotency.map(|Idempotency { scope, key }| {
-            let key = match &schedule {
-                Some(schedule) => format!("schedule {schedule}: {key}"),
-                None => key,
-            };
-            (scope, key)
-        }),
-        schedule,
-        for_date,
-    };
     let started = starting::start(&ops.pool, &ops.registry, request).await?;
     Ok(Acted::Done(started))
+}
+
+/// What a preview says when an earlier start with the same key and request answers instead.
+fn repeated_effect(run_id: uuid::Uuid) -> String {
+    format!(
+        "Would answer with run {}, which an earlier start with this key created; nothing new would start.",
+        reasons::short(run_id)
+    )
 }
 
 /// `for_date` is the run's date, from `Registry::start_date`.
@@ -202,7 +224,8 @@ async fn preview_start(
 ) -> Result<Acted<Started>, Error> {
     let name = found.spec.name;
     let queued = runs::queued_for_same_work(&ops.pool, name, for_date, input_hash).await?;
-    effects.push(format!("Would run {name} for {for_date}."));
+    let dry = if options.dry_run { " as a dry run" } else { "" };
+    effects.push(format!("Would run {name} for {for_date}{dry}."));
     match queued {
         Some(run_id) if !options.deliberate() => {
             effects

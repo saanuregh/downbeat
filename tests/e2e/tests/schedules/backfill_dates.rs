@@ -1,5 +1,5 @@
 //! Backfills driven by two servers at once, ignoring overrides and passing over dates the task's
-//! rule turns off (spec section 8).
+//! rule turns off.
 
 use crate::support;
 
@@ -11,11 +11,7 @@ use downbeat::rpc::types::{BackfillRequest, Done};
 use jiff::civil::Date;
 use sqlx::PgPool;
 use support::rpc::{Rpc, local_rpc_in};
-use support::{App, Database, eventually};
-
-fn date(text: &str) -> Date {
-    text.parse().unwrap()
-}
+use support::{App, Database, date, eventually};
 
 async fn start_backfill(rpc: &Rpc, task: &str, from: &str, to: &str) -> i64 {
     let request = BackfillRequest::new(task, date(from), date(to));
@@ -25,7 +21,7 @@ async fn start_backfill(rpc: &Rpc, task: &str, from: &str, to: &str) -> i64 {
 
 async fn backfilled_dates(pool: &PgPool, task: &str) -> Vec<Date> {
     let rows: Vec<jiff_sqlx::Date> = sqlx::query_scalar(
-        "SELECT for_date FROM downbeat.run_history WHERE task_name = $1 AND started_by = 'backfill' ORDER BY created_at",
+        "SELECT for_date FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 AND started_by = 'backfill' ORDER BY created_at",
     )
     .bind(task)
     .fetch_all(pool)

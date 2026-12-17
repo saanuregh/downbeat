@@ -1,14 +1,13 @@
-//! Ending a run: the one routine every ending goes through. In one transaction it moves the run to
-//! the history and creates the children that its ending starts.
+//! Ending a run: the one routine every ending goes through. In one transaction it records how the run
+//! ended and creates the children that its ending starts.
 
 use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
-use jiff::Timestamp;
-use jiff::civil::Date;
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgPool};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::runs::{Call, NewRun, Place, create};
+use super::runs::{Call, NewRun, Place, RunRow, create};
 use crate::registry::Registry;
 
 /// Everything recorded about a run's ending.
@@ -68,52 +67,6 @@ impl Ending {
     }
 }
 
-/// A finished run, as stored.
-#[derive(Debug, Clone, FromRow)]
-pub(crate) struct HistoryRow {
-    pub(crate) run_id: Uuid,
-    pub(crate) task_name: String,
-    pub(crate) queue: String,
-    pub(crate) priority: i16,
-    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
-    pub(crate) due_at: Timestamp,
-    pub(crate) started_by: StartedBy,
-    pub(crate) schedule: Option<String>,
-    pub(crate) chain_id: Uuid,
-    pub(crate) parents: Vec<Uuid>,
-    pub(crate) input: Option<Value>,
-    pub(crate) input_hash: Option<String>,
-    #[sqlx(try_from = "jiff_sqlx::Date")]
-    pub(crate) for_date: Date,
-    pub(crate) turn_key: Option<String>,
-    pub(crate) dry_run: bool,
-    pub(crate) without_children: bool,
-    pub(crate) calls: i32,
-    pub(crate) failures: i16,
-    pub(crate) interruptions: i16,
-    pub(crate) call_log: Value,
-    pub(crate) actor: Option<String>,
-    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
-    pub(crate) created_at: Timestamp,
-    pub(crate) status: RunStatus,
-    pub(crate) skipped_because: Option<SkippedBecause>,
-    pub(crate) failed_because: Option<FailedBecause>,
-    pub(crate) reason: String,
-    pub(crate) error_chain: Option<Vec<String>>,
-    pub(crate) output: Option<Value>,
-    pub(crate) stderr_tail: Option<String>,
-    pub(crate) warnings: Option<Vec<String>>,
-    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
-    pub(crate) started_at: Option<Timestamp>,
-    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
-    pub(crate) finished_at: Timestamp,
-    pub(crate) marked_by: Option<String>,
-    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
-    pub(crate) marked_at: Option<Timestamp>,
-    pub(crate) note: Option<String>,
-    pub(crate) expired_quietly: bool,
-}
-
 /// A chain, read under its lock.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LockedChain {
@@ -121,7 +74,7 @@ pub(crate) struct LockedChain {
 }
 
 /// Takes the chain's lock: its row, `FOR NO KEY UPDATE`, so two holders take turns while inserting
-/// a run or history row in the chain, whose reference takes only a key-share lock, never waits for
+/// a run in the chain, whose reference takes only a key-share lock, never waits for
 /// it. Everything that changes a chain takes it first, so two parents that end at the same instant
 /// never miss each other. `None` when there is no such chain.
 pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<LockedChain>> {
@@ -133,25 +86,10 @@ pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) ->
     Ok(cancelled_at.map(|cancelled_at| LockedChain { cancelled: cancelled_at.is_some() }))
 }
 
-/// Ends a run, if it still has this fence. Returns the history row, or `None` when the run had
-/// changed hands and nothing was written.
+/// Ends a run of `task_name`, if it still has this fence. Returns the finished run, or `None` when
+/// the run had changed hands and nothing was written. Only a success of a task that has children
+/// can create runs, so only it takes the chain's lock; any other ending is one statement.
 pub(crate) async fn end(
-    pool: &PgPool,
-    registry: &Registry,
-    run_id: Uuid,
-    chain_id: Uuid,
-    fence: i64,
-    ending: Ending,
-) -> sqlx::Result<Option<HistoryRow>> {
-    if ending.status != RunStatus::Succeeded {
-        return move_to_history(pool, run_id, fence, &ending, registry.on_event.is_some()).await;
-    }
-    end_with_chain_lock(pool, registry, run_id, chain_id, fence, ending).await
-}
-
-/// Ends a run whose task name is known: takes the 1-round-trip fast path when no children can be
-/// created (non-succeeded status or a leaf task with no `.after` followers).
-pub(crate) async fn end_for_task(
     pool: &PgPool,
     registry: &Registry,
     task_name: &str,
@@ -159,9 +97,9 @@ pub(crate) async fn end_for_task(
     chain_id: Uuid,
     fence: i64,
     ending: Ending,
-) -> sqlx::Result<Option<HistoryRow>> {
+) -> sqlx::Result<Option<RunRow>> {
     if ending.status != RunStatus::Succeeded || registry.children_created(task_name, false).next().is_none() {
-        return move_to_history(pool, run_id, fence, &ending, registry.on_event.is_some()).await;
+        return finish(pool, run_id, fence, &ending, registry.on_event.is_some()).await;
     }
     end_with_chain_lock(pool, registry, run_id, chain_id, fence, ending).await
 }
@@ -173,7 +111,7 @@ async fn end_with_chain_lock(
     chain_id: Uuid,
     fence: i64,
     ending: Ending,
-) -> sqlx::Result<Option<HistoryRow>> {
+) -> sqlx::Result<Option<RunRow>> {
     let mut transaction = pool.begin().await?;
     // A run keeps its chain, so a chain that is gone means the run is gone too.
     let Some(chain) = lock_chain(&mut transaction, chain_id).await? else { return Ok(None) };
@@ -190,8 +128,8 @@ pub(crate) async fn end_locked(
     fence: i64,
     ending: &Ending,
     chain: LockedChain,
-) -> sqlx::Result<Option<HistoryRow>> {
-    let Some(row) = move_to_history(&mut *connection, run_id, fence, ending, registry.on_event.is_some()).await? else {
+) -> sqlx::Result<Option<RunRow>> {
+    let Some(row) = finish(&mut *connection, run_id, fence, ending, registry.on_event.is_some()).await? else {
         return Ok(None);
     };
     if !row.without_children {
@@ -200,38 +138,35 @@ pub(crate) async fn end_locked(
     Ok(Some(row))
 }
 
-/// One statement moves the row: the run leaves `run` and enters `run_history` together, or, when
-/// the fence has moved on, neither happens. With `delivered`, the product has an `on_event`, and the
-/// run waits for it in `run_delivery`.
-async fn move_to_history(
+/// Records the ending, or nothing when the fence has moved on. The raised fence makes every later
+/// write of the run's last holder, such as a heartbeat in flight, change nothing. With `delivered`,
+/// the product has an `on_event`, and the run waits for it in `run_delivery`.
+async fn finish(
     executor: impl sqlx::PgExecutor<'_>,
     run_id: Uuid,
     fence: i64,
     ending: &Ending,
     delivered: bool,
-) -> sqlx::Result<Option<HistoryRow>> {
-    let call = ending.call.as_ref().map(|call| serde_json::to_value(call).unwrap_or(Value::Null));
+) -> sqlx::Result<Option<RunRow>> {
     sqlx::query_as(
-        "WITH gone AS (DELETE FROM downbeat.run WHERE run_id = $1 AND fence = $2 RETURNING *),
-              ended AS (
-                INSERT INTO downbeat.run_history (
-                    run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
-                    input_hash, turn_key, dry_run, without_children, calls, failures, interruptions,
-                    call_log, actor, created_at, status, skipped_because, failed_because, reason, error_chain, output,
-                    stderr_tail, warnings, started_at, for_date, expired_quietly)
-                SELECT run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id, parents, input,
-                       input_hash, turn_key, dry_run, without_children, calls, failures + $3, interruptions,
-                       CASE WHEN $4::jsonb IS NULL THEN call_log ELSE downbeat.append_call(call_log, $4::jsonb) END,
-                       actor, created_at, $5, $6, $7, $8, $9, $10, $11, $12, started_at, for_date, $14
-                  FROM gone
+        "WITH ended AS (
+                UPDATE downbeat.run
+                   SET finished_at = now(), fence = fence + 1, failures = failures + $3,
+                       call_log = CASE WHEN $4::jsonb IS NULL THEN call_log
+                                       ELSE downbeat.append_call(call_log, $4::jsonb) END,
+                       status = $5, skipped_because = $6, failed_because = $7, reason = $8, error_chain = $9,
+                       output = $10, stderr_tail = $11, warnings = $12, expired_quietly = $14,
+                       lease_owner = NULL, lease_expires_at = NULL, function_started_at = NULL, queued_because = NULL,
+                       progress = NULL, checkpoint = NULL, cancel_requested_by = NULL
+                 WHERE run_id = $1 AND fence = $2
                 RETURNING *),
               waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)
          SELECT * FROM ended",
     )
     .bind(run_id)
     .bind(fence)
-    .bind(i16::from(ending.failed_call))
-    .bind(call)
+    .bind(i32::from(ending.failed_call))
+    .bind(ending.call.as_ref().map(Json))
     .bind(ending.status)
     .bind(ending.skipped_because)
     .bind(ending.failed_because)
@@ -258,10 +193,10 @@ pub(crate) async fn mark_succeeded(
     by: &str,
     note: &str,
     delivered: bool,
-) -> sqlx::Result<Option<HistoryRow>> {
+) -> sqlx::Result<Option<RunRow>> {
     sqlx::query_as(
         "WITH marked AS (
-             UPDATE downbeat.run_history SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3,
+             UPDATE downbeat.run SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3,
                     marked_by = $4, note = $5, marked_at = now()
               WHERE run_id = $1 AND status = 'failed' RETURNING *),
               waiting AS (
@@ -287,7 +222,7 @@ pub(crate) async fn mark_succeeded(
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,
-    ended: &HistoryRow,
+    ended: &RunRow,
     chain: LockedChain,
 ) -> sqlx::Result<()> {
     if chain.cancelled {
@@ -331,14 +266,14 @@ async fn parents_handing_over(
     chain_id: Uuid,
 ) -> sqlx::Result<Option<Vec<Option<(Uuid, RunStatus)>>>> {
     let rows: Vec<(bool, Option<Uuid>, Option<RunStatus>)> = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = $1 AND chain_id = $2)
-                OR EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = $1 AND chain_id = $2),
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = $1 AND chain_id = $2),
                 latest.run_id, latest.status
            FROM unnest($3::text[]) WITH ORDINALITY AS p(task, position)
            LEFT JOIN LATERAL (
-                SELECT run_id, status FROM downbeat.run_history
-                 WHERE task_name = p.task AND chain_id = $2
-                   AND NOT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = p.task AND chain_id = $2)
+                SELECT run_id, status FROM downbeat.run
+                 WHERE task_name = p.task AND chain_id = $2 AND finished_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM downbeat.run
+                                    WHERE task_name = p.task AND chain_id = $2 AND finished_at IS NULL)
                  ORDER BY finished_at DESC LIMIT 1) latest ON true
           ORDER BY p.position",
     )

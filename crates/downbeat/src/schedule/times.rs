@@ -410,7 +410,7 @@ mod tests {
         }
     }
 
-    // Spec 8.15: the hash covers the times and the zone, not the rule nor the window.
+    // The hash covers the times and the zone, not the rule nor the window.
     #[test]
     fn the_times_hash_changes_with_the_times_and_the_zone_and_not_with_a_rule_or_a_window() {
         use crate::schedule::plan::times_hash;

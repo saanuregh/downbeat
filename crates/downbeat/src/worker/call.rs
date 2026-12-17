@@ -74,11 +74,11 @@ async fn lease_stops(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReas
     }
 }
 
-/// Waits until the lease says the run may be someone else's (lost or unreachable). The grace and a
-/// function's database waits watch this, and the call's main waits watch `lease_stops`, which also
-/// reports a cancel, because the reaper takes the run back 10 s after its lease ends, whatever the
-/// call is doing.
-async fn lease_lost(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReason {
+/// Waits until the lease says the run may be someone else's (lost or unreachable). The grace, a
+/// function's database waits and the writing of the run's decision watch this, and the call's main
+/// waits watch `lease_stops`, which also reports a cancel, because the reaper takes the run back
+/// 10 s after its lease ends, whatever the call is doing.
+pub(super) async fn lease_lost(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReason {
     loop {
         let reason = lease_stops(stop).await;
         if run_may_be_someone_elses(&reason) {
@@ -107,6 +107,9 @@ pub(crate) enum CallEnding {
         code: Option<i32>,
         signal: Option<i32>,
     },
+    /// The child sent a message the worker could not read, so the worker killed it; why it could
+    /// not be read.
+    BrokenMessage(String),
     TimedOut,
     /// The lease said stop.
     Stopped(StopReason),
@@ -208,7 +211,7 @@ pub(crate) async fn function(
                 Some(FromChild::Ended { ending, warnings }) => {
                     // Work that finished during a shutdown is kept, and so is a decision the
                     // function made; a failure after the stop is the stop's doing, and so is an
-                    // `Ok` when the definition says `OkAfterStop::Stopped` (spec 11.2). A timeout
+                    // `Ok` when the definition says `OkAfterStop::Stopped`. A timeout
                     // or a cancel stands whatever ends.
                     let kept = matches!(stop, CallEnding::Interrupted { .. })
                         && !ending.may_be_the_stop()
@@ -288,13 +291,20 @@ async fn answer(
 const EXIT_WITHIN: Duration = Duration::from_secs(1);
 
 /// How a child whose messages stopped ended. The pipe also stops when a message cannot be read,
-/// with the child still alive: it is then killed, so the wait ends.
+/// with the child still alive: it is then killed, and the message is the cause. A child that does
+/// not exit even when killed, such as one stuck in the kernel, is not waited for any longer.
 async fn crashed(child: &mut ChildHandle) -> CallEnding {
+    if let Some(error) = child.broken_message().map(str::to_owned) {
+        kill_and_reap(child).await;
+        return CallEnding::BrokenMessage(error);
+    }
     let status = if let Ok(status) = tokio::time::timeout(EXIT_WITHIN, child.process.wait()).await {
         status
     } else {
         child.process.kill();
-        child.process.wait().await
+        tokio::time::timeout(EXIT_WITHIN, child.process.wait())
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("the child did not exit when killed")))
     };
     match status {
         Ok(status) => {

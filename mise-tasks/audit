@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Check the locked dependencies against the RustSec advisory database"
+# Plain bash, so CI runs it without mise.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# RUSTSEC-2023-0071 (rsa, the Marvin timing attack) needs RSA decryption or signing with a private
+# key. rsa comes in through openidconnect 4, which needs rsa 0.9, the series without the fix; the
+# console only verifies identity token signatures with the provider's public keys.
+# Notices such as RUSTSEC-2026-0543 (chrono is unmaintained, also through openidconnect) print as
+# warnings and do not fail the check: they need no action until a replacement exists upstream.
+cargo audit --ignore RUSTSEC-2023-0071

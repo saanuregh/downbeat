@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::rpc::types::{ChainSummary, LinkKind, LinkView, PipelineNode, PipelineView};
+use crate::rpc::types::{ChainSummary, LinkView, PipelineNode, PipelineView};
 use uuid::Uuid;
 
 use super::{Error, Operations};
@@ -67,7 +67,6 @@ fn pipeline_view(ops: &Operations, name: &str) -> PipelineView {
         .filter_map(|task| ops.registry.task(task))
         .map(|task| PipelineNode {
             task: task.spec.name.to_owned(),
-            link: (!task.links.is_empty()).then_some(LinkKind::After),
             parents: super::parents(task),
             schedules: task.schedules.clone(),
             links: task

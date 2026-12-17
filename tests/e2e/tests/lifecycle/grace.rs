@@ -16,11 +16,13 @@ use downbeat_e2e::process_tasks::{
 };
 use downbeat_e2e::*;
 use support::rpc::{Rpc, input, local_rpc, local_rpc_with};
-use support::{App, Database, SOON, eventually, finished};
+use support::{App, Database, SOON, eventually, finished, until_run};
 use uuid::Uuid;
 
 fn running_function(run: Uuid) -> String {
-    format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)")
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{run}' AND function_started_at IS NOT NULL)"
+    )
 }
 
 /// Sets the run's lease to have expired `seconds` ago, then waits a second, the reaper's chance to
@@ -33,8 +35,8 @@ async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: 
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let (state, failures): (String, i16) =
-        sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE run_id = $1")
+    let (state, failures): (String, i32) =
+        sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
             .bind(run)
             .fetch_one(&database.pool)
             .await
@@ -68,11 +70,12 @@ async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_g
         }
     }
     assert!(taken_back, "not taken back twelve seconds past its lease");
-    let failures: i16 = sqlx::query_scalar("SELECT failures FROM downbeat.run WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let failures: i32 =
+        sqlx::query_scalar("SELECT failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(failures, 1, "taken back as a failed attempt");
 }
 
@@ -127,7 +130,7 @@ async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
 /// Holds the run's row so no heartbeat of it succeeds, until the transaction is committed.
 async fn hold_row(database: &Database, run: Uuid) -> sqlx::Transaction<'static, sqlx::Postgres> {
     let mut blocker = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1 FOR UPDATE")
         .bind(run)
         .execute(&mut *blocker)
         .await
@@ -210,23 +213,6 @@ async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unre
     app.stop();
 }
 
-#[tokio::test]
-async fn a_function_that_ends_during_the_grace_period_is_recorded_as_it_ended() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
-
-    let run = client.start(naps, Number { n: 1500 }).await.unwrap().run_id();
-    eventually(&database.pool, &running_function(run), SOON).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    // Drain (1 s), then the stop is asked and ignored, then time_to_stop (1 s): the nap ends first.
-    app.stop();
-
-    let done = finished(&database.pool, run, Duration::from_secs(1)).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.failures, done.interruptions), (0, 0));
-}
-
 // A step that exits 0, 75 or 76 during a shutdown keeps that ending; another exit is the stop's.
 #[tokio::test]
 async fn a_step_that_ends_by_itself_during_a_shutdown_keeps_its_ending_unless_it_failed() {
@@ -253,11 +239,11 @@ async fn a_step_that_ends_by_itself_during_a_shutdown_keeps_its_ending_unless_it
 
     let mut endings = Vec::new();
     for run in &runs {
-        let ending: (String, Option<String>, Option<String>, i16, i16) = sqlx::query_as(
-            "SELECT status, queued_because, NULL::text, failures, interruptions FROM downbeat.run WHERE run_id = $1
+        let ending: (String, Option<String>, Option<String>, i32, i32) = sqlx::query_as(
+            "SELECT status, queued_because, NULL::text, failures, interruptions FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1
              UNION ALL
              SELECT status, NULL::text, coalesce(skipped_because, failed_because), failures, interruptions
-             FROM downbeat.run_history WHERE run_id = $1",
+             FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
         )
         .bind(run)
         .fetch_one(&database.pool)
@@ -324,64 +310,50 @@ async fn running_stops_as_told(rpc: &Rpc, database: &Database, text: &str, timeo
     let mut request = input(&Text { text: text.into() });
     request.timeout_seconds = timeout;
     let run = rpc.start_task_with("stops_as_told", request).await.run_id();
-    let stored =
-        format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND checkpoint IS NOT NULL)");
-    eventually(&database.pool, &stored, SOON).await;
+    until_run(&database.pool, run, "checkpoint IS NOT NULL").await;
     run
 }
 
-// Rule 11.2: an error after the stop is the stop's doing, so a shutdown requeues the run.
+// An error after the stop is the stop's doing, so a shutdown requeues the run. `Ok` and
+// `fail_without_retry` are the function's own answers, so it keeps those.
 #[tokio::test]
-async fn an_error_after_a_shutdown_asked_the_function_to_stop_is_an_interruption() {
+async fn a_shutdown_requeues_a_function_s_error_and_keeps_its_ok_and_its_failure() {
     let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let run = running_stops_as_told(&rpc, &database, "error", None).await;
+    let slots = [("DOWNBEAT_QUEUES", "default=4")];
+    let rpc = local_rpc_with(&database, &["server", "worker"], ScheduleGroup::Base, &slots).await;
+    let error = running_stops_as_told(&rpc, &database, "error", None).await;
+    let ok = running_stops_as_told(&rpc, &database, "ok", None).await;
+    let fail = running_stops_as_told(&rpc, &database, "fail", None).await;
+    let nap = rpc.start_task("naps", Number { n: 1500 }).await.run_id();
+    eventually(&database.pool, &running_function(nap), SOON).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Drain (1 s), then the stop is asked, which the nap ignores, then time_to_stop (1 s): it ends first.
     rpc.app.stop();
 
-    let (state, because, failures, interruptions, reason): (String, Option<String>, i16, i16, Option<String>) =
-        sqlx::query_as(
-            "SELECT status, queued_because, failures, interruptions, queued_reason FROM downbeat.run WHERE run_id = $1",
-        )
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let done = finished(&database.pool, nap, SOON).await;
+    assert_eq!((done.status.as_str(), done.failures, done.interruptions), ("succeeded", 0, 0), "{}", done.reason);
+
+    let (state, because, failures, interruptions, reason): (String, Option<String>, i32, i32, String) = sqlx::query_as(
+        "SELECT status, queued_because, failures, interruptions, reason FROM downbeat.run WHERE run_id = $1",
+    )
+    .bind(error)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!((state.as_str(), because.as_deref()), ("queued", Some("no_free_worker")), "back to the queue");
     assert_eq!((failures, interruptions), (0, 1), "an interruption, not a failed attempt");
-    let reason = reason.unwrap_or_default();
     assert!(reason.contains("continuing from its checkpoint"), "{reason}");
     assert!(reason.contains("stopped at row 500"), "the function's own words are kept: {reason}");
-}
 
-// Rule 11.2: `fail_without_retry` is the function's own decision, so a shutdown keeps it, as it keeps `Ok`.
-#[tokio::test]
-async fn fail_after_a_shutdown_asked_the_function_to_stop_is_kept() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let run = running_stops_as_told(&rpc, &database, "fail", None).await;
-    rpc.app.stop();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("task_failed")),
-        "{}",
-        done.reason
-    );
-}
-
-// Rule 11.2: by default a shutdown keeps an `Ok` the function returns after the stop.
-#[tokio::test]
-async fn ok_after_a_shutdown_asked_the_function_to_stop_is_kept() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let run = running_stops_as_told(&rpc, &database, "ok", None).await;
-    rpc.app.stop();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    let done = finished(&database.pool, ok, SOON).await;
+    assert_eq!((done.status.as_str(), done.failures, done.interruptions), ("succeeded", 0, 0), "{}", done.reason);
     assert_eq!(done.output, Some(serde_json::json!({ "text": "ok" })));
+    let done = finished(&database.pool, fail, SOON).await;
+    let ending = (done.status.as_str(), done.failed_because.as_deref());
+    assert_eq!(ending, ("failed", Some("task_failed")), "{}", done.reason);
 }
 
-// Rule 11.2: with `OkAfterStop::Stopped`, that `Ok` is the stop's, so the run goes back to the
+// With `OkAfterStop::Stopped`, that `Ok` is the stop's, so the run goes back to the
 // queue as interrupted and its output is not stored.
 #[tokio::test]
 async fn ok_after_a_shutdown_asked_the_function_to_stop_is_an_interruption_when_the_definition_says_so() {
@@ -401,48 +373,39 @@ async fn ok_after_a_shutdown_asked_the_function_to_stop_is_an_interruption_when_
     rpc.app.stop();
 
     for run in [run, step] {
-        let (state, failures, interruptions): (String, i16, i16) =
-            sqlx::query_as("SELECT status, failures, interruptions FROM downbeat.run WHERE run_id = $1")
-                .bind(run)
-                .fetch_one(&database.pool)
-                .await
-                .unwrap();
+        let (state, failures, interruptions): (String, i32, i32) = sqlx::query_as(
+            "SELECT status, failures, interruptions FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+        )
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
         assert_eq!((state.as_str(), failures, interruptions), ("queued", 0, 1), "back to the queue, spending no retry");
-        let stored: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
+        let output: Option<serde_json::Value> = sqlx::query_scalar("SELECT output FROM downbeat.run WHERE run_id = $1")
             .bind(run)
             .fetch_one(&database.pool)
             .await
             .unwrap();
-        assert!(!stored, "the run did not finish, so its output is not stored");
+        assert_eq!(output, None, "its output is not stored");
     }
 }
 
-// Rule 9.4: after a timeout, the timeout decides the ending, whatever the function returns.
+// A timeout or a cancel decides the ending, whatever the function returns once asked to stop; the
+// same error before any stop fails the run as an error.
 #[tokio::test]
-async fn an_error_after_a_timeout_asked_the_function_to_stop_is_a_timeout() {
+async fn an_error_is_a_timeout_or_a_cancel_once_one_asked_the_function_to_stop() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
-    let run = running_stops_as_told(&rpc, &database, "error", Some(1)).await;
-    let done = finished(&database.pool, run, SOON).await;
+    let timed_out = running_stops_as_told(&rpc, &database, "error", Some(1)).await;
+    let done = finished(&database.pool, timed_out, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
-}
 
-// Rule 9.4: after a cancel, the cancel decides the ending, whatever the function returns.
-#[tokio::test]
-async fn an_error_after_a_cancel_asked_the_function_to_stop_is_a_cancel() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let run = running_stops_as_told(&rpc, &database, "error", None).await;
-    rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
-    let done = finished(&database.pool, run, SOON).await;
+    let cancelled = running_stops_as_told(&rpc, &database, "error", None).await;
+    rpc.call::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await;
+    let done = finished(&database.pool, cancelled, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
-}
 
-#[tokio::test]
-async fn the_same_error_before_any_stop_fails_the_run() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let run = rpc.start_task_with("stops_as_told", input(&Text { text: "error now".into() })).await.run_id();
-    let done = finished(&database.pool, run, SOON).await;
+    let unasked = rpc.start_task_with("stops_as_told", input(&Text { text: "error now".into() })).await.run_id();
+    let done = finished(&database.pool, unasked, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
 }

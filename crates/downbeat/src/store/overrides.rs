@@ -2,9 +2,9 @@
 //! write in `schedule_override`.
 
 use crate::schedule::plan::ScheduleOverride;
-use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use jiff_sqlx::ToSqlx;
 use sqlx::PgConnection;
 
@@ -36,22 +36,14 @@ pub(crate) async fn of_schedules(
         .await
 }
 
-/// The overrides of these schedules in the 400 days after `after`, as far as the lists look for
-/// their next runs ([`crate::schedule::plan::MOST_DAYS_AHEAD`]): one statement for all of them.
-pub(crate) async fn in_look_ahead(
-    executor: impl sqlx::PgExecutor<'_>,
-    schedules: &[&str],
-    after: Timestamp,
-) -> sqlx::Result<Vec<OverrideRow>> {
-    // A day either side of the look-ahead covers every zone's local dates.
-    sqlx::query_as(
-        "SELECT * FROM downbeat.schedule_override
-          WHERE schedule = ANY($1) AND date BETWEEN $2::date - 2 AND $2::date + 402",
-    )
-    .bind(schedules)
-    .bind(TimeZone::UTC.to_datetime(after).date().to_sqlx())
-    .fetch_all(executor)
-    .await
+/// The dates to read overrides between to look as far ahead from `after` as the lists do for their
+/// next runs ([`crate::schedule::plan::MOST_DAYS_AHEAD`]): a day either side more than that covers
+/// every zone's local dates.
+pub(crate) fn look_ahead(after: Timestamp) -> (Date, Date) {
+    let today = TimeZone::UTC.to_datetime(after).date();
+    let from = today.checked_sub(Span::new().days(2)).unwrap_or(Date::MIN);
+    let to = today.checked_add(Span::new().days(402)).unwrap_or(Date::MAX);
+    (from, to)
 }
 
 /// The overrides of these schedules between `from` and `to` inclusive: one bounded statement for
@@ -61,8 +53,8 @@ pub(crate) async fn in_range(
     schedules: &[&str],
     from: Date,
     to: Date,
-) -> sqlx::Result<Vec<OverrideRow>> {
-    sqlx::query_as(
+) -> sqlx::Result<Vec<ScheduleOverride>> {
+    let rows: Vec<OverrideRow> = sqlx::query_as(
         "SELECT * FROM downbeat.schedule_override
           WHERE schedule = ANY($1) AND date BETWEEN $2 AND $3
           ORDER BY schedule, date",
@@ -71,20 +63,8 @@ pub(crate) async fn in_range(
     .bind(from.to_sqlx())
     .bind(to.to_sqlx())
     .fetch_all(executor)
-    .await
-}
-
-/// The overrides of these schedules on one date.
-pub(crate) async fn on_date(
-    executor: impl sqlx::PgExecutor<'_>,
-    schedules: &[&str],
-    date: Date,
-) -> sqlx::Result<Vec<OverrideRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) AND date = $2")
-        .bind(schedules)
-        .bind(date.to_sqlx())
-        .fetch_all(executor)
-        .await
+    .await?;
+    Ok(rows.into_iter().map(ScheduleOverride::from).collect())
 }
 
 /// One page of the overrides of these schedules from 30 days ago on, by date and then schedule,
@@ -140,8 +120,11 @@ pub(crate) async fn save(
     .await
 }
 
-/// Removes one override, by id.
-pub(crate) async fn remove(connection: &mut PgConnection, id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM downbeat.schedule_override WHERE override_id = $1").bind(id).execute(connection).await?;
-    Ok(())
+/// Removes one override, by id; false when there was none to remove.
+pub(crate) async fn remove(connection: &mut PgConnection, id: i64) -> sqlx::Result<bool> {
+    let removed = sqlx::query("DELETE FROM downbeat.schedule_override WHERE override_id = $1")
+        .bind(id)
+        .execute(connection)
+        .await?;
+    Ok(removed.rows_affected() > 0)
 }

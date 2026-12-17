@@ -4,6 +4,11 @@
 //! child builds the definition, says it is ready, and then calls the one function the worker asks
 //! for over the socket on that descriptor. The worker kills it when that run ends. It never touches
 //! the engine's tables.
+//!
+//! It catches SIGTERM from its start: a service manager that stops the whole service, as systemd
+//! does by default, sends SIGTERM to every process of it, and the worker, not that signal, decides
+//! how a function stops. A caught signal goes back to its default in a program the child starts, so
+//! such a manager ends a program step at once.
 
 pub(crate) mod protocol;
 
@@ -19,20 +24,25 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use self::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::Definition;
 use crate::registry::Registry;
-use crate::task::{MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, storable_text};
+use crate::task::{
+    MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, holds_nul, storable_text,
+};
 
 /// Answers the running function waits for, by request number.
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
 
 /// Runs the child until the worker closes the socket.
 pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> std::process::ExitCode {
+    if let Err(error) = catch_terminate() {
+        eprintln!("downbeat child: SIGTERM could not be caught, so it would end this run: {error}");
+    }
     // Claim and validate the inherited worker socket synchronously before logging or the Tokio
     // runtime opens any file descriptors of its own, so `from_raw_fd` cannot collide with runtime
     // epoll/eventfds or close an unowned descriptor.
@@ -43,6 +53,7 @@ pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> st
             return std::process::ExitCode::FAILURE;
         }
     };
+    crate::process::prefer_as_victim();
     // A task's log lines go to standard error, each inside a span that names its run.
     crate::cli::init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
@@ -53,6 +64,28 @@ pub(crate) fn main<S>(definition: fn() -> Definition<S>, descriptor: &str) -> st
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+extern "C" fn on_terminate(_signal: libc::c_int) {}
+
+/// Catches SIGTERM with a handler that does nothing, so it no longer ends this process.
+fn catch_terminate() -> std::io::Result<()> {
+    // SAFETY: `sigaction` is a plain C struct, for which all zeros is a valid value, filled in below.
+    #[allow(unsafe_code)]
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = on_terminate as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    action.sa_flags = libc::SA_RESTART;
+    // SAFETY: `sigemptyset` writes only into `action.sa_mask`, and `sigaction` installs a handler that
+    // does nothing, which is async-signal-safe, reading `action` only.
+    #[allow(unsafe_code)]
+    let installed = unsafe {
+        libc::sigemptyset(&raw mut action.sa_mask);
+        libc::sigaction(libc::SIGTERM, &raw const action, std::ptr::null_mut())
+    };
+    if installed == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Validates the worker's inherited socket descriptor, marks it close-on-exec, takes ownership, and
@@ -124,10 +157,12 @@ async fn serve<S>(
     let cancelled = CancellationToken::new();
     let (mut reader, writer) = stream.into_split();
     let (outgoing, receiver) = mpsc::unbounded_channel::<FromChild>();
-    tokio::spawn(write_messages(writer, receiver));
+    let (progress, latest_progress) = watch::channel(None);
+    tokio::spawn(write_messages(writer, receiver, latest_progress));
 
     let pending: Pending = Arc::default();
-    go(&registry, &run, input, checkpoint, cancelled.clone(), &outgoing, &pending);
+    let to_worker = ToWorker { outgoing, progress };
+    go(&registry, &run, input, checkpoint, cancelled.clone(), to_worker, &pending);
     while let Some(message) = protocol::read::<_, ToChild>(&mut reader).await.map_err(socket_error)? {
         match message {
             ToChild::Go { .. } => {
@@ -144,8 +179,40 @@ async fn serve<S>(
     Ok(())
 }
 
-async fn write_messages(mut writer: OwnedWriteHalf, mut receiver: mpsc::UnboundedReceiver<FromChild>) {
-    while let Some(message) = receiver.recv().await {
+/// The function's ways to send to the worker: its messages, in order, and its latest progress.
+struct ToWorker {
+    outgoing: mpsc::UnboundedSender<FromChild>,
+    progress: watch::Sender<Option<String>>,
+}
+
+/// Writes the messages to the worker, and the latest progress whenever the socket has room: a
+/// function that reports progress faster than the worker reads keeps only its newest, not a queue
+/// of all of them. Progress still waiting when the call ends is not sent, as the worker would not
+/// save it.
+async fn write_messages(
+    mut writer: OwnedWriteHalf,
+    mut receiver: mpsc::UnboundedReceiver<FromChild>,
+    mut progress: watch::Receiver<Option<String>>,
+) {
+    let mut progress_open = true;
+    loop {
+        let message = tokio::select! {
+            biased;
+            message = receiver.recv() => match message {
+                Some(message) => message,
+                None => break,
+            },
+            changed = progress.changed(), if progress_open => {
+                if changed.is_err() {
+                    progress_open = false;
+                    continue;
+                }
+                match progress.borrow_and_update().clone() {
+                    Some(text) => FromChild::Progress { text },
+                    None => continue,
+                }
+            }
+        };
         if protocol::write(&mut writer, &message).await.is_err() {
             break;
         }
@@ -158,9 +225,10 @@ fn go(
     input: Value,
     checkpoint: Option<Value>,
     cancelled: CancellationToken,
-    outgoing: &mpsc::UnboundedSender<FromChild>,
+    to_worker: ToWorker,
     pending: &Pending,
 ) {
+    let ToWorker { outgoing, progress } = to_worker;
     let run_id = info.run_id;
     let Some(task) = registry.task(&info.task) else {
         let _ = outgoing.send(FromChild::Ended {
@@ -172,6 +240,7 @@ fn go(
     let body = &task.spec.body;
     let link = Arc::new(ChildLink {
         outgoing: outgoing.clone(),
+        progress,
         pending: Arc::clone(pending),
         registry: Arc::clone(registry),
         time_to_stop: registry.time_to_stop(task),
@@ -209,7 +278,13 @@ pub(crate) fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
     match result {
         Ok(output) => {
             let size = output.to_string().len();
-            if size > MAX_VALUE_BYTES { ChildEnding::OutputTooLarge(size) } else { ChildEnding::Output(output) }
+            if size > MAX_VALUE_BYTES {
+                ChildEnding::OutputTooLarge(size)
+            } else if holds_nul(&output) {
+                ChildEnding::Fail("the output holds a NUL character, which cannot be stored".to_owned())
+            } else {
+                ChildEnding::Output(output)
+            }
         }
         Err(TaskError(TaskEnding::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
         Err(TaskError(TaskEnding::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
@@ -242,6 +317,8 @@ pub(crate) fn panic_message(join: tokio::task::JoinError) -> String {
 /// A running function's way back to the worker.
 struct ChildLink {
     outgoing: mpsc::UnboundedSender<FromChild>,
+    /// The latest progress, which replaces any not sent yet.
+    progress: watch::Sender<Option<String>>,
     pending: Pending,
     registry: Arc<Registry>,
     /// The task's grace, for its program steps.
@@ -264,7 +341,7 @@ impl ChildLink {
 
 impl RunLink for ChildLink {
     fn progress(&self, text: String) {
-        let _ = self.outgoing.send(FromChild::Progress { text: cap_text(text) });
+        self.progress.send_replace(Some(cap_text(text)));
     }
 
     fn warn(&self, text: String) {

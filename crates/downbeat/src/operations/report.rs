@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::rpc::types::{DayReport, ExpiredRun, FailedRun, Report, TaskReport, WarnedRun};
+use crate::rpc::types::{DayReport, Report, ReportedRun, TaskReport};
 use jiff::Span;
 use jiff::civil::Date;
 
@@ -29,9 +29,23 @@ pub(crate) async fn report(ops: &Operations, days: Option<u32>) -> Result<Report
     // report.
     let first = today.saturating_sub(Span::new().days(i64::from(days.max(2) - 1)));
     let rows = report::days(&ops.pool, zone, first).await?;
-    let failed = report::failed_between(&ops.pool, zone, (yesterday, today), MAX_LISTED).await?;
-    let expired = report::expired_between(&ops.pool, zone, (yesterday, today), MAX_LISTED).await?;
-    let warned = report::warned_between(&ops.pool, zone, (yesterday, today), MAX_LISTED).await?;
+    let listed = async |query| -> Result<Vec<ReportedRun>, Error> {
+        let rows = report::listed_between(&ops.pool, query, zone, (yesterday, today), MAX_LISTED).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ReportedRun {
+                log_link: ops.registry.log_link_for(row.run_id),
+                run_id: row.run_id,
+                task: row.task_name,
+                failed_because: row.failed_because,
+                reason: row.reason,
+                finished_at: row.finished_at,
+            })
+            .collect())
+    };
+    let failed_yesterday = listed(report::FAILED_BETWEEN).await?;
+    let expired_yesterday = listed(report::EXPIRED_BETWEEN).await?;
+    let warned_yesterday = listed(report::WARNED_BETWEEN).await?;
 
     let dates: Vec<Date> =
         (0..days).rev().map(|back| today.saturating_sub(Span::new().days(i64::from(back)))).collect();
@@ -50,37 +64,6 @@ pub(crate) async fn report(ops: &Operations, days: Option<u32>) -> Result<Report
         .map(|task| TaskReport {
             task: task.clone(),
             days: dates.iter().map(|date| day_report(*date, by_day.get(&(task.as_str(), *date)).copied())).collect(),
-        })
-        .collect();
-    let failed_yesterday = failed
-        .into_iter()
-        .map(|row| FailedRun {
-            log_link: ops.registry.log_link_for(row.run_id),
-            run_id: row.run_id,
-            task: row.task_name,
-            failed_because: row.failed_because,
-            reason: row.reason,
-            finished_at: row.finished_at,
-        })
-        .collect();
-    let expired_yesterday = expired
-        .into_iter()
-        .map(|row| ExpiredRun {
-            log_link: ops.registry.log_link_for(row.run_id),
-            run_id: row.run_id,
-            task: row.task_name,
-            reason: row.reason,
-            finished_at: row.finished_at,
-        })
-        .collect();
-    let warned_yesterday = warned
-        .into_iter()
-        .map(|row| WarnedRun {
-            log_link: ops.registry.log_link_for(row.run_id),
-            run_id: row.run_id,
-            task: row.task_name,
-            reason: row.reason,
-            finished_at: row.finished_at,
         })
         .collect();
     Ok(Report { zone: zone.to_owned(), days: dates, tasks, failed_yesterday, expired_yesterday, warned_yesterday })

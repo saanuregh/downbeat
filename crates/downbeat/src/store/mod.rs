@@ -24,7 +24,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    /// Connects, refuses a server older than Postgres 15, and brings the schema up to date, or
+    /// Connects, refuses a server older than Postgres 17, and brings the schema up to date, or
     /// with [`Migrations::Manual`] checks that it is.
     pub(crate) async fn connect(
         options: PgConnectOptions,
@@ -47,10 +47,12 @@ impl Store {
     }
 }
 
-/// The refusal of a server whose `server_version_num` is this, when it is older than Postgres 15.
+/// The refusal of a server whose `server_version_num` is this, when it is older than Postgres 17:
+/// before it, a claim reads every queued run it must pass over instead of skipping them inside the
+/// index.
 fn too_old(version_num: i32) -> Option<String> {
-    (version_num < 150_000)
-        .then(|| format!("the database runs Postgres {}; downbeat needs Postgres 15 or newer", version_num / 10_000))
+    (version_num < 170_000)
+        .then(|| format!("the database runs Postgres {}; downbeat needs Postgres 17 or newer", version_num / 10_000))
 }
 
 /// A pool of at most this many connections to the engine's database.
@@ -79,7 +81,7 @@ pub(crate) fn engine_connections(slots: u32) -> u32 {
 /// other statements, or a busy pool could let a held run's lease lapse.
 pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 
-/// "Now" by the database's clock, which every rule uses (spec, preamble). Inside a transaction it
+/// "Now" by the database's clock, which every rule uses. Inside a transaction it
 /// is the transaction's start.
 pub(crate) async fn database_now(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Timestamp> {
     let now: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT now()").fetch_one(executor).await?;
@@ -97,12 +99,14 @@ pub(crate) async fn in_future(executor: impl sqlx::PgExecutor<'_>, at: Timestamp
     sqlx::query_scalar("SELECT $1 > now()").bind(at.to_sqlx()).fetch_one(executor).await
 }
 
-/// A Postgres interval from a duration.
+/// A Postgres interval from a duration, at most a thousand years: a longer one, such as
+/// `Duration::MAX`, would put a time past what Postgres can hold.
 pub(crate) fn interval(duration: Duration) -> sqlx::postgres::types::PgInterval {
+    const LONGEST: i64 = 1_000 * 366 * 86_400 * 1_000_000;
     sqlx::postgres::types::PgInterval {
         months: 0,
         days: 0,
-        microseconds: i64::try_from(duration.as_micros()).unwrap_or(i64::MAX),
+        microseconds: i64::try_from(duration.as_micros()).map_or(LONGEST, |micros| micros.min(LONGEST)),
     }
 }
 
@@ -125,6 +129,7 @@ pub(crate) mod run_lists;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod sweeps;
+pub(crate) mod unknown_names;
 pub(crate) mod workers;
 
 #[cfg(test)]
@@ -132,12 +137,12 @@ mod tests {
     use super::too_old;
 
     #[test]
-    fn too_old_refuses_before_15() {
+    fn too_old_refuses_before_17() {
         assert_eq!(
-            too_old(140_010).as_deref(),
-            Some("the database runs Postgres 14; downbeat needs Postgres 15 or newer")
+            too_old(160_010).as_deref(),
+            Some("the database runs Postgres 16; downbeat needs Postgres 17 or newer")
         );
-        assert_eq!(too_old(150_000), None);
+        assert_eq!(too_old(170_000), None);
         assert_eq!(too_old(180_007), None);
     }
 }

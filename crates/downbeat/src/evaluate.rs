@@ -19,7 +19,7 @@ pub(crate) struct Evaluated {
     /// For `one_at_a_time_per`: the field's value.
     pub(crate) turn_value: Option<String>,
     /// What the task's `accepts` rule found against the input, if anything. It is acted on only
-    /// after the task's `dates` rule, because a date off decides first (spec 6.3).
+    /// after the task's `dates` rule, because a date off decides first.
     pub(crate) not_accepted: Option<NotAccepted>,
     /// For a linked run whose link has `.when_changed()`, unless the run ignores conditions: what
     /// to compare with the child's last success through the link.
@@ -67,7 +67,7 @@ pub(crate) struct HandedOver {
 /// Builds the run's input (for a linked run from what each parent handed over, in the link's
 /// order, once the link's `.when` rule holds; otherwise the stored input), keys it, and, unless
 /// the run ignores conditions, keys what the parents handed over for `.when_changed()` and tests
-/// the input with the task's `accepts` rule (spec 6.3). A run that ignores conditions does not call
+/// the input with the task's `accepts` rule. A run that ignores conditions does not call
 /// the link's `.when` rule either.
 pub(crate) fn evaluate(
     task: &RegisteredTask,

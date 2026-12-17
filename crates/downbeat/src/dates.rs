@@ -97,7 +97,7 @@ impl Window {
         [start_by, finishing, start_within].into_iter().flatten().min_by_key(|latest| latest.at)
     }
 
-    /// What the window allows a call of a run at `now`, in the order a run acts on it (spec 6.9): a
+    /// What the window allows a call of a run at `now`, in the order a run acts on it: a
     /// latest start that has passed, then a `not_before` still to come. `longest_call` is as
     /// [`Window::latest_start`] takes it.
     pub(crate) fn call_at(&self, now: Timestamp, longest_call: Option<Duration>) -> CallAt {

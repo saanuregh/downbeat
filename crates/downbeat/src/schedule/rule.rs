@@ -86,6 +86,7 @@ impl<T: sealed::Answer<Erased = sealed::Time>> WindowTime for T {}
 
 /// The instant a [`WindowTime`] names, a local time read in `zone`; `None` for an `Option` that is
 /// `None`. For the test kit, whose clock takes the same times a time function returns.
+#[cfg(feature = "testing")]
 pub(crate) fn instant_of<T: WindowTime>(time: T, zone: &IanaZone) -> Option<Timestamp> {
     sealed::Answer::erase(time).0.map(|at| at.resolve(zone))
 }

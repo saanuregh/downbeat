@@ -24,6 +24,26 @@ use crate::store::history::LastSuccess;
 use crate::store::runs::Timeout;
 use crate::task::Turn;
 
+/// Which of a task's runs are for the same thing as a run, whatever their dates.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SameInput<'a> {
+    /// Those with its turn key: the same value of the task's `one_at_a_time_per` field.
+    Turn(&'a str),
+    /// Those with its input hash.
+    Hash(&'a str),
+}
+
+impl SameInput<'_> {
+    /// Whether a run with this turn key and input hash is one, for a record with no database.
+    #[cfg(feature = "testing")]
+    pub(crate) fn is(self, turn_key: &str, input_hash: &str) -> bool {
+        match self {
+            SameInput::Turn(key) => turn_key == key,
+            SameInput::Hash(hash) => input_hash == hash,
+        }
+    }
+}
+
 /// The questions the conditions ask about earlier runs. Only real successes count, never a dry
 /// run. Each answer is a future, so the worker can ask the database; a record in memory answers at
 /// once.
@@ -31,11 +51,13 @@ pub(crate) trait History: Sync {
     /// Why an answer could not be read.
     type Error;
 
-    /// The newest date after `date` the task has succeeded for, for `latest_date_only`.
+    /// The newest date after `date` the task has succeeded for with the `same` input, for
+    /// `latest_date_only`.
     fn newest_success_after(
         &self,
         task: &str,
         date: Date,
+        same: SameInput<'_>,
     ) -> impl Future<Output = Result<Option<Date>, Self::Error>> + Send;
 
     /// The latest run that did this work, the same task and input for the same date, for a
@@ -80,8 +102,6 @@ pub(crate) struct RunFacts<'a> {
     /// Its chain was started with `ignore_conditions`: it checks neither the `dates` rule nor the
     /// window.
     pub(crate) chain_ignores_conditions: bool,
-    /// When it became due, from when its task's `start_within` counts.
-    pub(crate) became_due: Timestamp,
     /// The timeout a person gave the run, if any.
     pub(crate) timeout: Option<Timeout>,
     /// The turn the run takes, from its prepared input.
@@ -150,12 +170,17 @@ pub(crate) async fn decide<H: History>(
         }
         Some(NotAccepted::Failed(error)) => return Ok(Fate::not_evaluated(error.clone())),
     }
-    // "Latest" means no newer date has run: older results must never overwrite newer ones. Not
+    // "Latest" means no newer date has run for the same input, so one account's run never stops
+    // another's: older results must never overwrite newer ones. Not
     // "older than today", which would skip a previous-date schedule's runs and runs that waited
     // past midnight.
     let date = run.for_date;
+    let same = match task.spec.limits.turn {
+        Turn::OneAtATimePer(_) => SameInput::Turn(run.turn_key),
+        Turn::SameWork => SameInput::Hash(&prepared.input_hash),
+    };
     if task.spec.latest_date_only
-        && let Some(newer) = history.newest_success_after(task.spec.name, date).await?
+        && let Some(newer) = history.newest_success_after(task.spec.name, date, same).await?
     {
         return Ok(Fate::skipped(SkippedBecause::NotLatestDate, reasons::not_latest_date(date, newer)));
     }
@@ -204,8 +229,7 @@ pub(crate) async fn decide<H: History>(
 }
 
 /// The task's `dates` rule and window about the run's date, which every start obeys, each function
-/// called once: a date the rule is false for is skipped, a run whose latest start (with its
-/// `start_within`) has passed expires, and a date whose `not_before` has not come waits. `None`
+/// called once: a date the rule is false for is skipped, a run whose latest start has passed expires, and a date whose `not_before` has not come waits. `None`
 /// when they let the run go on.
 fn date_and_window(
     registry: &Registry,
@@ -221,7 +245,7 @@ fn date_and_window(
         Ok(None) => {}
     }
     let window = match task.window(date, Some(input), &registry.zone) {
-        Ok(window) => window.with_start_within(run.became_due, task.spec.limits.start_within),
+        Ok(window) => window,
         Err(error) => return Some(Fate::DateRuleFailed(error)),
     };
     match window.call_at(now, registry.longest_call(task, run.timeout)) {
@@ -236,19 +260,33 @@ fn date_and_window(
     }
 }
 
+/// When a run created at `created_at` expires unstarted, as `store::runs::create` works it out in SQL:
+/// its task's `start_within` after it became due, or its schedule's own expiry when that is sooner.
+#[cfg(feature = "testing")]
+pub(crate) fn expiry(
+    scheduled: Option<Timestamp>,
+    due_at: Timestamp,
+    created_at: Timestamp,
+    start_within: std::time::Duration,
+) -> Timestamp {
+    let latest = crate::time::plus(due_at.max(created_at), start_within);
+    scheduled.map_or(latest, |scheduled| scheduled.min(latest))
+}
+
 /// What a queued run's stored times allow at `now`, before any worker may prepare it: past its
 /// `expires_at` the server's sweep ends it, and before its `run_at` no worker claims it. `None`
 /// once it may be claimed. The claim and the sweep test the same times in SQL
 /// (`store/claim.rs`, `store/sweeps.rs`); this is that rule for a caller with no database.
+#[cfg(feature = "testing")]
 pub(crate) fn before_claim(
     registry: &Registry,
     due_at: Timestamp,
     run_at: Timestamp,
-    expires_at: Option<Timestamp>,
+    expires_at: Timestamp,
     now: Timestamp,
 ) -> Option<Fate> {
-    if let Some(expires_at) = expires_at.filter(|expires_at| *expires_at <= now) {
-        return Some(Fate::Expired { reason: reasons::expired(due_at, expires_at, &registry.zone, None) });
+    if expires_at <= now {
+        return Some(Fate::Expired { reason: reasons::expired(due_at, expires_at, &registry.zone, None, None) });
     }
     (run_at > now).then(|| Fate::WaitsUntil { at: run_at, reason: reasons::queued_until(run_at) })
 }
@@ -268,8 +306,7 @@ fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
     schedule.and_then(|name| registry.schedules.get(name)).is_some_and(|s| s.unless_already_done)
 }
 
-/// Checks a task's latest start (`start_by`, `finish_by` less the call's longest duration, or
-/// `start_within` after `became_due`) against `now`. Returns `Ok(Some(reason))` if `now` is past
+/// Checks a task's latest start (`start_by`, or `finish_by` less the call's longest duration) against `now`. Returns `Ok(Some(reason))` if `now` is past
 /// the latest start, `Ok(None)` if the call may still start, or `Err(error)` if a window function
 /// failed. Shared by `worker::prepare::check_latest_start_again`, `testing::test_chain`, and
 /// `testing::Simulator`.
@@ -278,17 +315,14 @@ pub(crate) fn check_latest_start(
     task: &RegisteredTask,
     for_date: Date,
     input: &Value,
-    became_due: Timestamp,
     timeout_override: Option<Timeout>,
     now: Timestamp,
 ) -> Result<Option<String>, String> {
     let spec = &task.spec;
-    let window = if spec.start_by.is_none() && spec.finish_by.is_none() {
-        crate::dates::Window::default()
-    } else {
-        task.window(for_date, Some(input), &registry.zone)?
-    };
-    let window = window.with_start_within(became_due, spec.limits.start_within);
+    if spec.start_by.is_none() && spec.finish_by.is_none() {
+        return Ok(None);
+    }
+    let window = task.window(for_date, Some(input), &registry.zone)?;
     match window.latest_start(registry.longest_call(task, timeout_override)) {
         Some(latest) if now > latest.at => Ok(Some(reasons::past_latest_start(for_date, &latest, &registry.zone))),
         _ => Ok(None),
@@ -306,7 +340,6 @@ mod tests {
     use crate::Definition;
     use crate::state::LazyState;
     use crate::task::{RunsWith, Task, TaskSpec};
-    use crate::units::DurationExt;
 
     #[derive(Clone, Copy)]
     struct WindowedTask;
@@ -329,7 +362,7 @@ mod tests {
     fn check_latest_start_respects_passed_now() {
         let mut def = Definition::without_state("UTC");
         def.pipeline("p", |p| {
-            p.task(WindowedTask).start_by(by_noon).start_within(2.hours());
+            p.task(WindowedTask).start_by(by_noon);
         });
         let registry = Registry::build(def).unwrap();
         let task = registry.task("windowed").unwrap();
@@ -337,12 +370,11 @@ mod tests {
         let due = jiff::tz::TimeZone::UTC.to_timestamp(date.at(11, 0, 0, 0)).unwrap();
 
         assert_eq!(
-            check_latest_start(&registry, task, date, &Value::Null, due, None, due + SignedDuration::from_mins(59)),
+            check_latest_start(&registry, task, date, &Value::Null, None, due + SignedDuration::from_mins(59)),
             Ok(None)
         );
         let expired =
-            check_latest_start(&registry, task, date, &Value::Null, due, None, due + SignedDuration::from_mins(61))
-                .unwrap();
+            check_latest_start(&registry, task, date, &Value::Null, None, due + SignedDuration::from_mins(61)).unwrap();
         assert!(expired.is_some(), "past 12:00 start_by expires");
     }
 }

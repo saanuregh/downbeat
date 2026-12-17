@@ -34,19 +34,6 @@ pub async fn passes_a_value_to_a_step(run: Run, input: Text) -> TaskResult<()> {
     run.run_program(shell("exit 0").args(["sh"]).arg(input.text)).await
 }
 
-/// Its program step says it is not ready (exit 75).
-#[task]
-pub async fn step_not_ready(run: Run) -> TaskResult<()> {
-    run.run_program(shell("echo 'the feed is late' >&2; exit 75")).await
-}
-
-/// Its program step fails with the value of `E2E_SECRET`, which it passes as a secret, on standard
-/// error.
-#[task]
-pub async fn step_fails_with_a_secret(run: Run) -> TaskResult<()> {
-    run.run_program(shell("echo \"the password is $E2E_SECRET\" >&2; exit 4").pass_secret_env(["E2E_SECRET"])).await
-}
-
 /// Its program step writes `<own pid> <helper pid>` to `pids` in the directory its input names,
 /// then waits on a helper; asked to stop, it writes `term` there first.
 #[task]
@@ -62,12 +49,6 @@ pub async fn step_sleeps(run: Run, input: Text) -> TaskResult<()> {
 #[task]
 pub async fn step_looks_for_descriptor_3(run: Run) -> TaskResult<()> {
     run.run_program(shell(r#"[ -e "/proc/$$/fd/3" ] && { echo 'descriptor 3 is open' >&2; exit 1; }; exit 0"#)).await
-}
-
-/// Its program step says on standard error why there is nothing to do, and exits 76.
-#[task]
-pub async fn step_skips(run: Run) -> TaskResult<()> {
-    run.run_program(shell("echo 'no file today' >&2; exit 76")).await
 }
 
 /// Its program step prints the value of `E2E_SECRET`, which it passes as a secret, to standard
@@ -154,10 +135,7 @@ pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(runs_a_step);
     pipeline.task(runs_a_dated_step);
     pipeline.task(passes_a_value_to_a_step);
-    pipeline.task(step_not_ready);
-    pipeline.task(step_skips);
     pipeline.task(step_prints_secrets);
-    pipeline.task(step_fails_with_a_secret);
     pipeline.task(step_sleeps);
     pipeline.task(step_reads_stdin);
     // Retries, so a run that fails once proves the refusal is never retried.

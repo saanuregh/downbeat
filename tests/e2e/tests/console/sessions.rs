@@ -107,21 +107,6 @@ async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in
 }
 
 #[tokio::test]
-async fn a_return_path_longer_than_a_kilobyte_returns_to_the_overview() {
-    let database = Database::fresh().await;
-    let (_provider, console) = setup(&database, BY_DOMAIN).await;
-    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let long = format!("/runs?input={}", "x".repeat(5000));
-    let login =
-        reqwest::Url::parse_with_params(&format!("{}/auth/sign-in", console.base), [("return", &long)]).unwrap();
-    let to_provider = http.get(login).send().await.unwrap();
-    assert_eq!(to_provider.status(), 303, "still sent to the identity provider");
-    let [pending] = set_cookies(&to_provider, SIGN_IN).try_into().expect("a sign-in cookie, not none");
-    let opened = open(&console.cookie_key, pending.split(';').next().unwrap()).unwrap();
-    assert_eq!(opened["return_to"], "/", "{opened}");
-}
-
-#[tokio::test]
 async fn a_session_ends_when_idle_too_long_or_too_old() {
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;
@@ -137,7 +122,7 @@ async fn a_session_ends_when_idle_too_long_or_too_old() {
     let hour = 3600;
 
     assert_eq!(overview(base, &with(now() - 14 * hour, now() - 13 * hour)).await.0, 303, "13 hours without use");
-    assert_eq!(overview(base, &with(now() - 8 * 24 * hour, now())).await.0, 303, "busy, but signed in 8 days ago");
+    assert_eq!(overview(base, &with(now() - 25 * hour, now())).await.0, 303, "busy, but signed in 25 hours ago");
 
     let (status, set) = overview(base, &with(now() - 12 * hour, now() - 11 * hour)).await;
     assert_eq!(status, 200, "11 hours without use");

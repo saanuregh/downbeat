@@ -8,11 +8,8 @@ use downbeat::jiff::{SignedDuration, Timestamp};
 use downbeat::testing::{Firing, Schedules, TestRun};
 use downbeat::{Outcome, time};
 
-mod accounts;
-mod batch;
 mod chains;
 mod commands;
-mod reports;
 mod simulation;
 
 fn date(year: i16, month: i8, day: i8) -> Date {

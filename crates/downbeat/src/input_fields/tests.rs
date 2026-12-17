@@ -57,13 +57,14 @@ fn texts(fields: &[Field]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// The pairs a browser posts for the form as rendered: an unchecked box posts nothing, and a
-/// set list posts a hidden empty pair beside its checked values.
+/// The pairs a browser posts for the form as rendered: an unchecked box posts nothing, an
+/// optional yes or no posts its choice, and a set list posts a hidden empty pair beside its
+/// checked values.
 fn posted(fields: &[Field]) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     for field in fields {
         match &field.current {
-            Current::Text(text) if field.kind == Kind::Boolean && text != "true" => {}
+            Current::Text(text) if field.kind == Kind::Boolean && field.required && text != "true" => {}
             Current::Text(text) => pairs.push((field.name.clone(), text.clone())),
             Current::Picked(values) => {
                 pairs.push((field.name.clone(), String::new()));
@@ -162,9 +163,7 @@ fn is_prefilled_from_an_earlier_input_and_gives_the_same_input_back() {
             ("ratio", "0.5"),
         ]
     );
-    let mut expected = last;
-    expected["since"] = json!("2026-11-01T00:00:00.000Z");
-    assert_eq!(input_from_form(&fields, &posted(&fields), UTC), Ok(expected));
+    assert_eq!(input_from_form(&fields, &posted(&fields), UTC), Ok(last));
 }
 
 #[test]
@@ -325,8 +324,8 @@ fn reads_numbers_texts_and_date_times_as_posted() {
     assert_eq!(read(Kind::Integer(IntegerRange::Any), "+1"), Err(FieldError::WholeNumber));
     assert_eq!(read(Kind::Text(TextKind::Plain), "  spaced "), Ok(json!("  spaced ")));
     assert_eq!(read(Kind::Date, "2026-02-30"), Err(FieldError::Date));
-    assert_eq!(read(Kind::DateTime, "2026-11-20T08:00"), Ok(json!("2026-11-20T08:00:00.000Z")));
-    assert_eq!(read(Kind::DateTime, "2026-11-20T08:00:00+05:30"), Ok(json!("2026-11-20T02:30:00.000Z")));
+    assert_eq!(read(Kind::DateTime, "2026-11-20T08:00"), Ok(json!("2026-11-20T08:00:00Z")));
+    assert_eq!(read(Kind::DateTime, "2026-11-20T08:00:00+05:30"), Ok(json!("2026-11-20T02:30:00Z")));
     assert_eq!(read(Kind::Time, "8:15"), Err(FieldError::Time));
     assert_eq!(FieldError::Time.to_string(), "A time as HH:MM.");
 }
@@ -335,9 +334,9 @@ fn reads_numbers_texts_and_date_times_as_posted() {
 fn reads_a_date_time_without_an_offset_in_the_definitions_zone() {
     let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
     let read = |text: &str| read_text(&Kind::DateTime, true, text, &kolkata);
-    assert_eq!(read("2026-11-20T08:00"), Ok(json!("2026-11-20T02:30:00.000Z")), "08:00 in Kolkata");
-    assert_eq!(read("2026-11-20T08:00:30"), Ok(json!("2026-11-20T02:30:30.000Z")));
-    assert_eq!(read("2026-11-20T08:00:00Z"), Ok(json!("2026-11-20T08:00:00.000Z")), "an offset wins");
+    assert_eq!(read("2026-11-20T08:00"), Ok(json!("2026-11-20T02:30:00Z")), "08:00 in Kolkata");
+    assert_eq!(read("2026-11-20T08:00:30"), Ok(json!("2026-11-20T02:30:30Z")));
+    assert_eq!(read("2026-11-20T08:00:00Z"), Ok(json!("2026-11-20T08:00:00Z")), "an offset wins");
     let new_york = IanaZone::parse("America/New_York").unwrap();
     let skipped = read_text(&Kind::DateTime, true, "2026-03-08T02:30", &new_york);
     assert_eq!(
@@ -352,7 +351,7 @@ fn shows_an_earlier_date_time_as_wall_time_in_the_zone_and_reads_it_back() {
     let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
     let shown = local_date_time("2026-11-01T00:00:00Z", &kolkata);
     assert_eq!(shown, "2026-11-01T05:30:00");
-    assert_eq!(read_text(&Kind::DateTime, true, &shown, &kolkata), Ok(json!("2026-11-01T00:00:00.000Z")));
+    assert_eq!(read_text(&Kind::DateTime, true, &shown, &kolkata), Ok(json!("2026-11-01T00:00:00Z")));
     assert_eq!(local_date_time("not a time", &kolkata), "not a time");
 }
 
@@ -364,4 +363,48 @@ fn refills_the_form_with_what_was_posted() {
     assert_eq!(fields[0].current, Current::Text("8 Nov".to_owned()), "day");
     assert_eq!(fields[3].current, Current::Text("false".to_owned()), "force, not posted, is unchecked");
     assert_eq!(fields[4].current, Current::Text("[".to_owned()), "symbols");
+}
+
+#[test]
+fn a_field_with_a_default_may_be_left_empty_and_is_then_left_out() {
+    let defaulted = FieldShape { has_default: true, ..field("limit", "u32") };
+    let fields = fields(&shape("Defaults", vec![field("needed", "u32"), defaulted]), None);
+    assert_eq!(
+        kinds(&fields),
+        [
+            ("needed", Kind::Integer(IntegerRange::NotNegative), true),
+            ("limit", Kind::Integer(IntegerRange::NotNegative), false)
+        ]
+    );
+    let form = pairs(&[("needed", "3"), ("limit", "")]);
+    assert_eq!(input_from_form(&fields, &form, UTC), Ok(json!({ "needed": 3 })), "serde fills the default in");
+}
+
+#[test]
+fn an_optional_yes_or_no_gives_back_null_true_and_false_as_they_were() {
+    let shape = shape("One", vec![field("x", "Option<bool>")]);
+    for earlier in [json!(null), json!(true), json!(false)] {
+        let input = json!({ "x": earlier });
+        let fields = fields(&shape, Some(&input));
+        assert_eq!(input_from_form(&fields, &posted(&fields), UTC), Ok(input.clone()), "{earlier}");
+        let mut refilled = fields.clone();
+        refill(&mut refilled, &posted(&fields));
+        assert_eq!(input_from_form(&refilled, &posted(&refilled), UTC), Ok(input), "{earlier} after a refill");
+    }
+}
+
+#[test]
+fn an_earlier_date_time_keeps_its_fraction_of_a_second() {
+    let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+    for earlier in ["2026-11-01T00:00:00.123Z", "2026-11-01T00:00:00.123456Z", "2026-11-01T00:00:00Z"] {
+        let shown = local_date_time(earlier, &kolkata);
+        assert_eq!(read_text(&Kind::DateTime, true, &shown, &kolkata), Ok(json!(earlier)), "shown as {shown}");
+    }
+}
+
+#[test]
+fn a_yes_or_no_with_a_default_is_left_out_until_it_is_chosen() {
+    let defaulted = FieldShape { has_default: true, ..field("notify", "bool") };
+    let fields = fields(&shape("Defaults", vec![defaulted]), None);
+    assert_eq!(input_from_form(&fields, &posted(&fields), UTC), Ok(json!({})), "serde fills the default in");
 }

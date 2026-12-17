@@ -196,8 +196,6 @@ pub(crate) fn with_query(address: &str, name: &str, value: Option<&str>) -> Stri
     if query.is_empty() { path.to_owned() } else { format!("{path}?{query}") }
 }
 
-/// What a path segment keeps as written: letters, digits and the other unreserved characters of
-/// RFC 3986.
 /// `text`, such as a task's name, as one segment of a path: every other character percent-encoded,
 /// a space as `%20` and `/` as `%2F`, so the router reads the segment back as `text`.
 pub(crate) fn path_segment(text: &str) -> String {

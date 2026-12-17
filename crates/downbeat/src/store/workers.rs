@@ -6,7 +6,7 @@
 use jiff::Timestamp;
 use sqlx::PgPool;
 
-/// A worker seen this recently is running and serves its queues (spec 2.5.4): the queue views and
+/// A worker seen this recently is running and serves its queues: the queue views and
 /// the `no_free_worker` reason count it.
 macro_rules! seen_running {
     () => {
@@ -25,23 +25,19 @@ pub(crate) use seen_gone;
 /// A worker's row, for the queue views.
 pub(crate) type WorkerRow = (String, serde_json::Value, String, Timestamp);
 
-/// Records a worker that has just started: its queues with their slots, and its build.
-pub(crate) async fn register(pool: &PgPool, worker: &str, queues: serde_json::Value, build: &str) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO downbeat.worker (worker_id, queues, build) VALUES ($1, $2, $3)")
-        .bind(worker)
-        .bind(queues)
-        .bind(build)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// The worker's own heartbeat.
-pub(crate) async fn refresh(pool: &PgPool, worker: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.worker SET last_seen_at = now() WHERE worker_id = $1")
-        .bind(worker)
-        .execute(pool)
-        .await?;
+/// Records that a worker is alive, as it starts and at each of its own heartbeats: its queues with
+/// their slots, and its build. The row is created again when it is missing, such as after pruning
+/// removed it while the worker could not reach the database for a day.
+pub(crate) async fn seen(pool: &PgPool, worker: &str, queues: &serde_json::Value, build: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO downbeat.worker (worker_id, queues, build) VALUES ($1, $2, $3)
+             ON CONFLICT (worker_id) DO UPDATE SET last_seen_at = now()",
+    )
+    .bind(worker)
+    .bind(queues)
+    .bind(build)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

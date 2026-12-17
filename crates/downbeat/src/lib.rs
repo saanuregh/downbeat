@@ -132,7 +132,7 @@ pub fn child_process<S>(definition: fn() -> Definition<S>) -> Option<std::proces
 ///
 /// When the database is not a Postgres URL, gives its password twice, or a variable the database
 /// library would read (`PGHOST`, `PGPASSWORD`…) is set; when it cannot be reached, runs a Postgres
-/// older than 15, or a migration fails.
+/// older than 17, or a migration fails.
 pub async fn migrate(database: impl Into<Postgres>) -> std::result::Result<(), Error> {
     let options = database.into().connect_options_here()?;
     store::Store::connect(options, 1, Migrations::Automatic).await.map(|_| ())
@@ -161,13 +161,12 @@ pub mod __private {
     pub use crate::pipeline::{LinkSpec, one_parent, one_parent_ignored};
     pub use crate::state::LazyState;
     pub use crate::task::{
-        Choices, choices, decode_input, encode_output, field_type_name, run_date, run_dry_run, test_date, test_dry_run,
-        without_fields,
+        Choices, FieldIdentity, NestedIdentity, PlainIdentity, choices, compared_identity, decode_input, encode_output,
+        field_type_name, run_date, run_dry_run, test_date, test_dry_run,
     };
-    pub use crate::task::{CompiledTask, FunctionBody, TaskSpec};
+    pub use crate::task::{FunctionBody, TaskSpec};
     pub use crate::time::parse_time;
     pub use futures_util::future::BoxFuture;
-    pub use inventory;
     pub use jiff::civil::{Date, Time};
     pub use serde::{Serialize, de::DeserializeOwned};
     pub use serde_json::{Value, to_value};

@@ -7,6 +7,7 @@
 mod link;
 mod need;
 
+use std::any::TypeId;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +41,8 @@ impl<S> std::fmt::Debug for Pipeline<S> {
 /// One task in a pipeline, with its triggers and conditions, types erased.
 pub(crate) struct Entry {
     pub(crate) task: TaskSpec,
+    /// The task's handle type, which tells two tasks that share a name from one task named twice.
+    pub(crate) handle: TypeId,
     /// Its schedules from `.schedule(…)`, in the order written.
     pub(crate) schedules: Vec<ScheduleSpec>,
     /// Each `.instead_on(rule, schedules)`, in the order written.
@@ -56,9 +59,14 @@ impl<S> Pipeline<S> {
 
     /// Name a task in this pipeline, then say what starts it and on what conditions. The task takes
     /// the definition's state or none; a task that takes another does not compile here.
+    ///
+    /// The task is stored by its name, which is its function's name unless `#[task(name = "…")]`
+    /// gives another, so renaming the function renames the task and leaves its pauses, queued runs
+    /// and history under the old name; `name = "…"` keeps the old one.
     pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
         self.entries.push(Entry {
             task: J::spec(&self.state),
+            handle: TypeId::of::<J>(),
             schedules: Vec::new(),
             replacements: Vec::new(),
             links: Vec::new(),
@@ -235,7 +243,8 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     }
 
     /// No two runs with the same value of this input field execute at once: the field as the
-    /// input's JSON spells it. Default: runs for the same work take turns.
+    /// input's type writes it to JSON, its serde name when written. Default: runs for the same work
+    /// take turns.
     pub fn one_at_a_time_per(self, field: &'static str) -> Self {
         self.entry.task.limits.turn = Turn::OneAtATimePer(OneAtATimePerField(field));
         self
@@ -311,8 +320,13 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// Skip a run for a date older than one the task has succeeded for, so older results never
-    /// overwrite newer ones; such a task is never backfilled.
+    /// Skip a run for a date older than one the task has succeeded for with the same input, so older
+    /// results never overwrite newer ones; such a task is never backfilled.
+    ///
+    /// Inputs are compared whole, less the fields marked `#[task_data(not_compared)]`. With
+    /// `one_at_a_time_per`, only that field is compared: name it when the input also holds something
+    /// that changes from date to date, such as the date itself, or no two dates share an input and
+    /// nothing is ever skipped.
     pub fn latest_date_only(self) -> Self {
         self.entry.task.latest_date_only = true;
         self

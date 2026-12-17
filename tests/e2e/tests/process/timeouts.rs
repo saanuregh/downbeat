@@ -5,16 +5,13 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::InAppClient;
 use downbeat_e2e::process_tasks::function_times_out_with_a_helper;
-use downbeat_e2e::{Text, definition, *};
-use support::{App, Database, SOON, finished};
+use downbeat_e2e::{Text, *};
+use support::{SOON, finished, started_app};
 
 #[tokio::test]
 async fn a_timed_out_program_leaves_no_helper_process_behind() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let pid_file = app.finished_dir.join("helper.pid");
 
     let run = client.start(times_out_with_a_helper, Text { text: pid_file.display().to_string() }).await.unwrap();
@@ -35,13 +32,11 @@ async fn a_timed_out_program_leaves_no_helper_process_behind() {
     assert!(!survived, "the helper {pid} outlived its program's timeout");
 }
 
-// Rules 9.4 and 10.2 for a function: its child leads its own process group, and stopping the call
+// A function's child leads its own process group, and stopping the call
 // kills that whole group, so a subprocess the function started dies with it.
 #[tokio::test]
 async fn a_timed_out_function_leaves_no_helper_process_behind() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let pid_file = app.finished_dir.join("function-helper.pid");
 
     let run =

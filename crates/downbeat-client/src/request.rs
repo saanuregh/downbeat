@@ -161,6 +161,7 @@ methods! {
     /// `name`): `Done`.
     "pauses.add" => PausesAdd {
         /// What to pause.
+        #[serde(deserialize_with = "crate::types::strict")]
         kind: PauseKind,
         /// The schedule, task or queue; none for `all`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,6 +175,7 @@ methods! {
     /// Ends a pause, named as `pauses.add` names it: `Done`.
     "pauses.remove" => PausesRemove {
         /// What the pause is on.
+        #[serde(deserialize_with = "crate::types::strict")]
         kind: PauseKind,
         /// The schedule, task or queue; none for `all`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +297,20 @@ mod tests {
         assert_eq!(read(json!({ "limit": null })).unwrap(), Request::AuditList { page: PageRequest::new() });
         let huge = read(json!({ "limit": 10_000_000_000_i64 })).unwrap();
         assert_eq!(huge, Request::AuditList { page: PageRequest::new().limit(u32::MAX) });
+    }
+
+    #[test]
+    fn a_pause_of_a_kind_this_version_does_not_know_is_refused() {
+        let read = |kind: &str| {
+            serde_json::from_value::<Request>(
+                json!({ "method": "pauses.remove", "params": { "kind": kind, "name": "w1" } }),
+            )
+        };
+        assert!(read("queue").is_ok());
+        for refused in ["worker", "unknown"] {
+            let error = read(refused).expect_err(refused).to_string();
+            assert!(error.contains("expected one of"), "{refused}: {error}");
+        }
     }
 
     #[test]

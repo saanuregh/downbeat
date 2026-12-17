@@ -1,4 +1,4 @@
-//! A run that waits goes back to the queue after `if_not_ready_wait` (spec 3.5, 4.4).
+//! A run that waits goes back to the queue after `if_not_ready_wait`.
 
 use crate::support;
 

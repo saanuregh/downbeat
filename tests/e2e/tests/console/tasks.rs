@@ -15,9 +15,7 @@ use uuid::Uuid;
 /// Every run of `task`, queued, running or finished: its id, how it was started, and by whom.
 async fn runs_of(pool: &PgPool, task: &str) -> Vec<(Uuid, String, Option<String>, Option<String>)> {
     sqlx::query_as(
-        "SELECT run_id, started_by, actor, schedule FROM downbeat.run WHERE task_name = $1 AND started_by = 'person'
-         UNION ALL
-         SELECT run_id, started_by, actor, schedule FROM downbeat.run_history WHERE task_name = $1 AND started_by = 'person'",
+        "SELECT run_id, started_by, actor, schedule FROM downbeat.run WHERE task_name = $1 AND started_by = 'person'",
     )
     .bind(task)
     .fetch_all(pool)
@@ -106,33 +104,13 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
 }
 
 #[tokio::test]
-async fn the_overview_lists_each_task_whose_last_run_needs_attention() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
-    assert_eq!(console.page("/").await.text("needs-attention").as_deref(), Some("No task's last run needs attention."));
-    for ended in [
-        Ended::new("shout", "expired"),
-        Ended { warned: true, ..Ended::new("echo", "succeeded") },
-        Ended { dry_run: true, ..Ended::new("panics", "failed") },
-        Ended { expired_quietly: true, ..Ended::new("single", "expired") },
-    ] {
-        ended_yesterday(&database.pool, ended).await;
-    }
-
-    let overview = console.page("/").await;
-    let mut listed = overview.texts("needs-attention-task");
-    listed.sort();
-    assert_eq!(listed, ["echo", "shout"], "a loud expiry and a warned success, not a dry run or a quiet expiry");
-    assert_eq!(overview.text("needs-attention-count").as_deref(), Some("2"));
-    assert_eq!(overview.attribute("#needs-attention-count", "href").as_deref(), Some("#needs-attention"));
-    assert!(overview.attribute("h2#needs-attention", "id").is_some(), "the count leads to its section");
-}
-
-#[tokio::test]
 async fn the_overview_shows_counts_attention_failing_schedules_running_overdue_and_pauses() {
     let database = Database::fresh().await;
     let rpc = support::rpc::local_rpc_without_worker(&database).await;
     let console = Console::new(&rpc.base);
+
+    let none = console.page("/").await.text("needs-attention");
+    assert_eq!(none.as_deref(), Some("No task's last run needs attention."));
 
     // Seed 1 running run on `default`, 1 queued run on `quick`, 2 needs-attention tasks,
     // 2 failing schedules, 1 overdue task, and 3 active pauses (task, schedule, queue).
@@ -151,6 +129,8 @@ async fn the_overview_shows_counts_attention_failing_schedules_running_overdue_a
     for ended in [
         Ended::new("shout", "expired"),
         Ended { warned: true, ..Ended::new("echo", "succeeded") },
+        Ended { dry_run: true, ..Ended::new("panics", "failed") },
+        Ended { expired_quietly: true, ..Ended::new("single", "expired") },
         Ended::new("expected_often", "succeeded"),
     ] {
         ended_yesterday(&database.pool, ended).await;
@@ -193,7 +173,13 @@ async fn the_overview_shows_counts_attention_failing_schedules_running_overdue_a
     assert_eq!(overview.text("needs-attention-count").as_deref(), Some("2"));
     assert_eq!(overview.text("paused-count").as_deref(), Some("3"));
 
-    assert_eq!(overview.texts("needs-attention-task"), ["echo", "shout"], "alphabetical by task name");
+    assert_eq!(
+        overview.texts("needs-attention-task"),
+        ["echo", "shout"],
+        "by name, without a dry run or a quiet expiry"
+    );
+    assert_eq!(overview.attribute("#needs-attention-count", "href").as_deref(), Some("#needs-attention"));
+    assert!(overview.attribute("h2#needs-attention", "id").is_some(), "the count leads to its section");
 
     let cannot_fire_links: Vec<String> = overview
         .html
@@ -246,12 +232,11 @@ async fn a_person_starts_a_task_from_its_input_form_and_the_run_names_them() {
     let id_text = id.to_string();
     let heading = run.text("heading").unwrap_or_default();
     assert!(heading.contains(&id_text[id_text.len() - 8..]), "the browser is sent on to the run: {heading}");
-    let input: serde_json::Value =
-        sqlx::query_scalar("SELECT input FROM downbeat.run_history WHERE run_id = $1 UNION ALL SELECT input FROM downbeat.run WHERE run_id = $1")
-            .bind(id)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let input: serde_json::Value = sqlx::query_scalar("SELECT input FROM downbeat.run WHERE run_id = $1")
+        .bind(id)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(input, serde_json::json!({ "text": "hello" }));
 
     // The form fills from the task's last finished run.
@@ -307,40 +292,39 @@ async fn a_task_and_a_schedule_are_paused_and_resumed_after_a_preview() {
     let pause = [("note", "disk maintenance"), ("until_resumed", "true")];
 
     assert_eq!(
-        console.page("/tasks/echo/pause").await.attribute("[data-test=\"note\"]", "name").as_deref(),
+        console.page("/pauses/task/echo").await.attribute("[data-test=\"note\"]", "name").as_deref(),
         Some("note")
     );
-    let preview = console.preview("/tasks/echo/pause", &pause).await;
+    let preview = console.preview("/pauses/task/echo", &pause).await;
     assert!(effects(&preview).starts_with("Would hold every run of echo"), "{}", effects(&preview));
     assert_eq!(pause_count(&database.pool).await, 0, "a preview pauses nothing");
-    let without_note = console.preview("/tasks/echo/pause", &[("until_resumed", "true")]).await;
+    let without_note = console.preview("/pauses/task/echo", &[("until_resumed", "true")]).await;
     assert_eq!(without_note.status, 400);
     assert_eq!(
         without_note.text("refused").as_deref().map(|text| text.starts_with("A pause needs a note")),
         Some(true)
     );
 
-    let task = console.act("/tasks/echo/pause", &pause).await;
+    let task = console.act("/pauses/task/echo", &pause).await;
     assert_eq!(task.text("heading").as_deref(), Some("echo"), "back on the task's page");
     assert!(task.text("paused").unwrap().contains("disk maintenance"));
     assert_eq!(console.page("/").await.text("paused-count").as_deref(), Some("1"));
 
-    let confirm = console.preview("/tasks/echo/resume", &[]).await;
+    let confirm = console.preview("/pauses/task/echo/resume", &[]).await;
     assert!(effects(&confirm).starts_with("Would resume task echo"), "{}", effects(&confirm));
     assert_eq!(pause_count(&database.pool).await, 1, "the confirm step resumes nothing");
-    let task = console.act("/tasks/echo/resume", &[]).await;
+    let task = console.act("/pauses/task/echo/resume", &[]).await;
     assert_eq!(task.text("paused"), None);
 
     let schedule = console.page("/tasks/report").await.text("schedule-name").expect("report has a schedule");
-    let at = format!("/tasks/report/schedules/{schedule}");
-    let preview =
-        console.preview(&format!("{at}/pause"), &[("note", "quiet week"), ("until", "2099-01-01T09:00")]).await;
+    let at = format!("/pauses/schedule/{schedule}");
+    let preview = console.preview(&at, &[("note", "quiet week"), ("until", "2099-01-01T09:00")]).await;
     assert!(
         effects(&preview).starts_with(&format!("Would stop schedule {schedule} creating runs")),
         "{}",
         effects(&preview)
     );
-    let task = console.act(&format!("{at}/pause"), &[("note", "quiet week"), ("until", "2099-01-01T09:00")]).await;
+    let task = console.act(&at, &[("note", "quiet week"), ("until", "2099-01-01T09:00")]).await;
     assert_eq!(task.text("schedule-paused").as_deref(), Some("paused"));
     let until: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT until FROM downbeat.pause WHERE kind = 'schedule'")
         .fetch_one(&database.pool)
@@ -396,8 +380,8 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
         "a task whose function takes no date offers a backfill too"
     );
 
-    let runs = "SELECT run_id FROM downbeat.run WHERE task_name = 'dated' \
-                UNION ALL SELECT run_id FROM downbeat.run_history WHERE task_name = 'dated'";
+    let runs = "SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'dated' \
+                UNION ALL SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'dated'";
     support::eventually(&database.pool, &format!("SELECT EXISTS ({runs})"), support::SOON).await;
     let run: Uuid = sqlx::query_scalar(runs).fetch_one(&database.pool).await.unwrap();
     let backfill: i64 =
@@ -422,4 +406,48 @@ async fn a_task_that_is_off_says_why_and_offers_no_start() {
     let on = console.page("/tasks/echo").await;
     assert_eq!(on.text("off"), None);
     assert!(on.text("start").is_some());
+}
+
+#[tokio::test]
+async fn a_start_or_backfill_confirmed_twice_makes_one() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+
+    let form = console.page("/tasks/echo/start").await;
+    let key = form.attribute("input[name=\"start_key\"]", "value").expect("the start form carries a key");
+    let fields = [("input.text", "once"), ("start_key", key.as_str())];
+    let first = console.act("/tasks/echo/start", &fields).await;
+    let again = console.act("/tasks/echo/start", &fields).await;
+    assert_eq!(first.text("heading"), again.text("heading"), "the second confirm opens the same run");
+    assert_eq!(runs_of(&database.pool, "echo").await.len(), 1, "one run");
+
+    let last = a_recent_weekday();
+    let (from, to) = (last.checked_sub(Span::new().days(3)).unwrap().to_string(), last.to_string());
+    let range = [("from", from.as_str()), ("to", to.as_str())];
+    console.act("/tasks/dated/backfill", &range).await;
+    let twice = console.preview("/tasks/dated/backfill", &range).await;
+    assert_eq!(twice.status, 409, "{}", twice.html.html());
+    assert!(twice.text("refused").unwrap().contains("already running"), "{:?}", twice.text("refused"));
+    let backfills: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(backfills, 1);
+}
+
+#[tokio::test]
+async fn a_refused_start_or_pause_keeps_what_the_person_typed() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+
+    let refused = console.preview("/tasks/echo/start", &[("input.text", "typed by hand"), ("dry_run", "true")]).await;
+    assert_eq!(refused.status, 422, "{}", refused.html.html());
+    assert!(refused.text("refused").unwrap().contains("does not support dry runs"), "{:?}", refused.text("refused"));
+    assert_eq!(refused.attribute("[data-test=\"input-text\"]", "value").as_deref(), Some("typed by hand"));
+    assert!(refused.attribute("[data-test=\"start-form\"]", "action").is_some(), "the form again");
+
+    let refused = console.preview("/pauses/task/echo", &[("note", "disk work")]).await;
+    assert_eq!(refused.status, 400, "{}", refused.html.html());
+    assert!(refused.text("refused").is_some());
+    assert_eq!(refused.attribute("[data-test=\"note\"]", "value").as_deref(), Some("disk work"));
+    assert!(refused.attribute("[data-test=\"pause-form\"]", "action").is_some(), "the form again");
+    assert_eq!(pause_count(&database.pool).await, 0);
 }

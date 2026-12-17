@@ -24,8 +24,10 @@ pub(crate) struct Field {
     pub(crate) type_name: String,
     pub(crate) description: Option<String>,
     pub(crate) kind: Kind,
-    /// False for an `Option`, which may be left unset.
+    /// False for an `Option`, which may be left unset, and for a field with a default.
     pub(crate) required: bool,
+    /// Serde fills the field in when it is left out, so an unset one is not sent.
+    pub(crate) has_default: bool,
     /// What the form shows now, from an earlier input or empty.
     pub(crate) current: Current,
 }
@@ -33,7 +35,7 @@ pub(crate) struct Field {
 /// How a field is edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// A checkbox posting `true` when checked.
+    /// A checkbox posting `true` when checked; for an `Option`, a choice of unset, yes or no.
     Boolean,
     Integer(IntegerRange),
     Number,
@@ -41,7 +43,7 @@ pub(crate) enum Kind {
     Date,
     /// `HH:MM` or `HH:MM:SS`.
     Time,
-    /// RFC 3339, or `YYYY-MM-DDTHH:MM[:SS]` read in the definition's zone.
+    /// RFC 3339, or `YYYY-MM-DDTHH:MM[:SS[.fraction]]` read in the definition's zone.
     DateTime,
     Text(TextKind),
     /// One of these values.
@@ -72,7 +74,8 @@ pub(crate) enum JsonKind {
 /// A field's value as the form shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Current {
-    /// A text box's text, a choice's value, or `true`/`false` for a boolean.
+    /// A text box's text, a choice's value, or `true`/`false` for a boolean: empty for an optional
+    /// one that is unset.
     Text(String),
     /// The checked values of a `Choices` field. The page also posts a hidden empty pair under the
     /// field's name, so none checked reads back as `[]` rather than null.
@@ -95,10 +98,11 @@ pub(crate) fn parse_date(text: &str) -> Option<Date> {
     text.parse().ok()
 }
 
-/// A wall time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS]`, in no zone yet.
+/// A wall time as a `datetime-local` field writes it, `YYYY-MM-DDTHH:MM[:SS[.fraction]]`, in no
+/// zone yet.
 #[cfg(any(feature = "console", test))]
 pub(crate) fn wall_time(text: &str) -> Option<DateTime> {
-    DateTime::strptime("%Y-%m-%dT%H:%M", text).or_else(|_| DateTime::strptime("%Y-%m-%dT%H:%M:%S", text)).ok()
+    DateTime::strptime("%Y-%m-%dT%H:%M", text).or_else(|_| DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", text)).ok()
 }
 
 /// A wall time skipped by a clock change in the console's zone, so it names no instant.
@@ -200,13 +204,15 @@ pub(crate) fn fields(shape: &Shape, earlier: Option<&Value>) -> Vec<Field> {
 /// One field of the form, filled from `earlier` when given.
 pub(crate) fn field_of(field: &FieldShape, earlier: Option<&Value>) -> Field {
     let (kind, required) = kind_of(field);
-    let current = current_of(&kind, earlier);
+    let required = required && !field.has_default;
+    let current = current_of(&kind, required, earlier);
     Field {
         name: field.name.clone(),
         type_name: field.type_name.clone(),
         description: field.description.clone(),
         kind,
         required,
+        has_default: field.has_default,
         current,
     }
 }
@@ -258,7 +264,7 @@ fn kind_of_type(name: &str) -> Kind {
 }
 
 /// The form's value for a field, taken from an earlier input.
-fn current_of(kind: &Kind, value: Option<&Value>) -> Current {
+fn current_of(kind: &Kind, required: bool, value: Option<&Value>) -> Current {
     let value = value.filter(|value| !value.is_null());
     match (kind, value) {
         (Kind::Choices(_), None) => Current::Unset,
@@ -267,7 +273,7 @@ fn current_of(kind: &Kind, value: Option<&Value>) -> Current {
         (Kind::Choices(_), Some(Value::Array(items))) => Current::Picked(
             items.iter().map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned)).collect(),
         ),
-        (Kind::Boolean, None) => Current::Text("false".to_owned()),
+        (Kind::Boolean, None) if required => Current::Text("false".to_owned()),
         (_, None) => Current::Text(String::new()),
         (Kind::Json(_), Some(value)) | (_, Some(value @ (Value::Object(_) | Value::Array(_)))) => {
             Current::Text(value.to_string())
@@ -295,6 +301,7 @@ pub(crate) fn input_from_form(
             kind => read_text(kind, field.required, posted.next().unwrap_or_default(), zone),
         };
         match read {
+            Ok(Value::Null) if field.has_default => {}
             Ok(value) => {
                 input.insert(field.name.clone(), value);
             }
@@ -326,7 +333,8 @@ fn picked<'a>(values: &[String], required: bool, posted: impl Iterator<Item = &'
 #[cfg(any(feature = "console", test))]
 fn read_text(kind: &Kind, required: bool, raw: &str, zone: &IanaZone) -> Result<Value, FieldError> {
     let text = raw.trim();
-    if text.is_empty() && *kind != Kind::Boolean {
+    // A required yes or no is a checkbox, which posts nothing when unchecked.
+    if text.is_empty() && (*kind != Kind::Boolean || !required) {
         return match kind {
             _ if !required => Ok(Value::Null),
             Kind::Text(_) => Ok(Value::from("")),
@@ -358,7 +366,7 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: &IanaZone) -> Result<
                 Ok(time) => time,
                 Err(_) => wall_time_in_zone(wall_time(text).ok_or(FieldError::DateTime)?, zone)?,
             };
-            Ok(Value::from(format!("{time:.3}")))
+            Ok(Value::from(time.to_string()))
         }
         Kind::Time => match text.len() {
             5 if is_clock(text) => Ok(Value::from(format!("{text}:00"))),
@@ -373,11 +381,12 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: &IanaZone) -> Result<
 }
 
 /// A date and time from an earlier input, as a `datetime-local` control shows it: the wall time
-/// in `zone`, which [`input_from_form`] reads back as the same instant. Other text is kept.
+/// in `zone`, with any fraction of a second, which [`input_from_form`] reads back as the same
+/// instant. Other text is kept.
 #[cfg(any(feature = "console", test))]
 pub(crate) fn local_date_time(text: &str, zone: &IanaZone) -> String {
     text.parse::<Timestamp>()
-        .map_or_else(|_| text.to_owned(), |time| zone.local(time).strftime("%Y-%m-%dT%H:%M:%S").to_string())
+        .map_or_else(|_| text.to_owned(), |time| zone.local(time).strftime("%Y-%m-%dT%H:%M:%S%.f").to_string())
 }
 
 /// Shows the posted `pairs` in `fields` again, as the person wrote them, such as after an error.
@@ -394,7 +403,7 @@ pub(crate) fn refill(fields: &mut [Field], pairs: &[(String, String)]) {
                     Current::Picked(picked.into_iter().filter(|value| !value.is_empty()).map(str::to_owned).collect())
                 }
             }
-            Kind::Boolean => Current::Text((posted.next() == Some("true")).to_string()),
+            Kind::Boolean if field.required => Current::Text((posted.next() == Some("true")).to_string()),
             _ => Current::Text(posted.next().unwrap_or_default().to_owned()),
         };
     }

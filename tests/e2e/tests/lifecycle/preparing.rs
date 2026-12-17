@@ -8,14 +8,12 @@ use downbeat::InAppClient;
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{input, local_rpc};
-use support::{App, Database, SOON, eventually, finished};
+use support::{App, Database, SOON, finished, started_app, until_run};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_timeout_while_a_run_is_prepared_gets_another_attempt() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let marker = std::env::temp_dir().join(format!("prepared-{}", Uuid::new_v4()));
 
     let run = client.start(times_out_while_prepared, Text { text: marker.display().to_string() }).await.unwrap();
@@ -45,12 +43,7 @@ async fn nothing_is_written_for_a_run_whose_fence_was_raised_while_it_was_prepar
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let run = client.start(slow_to_prepare, Text { text: "fenced".into() }).await.unwrap().run_id();
     let _app = App::start(&database);
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'running')"),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "status = 'running'").await;
 
     // Marked, so a prepared write would show; the reaper leaves the run alone for 14 s.
     sqlx::query(
@@ -62,19 +55,21 @@ async fn nothing_is_written_for_a_run_whose_fence_was_raised_while_it_was_prepar
     .unwrap();
     tokio::time::sleep(Duration::from_secs(7)).await;
 
-    let (input_hash, turn_key, calls): (Option<String>, Option<String>, i32) =
-        sqlx::query_as("SELECT input_hash, turn_key, calls FROM downbeat.run WHERE run_id = $1")
+    let (input_hash, turn_key, calls): (Option<String>, Option<String>, i32) = sqlx::query_as(
+        "SELECT input_hash, turn_key, calls FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(input_hash.as_deref(), Some("untouched"));
+    assert_eq!(turn_key.as_deref(), Some("untouched"));
+    assert_eq!(calls, 0, "the function was not started");
+    let ended: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
             .bind(run)
             .fetch_one(&database.pool)
             .await
             .unwrap();
-    assert_eq!(input_hash.as_deref(), Some("untouched"));
-    assert_eq!(turn_key.as_deref(), Some("untouched"));
-    assert_eq!(calls, 0, "the function was not started");
-    let ended: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
     assert_eq!(ended, 0, "the run was not ended");
 }

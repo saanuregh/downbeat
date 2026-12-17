@@ -10,7 +10,6 @@ use jiff::Timestamp;
 use maud::{Markup, html};
 use uuid::Uuid;
 
-use super::runs::is_unfinished;
 use crate::console::components::{csrf_field, data_table, heading, live, live_mark, path_segment, status_badge};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
@@ -40,7 +39,7 @@ async fn chain(ctx: PageCtx, Path(raw_id): Path<String>) -> PageResult {
 
 /// Whether any task in the chain has a queued or running run.
 fn moving(view: &ChainView) -> bool {
-    view.nodes.iter().flat_map(|node| &node.runs).any(|run| is_unfinished(run.status))
+    view.nodes.iter().flat_map(|node| &node.runs).any(|run| run.status.is_unfinished())
 }
 
 /// One run of a task in the chain, or the reason a task has none, as a table row.

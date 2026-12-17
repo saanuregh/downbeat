@@ -51,14 +51,14 @@ impl Engine {
     }
 
     /// Ends a claimed run as succeeded, as a worker records a function that returned. False when
-    /// the run had changed hands. It reads the run's chain first, which a worker already knows:
+    /// the run had changed hands. It reads the run's chain and task first, which a worker already knows:
     /// one primary-key read more than a worker's ending.
     pub async fn finish(&self, pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
-        let Some(chain_id) = runs::chain_of(pool, run_id).await? else {
+        let Some((chain_id, task_name)) = runs::chain_and_task_of(pool, run_id).await? else {
             return Ok(false);
         };
         let ending = Ending::new(RunStatus::Succeeded, "Succeeded.");
-        Ok(ending::end(pool, &self.registry, run_id, chain_id, fence, ending).await?.is_some())
+        Ok(ending::end(pool, &self.registry, &task_name, run_id, chain_id, fence, ending).await?.is_some())
     }
 
     /// One sweep of the reaper, as every process with a role runs it every five seconds; what it

@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::events::Event;
 use crate::registry::Registry;
 use crate::rpc::types::{FailedBecause, PauseKind, QueuedBecause, RunStatus, RunView, SkippedBecause, StartedBy};
-use crate::task::{ProgramSpec, Queue, Task};
+use crate::task::{ProgramSpec, Queue, RunLink, Task};
+use crate::testing::test_run::Records;
 
 /// What a simulator pause targets: one schedule, one task, one queue, or everything.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,7 +54,7 @@ impl Pause {
             Pause::Schedule(name) => (PauseKind::Schedule, name),
             Pause::Task(name) => (PauseKind::Task, name.to_owned()),
             Pause::Queue(name) => (PauseKind::Queue, name),
-            Pause::All => (PauseKind::All, "all".to_owned()),
+            Pause::All => (PauseKind::All, PauseKind::EVERYTHING.to_owned()),
         }
     }
 }
@@ -74,9 +75,7 @@ pub struct StubContext<'a, I> {
     /// Whether this is a dry run.
     pub dry_run: bool,
     pub(super) last_checkpoint: Option<&'a Value>,
-    pub(super) warnings: Vec<String>,
-    pub(super) progress: Vec<String>,
-    pub(super) checkpoints: Vec<Value>,
+    pub(super) records: Records,
 }
 
 impl<'a, I> StubContext<'a, I> {
@@ -89,9 +88,7 @@ impl<'a, I> StubContext<'a, I> {
             due_at: run.due_at,
             dry_run: run.dry_run,
             last_checkpoint: run.checkpoints.last(),
-            warnings: Vec::new(),
-            progress: Vec::new(),
-            checkpoints: Vec::new(),
+            records: Records::default(),
         }
     }
 
@@ -103,12 +100,12 @@ impl<'a, I> StubContext<'a, I> {
 
     /// Records a warning on this call, matching [`crate::Run::warn`].
     pub fn warn(&mut self, text: impl Into<String>) {
-        self.warnings.push(text.into());
+        self.records.warn(text.into());
     }
 
     /// Records a progress line on this call, matching [`crate::Run::progress`].
     pub fn progress(&mut self, text: impl Into<String>) {
-        self.progress.push(text.into());
+        self.records.progress(text.into());
     }
 
     /// Saves a checkpoint on this run, matching [`crate::Run::checkpoint`].
@@ -117,60 +114,8 @@ impl<'a, I> StubContext<'a, I> {
     ///
     /// Panics if `value` cannot be serialized to JSON.
     pub fn checkpoint<T: Serialize>(&mut self, value: &T) {
-        self.checkpoints.push(serde_json::to_value(value).expect("serialize simulator checkpoint"));
-    }
-}
-
-/// The current lifecycle state of a simulated run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum SimRunStatus {
-    /// Waiting in its queue.
-    Queued,
-    /// Currently executing (virtual duration in flight).
-    Running,
-    /// Completed successfully.
-    Succeeded,
-    /// Failed permanently.
-    Failed,
-    /// Skipped by conditions, a rule, or the task itself.
-    Skipped,
-    /// Expired before it could start.
-    Expired,
-    /// Cancelled before completion.
-    Cancelled,
-}
-
-impl SimRunStatus {
-    /// Whether the run has reached a terminal state.
-    #[must_use]
-    pub fn is_finished(self) -> bool {
-        !matches!(self, SimRunStatus::Queued | SimRunStatus::Running)
-    }
-
-    pub(super) fn to_run_status(self) -> RunStatus {
-        match self {
-            SimRunStatus::Queued => RunStatus::Queued,
-            SimRunStatus::Running => RunStatus::Running,
-            SimRunStatus::Succeeded => RunStatus::Succeeded,
-            SimRunStatus::Failed => RunStatus::Failed,
-            SimRunStatus::Skipped => RunStatus::Skipped,
-            SimRunStatus::Expired => RunStatus::Expired,
-            SimRunStatus::Cancelled => RunStatus::Cancelled,
-        }
-    }
-
-    pub(super) fn from_run_status(status: RunStatus) -> Self {
-        match status {
-            RunStatus::Queued => SimRunStatus::Queued,
-            RunStatus::Running => SimRunStatus::Running,
-            RunStatus::Succeeded => SimRunStatus::Succeeded,
-            RunStatus::Failed => SimRunStatus::Failed,
-            RunStatus::Skipped => SimRunStatus::Skipped,
-            RunStatus::Expired => SimRunStatus::Expired,
-            RunStatus::Cancelled => SimRunStatus::Cancelled,
-            RunStatus::Unknown => unreachable!("simulator never produces RunStatus::Unknown"),
-        }
+        let value = serde_json::to_value(value).expect("serialize simulator checkpoint");
+        self.records.checkpoints.lock().expect("sim checkpoints").push(value);
     }
 }
 
@@ -191,7 +136,7 @@ pub struct SimRun {
     /// The logical date this run is for.
     pub for_date: Date,
     /// Current run status.
-    pub status: SimRunStatus,
+    pub status: RunStatus,
     /// What started this run.
     pub started_by: StartedBy,
     /// Actor name for manual starts, if set.
@@ -210,8 +155,9 @@ pub struct SimRun {
     pub created_at: Timestamp,
     /// Earliest instant the run may be claimed.
     pub run_at: Timestamp,
-    /// Stored expiry timestamp, if any.
-    pub expires_at: Option<Timestamp>,
+    /// When it expires if it has not started: its task's `start_within` after it became due, or its
+    /// schedule's own expiry when that is sooner.
+    pub expires_at: Timestamp,
     /// When its function first started executing.
     pub started_at: Option<Timestamp>,
     /// When the run finished, if terminal.
@@ -261,8 +207,11 @@ impl SimRun {
         self.output.as_ref().and_then(|value| serde_json::from_value(value.clone()).ok())
     }
 
-    pub(super) fn became_due(&self) -> Timestamp {
-        self.due_at.max(self.created_at)
+    /// Adds what one call's function did.
+    pub(super) fn record(&mut self, records: &Records) {
+        self.progress.append(&mut records.progress_lines.lock().expect("sim progress"));
+        self.checkpoints.append(&mut records.checkpoints.lock().expect("sim checkpoints"));
+        self.programs.append(&mut records.programs.lock().expect("sim programs"));
     }
 
     pub(super) fn to_view(&self, registry: &Registry) -> RunView {
@@ -274,7 +223,7 @@ impl SimRun {
             task: self.task.clone(),
             pipeline: task.map(|t| t.pipeline.clone()),
             chain_id: self.chain_id,
-            status: self.status.to_run_status(),
+            status: self.status,
             queued_because: self.queued_because,
             skipped_because: self.skipped_because,
             failed_because: self.failed_because,
@@ -351,22 +300,8 @@ pub struct SimEvent {
     pub event: Event,
 }
 
-/// Status of a simulated ordered backfill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum BackfillState {
-    /// Still stepping through dates one at a time.
-    Running,
-    /// Finished all requested dates.
-    Done,
-    /// Stopped on a failed/expired/cancelled date (when `continue_on_failure` is false).
-    Stopped,
-    /// Cancelled before finishing.
-    Cancelled,
-}
-
-/// Errors returned by [`super::Simulator`] operations (`start`, `run_now`, `backfill`, `cancel`,
-/// `cancel_chain`, `mark_succeeded`).
+/// Errors returned by [`super::Simulator`] operations (`start`, `run_now`, `backfill`, `pause`,
+/// `add_override`, `cancel` and the like).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SimError {

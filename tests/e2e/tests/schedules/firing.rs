@@ -1,4 +1,4 @@
-//! Firing and registering schedules (spec section 8, rules 7–18, and 10.1), one engine step
+//! Firing and registering schedules, one engine step
 //! at a time against a real database, with no app running, with the `Firing` schedule group. A test
 //! moves a schedule's watermark into the past to stand for missed time, then fires once.
 
@@ -28,7 +28,7 @@ pub(super) async fn registered() -> Database {
     database
 }
 
-async fn register(pool: &PgPool) {
+pub(super) async fn register(pool: &PgPool) {
     measure::register_schedules(pool, firing()).await.unwrap();
 }
 
@@ -60,7 +60,7 @@ pub(super) fn ago(minutes: i64) -> Timestamp {
 /// The latest ten-minute mark, the latest occurrence of the schedules that fire every ten
 /// minutes. Waits briefly only when now is within a few seconds of a mark, so a test that fires
 /// soon after sees the same latest occurrence.
-async fn latest_mark() -> Timestamp {
+pub(super) async fn latest_mark() -> Timestamp {
     let now = Timestamp::now();
     let dt = TimeZone::UTC.to_datetime(now);
     let into = i64::from(dt.minute() % 10) * 60 + i64::from(dt.second());
@@ -90,13 +90,14 @@ pub(super) async fn turn_off(pool: &PgPool, schedule: &str, dates: &[Date]) {
 }
 
 /// The `due_at` and `expires_at` of each run a schedule created, in order.
-async fn runs(pool: &PgPool, schedule: &str) -> Vec<(Timestamp, Option<Timestamp>)> {
-    let rows: Vec<(jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> =
-        sqlx::query_as("SELECT due_at, expires_at FROM downbeat.run WHERE schedule = $1 ORDER BY due_at")
-            .bind(schedule)
-            .fetch_all(pool)
-            .await
-            .unwrap();
+pub(super) async fn runs(pool: &PgPool, schedule: &str) -> Vec<(Timestamp, Option<Timestamp>)> {
+    let rows: Vec<(jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> = sqlx::query_as(
+        "SELECT due_at, expires_at FROM downbeat.run WHERE finished_at IS NULL AND schedule = $1 ORDER BY due_at",
+    )
+    .bind(schedule)
+    .fetch_all(pool)
+    .await
+    .unwrap();
     rows.into_iter()
         .map(|(due_at, expires_at)| (due_at.to_jiff(), expires_at.map(jiff_sqlx::Timestamp::to_jiff)))
         .collect()
@@ -115,7 +116,7 @@ pub(super) async fn events(pool: &PgPool, schedule: &str, event: &str) -> Vec<Va
 }
 
 /// A column of the schedule's state, in seconds after the database's now; `None` when null.
-async fn seconds_from_now(pool: &PgPool, schedule: &str, column: &str) -> Option<f64> {
+pub(super) async fn seconds_from_now(pool: &PgPool, schedule: &str, column: &str) -> Option<f64> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT extract(epoch FROM {column} - now())::float8 FROM downbeat.schedule_state WHERE schedule = $1"
     )))
@@ -125,7 +126,7 @@ async fn seconds_from_now(pool: &PgPool, schedule: &str, column: &str) -> Option
     .unwrap()
 }
 
-async fn state(pool: &PgPool, schedule: &str) -> (Timestamp, Option<Timestamp>) {
+pub(super) async fn state(pool: &PgPool, schedule: &str) -> (Timestamp, Option<Timestamp>) {
     let (watermark, next_due_at): (jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>) =
         sqlx::query_as("SELECT watermark, next_due_at FROM downbeat.schedule_state WHERE schedule = $1")
             .bind(schedule)
@@ -139,11 +140,10 @@ pub(super) fn instant(value: &Value) -> Timestamp {
     value.as_str().unwrap().parse().unwrap()
 }
 
-fn close_to(seconds: Option<f64>, expected: f64) -> bool {
+pub(super) fn close_to(seconds: Option<f64>, expected: f64) -> bool {
     seconds.is_some_and(|seconds| (seconds - expected).abs() < 3.0)
 }
 
-// Rule 18.
 #[tokio::test]
 async fn removing_an_override_never_fires_a_time_before_the_watermark() {
     let database = registered().await;
@@ -164,9 +164,8 @@ async fn removing_an_override_never_fires_a_time_before_the_watermark() {
     assert!(runs(pool, "every_ten_minutes").await.is_empty(), "the times passed while off stay passed");
 }
 
-// Rule 11 for `daily_at` is a unit test of `CompiledSchedule::expiry`.
+// When a `daily_at` occurrence expires is a unit test of `CompiledSchedule::expiry`.
 
-// Rules 8 and 11.
 #[tokio::test]
 async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_are_reported_dropped() {
     let database = registered().await;
@@ -182,9 +181,10 @@ async fn only_the_latest_missed_occurrence_creates_a_run_and_the_earlier_ones_ar
     assert_eq!(dropped[0]["count"], 5);
     assert_eq!(instant(&dropped[0]["first"]), latest - SignedDuration::from_mins(50));
     assert_eq!(instant(&dropped[0]["last"]), latest - SignedDuration::from_mins(10));
+    assert_eq!(dropped[0]["quiet"], true, "missing an `every` schedule's occurrences is routine");
 }
 
-// Rule 8: today is off, so the latest missed occurrence is yesterday's last, which expired at
+// Today is off, so the latest missed occurrence is yesterday's last, which expired at
 // midnight, one interval later.
 #[tokio::test]
 async fn an_expired_latest_occurrence_creates_no_run_and_is_reported_with_the_dropped_ones() {
@@ -205,7 +205,6 @@ async fn an_expired_latest_occurrence_creates_no_run_and_is_reported_with_the_dr
     assert_eq!(instant(&dropped[0]["last"]), midnight - SignedDuration::from_mins(10));
 }
 
-// Rules 8 and 9.
 #[tokio::test]
 async fn a_paused_schedule_creates_no_run_and_its_watermark_still_moves_to_now() {
     let database = registered().await;
@@ -224,7 +223,6 @@ async fn a_paused_schedule_creates_no_run_and_its_watermark_still_moves_to_now()
     assert!(close_to(seconds_from_now(pool, "every_ten_minutes", "watermark").await, 0.0));
 }
 
-// Rule 9.
 #[tokio::test]
 async fn after_firing_the_watermark_is_now_and_next_due_at_is_the_next_occurrence() {
     let database = registered().await;
@@ -242,7 +240,7 @@ async fn after_firing_the_watermark_is_now_and_next_due_at_is_the_next_occurrenc
     assert!(never.is_some(), "an active schedule with no occurrence in 370 days schedules a daily recheck");
 }
 
-// Rule 12, when firing and when registering.
+// Both when firing and when registering.
 #[tokio::test]
 async fn the_watermark_never_moves_backwards() {
     let database = registered().await;
@@ -263,7 +261,7 @@ async fn the_watermark_never_moves_backwards() {
     assert_eq!(state(pool, "never_fires").await.0, ahead, "registering a stale, changed schedule");
 }
 
-// Rules 10 and 10.1, for a schedule's rule and a dates rule that panic.
+// Both a schedule's rule and a dates rule may panic.
 #[tokio::test]
 async fn a_panicking_schedule_rule_or_dates_rule_costs_only_its_own_schedule() {
     let database = registered().await;
@@ -283,7 +281,6 @@ async fn a_panicking_schedule_rule_or_dates_rule_costs_only_its_own_schedule() {
     }
 }
 
-// Rule 7.
 #[tokio::test]
 async fn one_poll_fires_every_due_schedule_a_batch_of_fifty_at_a_time() {
     let database = registered().await;
@@ -306,7 +303,6 @@ async fn one_poll_fires_every_due_schedule_a_batch_of_fifty_at_a_time() {
     assert_eq!(still_due().await, 0);
 }
 
-// Rule 13.
 #[tokio::test]
 async fn a_new_schedule_starts_with_its_watermark_and_next_due_at_at_now() {
     let database = registered().await;
@@ -315,7 +311,6 @@ async fn a_new_schedule_starts_with_its_watermark_and_next_due_at_at_now() {
     assert!(close_to(seconds_from_now(pool, "never_fires", "next_due_at").await, 0.0));
 }
 
-// Rule 14.
 #[tokio::test]
 async fn a_schedule_registered_more_than_ten_minutes_ago_starts_again_from_now() {
     let database = registered().await;
@@ -338,7 +333,6 @@ async fn a_schedule_registered_more_than_ten_minutes_ago_starts_again_from_now()
     assert_eq!(state(pool, "all_day_every").await.0, watermark, "seen nine minutes ago");
 }
 
-// Rule 15.
 #[tokio::test]
 async fn a_schedule_whose_times_changed_starts_five_seconds_before_now_and_is_due_at_once() {
     let database = registered().await;
@@ -383,7 +377,7 @@ async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_int
     let pass = measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Measured));
     tokio::time::timeout(std::time::Duration::from_secs(30), pass).await.expect("one firing pass ends").unwrap();
     let fired: i64 =
-        sqlx::query_scalar("SELECT count(DISTINCT schedule) FROM downbeat.run WHERE task_name = 'on_slow_schedules'")
+        sqlx::query_scalar("SELECT count(DISTINCT schedule) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'on_slow_schedules'")
             .fetch_one(&database.pool)
             .await
             .unwrap();
@@ -404,7 +398,7 @@ async fn a_schedule_locked_by_another_transaction_is_skipped_not_waited_on() {
     }
     let state = async || -> (i64, Option<Timestamp>) {
         let (count, watermark): (i64, Option<jiff_sqlx::Timestamp>) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticks_at_midnight'),
+            "SELECT (SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'ticks_at_midnight'),
                     (SELECT watermark FROM downbeat.schedule_state WHERE schedule = 'ticks_at_midnight')",
         )
         .fetch_one(&database.pool)
@@ -459,7 +453,7 @@ async fn missed_occurrences_under_ten_seconds_old_are_not_reported_dropped() {
     measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
 
     let due: Vec<jiff_sqlx::Timestamp> =
-        sqlx::query_scalar("SELECT due_at FROM downbeat.run WHERE schedule = 'every_second'")
+        sqlx::query_scalar("SELECT due_at FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'every_second'")
             .fetch_all(pool)
             .await
             .unwrap();

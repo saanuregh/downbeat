@@ -82,7 +82,7 @@ async fn an_output_over_the_limit_fails() {
     let Outcome::Failed(error) = writes_too_much.test(&TestRun::new(writes_too_much)).await else {
         panic!("too large")
     };
-    assert!(error.contains("the limit is 64 KiB"), "{error}");
+    assert!(error.contains("the limit is 65536"), "{error}");
 }
 
 #[tokio::test]

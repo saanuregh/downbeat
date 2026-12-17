@@ -18,11 +18,6 @@ use support::rpc::{local_rpc, local_rpc_in};
 use support::{Database, SOON, eventually, finished, finished_task, utc_today};
 use uuid::Uuid;
 
-/// Today in the test product's zone, UTC.
-fn today() -> Date {
-    utc_today()
-}
-
 /// The reason a run of `starts_by_midnight` for this date ends with past its latest start.
 fn past_midnight(date: Date) -> String {
     format!("Expired: its latest start for {date} was {date} 00:00 (by_its_midnight).")
@@ -35,15 +30,21 @@ async fn ended(database: &Database, run: Uuid) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_start_by_hand_past_its_latest_start_expires_and_one_before_it_runs() {
+async fn a_run_past_its_latest_start_needs_attention_unless_its_entry_expires_quietly() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let late = rpc.start("starts_by_midnight", &()).for_date(today()).send().await.unwrap().run_id();
-    let (status, reason) = ended(&database, late).await;
-    assert_eq!(status, "expired", "{reason}");
-    assert_eq!(reason, past_midnight(today()));
-    assert_eq!(finished(&database.pool, late, SOON).await.calls, 0, "its function was never called");
+    let loud = rpc.start("starts_by_midnight", &()).for_date(utc_today()).send().await.unwrap().run_id();
+    let quiet = rpc.start("starts_by_midnight_quietly", &()).for_date(utc_today()).send().await.unwrap().run_id();
+    for (run, quietly) in [(loud, false), (quiet, true)] {
+        let (status, reason) = ended(&database, run).await;
+        assert_eq!(status, "expired", "{reason}");
+        assert_eq!(reason, past_midnight(utc_today()));
+        assert_eq!(finished(&database.pool, run, SOON).await.calls, 0, "its function was never called");
+        let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+        assert_eq!(view.expired_quietly, quietly, "{}", view.task);
+        assert_eq!(Event::Finished(view).needs_attention(), !quietly);
+    }
 
     let later = downbeat::date!("2099-01-01");
     let on_time = rpc.start("starts_by_midnight", &()).for_date(later).send().await.unwrap().run_id();
@@ -52,35 +53,20 @@ async fn a_start_by_hand_past_its_latest_start_expires_and_one_before_it_runs() 
 }
 
 #[tokio::test]
-async fn a_run_past_its_latest_start_needs_attention_unless_its_entry_expires_quietly() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let loud = rpc.start("starts_by_midnight", &()).for_date(today()).send().await.unwrap().run_id();
-    let quiet = rpc.start("starts_by_midnight_quietly", &()).for_date(today()).send().await.unwrap().run_id();
-    for (run, quietly) in [(loud, false), (quiet, true)] {
-        let (status, reason) = ended(&database, run).await;
-        assert_eq!(status, "expired", "{reason}");
-        let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
-        assert_eq!(view.expired_quietly, quietly, "{}", view.task);
-        assert_eq!(Event::Finished(view).needs_attention(), !quietly);
-    }
-}
-
-#[tokio::test]
 async fn a_start_preview_says_a_run_past_its_latest_start_would_expire_or_run_when_conditions_are_ignored() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let preview = rpc.start("starts_by_midnight", &()).for_date(today()).preview().await.unwrap();
-    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", today());
+    let preview = rpc.start("starts_by_midnight", &()).for_date(utc_today()).preview().await.unwrap();
+    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", utc_today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
 
-    let forced = rpc.start("starts_by_midnight", &()).for_date(today()).ignore_conditions().preview().await.unwrap();
+    let forced =
+        rpc.start("starts_by_midnight", &()).for_date(utc_today()).ignore_conditions().preview().await.unwrap();
     let expected = format!(
         "{}'s latest start was {} 00:00 (by_its_midnight); it would run anyway, as conditions are ignored.",
-        today(),
-        today()
+        utc_today(),
+        utc_today()
     );
     assert!(forced.effects.contains(&expected), "{:?}", forced.effects);
 
@@ -95,7 +81,7 @@ async fn a_schedule_run_now_preview_says_a_run_past_its_latest_start_would_expir
     let rpc = local_rpc_in(&database, ScheduleGroup::Firing).await;
 
     let preview = rpc.start_schedule("starts_by_midnight_today").preview().await.unwrap();
-    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", today());
+    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", utc_today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
 }
 
@@ -104,12 +90,12 @@ async fn ignore_conditions_runs_it_and_every_follower_past_its_own_latest_start(
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let root = rpc.start("starts_by_midnight", &()).for_date(today()).ignore_conditions().send().await.unwrap();
+    let root = rpc.start("starts_by_midnight", &()).for_date(utc_today()).ignore_conditions().send().await.unwrap();
     let (status, reason) = ended(&database, root.run_id()).await;
     assert_eq!(status, "succeeded", "{reason}");
     let follower = finished_task(&database.pool, "follows_by_midnight", SOON).await;
     assert_eq!(follower.status, "succeeded", "{}", follower.reason);
-    assert_eq!(follower.output, Some(json!(today())));
+    assert_eq!(follower.output, Some(json!(utc_today())));
     let own_rule = finished_task(&database.pool, "follows_by_own_midnight", SOON).await;
     assert_eq!(own_rule.status, "succeeded", "a start_by of its own is ignored too: {}", own_rule.reason);
 }
@@ -119,26 +105,26 @@ async fn a_retry_after_the_latest_start_expires_unless_its_chain_ignores_conditi
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
-    let late = rpc.start("starts_by_midnight", &()).for_date(today()).send().await.unwrap().run_id();
+    let late = rpc.start("starts_by_midnight", &()).for_date(utc_today()).send().await.unwrap().run_id();
     let (status, reason) = ended(&database, late).await;
     assert_eq!(status, "expired", "{reason}");
     let preview = rpc.retry_preview(late).await.unwrap();
-    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", today());
+    let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", utc_today());
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
     let retried = rpc.retry(late).await.unwrap();
     let (status, reason) = ended(&database, retried).await;
     assert_eq!(status, "expired", "{reason}");
-    assert_eq!(reason, past_midnight(today()));
+    assert_eq!(reason, past_midnight(utc_today()));
 
     // A retry stays in its chain, which was started with `ignore_conditions`.
-    let forced = rpc.start("starts_by_midnight", &()).for_date(today()).ignore_conditions().send().await.unwrap();
+    let forced = rpc.start("starts_by_midnight", &()).for_date(utc_today()).ignore_conditions().send().await.unwrap();
     let (status, reason) = ended(&database, forced.run_id()).await;
     assert_eq!(status, "succeeded", "{reason}");
     let preview = rpc.retry_preview(forced.run_id()).await.unwrap();
     let expected = format!(
         "{}'s latest start was {} 00:00 (by_its_midnight); it would run anyway, as conditions are ignored.",
-        today(),
-        today()
+        utc_today(),
+        utc_today()
     );
     assert!(preview.effects.contains(&expected), "{:?}", preview.effects);
     let retried = rpc.retry(forced.run_id()).await.unwrap();
@@ -156,7 +142,7 @@ async fn an_automatic_retry_after_the_latest_start_expires() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
     assert_eq!((done.calls, done.failures), (1, 1), "the first call started in time and failed: {}", done.reason);
-    let prefix = format!("Expired: its latest start for {} was ", today());
+    let prefix = format!("Expired: its latest start for {} was ", utc_today());
     assert!(done.reason.starts_with(&prefix) && done.reason.ends_with(" (by_the_input)."), "{}", done.reason);
 }
 
@@ -165,7 +151,7 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
-    let (first, last) = (today().checked_sub(Span::new().days(2)).unwrap(), today().yesterday().unwrap());
+    let (first, last) = (utc_today().checked_sub(Span::new().days(2)).unwrap(), utc_today().yesterday().unwrap());
 
     // An expired date stops a backfill as a failed one does, unless it goes on.
     let request = BackfillRequest::new("starts_by_midnight", first, last).continue_on_failure();
@@ -174,8 +160,8 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
     let runs: Vec<(Option<jiff_sqlx::Date>, String, String)> = sqlx::query_as(
-        "SELECT for_date, status, reason FROM downbeat.run_history
-          WHERE task_name = 'starts_by_midnight' AND started_by = 'backfill' ORDER BY for_date",
+        "SELECT for_date, status, reason FROM downbeat.run
+          WHERE finished_at IS NOT NULL AND task_name = 'starts_by_midnight' AND started_by = 'backfill' ORDER BY for_date",
     )
     .fetch_all(pool)
     .await
@@ -208,7 +194,7 @@ async fn a_scheduled_run_past_its_latest_start_expires() {
     .unwrap();
     measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     let (run, date): (Uuid, Option<jiff_sqlx::Date>) =
-        sqlx::query_as("SELECT run_id, for_date FROM downbeat.run WHERE schedule = $1")
+        sqlx::query_as("SELECT run_id, for_date FROM downbeat.run WHERE finished_at IS NULL AND schedule = $1")
             .bind(schedule)
             .fetch_one(pool)
             .await

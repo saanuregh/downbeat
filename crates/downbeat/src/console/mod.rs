@@ -188,6 +188,12 @@ impl Page {
         &self.ctx.address
     }
 
+    /// Whether `live.js` asks for the page to refresh its live section, which is all it reads of the
+    /// answer.
+    pub(crate) fn is_live_refresh(&self) -> bool {
+        self.ctx.partial
+    }
+
     /// Renders `body` inside the console's shell with `200 OK`.
     #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn ok(&self, body: Markup) -> PageResult {

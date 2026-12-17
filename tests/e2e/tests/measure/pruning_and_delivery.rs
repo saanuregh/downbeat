@@ -58,7 +58,7 @@ async fn an_hourly_prune_over_a_month_of_history() {
     drop(rpc.app);
     seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
-    sqlx::query("VACUUM ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();
+    sqlx::query("VACUUM ANALYZE downbeat.chain, downbeat.run").execute(&database.pool).await.unwrap();
 
     let before = spent(&database).await;
     let mut times = Vec::new();
@@ -89,7 +89,8 @@ async fn deliver_finished_runs(callback: bool) {
     let app = worker_after_its_first_prune(&database, env).await;
     let before = spent(&database).await;
     database.release().await;
-    let done = format!("SELECT count(*) = {RUNS} FROM downbeat.run_history WHERE task_name = 'noop'");
+    let done =
+        format!("SELECT count(*) = {RUNS} FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'noop'");
     eventually(&database.pool, &done, Duration::from_secs(300)).await;
     drop(app);
     let ran = spent(&database).await;
@@ -111,8 +112,8 @@ async fn deliver_finished_runs(callback: bool) {
     assert_eq!(waiting, 0);
 
     let checked = spent(&database).await;
-    sqlx::query("VACUUM downbeat.run_history").execute(&database.pool).await.unwrap();
-    per(&format!("vacuuming the history after, {with}"), RUNS, &checked, &spent(&database).await);
+    sqlx::query("VACUUM downbeat.run").execute(&database.pool).await.unwrap();
+    per(&format!("vacuuming the runs after, {with}"), RUNS, &checked, &spent(&database).await);
 }
 
 #[tokio::test]

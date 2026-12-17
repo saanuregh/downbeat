@@ -31,8 +31,10 @@ curl -sS https://downbeat.internal/rpc \
   -d '{"jsonrpc":"2.0","id":1,"method":"tasks.start","params":{"name":"daily_report","request":{"for_date":"2026-11-20"},"idempotency_key":"report-2026-11-20"}}'
 ```
 
-- **Idempotency**: pass `idempotency_key` on any start you may retry. Repeated calls return the
-  original run (`repeated`) instead of creating a duplicate.
+- **Idempotency**: pass `idempotency_key` on any start you may retry, and make the key unique to that
+  request. The same request with the key returns the original run (`repeated`) for 7 days. The same key
+  with another input, `for_date` or option is refused with `conflict`.
+  A key is at most 255 bytes.
 - **Previews**: mutating methods that depend on current state accept `"preview": true` and return
   what would happen without making changes.
 - **Pagination**: list methods return `next_cursor`; pass it as `cursor` for the next page.
@@ -77,11 +79,11 @@ mod shared {
     downbeat_client::declare_task!(pub send_report: ReportRequest);
 }
 
-async fn request_report(client: &Client, user_id: u64) -> Result<Started, downbeat_client::Error> {
+async fn request_report(client: &Client, user_id: u64, date: downbeat::jiff::civil::Date) -> Result<Started, downbeat_client::Error> {
     client
         .start(shared::send_report, &shared::ReportRequest { user_id })
         .priority(10)
-        .idempotency_key(format!("report-{user_id}"))
+        .idempotency_key(format!("report-{user_id}-{date}"))
         .await
 }
 ```

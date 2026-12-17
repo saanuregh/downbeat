@@ -1,7 +1,9 @@
-//! Delivering finished runs and events to `on_event`, from the database, at least once. A row is pushed five
-//! minutes ahead before its callback runs, so a crash or a failed callback means it comes round
-//! again; after a day of failures it is dropped with a log line. No transaction is held open while
-//! the product's code runs.
+//! Delivering finished runs and events to `on_event`, from the database, at least once. A row is
+//! pushed five minutes ahead before its callback runs, so a crash or a failed callback means it
+//! comes round again; a row still owed a day after its run ended (or was marked as succeeded) or its
+//! event happened is dropped with a log line. Each pass takes the two sources a batch at a time in
+//! turn, events first, so an alert never waits behind a backlog of finished runs. No transaction
+//! is held open while the product's code runs.
 
 use std::time::Duration;
 
@@ -14,7 +16,8 @@ use crate::store::audit::StoredEvent;
 use crate::store::deliveries::{self, ClaimedRun, EventRow, Events, FinishedRuns, Source};
 
 const BATCH: i64 = 20;
-/// Cap batches per tick so a huge backlog yields back to the periodic loop and shutdown checks.
+/// Cap batches of each source per tick so a huge backlog yields back to the periodic loop and
+/// shutdown checks.
 const MAX_BATCHES_PER_TICK: usize = 50;
 // A batch of `BATCH` calls then ends within 200 s, inside the five minutes its rows are pushed
 // ahead, so a slow batch never overlaps its own next claim.
@@ -28,16 +31,27 @@ async fn call_bounded(on_event: &OnEvent, delivery: EventDelivery) -> Result<(),
 }
 
 pub(crate) async fn deliver(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    drain::<FinishedRuns>(pool, registry).await?;
-    drain::<Events>(pool, registry).await
+    let (mut events_left, mut runs_left) = (true, true);
+    for _ in 0..MAX_BATCHES_PER_TICK {
+        if events_left {
+            events_left = deliver_batch::<Events>(pool, registry).await?;
+        }
+        if runs_left {
+            runs_left = deliver_batch::<FinishedRuns>(pool, registry).await?;
+        }
+        if !events_left && !runs_left {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// One batch of delivery per source (at most `BATCH` rows each), used by single-step tests and
 /// measurements.
 #[cfg(feature = "measure")]
 pub(crate) async fn deliver_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    deliver_batch::<FinishedRuns>(pool, registry).await?;
     deliver_batch::<Events>(pool, registry).await?;
+    deliver_batch::<FinishedRuns>(pool, registry).await?;
     Ok(())
 }
 
@@ -45,15 +59,6 @@ pub(crate) async fn deliver_once(pool: &PgPool, registry: &Registry) -> sqlx::Re
 trait Deliver: Source {
     /// Calls the callback for a row, or gives it up; true when the row needs no further delivery.
     async fn call(on_event: &OnEvent, registry: &Registry, row: Self::Row) -> bool;
-}
-
-async fn drain<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    for _ in 0..MAX_BATCHES_PER_TICK {
-        if !deliver_batch::<S>(pool, registry).await? {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// Delivers at most one `BATCH` of rows; returns `true` when the batch was full and more may wait.
@@ -81,14 +86,15 @@ impl Deliver for FinishedRuns {
     async fn call(on_event: &OnEvent, registry: &Registry, ClaimedRun { row, stale }: ClaimedRun) -> bool {
         let run_id = row.run_id;
         if stale {
-            tracing::error!(%run_id, "on_event failed for a day; this run's notification is dropped");
+            tracing::error!(%run_id, "this run ended over a day ago and is still not delivered; its notification is dropped");
             return true;
         }
         // A run marked as succeeded is delivered again under its own id, so a callback that
         // de-duplicates on the id keeps both deliveries.
         let id = if row.marked_at.is_some() { format!("{run_id}:marked") } else { run_id.to_string() };
-        let at = row.finished_at;
-        let delivery = EventDelivery { id, at, event: Event::Finished(crate::views::finished(registry, row, None)) };
+        // Only finished runs are delivered.
+        let at = row.finished_at.unwrap_or(row.created_at);
+        let delivery = EventDelivery { id, at, event: Event::Finished(crate::views::run(registry, row)) };
         match call_bounded(on_event, delivery).await {
             Ok(()) => true,
             Err(error) => {
@@ -119,7 +125,10 @@ impl Deliver for Events {
                 false
             }
             Ok(_) if row.stale => {
-                tracing::error!(audit_id = row.audit_id, "on_event failed for a day; this event is dropped");
+                tracing::error!(
+                    audit_id = row.audit_id,
+                    "this event happened over a day ago and is still not delivered; it is dropped"
+                );
                 true
             }
             Ok(event) => {

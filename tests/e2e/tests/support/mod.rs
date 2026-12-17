@@ -26,6 +26,12 @@ pub use waiting::*;
 
 pub const SOON: Duration = Duration::from_secs(20);
 
+/// The date `text` names, such as `"2030-01-07"`, for dates the test holds in variables;
+/// `downbeat::date!` covers literals.
+pub fn date(text: &str) -> Date {
+    text.parse().unwrap()
+}
+
 /// Today's date in UTC.
 pub fn utc_today() -> Date {
     utc_date(Timestamp::now())

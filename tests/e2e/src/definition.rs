@@ -26,20 +26,13 @@ pub enum ScheduleGroup {
     /// The `Rules` schedules and those that fire all day, which tests drive one engine step at a
     /// time with no app running.
     Firing,
-    /// A schedule that fires every hour.
-    Hourly,
     /// The many schedules of the firing measurements.
     Measured,
 }
 
 impl ScheduleGroup {
-    const NAMED: [ScheduleGroup; 5] = [
-        ScheduleGroup::Ticker,
-        ScheduleGroup::Rules,
-        ScheduleGroup::Firing,
-        ScheduleGroup::Hourly,
-        ScheduleGroup::Measured,
-    ];
+    const NAMED: [ScheduleGroup; 4] =
+        [ScheduleGroup::Ticker, ScheduleGroup::Rules, ScheduleGroup::Firing, ScheduleGroup::Measured];
 
     /// Its value of `E2E_SCHEDULES`; `None` for `Base`, which leaves the variable unset.
     pub fn name(self) -> Option<&'static str> {
@@ -48,7 +41,6 @@ impl ScheduleGroup {
             ScheduleGroup::Ticker => Some("ticker"),
             ScheduleGroup::Rules => Some("rules"),
             ScheduleGroup::Firing => Some("firing"),
-            ScheduleGroup::Hourly => Some("hourly"),
             ScheduleGroup::Measured => Some("measured"),
         }
     }

@@ -55,6 +55,19 @@ pub fn never_its_day(_date: Date) -> bool {
     false
 }
 
+/// Whether `next_time_fails`'s rule reads every date, as a calendar loaded far enough ahead does.
+/// Until a test sets it, the rule fails for dates two or more days after today (UTC).
+pub static LATER_DATES_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `next_time_fails`'s rule: true on every date it can read, like a calendar loaded only up to
+/// tomorrow until [`LATER_DATES_LOADED`] is set.
+fn loaded_until_tomorrow(date: Date) -> bool {
+    let today = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
+    let loaded = LATER_DATES_LOADED.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(loaded || date < today.checked_add(2.days()).expect("a date two days ahead"), "{date} is not loaded yet");
+    true
+}
+
 /// `rule_panics`'s rule.
 fn the_rule_panics(_date: Date) -> bool {
     panic!("the rule panics on purpose")
@@ -136,7 +149,8 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedule(schedules.when_in(FIRING, all_day().named("every_ten_minutes")))
         .schedule(schedules.when_in(FIRING, all_day().named("missed_and_expired")))
         .schedule(schedules.when_in(FIRING, every(1.seconds()).named("every_second")))
-        .schedule(schedules.when_in(FIRING, all_day().named("rule_panics").on(the_rule_panics)));
+        .schedule(schedules.when_in(FIRING, all_day().named("rule_panics").on(the_rule_panics)))
+        .schedule(schedules.when_in(FIRING, all_day().named("next_time_fails").on(loaded_until_tomorrow)));
     pipeline
         .task(on_the_31st)
         .dates(only_the_31st)

@@ -1,4 +1,4 @@
-//! Programs run as a task's steps (spec 10.6 to 10.8): what a program receives, its standard error
+//! Programs run as a task's steps: what a program receives, its standard error
 //! kept and redacted, what it leaves behind, how it fails to start, and a person's timeout override.
 
 use crate::support;
@@ -14,7 +14,7 @@ use downbeat_e2e::program_steps::{passes_a_value_to_a_step, step_prints_secrets}
 use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition};
 use serde_json::{Value, json};
 use support::rpc::local_rpc;
-use support::{App, Database, SOON, finished, one_slot};
+use support::{App, Database, SOON, finished, one_slot, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -57,9 +57,7 @@ async fn a_program_gets_a_cleared_environment_with_its_variables_and_the_text_gi
 
 #[tokio::test]
 async fn a_value_that_looks_like_an_option_fails_as_bad_input_unless_the_program_allows_options() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let option = Text { text: "--delete-everything".into() };
 
     let refused = client.start(passes_a_value_to_a_step, option.clone()).await.unwrap().run_id();
@@ -116,9 +114,7 @@ async fn a_timeout_override_changes_the_deadline_and_zero_means_none() {
 
 #[tokio::test]
 async fn a_program_that_exits_takes_its_background_process_with_it() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let pid_file = app.finished_dir.join("helper.pid");
 
     let run = client.start(leaves_a_helper, Text { text: pid_file.display().to_string() }).await.unwrap().run_id();
@@ -140,9 +136,7 @@ async fn a_program_that_exits_takes_its_background_process_with_it() {
 
 #[tokio::test]
 async fn only_the_last_16_kib_of_standard_error_are_kept() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(long_stderr, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;

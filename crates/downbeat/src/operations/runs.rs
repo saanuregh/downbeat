@@ -10,20 +10,25 @@ use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, page_size, 
 use crate::reasons;
 use crate::starting;
 use crate::store::cancel::{self, Cancelled};
-use crate::store::ending::{self, HistoryRow, lock_chain};
-use crate::store::run_lists::{self, RunFilters};
+use crate::store::ending::{self, lock_chain};
+use crate::store::run_lists::{self, Half, ReadRun, RunFilters};
 use crate::store::runs::{self, NewRun, Place, RunRow};
-use crate::store::{audit, chains, history};
+use crate::store::{audit, chains};
 use crate::views;
 
-/// Where a page of runs continues: in the unfinished runs, or in the history.
+/// Where a page of runs continues: in the unfinished runs, in the finished ones, or at the start of the
+/// finished ones, after a page the unfinished runs filled.
 enum Cursor {
     Unfinished(Timestamp, Uuid),
     Finished(Timestamp, Uuid),
+    FinishedFromNewest,
 }
 
 impl Cursor {
     fn parse(text: &str) -> Result<Cursor, Error> {
+        if text == "f" {
+            return Ok(Cursor::FinishedFromNewest);
+        }
         let mut parts = text.splitn(3, '_');
         let (Some(kind), Some(micros), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(bad_cursor());
@@ -41,6 +46,7 @@ impl Cursor {
         match self {
             Cursor::Unfinished(at, id) => format!("u_{}_{id}", at.as_microsecond()),
             Cursor::Finished(at, id) => format!("f_{}_{id}", at.as_microsecond()),
+            Cursor::FinishedFromNewest => "f".to_owned(),
         }
     }
 }
@@ -65,45 +71,53 @@ pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<Run
         skipped_because: query.skipped_because,
         failed_because: query.failed_because,
     };
-    let unfinished_status = |status: RunStatus| matches!(status, RunStatus::Queued | RunStatus::Running);
-    let wants_unfinished =
-        query.status.is_none_or(unfinished_status) && query.skipped_because.is_none() && query.failed_because.is_none();
-    let wants_finished = query.status.is_none_or(|status| !unfinished_status(status)) && query.queued_because.is_none();
+    let wants_unfinished = query.status.is_none_or(RunStatus::is_unfinished)
+        && query.skipped_because.is_none()
+        && query.failed_because.is_none();
+    let wants_finished = query.status.is_none_or(|status| !status.is_unfinished()) && query.queued_because.is_none();
 
     let mut items = Vec::new();
     let mut next = None;
-    if wants_unfinished && !matches!(cursor, Some(Cursor::Finished(..))) {
+    if wants_unfinished && !matches!(cursor, Some(Cursor::Finished(..) | Cursor::FinishedFromNewest)) {
         let before = match &cursor {
             Some(Cursor::Unfinished(at, id)) => Some((*at, *id)),
             _ => None,
         };
-        let rows = run_lists::unfinished(&ops.pool, &filters, before, limit + 1).await?;
+        let mut read = run_lists::page(&ops.pool, Half::Unfinished, &filters, before, limit + 1).await?;
         let examined = usize::try_from(limit).unwrap_or(usize::MAX);
         // The cursor marks the last row examined, kept or not, so a filtered-out page still pages on.
-        if rows.len() > examined {
-            let last = &rows[examined - 1];
-            next = Some(Cursor::Unfinished(last.created_at, last.run_id).text());
+        if read.len() > examined {
+            read.truncate(examined);
+            next = read.last().map(|last| Cursor::Unfinished(last.row.created_at, last.row.run_id).text());
         }
-        let rows: Vec<RunRow> = rows.into_iter().take(examined).collect();
-        for view in views::unfinished(&ops.pool, &ops.registry, rows).await? {
+        let read_at = read.first().map(|run| run.read_at);
+        let rows = read.into_iter().map(|run| run.row).collect();
+        for view in views::unfinished(&ops.pool, &ops.registry, rows, read_at).await? {
             if query.queued_because.is_none_or(|because| view.queued_because == Some(because)) {
                 items.push(view);
             }
         }
     }
-    if next.is_none() && wants_finished && (i64::try_from(items.len()).unwrap_or(i64::MAX)) < limit {
-        let room = limit - i64::try_from(items.len()).unwrap_or(i64::MAX);
-        let before = match &cursor {
-            Some(Cursor::Finished(at, id)) => Some((*at, *id)),
-            _ => None,
-        };
-        let rows = run_lists::finished(&ops.pool, &filters, before, room + 1).await?;
-        let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > room;
-        for row in rows.into_iter().take(usize::try_from(room).unwrap_or(0)) {
-            items.push(views::finished(&ops.registry, row, None));
-        }
-        if more && let Some(last) = items.last() {
-            next = last.finished_at.map(|at| Cursor::Finished(at, last.run_id).text());
+    let shown = i64::try_from(items.len()).unwrap_or(i64::MAX);
+    if next.is_none() && wants_finished {
+        if shown >= limit {
+            // The unfinished runs filled the page: the finished ones start the next, if there are any.
+            let any = !run_lists::page(&ops.pool, Half::Finished, &filters, None, 1).await?.is_empty();
+            next = any.then(|| Cursor::FinishedFromNewest.text());
+        } else {
+            let room = limit - shown;
+            let before = match &cursor {
+                Some(Cursor::Finished(at, id)) => Some((*at, *id)),
+                _ => None,
+            };
+            let rows = run_lists::page(&ops.pool, Half::Finished, &filters, before, room + 1).await?;
+            let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > room;
+            for run in rows.into_iter().take(usize::try_from(room).unwrap_or(0)) {
+                items.push(views::run(&ops.registry, run.row));
+            }
+            if more && let Some(last) = items.last() {
+                next = last.finished_at.map(|at| Cursor::Finished(at, last.run_id).text());
+            }
         }
     }
     Ok(Page { items, next_cursor: next })
@@ -131,32 +145,23 @@ fn tasks_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String
 
 /// One run, unfinished or finished, with its detail.
 pub(crate) async fn run(ops: &Operations, id: Uuid) -> Result<RunView, Error> {
-    if let Some(row) = runs::get(&ops.pool, id).await? {
-        let detail =
-            views::detail(&ops.pool, (id, row.chain_id), row.parents.clone(), &row.call_log, None, None).await?;
-        let views = views::unfinished(&ops.pool, &ops.registry, vec![row]).await?;
-        let mut view = views.into_iter().next().expect("one view for one row");
-        view.detail = Some(detail);
-        return Ok(view);
-    }
-    let row = history::get(&ops.pool, id).await?.ok_or_else(|| no_run(id))?;
-    let detail = views::detail(
-        &ops.pool,
-        (id, row.chain_id),
-        row.parents.clone(),
-        &row.call_log,
-        row.error_chain.clone(),
-        row.stderr_tail.clone(),
-    )
-    .await?;
-    Ok(views::finished(&ops.registry, row, Some(detail)))
+    let ReadRun { row, read_at } = run_lists::one(&ops.pool, id).await?.ok_or_else(|| no_run(id))?;
+    let detail = Some(views::detail(&ops.pool, &row).await?);
+    let view = if row.status.is_unfinished() {
+        let views = views::unfinished(&ops.pool, &ops.registry, vec![row], Some(read_at)).await?;
+        views.into_iter().next().expect("one view for one row")
+    } else {
+        views::run(&ops.registry, row)
+    };
+    Ok(RunView { detail, ..view })
 }
 
 /// Cancels an unfinished run; its `.after` children do not run.
 pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
-    let Found::Unfinished(run) = find_run(ops, id).await? else {
+    let run = find_run(ops, id).await?;
+    if !run.status.is_unfinished() {
         return Err(Error::Conflict("the run has already finished".to_owned()));
-    };
+    }
     if mode == Mode::Preview {
         let effect = match run.function_started_at {
             Some(started) => {
@@ -206,9 +211,10 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
 
 /// Runs a finished run's task again with the same input, in the same chain, which then continues.
 pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
-    let Found::Finished(row) = find_run(ops, id).await? else {
+    let row = find_run(ops, id).await?;
+    if row.status.is_unfinished() {
         return Err(Error::Conflict("the run has not finished; cancel it first or wait".to_owned()));
-    };
+    }
     let found = task(&ops.registry, &row.task_name)?;
     super::refuse_off(found)?;
     starting::refuse_dry_run(found, row.dry_run).map_err(Error::BadInput)?;
@@ -217,18 +223,21 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         if chain.cancelled {
             return Err(chain_cancelled());
         }
+        refuse_unfinished_in_chain(&ops.pool, &row).await?;
         // The new run is for the same date, and obeys the task's date rules as any start, unless
         // its chain was started with `ignore_conditions`.
         let now = Timestamp::now();
         let (input, ignore) = (row.input.as_ref(), chain.ignores_conditions);
         let mut effects = super::start::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
-        effects.insert(
-            0,
-            format!(
-                "Would run {} again with the same input in the same chain; children that have not run yet would then start.",
-                row.task_name
-            ),
-        );
+        let again = format!("Would run {} again with the same input in the same chain", row.task_name);
+        if row.without_children {
+            effects.splice(
+                0..0,
+                [format!("{again}."), "Nothing would follow it: it was started without children.".to_owned()],
+            );
+        } else {
+            effects.insert(0, format!("{again}; children that have not run yet would then start."));
+        }
         return Ok(Acted::preview(effects, Vec::new()));
     }
     let by = actor.audit_name();
@@ -242,6 +251,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         input: row.input.clone(),
         input_hash: row.input_hash.clone(),
         dry_run: row.dry_run,
+        without_children: row.without_children,
         actor: Some(by.to_owned()),
         ..NewRun::new(
             &row.task_name,
@@ -257,6 +267,8 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     if chain.cancelled {
         return Err(chain_cancelled());
     }
+    // Under the chain's lock, so two retries sent at once start one run.
+    refuse_unfinished_in_chain(&mut *transaction, &row).await?;
     let created = runs::create(&mut transaction, &run).await?;
     audit::record(
         &mut transaction,
@@ -284,9 +296,10 @@ pub(crate) async fn mark_succeeded(
     if request.note.trim().is_empty() {
         return Err(Error::BadRequest("marking a run as succeeded needs a note saying why".to_owned()));
     }
-    let Found::Finished(row) = find_run(ops, id).await? else {
+    let row = find_run(ops, id).await?;
+    if row.status.is_unfinished() {
         return Err(Error::Conflict("only a failed run can be marked as succeeded".to_owned()));
-    };
+    }
     if row.status != RunStatus::Failed {
         return Err(Error::Conflict(format!("the run {}; only a failed run can be marked as succeeded", row.status)));
     }
@@ -357,9 +370,10 @@ pub(crate) async fn mark_succeeded(
 
 /// Makes a run that waits on a check due at once, so it is looked at again now.
 pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Result<Done, Error> {
-    let Found::Unfinished(run) = find_run(ops, id).await? else {
+    let run = find_run(ops, id).await?;
+    if !run.status.is_unfinished() {
         return Err(Error::Conflict("the run has already finished".to_owned()));
-    };
+    }
     let not_waiting =
         || Error::Conflict("the run is not waiting on a check: it is running, or queued for another reason".to_owned());
     if !runs::waits_on_a_check(&run) {
@@ -383,19 +397,20 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Resu
     Ok(done("The run is due now.", Some(id), None))
 }
 
-/// The run, unfinished or finished.
-enum Found {
-    Unfinished(RunRow),
-    Finished(HistoryRow),
+async fn find_run(ops: &Operations, id: Uuid) -> Result<RunRow, Error> {
+    runs::get(&ops.pool, id).await?.ok_or_else(|| no_run(id))
 }
 
-async fn find_run(ops: &Operations, id: Uuid) -> Result<Found, Error> {
-    let mut connection = ops.pool.acquire().await?;
-    if let Some(row) = runs::get(&mut *connection, id).await? {
-        return Ok(Found::Unfinished(row));
+/// Refuses a retry while the run's task has an unfinished run in its chain, such as an earlier retry.
+async fn refuse_unfinished_in_chain(executor: impl sqlx::PgExecutor<'_>, row: &RunRow) -> Result<(), Error> {
+    let unfinished = runs::tasks_unfinished_in_chain(executor, row.chain_id).await?;
+    if unfinished.contains(&row.task_name) {
+        return Err(Error::Conflict(format!(
+            "{} already has an unfinished run in this chain; wait for it or cancel it first",
+            row.task_name
+        )));
     }
-    let row = history::get(&mut *connection, id).await?.ok_or_else(|| no_run(id))?;
-    Ok(Found::Finished(row))
+    Ok(())
 }
 
 fn no_run(id: Uuid) -> Error {

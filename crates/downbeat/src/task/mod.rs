@@ -15,6 +15,7 @@ mod outcome;
 mod program;
 mod queue;
 mod run;
+mod shape;
 mod warnings;
 
 use std::any::TypeId;
@@ -25,8 +26,8 @@ use serde_json::Value;
 
 pub use crate::rpc::types::Started;
 pub use choices::{Choices, choices};
-pub use data::{FieldShape, Json, Shape, TaskData, field_type_name, without_fields};
-pub(crate) use data::{ScalarType, decode_strict, identity_hash};
+pub use data::{FieldIdentity, Json, NestedIdentity, PlainIdentity, TaskData, compared_identity};
+pub(crate) use data::{decode_strict, identity_hash};
 pub use dry_run::DryRun;
 #[doc(hidden)]
 pub use dry_run::{run_dry_run, test_dry_run};
@@ -40,28 +41,15 @@ pub use outcome::{Outcome, TaskError, TaskResult, fail_without_retry, not_ready,
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use queue::Queue;
-pub(crate) use queue::is_queue_name;
+pub(crate) use queue::is_name;
 pub use run::{MAX_VALUE_BYTES, Run};
-pub(crate) use run::{RunLink, decode, storable_text, without_nul};
+pub(crate) use run::{RunLink, decode, holds_nul, refuse_unstorable, storable_text, without_nul};
+pub(crate) use shape::ScalarType;
+pub use shape::{FieldShape, Shape, field_type_name};
 pub(crate) use warnings::Warnings;
 
 use crate::schedule::{DatesRule, TimeFn};
 use crate::state::LazyState;
-
-/// Every `#[task]` in the binary registers its name here, so `check` can name a
-/// task that no pipeline uses.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct CompiledTask {
-    pub name: &'static str,
-}
-
-inventory::collect!(CompiledTask);
-
-/// The names of every task compiled into this binary.
-pub(crate) fn compiled_tasks() -> impl Iterator<Item = &'static str> {
-    inventory::iter::<CompiledTask>.into_iter().map(|compiled| compiled.name)
-}
 
 /// A task: the handle `#[task]` makes from a function.
 pub trait Task: Copy + Send + Sync + 'static {
@@ -177,6 +165,7 @@ pub(crate) struct InputOps {
 
 /// An input ready to become a run: as its type writes it, the hash of its work, and its `one_at_a_time_per`
 /// value.
+#[derive(Debug, Clone)]
 pub(crate) struct KeyedInput {
     pub(crate) input: Value,
     pub(crate) hash: String,
@@ -296,11 +285,7 @@ impl TaskSpec {
 pub(crate) fn normalize<T: TaskData>(value: Value, strict: bool) -> std::result::Result<Value, String> {
     let typed: T = if strict { decode_strict(&value)? } else { decode(value)? };
     let encoded = serde_json::to_value(&typed).map_err(|error| error.to_string())?;
-    // Every value the engine stores (input or output) is held to the same limit.
-    let size = encoded.to_string().len();
-    if size > MAX_VALUE_BYTES {
-        return Err(format!("the value is {size} bytes; the limit is {MAX_VALUE_BYTES}"));
-    }
+    refuse_unstorable(&encoded, "value")?;
     Ok(encoded)
 }
 

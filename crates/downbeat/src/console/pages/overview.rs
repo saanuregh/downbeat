@@ -205,5 +205,6 @@ fn pause_target(item: &ActivePause, registry: &Registry) -> (String, Option<Stri
             registry.schedules.get(name).map(|schedule| format!("/tasks/{}", path_segment(schedule.task))),
         ),
         PauseKind::Queue => (format!("Queue {name}"), Some("/queues".to_owned())),
+        PauseKind::Unknown => (name.to_owned(), None),
     }
 }

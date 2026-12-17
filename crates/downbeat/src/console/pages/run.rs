@@ -14,7 +14,6 @@ use maud::{Markup, html};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::runs::is_unfinished;
 use crate::console::components::{
     Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, tone, took,
 };
@@ -35,7 +34,7 @@ async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let id: Uuid = page.parse_path(&raw)?;
     let view = runs::run(page.ops(), id).await.map_err(|error| page.err(error))?;
     let title = title(&view);
-    let unfinished = is_unfinished(view.status);
+    let unfinished = view.status.is_unfinished();
     page.ok(html! {
         (heading(page.clock(), &title, view.pipeline.as_deref()))
         (live(page.address(), "run", unfinished, run_body(&page, &view, unfinished)))
@@ -253,7 +252,7 @@ fn json_box(value: Option<&str>, test: &str) -> Markup {
 /// The buttons of what can be done to the run now; each posts to its action's preview.
 fn run_actions(session: &Session, view: &RunView) -> Markup {
     let base = format!("/runs/{}", view.run_id);
-    let unfinished = is_unfinished(view.status);
+    let unfinished = view.status.is_unfinished();
     let failed = view.status == RunStatus::Failed;
     let waits_on_a_check =
         view.status == RunStatus::Queued && view.queued_because.is_some_and(QueuedBecause::waits_on_a_check);

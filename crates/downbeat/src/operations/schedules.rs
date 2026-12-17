@@ -7,7 +7,7 @@ use jiff::Timestamp;
 
 use super::{Error, Operations};
 use crate::schedule::CompiledSchedule;
-use crate::schedule::plan::{self, ScheduleOverride};
+use crate::schedule::plan;
 use crate::store::{overrides, schedules};
 use crate::views;
 
@@ -30,8 +30,8 @@ pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Ve
         .into_iter()
         .filter_map(|(_, schedule, since, error)| Some((schedule?, ScheduleFailing { since: since?, error: error? })))
         .collect();
-    let ahead =
-        overrides::in_look_ahead(&ops.pool, &names, now).await?.into_iter().map(ScheduleOverride::from).collect();
+    let (from, to) = overrides::look_ahead(now);
+    let ahead = overrides::in_range(&ops.pool, &names, from, to).await?;
     let next = plan::next_occurrences(&ops.registry, &chosen, ahead, now);
     let mut pauses = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names).await?;
     let views = chosen

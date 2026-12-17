@@ -10,14 +10,12 @@ use downbeat::rpc::Request;
 use downbeat::rpc::types::{Done, MarkSucceededRequest};
 use downbeat_e2e::*;
 use support::rpc::{input, local_rpc};
-use support::{App, Database, SOON, delivered, eventually, finished};
+use support::{App, Database, SOON, delivered, eventually, finished, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     std::fs::write(app.finished_dir.join("slow"), "").unwrap();
 
     let run = client.start(echo, Text { text: "slow".into() }).await.unwrap().run_id();
@@ -44,9 +42,7 @@ async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
 
 #[tokio::test]
 async fn a_refused_delivery_comes_round_again_after_five_minutes() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     std::fs::write(app.finished_dir.join("refuse"), "").unwrap();
 
     let run = client.start(echo, Text { text: "refused".into() }).await.unwrap().run_id();
@@ -99,9 +95,7 @@ async fn an_event_recorded_more_than_a_day_ago_is_dropped_without_a_call() {
 
 #[tokio::test]
 async fn a_hung_on_event_is_given_up_after_ten_seconds_and_later_rows_still_arrive() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let hang_file = app.finished_dir.join("hang");
     std::fs::write(&hang_file, "").unwrap();
 
@@ -128,9 +122,7 @@ async fn a_hung_on_event_is_given_up_after_ten_seconds_and_later_rows_still_arri
 
 #[tokio::test]
 async fn a_dry_run_is_delivered_as_a_dry_run() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
 
     let run = client.start(rehearses, Text { text: "rehearsal".into() }).dry_run().await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
@@ -139,22 +131,6 @@ async fn a_dry_run_is_delivered_as_a_dry_run() {
     assert_eq!(view["dry_run"], true, "{view}");
     assert_eq!(view["pipeline"], "basics", "{view}");
     assert_eq!(view["input"], serde_json::json!({ "text": "rehearsal" }), "{view}");
-}
-
-#[tokio::test]
-async fn marking_as_succeeded_delivers_again_under_its_own_id() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let run = rpc.start("panics", &()).send().await.unwrap().run_id();
-    finished(&database.pool, run, SOON).await;
-    assert_eq!(delivered(&rpc.app.finished_dir.join(run.to_string()), SOON).await, "failed");
-
-    let request = MarkSucceededRequest::new("fixed by hand");
-    rpc.client.call_as::<Done>(Request::RunsMarkSucceeded { id: run, request, preview: false }).await.unwrap();
-    let marked = delivered(&rpc.app.finished_dir.join(format!("{run}:marked")), SOON).await;
-    assert_eq!(marked, "succeeded");
-    assert_eq!(std::fs::read_to_string(rpc.app.finished_dir.join(run.to_string())).unwrap(), "failed");
 }
 
 #[tokio::test]
@@ -186,7 +162,7 @@ async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked
 async fn without_on_event_pending_rows_are_marked_delivered() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    // A worker alone delivers no callbacks, so the history row stays pending.
+    // A worker alone delivers no callbacks, so the run stays pending.
     let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     let run = client.start(echo, Text { text: "pending".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
@@ -221,7 +197,7 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
             .fetch_one(&database.pool)
             .await
             .unwrap();
-    assert!(!history_pending, "the history row is marked delivered");
+    assert!(!history_pending, "the run is marked delivered");
     assert!(!event_pending, "the event is marked delivered");
 }
 
@@ -247,12 +223,12 @@ async fn without_on_event_an_ending_leaves_nothing_waiting() {
     assert!(!waiting, "a run that no callback will hear of waits for none");
 }
 
-// Rule 12.2: the callback runs with no transaction open on the database.
+// The callback runs with no transaction open on the database.
 #[tokio::test]
 async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    // A worker alone delivers no callbacks, so the history row stays pending.
+    // A worker alone delivers no callbacks, so the run stays pending.
     let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
@@ -352,25 +328,6 @@ async fn events_reach_on_event_and_an_unknown_event_waits_until_stale() {
 }
 
 #[tokio::test]
-async fn on_event_hears_of_every_finished_run() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let succeeded = rpc.start_task_with("echo", input(&Text { text: "told".into() })).await;
-    let failed = rpc.start_task_with("panics", input(())).await;
-    for (run, status) in [(succeeded.run_id(), "succeeded"), (failed.run_id(), "failed")] {
-        finished(&database.pool, run, SOON).await;
-        let file = rpc.app.finished_dir.join(run.to_string());
-        let deadline = tokio::time::Instant::now() + SOON;
-        while !file.exists() {
-            assert!(tokio::time::Instant::now() < deadline, "on_event was not called for {run}");
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
-        assert_eq!(std::fs::read_to_string(file).unwrap(), status);
-    }
-    support::eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
-}
-
-#[tokio::test]
 async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
@@ -388,7 +345,7 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     };
     read_when(failed.run_id().to_string(), "failed").await;
 
-    sqlx::query("UPDATE downbeat.run_history SET finished_at = now() - interval '2 days' WHERE run_id = $1")
+    sqlx::query("UPDATE downbeat.run SET finished_at = now() - interval '2 days' WHERE run_id = $1")
         .bind(failed.run_id())
         .execute(&database.pool)
         .await

@@ -7,13 +7,13 @@ Rust API, run `cargo doc --open` or read the [market example](../crates/downbeat
 
 - **Linux** (workers use process groups, parent-death signals, and `/proc`)
 - **Rust** at the workspace's `rust-version` or newer (see [`Cargo.toml`](../Cargo.toml))
-- **PostgreSQL 15+** (downbeat stores its tables in a `downbeat` schema)
+- **PostgreSQL 17+** (downbeat stores its tables in a `downbeat` schema)
 
 ## Add the dependency
 
 ```toml
 [dependencies]
-downbeat = "0.2"
+downbeat = "0.3"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -46,6 +46,10 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 
 - `#[task]` generates a typed handle with the same name as the function. Pipelines, links, and
   `InAppClient` refer to the task through this handle.
+- The function's name is stored with every run, pause and schedule. When you rename the function, keep
+  the old name with `#[task(name = "old_name")]`, or the task starts again with no history and its
+  pauses no longer apply. Task and schedule names hold only ASCII letters, digits, `_` and `-`.
+- A `#[serde(default)]` input field is optional in the API's schema and in the console's form.
 - Parameters are optional and typed: `run: Run` (progress, checkpoints, warnings, stop checks,
   `run.run_program(Program::new(...))`), `date: ForDate` (the date the run is for),
   `dry_run: DryRun`, one `TaskData` input, and `&S` for shared product state.
@@ -95,7 +99,8 @@ fn main() -> std::process::ExitCode {
 
 ## Check and run locally
 
-Validate the definition without a database:
+Validate the definition without a database. `check` also refuses tasks that wait on each other for
+ever, and warns about those that might:
 
 ```sh
 cargo run -- check
@@ -121,7 +126,13 @@ cargo run -- run-once nightly_report --for-date 2026-11-19
 
 ## Testing without a database
 
-`downbeat::testing` provides:
+`downbeat::testing` provides the items below. `ChainTest` and `Simulator` need the `testing` feature,
+which a product turns on for its tests only:
+
+```toml
+[dev-dependencies]
+downbeat = { version = "0.3", features = ["testing"] }
+```
 
 - `TestRun::new(my_task)` to call a task function in-process and assert on its result, progress,
   checkpoints, and warnings.

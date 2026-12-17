@@ -2,6 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt as _;
 use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
 
 use crate::arguments;
@@ -32,7 +33,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     let is = |attribute: &&syn::Attribute, names: &[&str]| names.iter().any(|name| attribute.path().is_ident(name));
     let conditions: Vec<_> = function.attrs.iter().filter(|a| is(a, &["cfg"])).collect();
     let handle_attributes: Vec<_> = function.attrs.iter().filter(|a| is(a, &["doc", "allow", "deprecated"])).collect();
-    let name = arguments.name.as_ref().map_or_else(|| handle.to_string(), syn::LitStr::value);
+    // A raw identifier such as `r#match` names the task `match`, the word a person types.
+    let name = arguments.name.as_ref().map_or_else(|| handle.unraw().to_string(), syn::LitStr::value);
     let input_type = signature.input.clone().unwrap_or_else(|| syn::parse_quote!(()));
     let output_type = &signature.output;
 
@@ -41,8 +43,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     call.vis = syn::Visibility::Inherited;
     call.attrs.retain(|attribute| !is(&attribute, &["doc", "cfg", "deprecated"]));
     // The macro fixes the signature (the input by value), and a task no pipeline names leaves its
-    // function unused; `check` reports that instead. Inserted first so any `#[expect(…)]` on the
-    // function is not silenced by a trailing `#[allow(…)]`.
+    // function unused. Inserted first so any `#[expect(…)]` on the function is not silenced by a
+    // trailing `#[allow(…)]`.
     call.attrs.insert(
         0,
         syn::parse_quote!(#[allow(
@@ -83,11 +85,6 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         #(#conditions)*
         #[allow(deprecated)]
         #runs_with
-
-        #(#conditions)*
-        ::downbeat::__private::inventory::submit! {
-            ::downbeat::__private::CompiledTask { name: #name }
-        }
 
         #(#conditions)*
         #[allow(deprecated)]

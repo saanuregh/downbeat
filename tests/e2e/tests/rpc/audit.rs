@@ -6,8 +6,8 @@ use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PauseKind};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{LOCAL, Rpc, local_rpc, pause, resume, start_later, until_resumed};
-use support::{Database, SOON, eventually, finished};
+use support::rpc::{CALLER, Rpc, keyed_rpc, pause, resume, start_later, until_resumed};
+use support::{Database, SOON, finished, until_run};
 use uuid::Uuid;
 
 /// Does every kind of real change through `rpc`, checking after each that it wrote an audit row
@@ -53,22 +53,14 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     std::fs::write(&file, "go").unwrap();
     let waiting = rpc.start_task("not_ready_when_told", Text { text: file.display().to_string() }).await;
     audited("start").await;
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND queued_because = 'not_ready')",
-            waiting.run_id()
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, waiting.run_id(), "queued_because = 'not_ready'").await;
     let _: Done = rpc.call(Request::RunsCheckNow { id: waiting.run_id() }).await;
     audited("check_now").await;
     let _ = std::fs::remove_file(&file);
 
     let later = start_later(rpc, "echo", json!({ "text": format!("chain by {actor}") })).await;
     audited("start").await;
-    let chain: Uuid = sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
+    let chain: Uuid = sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
         .bind(later)
         .fetch_one(&database.pool)
         .await
@@ -101,8 +93,8 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 }
 
 #[tokio::test]
-async fn a_change_by_a_caller_acting_as_itself_is_audited_with_its_name_alone() {
+async fn every_change_is_audited_under_its_caller() {
     let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    audits_every_change(&database, &rpc, LOCAL).await;
+    let rpc = keyed_rpc(&database).await;
+    audits_every_change(&database, &rpc, CALLER).await;
 }

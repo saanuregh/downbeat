@@ -3,12 +3,10 @@
 
 use crate::support;
 
-use std::process::{Command, Stdio};
-
 use downbeat::InAppClient;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, finished};
+use support::{App, Database, SOON, finished, started_app};
 use uuid::Uuid;
 
 /// Puts a queued run of a task straight into the table, with this stored input.
@@ -43,9 +41,7 @@ fn lopsided() -> Wrapped {
 
 #[tokio::test]
 async fn a_checkpoint_over_64_kib_is_refused() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(checkpoints_too_much, ()).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
@@ -61,29 +57,22 @@ async fn in_app_client_decodes_strictly_and_names_the_unknown_field() {
 
     let refused = client.start(takes_lopsided, lopsided()).await.unwrap_err().to_string();
     assert!(refused.contains("inner.written_only"), "{refused}");
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(runs, 0, "nothing was created");
 }
 
 #[test]
 fn run_once_decodes_strictly_and_names_the_unknown_field() {
-    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(["run-once", "takes_lopsided", "--input", r#"{"inner":{"kept":"a","written_only":"b"}}"#])
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    assert!(!output.status.success(), "run-once accepted an unknown field: {printed}");
+    let (ok, printed) =
+        support::e2e_app(&["run-once", "takes_lopsided", "--input", r#"{"inner":{"kept":"a","written_only":"b"}}"#]);
+    assert!(!ok, "run-once accepted an unknown field: {printed}");
     assert!(printed.contains("inner.written_only"), "{printed}");
 
-    let accepted = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(["run-once", "takes_lopsided", "--input", r#"{"inner":{"kept":"a"}}"#])
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(accepted.status.success(), "{}", String::from_utf8_lossy(&accepted.stderr));
+    let (ok, printed) = support::e2e_app(&["run-once", "takes_lopsided", "--input", r#"{"inner":{"kept":"a"}}"#]);
+    assert!(ok, "{printed}");
 }
 
 #[tokio::test]

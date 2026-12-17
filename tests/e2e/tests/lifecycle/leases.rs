@@ -9,22 +9,22 @@ use downbeat::InAppClient;
 use downbeat_e2e::runtime_tasks::{naps_on_the_quick_queue, *};
 use downbeat_e2e::{Number, definition, *};
 use sqlx::{Connection, PgConnection, PgPool};
-use support::{App, Database, SOON, eventually, execute, finished};
+use support::{App, Database, SOON, eventually, execute, finished, started_app, until_run};
 use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
     let database = Database::fresh().await;
-    // Counts every renewal of a running run's lease once its function has started, so the time a
-    // fresh worker spends starting a child does not count.
+    // Records how far every renewal moves a running run's lease once its function has started, so
+    // the time a fresh worker spends starting a child does not count.
     sqlx::raw_sql(
-        "CREATE TABLE renewals (at timestamptz NOT NULL DEFAULT clock_timestamp());
+        "CREATE TABLE renewals (seconds float8 NOT NULL);
          CREATE FUNCTION count_renewal() RETURNS trigger AS $$
            BEGIN
              IF NEW.status = 'running' AND OLD.status = 'running' AND OLD.function_started_at IS NOT NULL
                 AND NEW.lease_expires_at IS DISTINCT FROM OLD.lease_expires_at THEN
-               INSERT INTO renewals DEFAULT VALUES;
+               INSERT INTO renewals VALUES (extract(epoch FROM NEW.lease_expires_at - OLD.lease_expires_at));
              END IF;
              RETURN NEW;
            END $$ LANGUAGE plpgsql;
@@ -40,9 +40,10 @@ async fn a_one_second_heartbeat_renews_the_lease_once_a_second() {
     let run = client.start(naps_on_the_quick_queue, Number { n: 4000 }).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let renewals: i64 = sqlx::query_scalar("SELECT count(*) FROM renewals").fetch_one(&database.pool).await.unwrap();
+    let moved: Vec<f64> = sqlx::query_scalar("SELECT seconds FROM renewals").fetch_all(&database.pool).await.unwrap();
     // About four in four seconds; a half-second rhythm would give about eight.
-    assert!((3..=5).contains(&renewals), "{renewals} renewals in four seconds");
+    assert!((3..=5).contains(&moved.len()), "{} renewals in four seconds", moved.len());
+    assert!(moved.iter().all(|seconds| *seconds > 0.0), "every heartbeat moves the lease forward: {moved:?}");
 }
 
 #[tokio::test]
@@ -52,11 +53,12 @@ async fn a_late_heartbeat_after_a_requeue_is_refused() {
     let tasks = ["noop".to_owned()];
     let (run, fence) = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
     assert!(downbeat::measure::requeue(&database.pool, run, fence).await.unwrap());
-    let (state, raised): (String, i64) = sqlx::query_as("SELECT status, fence FROM downbeat.run WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let (state, raised): (String, i64) =
+        sqlx::query_as("SELECT status, fence FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!((state.as_str(), raised), ("queued", fence + 1), "the requeue raised the fence");
 
     // A heartbeat that was in flight when its worker requeued the run.
@@ -90,7 +92,11 @@ async fn wait_for_lock_waiters(pool: &PgPool, count: i64) -> Instant {
 }
 
 async fn lock_row(connection: &mut PgConnection, run: Uuid) {
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE").bind(run).execute(connection).await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1 FOR UPDATE")
+        .bind(run)
+        .execute(connection)
+        .await
+        .unwrap();
 }
 
 // The test product's heartbeat is one second and its lease three seconds. A heartbeat sent at S is
@@ -105,21 +111,14 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "quick=1")]);
     let run = client.start(naps_on_the_quick_queue, Number { n: 16000 }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'running' AND calls = 1)"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "status = 'running' AND calls = 1").await;
 
     let mut first_holder = PgConnection::connect(&database.url).await.unwrap();
     let mut transaction = first_holder.begin().await.unwrap();
     lock_row(&mut transaction, run).await;
     let sent = wait_for_lock_waiters(&database.pool, 1).await;
     let lease_before: jiff_sqlx::Timestamp =
-        sqlx::query_scalar("SELECT lease_expires_at FROM downbeat.run WHERE run_id = $1")
+        sqlx::query_scalar("SELECT lease_expires_at FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
             .bind(run)
             .fetch_one(&database.pool)
             .await
@@ -141,12 +140,14 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     transaction.commit().await.unwrap();
     let deadline = Instant::now() + Duration::from_millis(300);
     loop {
-        let renewed: bool = sqlx::query_scalar("SELECT lease_expires_at > $2 FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .bind(lease_before)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+        let renewed: bool = sqlx::query_scalar(
+            "SELECT lease_expires_at > $2 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+        )
+        .bind(run)
+        .bind(lease_before)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
         if renewed {
             break;
         }
@@ -163,54 +164,18 @@ async fn a_slow_heartbeat_reply_does_not_stretch_the_lease() {
     assert_eq!(ended.failures, 1, "the worker kept the call past a lease timed from the last good send");
     eventually(
         &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND detail::text LIKE '%unreachable%')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.audit
+                         WHERE action = 'event' AND detail->>'event' = 'database_unreachable')",
         SOON,
     )
     .await;
-}
-
-// 9.1: every heartbeat moves the lease forward.
-#[tokio::test]
-async fn every_heartbeat_moves_the_lease_forward() {
-    let database = Database::fresh().await;
-    for statement in [
-        "CREATE TABLE public.renewals (earlier timestamptz, later timestamptz)",
-        "CREATE FUNCTION public.record_renewal() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN
-             INSERT INTO public.renewals VALUES (OLD.lease_expires_at, NEW.lease_expires_at);
-             RETURN NEW;
-         END $$",
-        "CREATE TRIGGER record_renewal AFTER UPDATE ON downbeat.run FOR EACH ROW
-             WHEN (OLD.status = 'running' AND NEW.status = 'running' AND OLD.fence = NEW.fence
-                   AND OLD.calls = NEW.calls AND NEW.calls > 0)
-             EXECUTE FUNCTION public.record_renewal()",
-    ] {
-        execute(&database, statement).await;
-    }
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(reports_progress, Text { text: "renewing".into() }).await.unwrap().run_id();
-    assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
-
-    let renewals: Vec<(f64,)> =
-        sqlx::query_as("SELECT extract(epoch FROM later - earlier)::float8 FROM public.renewals")
-            .fetch_all(&database.pool)
-            .await
-            .unwrap();
-    assert!(renewals.len() >= 2, "a four-second run had {} heartbeats", renewals.len());
-    for (moved,) in &renewals {
-        assert!(*moved > 0.0, "a heartbeat moved the lease by {moved} s: {renewals:?}");
-    }
 }
 
 // 9.1: a checkpoint is in the run's row once `run.checkpoint(..).await` returns, not left for a
 // heartbeat: the task creates its marker right after, and the row is read the moment it appears.
 #[tokio::test]
 async fn a_checkpoint_is_stored_before_the_call_returns() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let marker = std::env::temp_dir().join(format!("checkpointed-{}", Uuid::new_v4()));
 
     let run = client.start(checkpoints_then_marks, Text { text: marker.display().to_string() }).await.unwrap().run_id();
@@ -219,11 +184,12 @@ async fn a_checkpoint_is_stored_before_the_call_returns() {
         assert!(Instant::now() < deadline, "the task never returned from its checkpoint");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let stored: Option<serde_json::Value> = sqlx::query_scalar("SELECT checkpoint FROM downbeat.run WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let stored: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT checkpoint FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     let _ = std::fs::remove_file(&marker);
     assert_eq!(stored, Some(serde_json::json!("stored at once")));
     assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
@@ -261,25 +227,6 @@ async fn the_function_start_write_renews_the_lease() {
 }
 
 #[tokio::test]
-async fn a_worker_write_fails_once_the_fence_changed() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    client.start(echo, Text { text: "held".into() }).await.unwrap();
-    let tasks = vec!["echo".to_owned()];
-    let (run, fence) = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap().unwrap();
-    let beats = || downbeat::measure::heartbeat(&database.pool, run, fence);
-
-    assert!(beats().await.unwrap(), "the worker holds the run");
-    // As every change of hands does: a claim, a requeue or the reaper's take-back.
-    sqlx::query("UPDATE downbeat.run SET fence = fence + 1 WHERE run_id = $1")
-        .bind(run)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    assert!(!beats().await.unwrap(), "a heartbeat after the fence changed");
-}
-
-#[tokio::test]
 async fn the_ending_matches_on_id_and_fence_only() {
     let database = Database::fresh().await;
     // When the function starts, the run's lease owner or state changes but its fence stays. The
@@ -314,48 +261,9 @@ async fn the_ending_matches_on_id_and_fence_only() {
 
 #[tokio::test]
 async fn a_heartbeat_saves_the_progress_the_function_reported() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(reports_progress, Text { text: "halfway there".into() }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND progress = 'halfway there')"),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "progress = 'halfway there'").await;
     assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
-}
-
-#[tokio::test]
-async fn a_worker_cut_off_from_its_database_stops_the_run_and_says_so_later() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(counts, Seconds { seconds: 30 }).await.unwrap().run_id();
-    let checkpointed =
-        format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND checkpoint IS NOT NULL)");
-    eventually(&database.pool, &checkpointed, SOON).await;
-
-    // Holding the run's row blocks every heartbeat, as a lost database would.
-    let mut blocker = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
-        .bind(run)
-        .execute(&mut *blocker)
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    blocker.commit().await.unwrap();
-
-    let reported = "SELECT EXISTS (SELECT 1 FROM downbeat.audit
-                     WHERE action = 'event' AND detail->>'event' = 'database_unreachable')";
-    eventually(&database.pool, reported, Duration::from_secs(30)).await;
-    let ended: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert!(!ended, "the cut-off worker recorded nothing for the run");
 }

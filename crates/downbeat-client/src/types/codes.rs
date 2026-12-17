@@ -53,11 +53,17 @@ pub(crate) fn strict_option<'de, D: Deserializer<'de>, T: Word>(deserializer: D)
     text.parse().map(Some).map_err(|_| serde::de::Error::unknown_variant(&text, T::WORDS))
 }
 
+/// Reads a word strictly, for a field whose unknown word must be refused, as [`strict_option`]
+/// does for an optional one.
+pub(crate) fn strict<'de, D: Deserializer<'de>, T: Word>(deserializer: D) -> Result<T, D::Error> {
+    let text = Cow::<str>::deserialize(deserializer)?;
+    text.parse().map_err(|_| serde::de::Error::unknown_variant(&text, T::WORDS))
+}
+
 /// Declares a closed set of words: the enum, its text, its strict reading from text, and, with the
-/// `sqlx` feature, its column type in Postgres. A variant may add older words after `|`, which
-/// reading from text also accepts but nothing writes.
+/// `sqlx` feature, its column type in Postgres.
 macro_rules! words {
-    ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal $(| $older:literal)*,)* }) => {
+    ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal,)* }) => {
         $(#[doc = $doc])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         pub enum $name {
@@ -97,7 +103,7 @@ macro_rules! words {
             /// Reads the word strictly: one outside the set, `unknown` included, is an error.
             fn from_str(text: &str) -> Result<Self, UnknownWord> {
                 match text {
-                    $($text $(| $older)* => Ok($name::$variant),)*
+                    $($text => Ok($name::$variant),)*
                     _ => Err(UnknownWord { set: stringify!($name), word: text.to_owned(), expected: <$name as Word>::WORDS }),
                 }
             }
@@ -176,6 +182,13 @@ words! {
     }
 }
 
+impl RunStatus {
+    /// Whether the run has not finished: it is queued or running.
+    pub fn is_unfinished(self) -> bool {
+        matches!(self, RunStatus::Queued | RunStatus::Running)
+    }
+}
+
 words! {
     /// What started a run.
     StartedBy {
@@ -190,6 +203,26 @@ words! {
         /// A backfill.
         Backfill => "backfill",
     }
+}
+
+words! {
+    /// What a pause holds: one schedule's occurrences, every run of one task or on one queue, or
+    /// every run of every task. A request with a word this version does not know is refused.
+    PauseKind {
+        /// One schedule's occurrences.
+        Schedule => "schedule",
+        /// Every run of one task.
+        Task => "task",
+        /// Every run on one queue.
+        Queue => "queue",
+        /// Every run of every task; its name is [`PauseKind::EVERYTHING`].
+        All => "all",
+    }
+}
+
+impl PauseKind {
+    /// The name the pause of everything is listed and stored under.
+    pub const EVERYTHING: &'static str = "all";
 }
 
 words! {
@@ -265,8 +298,6 @@ words! {
         OutputTooLarge => "output_too_large",
         /// The function returned `fail_without_retry(…)`: never tried again.
         TaskFailed => "task_failed",
-        /// The task is not in the build, and the run waited the default `start_within`.
-        TaskNotRegistered => "task_not_registered",
     }
 }
 
@@ -303,17 +334,6 @@ words! {
         OutputTooLarge => "output_too_large",
         /// As [`FailedBecause::TaskFailed`].
         TaskFailed => "task_failed",
-    }
-}
-
-words! {
-    /// What a task runs.
-    TaskKind {
-        /// A Rust function, `#[task]`.
-        Function => "function",
-        /// A task done by a program, which older servers sent; a server sends `Function` for every
-        /// task now.
-        Program => "program" | "command",
     }
 }
 
@@ -380,14 +400,6 @@ words! {
 }
 
 words! {
-    /// How a linked task's parents must have ended for it to start.
-    LinkKind {
-        /// `.after`: every parent succeeded.
-        After => "after",
-    }
-}
-
-words! {
     /// What someone did, as the audit trail records it; `event` is one of the engine's own events.
     AuditAction {
         /// Someone started a task, or ran a schedule now.
@@ -437,7 +449,6 @@ mod tests {
         assert_eq!(BackfillState::Done.to_string(), "done");
         assert_eq!(serde_json::to_value(AuditAction::Pause).unwrap(), json!("pause"));
         assert_eq!(AuditAction::Resume.as_str(), "resume");
-        assert_eq!(serde_json::to_value(LinkKind::After).unwrap(), json!("after"));
     }
 
     #[test]
@@ -450,15 +461,7 @@ mod tests {
             assert_eq!(action.as_str().parse::<AuditAction>(), Ok(*action));
         }
         assert_eq!("scheduled_later".parse(), Ok(QueuedBecause::ScheduledLater));
-        assert_eq!("program".parse(), Ok(TaskKind::Program));
         assert!(!RunStatus::ALL.contains(&RunStatus::Unknown));
-    }
-
-    #[test]
-    fn an_older_word_reads_as_its_new_one_and_is_never_written() {
-        assert_eq!("command".parse(), Ok(TaskKind::Program));
-        assert_eq!(TaskKind::Program.as_str(), "program");
-        assert_eq!(TaskKind::WORDS, ["function", "program"]);
     }
 
     #[test]

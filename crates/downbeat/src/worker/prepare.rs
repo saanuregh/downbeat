@@ -11,7 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{FailedBecause, RunStatus, StartedBy};
 use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -19,13 +19,13 @@ use uuid::Uuid;
 
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
-use super::{CallFailure, DbClock, Decision, WorkerContext};
-use crate::conditions::{self, Fate, History, RunFacts};
+use super::{DbClock, Decision, WorkerContext};
+use crate::conditions::{self, Fate, History, RunFacts, SameInput};
 use crate::evaluate::{self, HandedOver, NotEvaluated};
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::starting::turn_key;
-use crate::store::claim::{self, Counts, Held, Requeue};
+use crate::store::claim::{self, Held};
 use crate::store::ending::Ending;
 use crate::store::history::{self, LastSuccess};
 use crate::store::runs::RunRow;
@@ -64,7 +64,12 @@ pub(crate) async fn prepare(
         Ok(Ok(prepared)) => prepared,
         Ok(Err(error)) => {
             let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
-            return Err(decision_of(context, run, &facts, Fate::not_evaluated(error)));
+            return Err(facts.decide_fate(
+                &context.registry,
+                &run.task_name,
+                run.schedule.as_deref(),
+                Fate::not_evaluated(error),
+            ));
         }
         Err(unfinished) => {
             let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
@@ -95,7 +100,6 @@ pub(crate) async fn prepare(
         has_actor: run.actor.is_some(),
         ignore_conditions: run.ignore_conditions,
         chain_ignores_conditions,
-        became_due: run.became_due(),
         timeout: run.timeout_override(),
         turn_key: &turn,
     };
@@ -108,31 +112,8 @@ pub(crate) async fn prepare(
         Fate::Go => Ok(prepared.input),
         fate => {
             let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
-            Err(decision_of(context, run, &facts, fate))
+            Err(facts.decide_fate(&context.registry, &run.task_name, run.schedule.as_deref(), fate))
         }
-    }
-}
-
-/// What to record for a run the conditions, or its preparation's product code, stopped.
-fn decision_of(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>, fate: Fate) -> Decision {
-    match fate {
-        Fate::Go => Decision::Nothing,
-        Fate::Skipped { because, reason } => Decision::End(Ending::skipped(because, reason)),
-        Fate::Expired { reason } => {
-            let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
-            Decision::End(Ending::expired(reason, quietly))
-        }
-        Fate::WaitsUntil { at, reason } => Decision::Requeue(Requeue {
-            delay: Duration::ZERO,
-            until: Some(at),
-            because: QueuedBecause::ScheduledLater,
-            reason,
-            counts: Counts::Neither,
-            call: None,
-        }),
-        Fate::BadInput(error) => Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))),
-        Fate::Panicked(message) => facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message)),
-        Fate::DateRuleFailed(error) => facts.date_rule_failed(&error),
     }
 }
 
@@ -142,8 +123,13 @@ struct StoreHistory<'a>(&'a PgPool);
 impl History for StoreHistory<'_> {
     type Error = sqlx::Error;
 
-    fn newest_success_after(&self, task: &str, date: Date) -> impl Future<Output = sqlx::Result<Option<Date>>> + Send {
-        history::newest_success_after(self.0, task, date)
+    fn newest_success_after(
+        &self,
+        task: &str,
+        date: Date,
+        same: SameInput<'_>,
+    ) -> impl Future<Output = sqlx::Result<Option<Date>>> + Send {
+        history::newest_success_after(self.0, task, date, same)
     }
 
     fn done_for(
@@ -174,15 +160,20 @@ impl History for StoreHistory<'_> {
     }
 }
 
-/// What to do with a run whose preparation was cut short.
-fn cut_short(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>, unfinished: Unfinished) -> Decision {
+/// What to do with a run whose preparation, or the start of its child, was cut short.
+pub(super) fn cut_short(
+    context: &WorkerContext,
+    run: &RunRow,
+    facts: &super::CallFacts<'_>,
+    unfinished: Unfinished,
+) -> Decision {
     match unfinished {
         Unfinished::Panicked(message) => {
-            facts.fail(CallFailure::Panic, reasons::code_panicked(&message), Some(message))
+            facts.fail(FailedBecause::Panic, reasons::code_panicked(&message), Some(message))
         }
         Unfinished::TimedOut => facts.fail_or_retry(
             Failure::Timeout,
-            CallFailure::Timeout,
+            FailedBecause::Timeout,
             reasons::preparing_timed_out(),
             reasons::preparing_timed_out_detail(),
         ),
@@ -192,14 +183,9 @@ fn cut_short(context: &WorkerContext, run: &RunRow, facts: &super::CallFacts<'_>
         Unfinished::Stopped(StopReason::Unreachable) => super::unreachable(context, run),
         Unfinished::Stopped(_) => Decision::Nothing,
         // Nothing ran yet: the run goes back at once for the next worker, with nothing counted.
-        Unfinished::Shutdown => Decision::Requeue(Requeue {
-            delay: std::time::Duration::ZERO,
-            until: None,
-            because: QueuedBecause::NoFreeWorker,
-            reason: reasons::shut_down_while_preparing(),
-            counts: Counts::Neither,
-            call: None,
-        }),
+        Unfinished::Shutdown => {
+            Decision::put_back(Duration::ZERO, "the worker shut down before the run's function was called")
+        }
     }
 }
 
@@ -212,11 +198,10 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
     Ok(HandedOver { tasks, outputs })
 }
 
-/// Checks the latest start (the entry's `start_by`, its `finish_by` less the call's timeout and
-/// time to stop, or its `start_within` after the run became due) again before another call of a
+/// Checks the latest start (the entry's `start_by`, or its `finish_by` less the call's timeout and
+/// time to stop) again before another call of a
 /// run that has begun, which is not prepared again, because no call of a run may start after that
-/// time. Skipped when the run or its chain ignores conditions, as preparing skips the window; the
-/// server's sweep still ends such a run once it has waited in the queue past its `start_within`.
+/// time. Skipped when the run or its chain ignores conditions, as preparing skips the window.
 #[allow(clippy::result_large_err)] // As for `prepare`.
 pub(crate) fn check_latest_start_again(
     context: &WorkerContext,
@@ -230,15 +215,7 @@ pub(crate) fn check_latest_start_again(
         return Ok(());
     }
     let now = clock.now();
-    match conditions::check_latest_start(
-        &context.registry,
-        task,
-        run.for_date,
-        input,
-        run.became_due(),
-        run.timeout_override(),
-        now,
-    ) {
+    match conditions::check_latest_start(&context.registry, task, run.for_date, input, run.timeout_override(), now) {
         Ok(Some(reason)) => {
             let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
             Err(Decision::End(Ending::expired(reason, quietly)))

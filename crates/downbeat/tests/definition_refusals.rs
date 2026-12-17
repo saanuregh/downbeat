@@ -1,6 +1,5 @@
 //! A definition with problems is refused by `run-once` and by `InAppClient::connect`, not only by
-//! `check` and the roles. Every task in this binary is registered, so a definition that leaves one
-//! out of every pipeline has a problem.
+//! `check` and the roles.
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +16,7 @@ async fn marks(_run: Run, index: u32) -> TaskResult<()> {
 }
 
 #[task]
-async fn left_out(_run: Run) -> TaskResult<()> {
+async fn needs_itself(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
@@ -25,7 +24,7 @@ fn in_zone(zone: &str) -> Definition {
     let mut definition = Definition::without_state(zone);
     definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
-        pipeline.task(left_out);
+        pipeline.task(needs_itself);
     });
     definition
 }
@@ -34,11 +33,12 @@ fn sound() -> Definition {
     in_zone("UTC")
 }
 
-/// `left_out` is named in no pipeline.
+/// `needs_itself` needs itself, which can never be met.
 fn broken() -> Definition {
     let mut definition = Definition::without_state("UTC");
     definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
+        pipeline.task(needs_itself).needs(needs_itself.done_within(1.hours()));
     });
     definition
 }
@@ -67,7 +67,10 @@ const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/nothing";
 async fn in_app_client_refuses_a_definition_with_problems() {
     let error = downbeat::InAppClient::connect(broken, NO_DATABASE).await.unwrap_err();
     let downbeat::Error::Definition { problems } = &error else { panic!("not a definition error: {error}") };
-    assert!(problems.iter().any(|problem| problem.contains("left_out")), "the problem names the task: {problems:?}");
+    assert!(
+        problems.iter().any(|problem| problem.contains("needs_itself")),
+        "the problem names the task: {problems:?}"
+    );
     let message = error.to_string();
     assert!(message.contains("the definition has problems"), "{message}");
 }

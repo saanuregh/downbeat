@@ -1,5 +1,5 @@
 //! The RPC's pause rules: what a pause must say, the pauses resource, the pauses the lists show, an
-//! ended pause that holds nothing (spec 2.5, 3.1), and the audit of pausing and resuming.
+//! ended pause that holds nothing, and the audit of pausing and resuming.
 
 use crate::support;
 
@@ -10,7 +10,7 @@ use downbeat::rpc::{Code, Request};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::Database;
-use support::rpc::{keyed_rpc, local_rpc, local_rpc_without_worker, pause, refusal, resume};
+use support::rpc::{LOCAL, local_rpc, local_rpc_without_worker, pause, refusal, resume};
 
 /// Every kind of pause, and the name each test pauses.
 const TARGETS: [(PauseKind, Option<&str>); 4] = [
@@ -29,24 +29,7 @@ async fn pause_rows(database: &Database) -> i64 {
 }
 
 #[tokio::test]
-async fn a_caller_pauses_and_resumes_everything_and_a_queue() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-
-    let preview = Request::PausesAdd { kind: PauseKind::All, name: None, request: maintenance(), preview: true };
-    let _: Preview = rpc.call(preview).await;
-    let _: Done = rpc.call(pause(PauseKind::All, None, maintenance())).await;
-    let _: Done = rpc.call(pause(PauseKind::Queue, Some("default"), maintenance())).await;
-    let listed: Page<Value> = rpc.call(Request::PausesList { page: PageRequest::new() }).await;
-    let kinds: Vec<&Value> = listed.items.iter().map(|item| &item["kind"]).collect();
-    assert_eq!(kinds, [&json!("all"), &json!("queue")]);
-    let _: Done = rpc.call(resume(PauseKind::All, None)).await;
-    let _: Done = rpc.call(resume(PauseKind::Queue, Some("default"))).await;
-    assert_eq!(pause_rows(&database).await, 0);
-}
-
-#[tokio::test]
-async fn a_pause_with_an_empty_note_or_an_end_in_the_past_is_refused() {
+async fn a_pause_without_a_note_an_end_or_a_name_is_refused() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     let past = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5);
@@ -54,6 +37,7 @@ async fn a_pause_with_an_empty_note_or_an_end_in_the_past_is_refused() {
         PauseRequest::new("").until_resumed(),
         PauseRequest::new("   ").until_resumed(),
         PauseRequest::new("maintenance").until(past),
+        PauseRequest::new("neither an end nor until resumed"),
     ];
     for (kind, name) in TARGETS {
         for request in &refused {
@@ -65,6 +49,8 @@ async fn a_pause_with_an_empty_note_or_an_end_in_the_past_is_refused() {
             );
         }
     }
+    let unnamed = rpc.refused(resume(PauseKind::Task, None)).await;
+    assert_eq!(refusal(&unnamed).0, Code::InvalidParams, "{unnamed}");
     assert_eq!(pause_rows(&database).await, 0);
 }
 
@@ -90,6 +76,12 @@ async fn pauses_are_one_resource() {
     let cursor = first.next_cursor.clone().expect("a second page");
     let second: Page<Value> = rpc.call(list(Some(3), Some(cursor))).await;
     assert_eq!(second.next_cursor, None);
+    let everything = &first.items[0];
+    assert_eq!(
+        (&everything["kind"], &everything["pause"]["paused_by"]),
+        (&json!("all"), &json!(LOCAL)),
+        "it comes first"
+    );
     let mut every_pause: Vec<(String, String, String)> = first
         .items
         .iter()
@@ -185,7 +177,7 @@ async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
     );
 }
 
-// Rules 2.5 and 3.1: a pause whose `until` has passed is no longer active.
+// A pause whose `until` has passed is no longer active.
 #[tokio::test]
 async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_claim() {
     let database = Database::fresh().await;
@@ -223,4 +215,28 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .unwrap();
     let refused = rpc.refused(Request::PausesRemove { kind: PauseKind::Task, name: Some("echo".into()) }).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
+}
+
+#[tokio::test]
+async fn a_server_warns_once_at_start_about_pauses_overrides_and_queued_runs_of_names_it_does_not_have() {
+    let database = Database::fresh().await;
+    for statement in [
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES
+             ('task', 'renamed_away', 'test', 'n'), ('task', 'echo', 'test', 'n'), ('schedule', 'gone_daily', 'test', 'n')",
+        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
+         VALUES ('gone_weekly', CURRENT_DATE + 1, 'n', 'test')",
+    ] {
+        sqlx::query(statement).execute(&database.pool).await.unwrap();
+    }
+    support::seed_queued(&database, "old_report", 2).await;
+
+    let server = support::App::logging(&database, &["server"], ScheduleGroup::Base);
+    server.wait_until_logged("server started").await;
+    let expected = "the database holds a pause of task renamed_away, a pause of schedule gone_daily, an override of \
+                    schedule gone_weekly, a queued run of task old_report, which name tasks or schedules this build \
+                    does not have. A newer build running beside this one may have them";
+    server.wait_until_logged(expected).await;
+    let log = server.stop_and_read_log();
+    assert_eq!(log.matches("which name tasks or schedules").count(), 1, "one warning: {log}");
+    assert!(!log.contains("task echo"), "a task this build has is not listed: {log}");
 }

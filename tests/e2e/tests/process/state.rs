@@ -1,4 +1,4 @@
-//! The definition's state (spec 1.5): built lazily, at most once per process, only in a process
+//! The definition's state: built lazily, at most once per process, only in a process
 //! that calls a task taking it; a build that fails fails that call as an error.
 
 use crate::support;

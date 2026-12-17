@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::Queue;
 use crate::units::format_duration;
 
-/// Every limit a task can set, with the defaults from the design. A task starts from
+/// Every limit a task can set, with its default. A task starts from
 /// [`Limits::DEFAULT`], and its pipeline entry's setters change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Limits {
@@ -40,7 +40,7 @@ pub(crate) struct Limits {
     pub turn: Turn,
     /// How long finished runs stay in the history.
     pub keep_runs_for: Duration,
-    /// Also keep only this many of the newest runs that did not fail.
+    /// Also keep only this many of the newest chains the task started whose first run did not fail.
     pub keep_chains_at_most: Option<u32>,
     /// Tell the product, once, when the task has not succeeded for this long.
     pub expect_success_every: Option<Duration>,

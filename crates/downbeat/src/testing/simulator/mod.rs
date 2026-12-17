@@ -1,7 +1,13 @@
 //! [`Simulator`]: a deterministic, database-free, clock-driven simulation engine for testing full
 //! downbeat definitions over hours, days, weeks, holidays, DST transitions, and outages.
+//!
+//! The rules that decide are the engine's own code: firing a schedule
+//! ([`crate::schedule::firing`]), a run's conditions (`crate::conditions`), a call's ending
+//! (`crate::worker::decide_pure`), and the reasons runs give (`crate::reasons`). What the engine
+//! keeps in Postgres, the simulator keeps in memory with its own code: the queue, claims, joining
+//! queued work, the reaper's expiry sweep and the backfill driver. Those copies follow the engine's
+//! SQL; the end-to-end test `simulator_matches_the_engine` plays one scenario through both.
 
-mod bridge;
 mod engine;
 mod ops;
 mod server;
@@ -20,29 +26,29 @@ use uuid::Uuid;
 use crate::definition::Definition;
 use crate::events::Event;
 use crate::registry::Registry;
-use crate::rpc::types::PauseKind;
+use crate::rpc::types::{BackfillState, PauseKind};
 use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::times::resolve;
 use crate::schedule::{WindowTime, instant_of};
 use crate::state::LazyState;
 use crate::task::{Outcome, ProgramSpec, Queue, Task, TaskEnding, TaskError, TaskResult};
 use crate::testing::Problems;
+use crate::testing::record::Successes;
+use crate::testing::test_run::{ProgramHandler, Records};
 
 use engine::{
-    ActiveBackfill, ActivePause, ChainState, ErasedDuration, ErasedStub, InFlightCall, ProgramHandler, ScheduleState,
-    StubCallOutput,
+    ActiveBackfill, ActivePause, ChainState, ErasedDuration, ErasedStub, InFlightCall, ScheduleState, StubCallOutput,
 };
 pub use ops::{SimBackfill, SimRunNow, SimStart};
-pub use types::{
-    BackfillState, Pause, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, SimRunStatus, StubContext,
-};
+pub use types::{Pause, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, StubContext};
 
 /// A deterministic, database-free, discrete-event simulator for a [`Definition`].
 ///
-/// Advances a virtual clock across schedules, chain links, conditions, Rule 1 (same-work joining
-/// and monotonic take-over), Rule 2 (turns and queue capacity), retries/`not_ready`/timeouts,
+/// Advances a virtual clock across schedules, chain links, conditions, joining queued work and
+/// taking it over, turns and queue capacity, retries/`not_ready`/timeouts,
 /// server/worker outages, dated overrides, pauses, manual starts, ordered backfills, and
-/// `expect_success_every` overdue watching — reusing downbeat's real engine code with no Postgres.
+/// `expect_success_every` overdue watching, with no Postgres. Decisions use the engine's own code;
+/// what the engine stores and queries in Postgres is simulated in memory (see the module doc).
 #[expect(clippy::struct_excessive_bools, reason = "independent simulation switches")]
 pub struct Simulator {
     registry: Registry,
@@ -57,8 +63,7 @@ pub struct Simulator {
     runs_by_task: HashMap<String, Vec<usize>>,
     /// Indices into `runs` per chain id, in creation order.
     runs_by_chain: HashMap<Uuid, Vec<usize>>,
-    /// Latest non-dry-run success timestamp (`max(finished_at, marked_at)`) per task.
-    last_success_by_task: HashMap<String, Timestamp>,
+    successes: Successes,
     chains: HashMap<Uuid, ChainState>,
     in_flight: Vec<InFlightCall>,
     no_runs: Vec<SimNoRun>,
@@ -170,7 +175,7 @@ impl Simulator {
             run_index_by_id: HashMap::new(),
             runs_by_task: HashMap::new(),
             runs_by_chain: HashMap::new(),
-            last_success_by_task: HashMap::new(),
+            successes: Successes::default(),
             chains: HashMap::new(),
             in_flight: Vec::new(),
             no_runs: Vec::new(),
@@ -214,19 +219,15 @@ impl Simulator {
                 let input = match decoded {
                     Ok(v) => v,
                     Err(error) => {
-                        return StubCallOutput {
-                            result: Err(TaskError(TaskEnding::BadInput(error.to_string()))),
-                            warnings: Vec::new(),
-                            progress: Vec::new(),
-                            checkpoints: Vec::new(),
-                        };
+                        let result = Err(TaskError(TaskEnding::BadInput(error.to_string())));
+                        return StubCallOutput { result, records: Records::default() };
                     }
                 };
                 let mut ctx = StubContext::new(run, now, &input);
                 let result = handler(&mut ctx).and_then(|output| {
                     serde_json::to_value(output).map_err(|e| TaskError::msg(format!("encoding output failed: {e}")))
                 });
-                StubCallOutput { result, warnings: ctx.warnings, progress: ctx.progress, checkpoints: ctx.checkpoints }
+                StubCallOutput { result, records: ctx.records }
             }),
         );
     }
@@ -254,7 +255,7 @@ impl Simulator {
 
     /// Registers a handler for `run.run_program(...)` calls made by `task`'s real function body.
     pub fn on_program<J: Task>(&mut self, _task: J, handler: impl FnMut(&ProgramSpec) -> Outcome<()> + Send + 'static) {
-        self.program_handlers.insert(J::NAME, Arc::new(Mutex::new(Box::new(handler))));
+        self.program_handlers.insert(J::NAME, Arc::new(Mutex::new(handler)));
     }
 
     /// Sets a fixed virtual execution duration for `task`. If `duration` exceeds the run's
@@ -441,7 +442,9 @@ impl Simulator {
         self.registry.task(J::NAME).is_some_and(|task| self.is_task_overdue(task))
     }
 
-    /// Current state of a simulated backfill created by [`Self::backfill`].
+    /// Current state of a simulated backfill created by [`Self::backfill`]: `Failed` once it stops at
+    /// a date whose chain failed, expired or was cancelled, or when its task is not in the
+    /// definition. The simulator has no way to cancel a backfill.
     ///
     /// # Panics
     ///
@@ -450,7 +453,7 @@ impl Simulator {
     pub fn backfill_state(&self, id: i64) -> BackfillState {
         self.backfills
             .iter()
-            .find(|bf| bf.id == id)
+            .find(|backfill| backfill.id == id)
             .unwrap_or_else(|| panic!("no simulated backfill with id {id}"))
             .state
     }
@@ -473,18 +476,18 @@ impl Simulator {
             }
             lines.push((run.created_at, 0, line));
         }
-        for nr in &self.no_runs {
-            let local = zone.local(nr.at).strftime("%Y-%m-%d %H:%M:%S");
-            let line = format!("[{local}] no_run {} {:?} (run {})", nr.schedule, nr.because, nr.run_id);
-            lines.push((nr.at, 1, line));
+        for no_run in &self.no_runs {
+            let local = zone.local(no_run.at).strftime("%Y-%m-%d %H:%M:%S");
+            let line = format!("[{local}] no_run {} {:?} (run {})", no_run.schedule, no_run.because, no_run.run_id);
+            lines.push((no_run.at, 1, line));
         }
-        for ev in &self.events {
-            if matches!(ev.event, Event::Finished(_)) {
+        for event in &self.events {
+            if matches!(event.event, Event::Finished(_)) {
                 continue;
             }
-            let local = zone.local(ev.at).strftime("%Y-%m-%d %H:%M:%S");
-            let line = format!("[{local}] event {:?}", ev.event);
-            lines.push((ev.at, 2, line));
+            let local = zone.local(event.at).strftime("%Y-%m-%d %H:%M:%S");
+            let line = format!("[{local}] event {:?}", event.event);
+            lines.push((event.at, 2, line));
         }
         lines.sort_by_key(|(at, kind, _)| (*at, *kind));
         lines.into_iter().map(|(_, _, line)| line).collect::<Vec<_>>().join("\n")

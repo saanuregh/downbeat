@@ -1,10 +1,16 @@
 //! Tasks for tests of chains, dry chains, a task with several links, backfills, delivery and retention. Schedules here
-//! exist only in the `Rules` and `Hourly` schedule groups, so they fire in no other test.
+//! exist only in the `Rules` schedule group, so they fire in no other test.
 
 use downbeat::prelude::*;
 
 use crate::scheduling_tasks::only_the_31st;
 use crate::{AppState, ScheduleGroup, Text};
+
+/// Follows `may_fail`, so a chain it fails in has a task that never ran.
+#[task]
+pub async fn after_may_fail(_run: Run, input: Text) -> TaskResult<Text> {
+    Ok(input)
+}
 
 /// Fails when its text starts with `fail`, so a test chooses how it ends.
 #[task]
@@ -15,22 +21,10 @@ pub async fn may_fail(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-/// Follows `may_fail` when it succeeds, so its chains can reach a second task.
-#[task]
-pub async fn after_may_fail(_run: Run, input: Text) -> TaskResult<Text> {
-    Ok(input)
-}
-
 /// Backfilled by date: only the 31st is a date it has, so its schedule fires on the 31st only.
 #[task]
 pub async fn backfilled_day(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
-}
-
-/// Started by `every_hour`, an hourly schedule.
-#[task]
-pub async fn every_hour_all_day(_run: Run) -> TaskResult<()> {
-    Ok(())
 }
 
 /// Keeps at most three chains; tests put its history straight into the tables.
@@ -155,7 +149,6 @@ pub async fn below_not_rehearsed(_run: Run, _dry_run: DryRun, input: Text) -> Ta
 pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(may_fail);
-    pipeline.task(after_may_fail).after(may_fail);
     pipeline.task(rehearsal_parent);
     pipeline.task(rehearsed_child).after(rehearsal_parent);
     pipeline.task(not_rehearsed_child).after(rehearsal_parent);
@@ -177,9 +170,7 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .task(backfilled_day)
         .dates(only_the_31st)
         .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).named("backfilled_on_the_31st")));
-    pipeline
-        .task(every_hour_all_day)
-        .schedule(schedules.when_in(&[ScheduleGroup::Hourly], every(1.hours()).named("every_hour")));
+    pipeline.task(after_may_fail).after(may_fail);
     pipeline.task(keeps_three).keep_chains_at_most(3);
     pipeline
         .task(backfilled_early_day)

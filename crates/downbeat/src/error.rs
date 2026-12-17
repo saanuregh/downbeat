@@ -23,6 +23,11 @@ pub enum Error {
         /// The newest schema version this engine knows.
         known: i32,
     },
+    /// The schema was made by downbeat 0.2 or older, which this version cannot upgrade.
+    #[error(
+        "the database's downbeat schema was made by downbeat 0.2 or older, which this version cannot upgrade; once its runs and history may go, drop the `downbeat` schema and migrate again"
+    )]
+    ReplacedSchema,
     /// The definition leaves migrating to a separate step, and the schema lacks a migration this
     /// engine knows; `found` is 0 when there is no schema yet.
     #[error(

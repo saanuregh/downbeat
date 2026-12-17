@@ -54,6 +54,10 @@ pub enum Event {
         /// failed, so `count` is a lower bound and `first` is the oldest one counted.
         #[serde(default)]
         at_least: bool,
+        /// Whether the schedule's runs expire without needing attention: an `every` schedule's always
+        /// do, and any other's that says `.expire_quietly()`. Missing them is as routine as expiring.
+        #[serde(default)]
+        quiet: bool,
         /// The first dropped occurrence.
         first: Timestamp,
         /// The last dropped occurrence.
@@ -76,16 +80,16 @@ pub enum Event {
 impl Event {
     /// Whether someone should be told now: a run that was not a dry run and failed, expired without
     /// its entry or schedule saying `.expire_quietly()`, or succeeded with warnings without a person
-    /// marking it so; an overdue task, a schedule that cannot fire or dropped occurrences, a lost
-    /// worker, or an unreachable database. The guide's "What to alert on" table describes this rule.
+    /// marking it so; an overdue task, a schedule that cannot fire, dropped occurrences of a schedule
+    /// whose runs do not expire quietly, a lost worker, or an unreachable database.
     pub fn needs_attention(&self) -> bool {
         match self {
             Event::Finished(run) => run.needs_attention(),
             Event::WorkerLost { .. }
             | Event::TaskOverdue { .. }
-            | Event::OccurrencesDropped { .. }
             | Event::ScheduleFailed { .. }
             | Event::DatabaseUnreachable { .. } => true,
+            Event::OccurrencesDropped { quiet, .. } => !quiet,
             Event::TaskRecovered { .. } => false,
         }
     }
@@ -125,7 +129,7 @@ impl Event {
                 "{task} has succeeded again after being overdue since {}.",
                 overdue_since.strftime("%Y-%m-%d %H:%M UTC")
             ),
-            Event::OccurrencesDropped { schedule, count, at_least, first, last } => format!(
+            Event::OccurrencesDropped { schedule, count, at_least, first, last, .. } => format!(
                 "Schedule {schedule} dropped {}{count} missed {}, from {} to {}.",
                 if *at_least { "at least " } else { "" },
                 if *count == 1 { "occurrence" } else { "occurrences" },
@@ -194,6 +198,7 @@ mod tests {
                     schedule: "hourly".into(),
                     count: 3,
                     at_least: false,
+                    quiet: false,
                     first: at(1),
                     last: at(3),
                 },
@@ -238,6 +243,7 @@ mod tests {
                     schedule: "hourly".into(),
                     count: 3,
                     at_least: false,
+                    quiet: false,
                     first: at(1),
                     last: at(3),
                 },
@@ -246,9 +252,22 @@ mod tests {
             ),
             (
                 Event::OccurrencesDropped {
+                    schedule: "often".into(),
+                    count: 1,
+                    at_least: false,
+                    quiet: true,
+                    first: at(1),
+                    last: at(1),
+                },
+                false,
+                "Schedule often dropped 1 missed occurrence, from 2030-01-02 01:00 UTC to 2030-01-02 01:00 UTC.",
+            ),
+            (
+                Event::OccurrencesDropped {
                     schedule: "hourly".into(),
                     count: 999,
                     at_least: true,
+                    quiet: false,
                     first: at(1),
                     last: at(3),
                 },

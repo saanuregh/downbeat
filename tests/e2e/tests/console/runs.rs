@@ -21,22 +21,18 @@ fn console_of(rpc: &Rpc) -> Console {
 
 /// The ids of the runs of `task`, oldest first.
 async fn runs_of(database: &Database, task: &str) -> Vec<Uuid> {
-    sqlx::query_scalar(
-        "SELECT run_id FROM (SELECT run_id, created_at FROM downbeat.run WHERE task_name = $1
-                             UNION ALL SELECT run_id, created_at FROM downbeat.run_history WHERE task_name = $1) runs
-          ORDER BY created_at, run_id",
-    )
-    .bind(task)
-    .fetch_all(&database.pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE task_name = $1 ORDER BY created_at, run_id")
+        .bind(task)
+        .fetch_all(&database.pool)
+        .await
+        .unwrap()
 }
 
 /// What an action may change: the runs, the history, the chains and the audit.
 async fn snapshot(database: &Database) -> Vec<String> {
     let queries = [
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run_history",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NULL",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NOT NULL",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
         "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
     ];
@@ -58,7 +54,7 @@ async fn audited(database: &Database, action: &str) -> Vec<String> {
 
 /// Waits until the worker has finished every run, so a later preview's snapshot holds still.
 async fn all_finished(database: &Database) {
-    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)", SOON).await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL)", SOON).await;
 }
 
 /// Previews `path` with `fields`, checks the preview says what it would do and wrote nothing, then
@@ -172,7 +168,10 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
 
     let chain_link = page.attribute("[data-test=\"chain-link\"]", "href").unwrap();
     assert_eq!(chain_link, format!("/chains/{}", ended.chain_id));
-    let settled = format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE chain_id = '{}')", ended.chain_id);
+    let settled = format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND chain_id = '{}')",
+        ended.chain_id
+    );
     eventually(&database.pool, &settled, SOON).await;
     let chain = console.page(&chain_link).await;
     assert!(chain.text("subtitle").unwrap().contains("began with may_fail at"), "{:?}", chain.text("subtitle"));
@@ -243,14 +242,12 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;
     let new_chain = restarted.attribute("[data-test=\"chain-link\"]", "href").unwrap();
     assert_ne!(new_chain, format!("/chains/{chain}"), "a restart begins a new chain");
-    let starters: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT started_by, actor FROM downbeat.run WHERE chain_id <> $1 AND task_name = 'may_fail'
-         UNION ALL SELECT started_by, actor FROM downbeat.run_history WHERE chain_id <> $1 AND task_name = 'may_fail'",
-    )
-    .bind(chain)
-    .fetch_all(&database.pool)
-    .await
-    .unwrap();
+    let starters: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT started_by, actor FROM downbeat.run WHERE chain_id <> $1 AND task_name = 'may_fail'")
+            .bind(chain)
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(starters, [("person".to_owned(), Some(PERSON.to_owned()))]);
     let twice = console.act(&restart, &[("restart_key", &key)]).await;
     assert_eq!(
@@ -276,7 +273,7 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     let marked = preview_then_confirm(&database, &console, &mark, &fields).await;
     assert!(marked.text("state").unwrap().starts_with("succeeded"), "{:?}", marked.text("state"));
     let (output, note): (serde_json::Value, String) =
-        sqlx::query_as("SELECT output, note FROM downbeat.run_history WHERE run_id = $1")
+        sqlx::query_as("SELECT output, note FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
             .bind(failed)
             .fetch_one(&database.pool)
             .await
@@ -302,7 +299,7 @@ async fn check_now_makes_a_waiting_run_due() {
 
     assert!(console.page(&format!("/runs/{run}")).await.text("check-now").is_some(), "a waiting run offers it");
     preview_then_confirm(&database, &console, &format!("/runs/{run}/check-now"), &[]).await;
-    let due = format!("SELECT run_at <= now() FROM downbeat.run WHERE run_id = '{run}'");
+    let due = format!("SELECT run_at <= now() FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{run}'");
     eventually(&database.pool, &due, SOON).await;
     assert_eq!(audited(&database, "check_now").await, [PERSON]);
 }
@@ -328,4 +325,27 @@ async fn cancelling_a_chain_previews_then_cancels_it_as_the_person() {
     );
     assert!(done.text("cancel-chain").is_none());
     assert_eq!(audited(&database, "cancel_chain").await, [PERSON]);
+}
+
+#[tokio::test]
+async fn restarting_a_dry_run_starts_a_dry_run_and_says_so() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let console = console_of(&rpc);
+    let dry = rpc.start("says_if_dry", &()).dry_run().send().await.unwrap().run_id();
+    finished(&database.pool, dry, SOON).await;
+
+    let page = console.page(&format!("/runs/{dry}")).await;
+    let key = page.attribute("input[name=\"restart_key\"]", "value").expect("the restart button carries a key");
+    let restart = format!("/runs/{dry}/restart");
+    let preview = console.preview(&restart, &[("restart_key", &key)]).await;
+    let effects = preview.text("effects").unwrap_or_default();
+    assert!(effects.contains("as a dry run"), "{effects}");
+    let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;
+    assert!(restarted.text("state").unwrap_or_default().contains("dry run"), "{:?}", restarted.text("state"));
+    let dry_runs: Vec<bool> = sqlx::query_scalar("SELECT dry_run FROM downbeat.run WHERE task_name = 'says_if_dry'")
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(dry_runs, [true, true], "the restart is a dry run too");
 }

@@ -5,20 +5,17 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::runtime_tasks::*;
-use downbeat_e2e::{Number, Text, definition};
+use downbeat_e2e::{Number, Text};
 use support::rpc::local_rpc;
-use support::{App, Database, SOON, eventually, finished};
+use support::{Database, SOON, eventually, finished, started_app};
 
 #[tokio::test]
 async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let outcome = |n| {
         let client = client.clone();
         let pool = database.pool.clone();
@@ -43,12 +40,20 @@ async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
     assert_eq!(finished(&database.pool, succeeded, SOON).await.status, "succeeded");
     assert_eq!(outcome(3).await, ("succeeded".to_owned(), None), "a success within four seconds meets it");
 
-    sqlx::query("UPDATE downbeat.run_history SET finished_at = finished_at - interval '10 seconds' WHERE run_id = $1")
+    sqlx::query("UPDATE downbeat.run SET finished_at = finished_at - interval '10 seconds' WHERE run_id = $1")
         .bind(succeeded)
         .execute(&database.pool)
         .await
         .unwrap();
     assert_eq!(outcome(4).await, unmet, "the success is now older than the window");
+
+    // As `expect_success_every` counts it: from when a person marked it, not from when it ended.
+    sqlx::query("UPDATE downbeat.run SET marked_by = 'alice', marked_at = now() WHERE run_id = $1")
+        .bind(succeeded)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(outcome(5).await.0, "succeeded", "a run marked as succeeded just now meets it");
 }
 
 #[tokio::test]
@@ -66,8 +71,8 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     )
     .await;
     let noted: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE task_name = 'notes_dated' AND status = 'succeeded' AND finished_at > now() - interval '1 minute')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run
+                         WHERE finished_at IS NOT NULL AND task_name = 'notes_dated' AND status = 'succeeded' AND finished_at > now() - interval '1 minute')",
     )
     .fetch_one(&database.pool)
     .await
@@ -86,9 +91,7 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
 
 #[tokio::test]
 async fn needs_are_checked_in_the_order_written() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let neither = client.start(two_needs, Text { text: "neither".into() }).await.unwrap();
     let done = finished(&database.pool, neither.run_id(), SOON).await;
@@ -105,9 +108,7 @@ async fn needs_are_checked_in_the_order_written() {
 
 #[tokio::test]
 async fn a_dry_run_success_does_not_meet_a_need() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let outcome = || {
         let client = client.clone();
         let pool = database.pool.clone();

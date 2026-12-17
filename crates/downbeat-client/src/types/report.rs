@@ -19,15 +19,15 @@ pub struct Report {
     pub tasks: Vec<TaskReport>,
     /// Newest first, at most 50; only runs still in the history, so a failure pruning has removed
     /// since is counted in `tasks` but not listed here.
-    pub failed_yesterday: Vec<FailedRun>,
+    pub failed_yesterday: Vec<ReportedRun>,
     /// Runs that expired yesterday without their entry or schedule saying `.expire_quietly()`:
     /// newest first, at most 50, only runs still in the history. Absent from servers before it
     /// was added, which read as empty.
     #[serde(default)]
-    pub expired_yesterday: Vec<ExpiredRun>,
+    pub expired_yesterday: Vec<ReportedRun>,
     /// Runs that succeeded yesterday with warnings, unless a person marked them so: newest first,
     /// at most 50, only runs still in the history. Each reason names the first warning.
-    pub warned_yesterday: Vec<WarnedRun>,
+    pub warned_yesterday: Vec<ReportedRun>,
 }
 
 /// One task's recent days.
@@ -70,46 +70,17 @@ pub struct DayReport {
     pub longest_seconds: Option<f64>,
 }
 
-/// A run that failed yesterday.
+/// A run of yesterday's that needs attention: it failed, expired, or succeeded with warnings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct FailedRun {
+pub struct ReportedRun {
     /// The run's id.
     pub run_id: Uuid,
     /// The run's task.
     pub task: String,
-    /// How it failed.
+    /// How a failed run failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_because: Option<FailedBecause>,
-    /// Why it failed, in one sentence.
-    pub reason: String,
-    /// When it failed.
-    pub finished_at: Timestamp,
-    /// A link to the run's logs, when the definition makes one.
-    pub log_link: Option<String>,
-}
-
-/// A run that expired yesterday and needs attention.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ExpiredRun {
-    /// The run's id.
-    pub run_id: Uuid,
-    /// The run's task.
-    pub task: String,
-    /// Why it expired, in one sentence.
-    pub reason: String,
-    /// When it expired.
-    pub finished_at: Timestamp,
-    /// A link to the run's logs, when the definition makes one.
-    pub log_link: Option<String>,
-}
-
-/// A run that succeeded yesterday with warnings.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct WarnedRun {
-    /// The run's id.
-    pub run_id: Uuid,
-    /// The run's task.
-    pub task: String,
-    /// Its reason, which names the first warning.
+    /// How it ended, in one sentence; a warned run's names its first warning.
     pub reason: String,
     /// When it finished.
     pub finished_at: Timestamp,

@@ -5,6 +5,7 @@ mod audit;
 mod calendar;
 mod chain;
 mod overview;
+mod pause;
 mod pipeline;
 mod pipelines;
 mod queues;
@@ -30,6 +31,7 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = pipelines::register(router);
     let router = pipeline::register(router);
     let router = queues::register(router);
+    let router = pause::register(router);
     let router = calendar::register(router);
     let router = report::register(router);
     audit::register(router)

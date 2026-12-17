@@ -2,6 +2,7 @@
 //! to `.schedule(…)` in a pipeline.
 
 pub(crate) mod compile;
+pub(crate) mod firing;
 mod on;
 pub(crate) mod plan;
 mod rule;
@@ -19,8 +20,10 @@ use crate::task::TaskData;
 use crate::zone::IanaZone;
 
 pub(crate) use on::{OnRule, Replacement, ReplacementSpec};
+#[cfg(feature = "testing")]
+pub(crate) use rule::instant_of;
 pub use rule::{DateRule, TimeFunction, WindowTime};
-pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time, instant_of};
+pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time};
 pub(crate) use times::{CompiledSchedule, DayPlan, ScheduleRole, Times};
 pub(crate) use window::ScheduleWindow;
 
