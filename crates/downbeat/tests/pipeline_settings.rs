@@ -2,7 +2,7 @@
 //! of a setter replaces the first, and `check` refuses what cannot work.
 
 use downbeat::prelude::*;
-use downbeat::{Failure, Queue};
+use downbeat::{Failure, NotReadyWait, Queue};
 use serde::{Deserialize, Serialize};
 
 const REPORTS: Queue = Queue::named("reports");
@@ -85,6 +85,47 @@ fn each_setter_reaches_check_output() {
         "expect success every 1d2h",
     ] {
         assert!(printed.contains(line), "missing {line:?} in\n{printed}");
+    }
+}
+
+fn at_eight_pm(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("20:00"))
+}
+
+fn waits_for_its_schedule(pipeline: &mut Pipeline) {
+    pipeline.task(plain).if_not_ready_wait(NotReadyWait::NextScheduledTime).ready_by(at_eight_pm).schedule(daily_at([
+        time!("18:00"),
+        time!("19:00"),
+        time!("21:00"),
+    ]));
+    pipeline.task(place_order);
+}
+
+#[test]
+fn waiting_for_the_next_scheduled_time_and_a_ready_by_reach_check_output() {
+    let printed = checked(waits_for_its_schedule).unwrap();
+    for line in ["if not ready wait for the next scheduled time", "ready by at_eight_pm"] {
+        assert!(printed.contains(line), "missing {line:?} in\n{printed}");
+    }
+}
+
+fn waits_for_a_schedule_it_lacks(pipeline: &mut Pipeline) {
+    pipeline.task(plain).if_not_ready_wait(NotReadyWait::NextScheduledTime);
+    pipeline.task(place_order);
+}
+
+fn waits_for_an_every_schedule(pipeline: &mut Pipeline) {
+    pipeline.task(plain).if_not_ready_wait(NotReadyWait::NextScheduledTime).schedule(every(10.minutes()));
+    pipeline.task(place_order);
+}
+
+#[test]
+fn waiting_for_the_next_scheduled_time_needs_a_daily_at_schedule() {
+    let expected = "plain: if_not_ready_wait(NotReadyWait::NextScheduledTime) needs a daily_at schedule, whose \
+                    times wake its waiting runs; add one, or wait for a duration";
+    for pipeline in [waits_for_a_schedule_it_lacks, waits_for_an_every_schedule] {
+        let problems = problems_of(pipeline);
+        assert!(problems.iter().any(|problem| problem == expected), "{problems:#?}");
     }
 }
 

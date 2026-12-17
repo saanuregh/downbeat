@@ -349,13 +349,20 @@ impl Simulator {
 
 /// Creating runs in memory as `store::runs` creates them in Postgres.
 impl Simulator {
-    /// Creates a run, or joins or takes over one queued for the same work, as
-    /// `store::runs::create_with_takeover` does.
+    /// Creates a run, or wakes and joins a begun one waiting for the same work, or joins or takes
+    /// over one queued for it, as `store::runs::create_with_takeover` does.
     pub(super) fn enqueue_run(&mut self, new: NewRun) -> Created {
         let due_at = new.due_at.or(new.not_before).unwrap_or(self.now);
         let run_at = new.not_before.unwrap_or(self.now);
         let expires_at = conditions::expiry(new.expires_at, due_at, self.now, new.start_within);
         let queued_because = new.not_before.map(|_| QueuedBecause::ScheduledLater);
+        if let Some(idx) = self.waiting_for(&new) {
+            let waiting = &mut self.runs[idx];
+            if waiting.status == RunStatus::Queued {
+                waiting.run_at = self.now;
+            }
+            return Created::Joined { run_id: waiting.run_id, chain_id: waiting.chain_id, taken_from: None };
+        }
         if let Some(idx) = self.queued_for(&new) {
             return self.join(idx, new, due_at, run_at, expires_at, queued_because);
         }
@@ -419,6 +426,25 @@ impl Simulator {
             waiting_turn_blocked: false,
         });
         Created::New { run_id, chain_id }
+    }
+
+    /// The begun run of the same work that `new` wakes and joins, as `store::runs::wake_waiting`
+    /// finds it: running, or waiting because it was not ready.
+    fn waiting_for(&self, new: &NewRun) -> Option<usize> {
+        new.turn_key.as_ref().filter(|_| new.wakes_waiting_work)?;
+        self.active_run_indices.iter().copied().find(|&i| {
+            let run = &self.runs[i];
+            run.calls > 0
+                && run.status.is_unfinished()
+                && run.turn_key == new.turn_key
+                && run.task == new.task
+                && run.for_date == new.for_date
+                && run.input_hash == new.input_hash
+                && run.joins_queued_work
+                && !run.dry_run
+                && run.expires_at > self.now
+                && (run.status == RunStatus::Running || run.queued_because == Some(QueuedBecause::NotReady))
+        })
     }
 
     /// The queued run of the same work that `new` joins, if any.

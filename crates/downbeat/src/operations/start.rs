@@ -224,10 +224,18 @@ async fn preview_start(
 ) -> Result<Acted<Started>, Error> {
     let name = found.spec.name;
     let queued = runs::queued_for_same_work(&ops.pool, name, for_date, input_hash).await?;
+    let begun = if starting::start_wakes_waiting_work(options, &found.spec.limits) {
+        runs::begun_for_same_work(&ops.pool, name, for_date, input_hash).await?
+    } else {
+        None
+    };
     let dry = if options.dry_run { " as a dry run" } else { "" };
     effects.push(format!("Would run {name} for {for_date}{dry}."));
-    match queued {
-        Some(run_id) if !options.deliberate() => {
+    match (begun, queued) {
+        (Some(run_id), _) => {
+            effects.push(format!("Would join run {}, which has begun the same work.", reasons::short(run_id)));
+        }
+        (None, Some(run_id)) if !options.deliberate() => {
             effects
                 .push(format!("Would join run {}, which is already queued for the same work.", reasons::short(run_id)));
         }

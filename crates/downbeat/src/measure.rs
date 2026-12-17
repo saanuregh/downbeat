@@ -85,6 +85,7 @@ pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bo
     let requeue = Requeue {
         delay: Duration::ZERO,
         until: None,
+        park: false,
         because: QueuedBecause::NotReady,
         reason: "Not ready.".to_owned(),
         counts: Counts::Neither,

@@ -102,7 +102,9 @@ pub fn skip<T>(reason: impl Into<String>) -> TaskResult<T> {
 }
 
 /// Send the run back to the queue: what it needs is not there yet. It is called again after the
-/// task's `if_not_ready_wait`, without spending an attempt.
+/// task's `if_not_ready_wait`, or at the task's next scheduled time with
+/// `NotReadyWait::NextScheduledTime`, without spending an attempt. From the task's `ready_by` time
+/// for the run's date, a call that says so fails the run instead.
 pub fn not_ready<T>(reason: impl Into<String>) -> TaskResult<T> {
     Err(TaskError(TaskEnding::NotReady(reason.into())))
 }

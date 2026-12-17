@@ -172,6 +172,18 @@ pub(crate) fn not_ready(reason: &str, next: Timestamp, zone: &IanaZone) -> Strin
     format!("Not ready, next check {}: {reason}.", clock(next, zone))
 }
 
+/// A not-ready run parked until its task's next scheduled time, with the time from which a
+/// not-ready call fails, if the task has one.
+pub(crate) fn waiting_for_next_time(reason: &str, fails_from: Option<Timestamp>, zone: &IanaZone) -> String {
+    let fails_from = fails_from.map_or_else(String::new, |at| format!("; fails from {}", clock(at, zone)));
+    format!("Not ready, checked again at the next scheduled time{fails_from}: {reason}.")
+}
+
+/// A not-ready call begun at or after the task's `ready_by`, `at`.
+pub(crate) fn still_not_ready(reason: &str, at: Timestamp, zone: &IanaZone) -> String {
+    format!("Still not ready at {}: {reason}.", clock(at, zone))
+}
+
 /// Why a run waits for another to finish, in the words of the task's turn rule.
 pub(crate) fn waiting_turn(holder: Option<Uuid>, turn: Turn) -> String {
     let holder = holder.map_or_else(|| "another run".to_owned(), |id| format!("run {}", short(id)));
@@ -442,7 +454,7 @@ pub(crate) fn expired(
 }
 
 pub(crate) fn joined(run_id: Uuid) -> String {
-    format!("Joined run {}, which was already queued for the same work.", short(run_id))
+    format!("Joined run {}, which was already queued or running for the same work.", short(run_id))
 }
 
 /// An occurrence whose queued run a later scheduled occurrence of the same work took over; `by` is

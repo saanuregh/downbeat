@@ -60,7 +60,11 @@ pub(crate) fn check(registry: &Registry, today: Date) -> Found {
 /// latest start that is not after the `not_before`, so every run for the date would wait for the
 /// `not_before` and then expire.
 fn window_problem(registry: &Registry, task: &RegisteredTask, date: Date, input: Option<&Value>) -> Option<String> {
-    match task.window(date, input, &registry.zone) {
+    let window = task.window(date, input, &registry.zone).and_then(|window| {
+        task.ready_by_time(date, input, &registry.zone)?;
+        Ok(window)
+    });
+    match window {
         Ok(window) => backwards(registry, task, task.spec.name, &window, date),
         Err(error) => Some(format!("on {date}, {error}")),
     }
@@ -102,7 +106,8 @@ fn check_unscheduled(registry: &Registry, today: Date, found: &mut Found) {
     let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
     for (name, task) in &registry.tasks {
         let spec = &task.spec;
-        let has_window = spec.not_before.is_some() || spec.start_by.is_some() || spec.finish_by.is_some();
+        let has_window =
+            spec.not_before.is_some() || spec.start_by.is_some() || spec.finish_by.is_some() || spec.ready_by.is_some();
         let rule_reads_input = spec.dates.as_ref().is_some_and(|rule| rule.uses_input);
         if !task.schedules.is_empty() || task.off().is_some() || rule_reads_input {
             continue;

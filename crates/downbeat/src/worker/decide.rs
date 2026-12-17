@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use crate::rpc::types::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
 use jiff::Timestamp;
+use serde_json::Value;
 use sqlx::PgPool;
 
 use super::call::CallEnding;
 use super::lease::StopReason;
 use super::{Decision, WorkerContext};
 use crate::child_process::protocol::ChildEnding;
-use crate::conditions::Fate;
+use crate::conditions::{self, Fate, NotReadyRule};
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store::audit::{self, StoredEvent};
@@ -21,11 +22,16 @@ use crate::task::{Failure, Limits};
 use crate::zone::IanaZone;
 
 /// Turns how a call ended, and what it warned about, into what to record. The warnings are kept
-/// only when the call ends the run: a call that is tried again starts without them.
+/// only when the call ends the run: a call that is tried again starts without them. A not-ready
+/// call is judged by the task's `ready_by` for the run's date and `input`, which is not read when
+/// the run or its chain (`chain_ignores_conditions`) ignores conditions.
+#[expect(clippy::too_many_arguments, reason = "the call's facts, each from a different step of the drive")]
 pub(super) fn decide(
     context: &WorkerContext,
     run: &RunRow,
+    chain_ignores_conditions: bool,
     task: &RegisteredTask,
+    input: &Value,
     ending: CallEnding,
     warnings: Vec<String>,
     started_at: Timestamp,
@@ -34,8 +40,25 @@ pub(super) fn decide(
     if matches!(ending, CallEnding::Stopped(StopReason::Unreachable)) {
         return unreachable(context, run);
     }
+    let not_ready = if matches!(ending, CallEnding::Ended(ChildEnding::NotReady(_))) {
+        let ignores_conditions = run.ignore_conditions || chain_ignores_conditions;
+        match conditions::not_ready_rule(
+            &context.registry,
+            task,
+            run.for_date,
+            input,
+            run.started_by,
+            ignores_conditions,
+        ) {
+            Ok(rule) => rule,
+            Err(error) => return CallFacts::new(context, task, run, started_at, now).date_rule_failed(&error),
+        }
+    } else {
+        NotReadyRule::default()
+    };
     let env = DecisionEnv { worker: &context.id, build: &context.build, zone: &context.registry.zone, now };
-    decide_pure(env, &task.spec.limits, run.failures, run.timeout_override(), ending, warnings, started_at)
+    let limits = &task.spec.limits;
+    decide_pure(env, limits, run.failures, run.timeout_override(), ending, warnings, started_at, not_ready)
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +88,21 @@ pub(crate) fn decide_fate(
     )
 }
 
+#[cfg(feature = "testing")]
+/// What to record for a call begun at `started_at` whose `ready_by` function failed after it said
+/// `not_ready`, for a caller with no database: as [`decide`] records it.
+pub(crate) fn decide_ready_by_failed(
+    env: DecisionEnv<'_>,
+    limits: &Limits,
+    failures: i32,
+    started_at: Timestamp,
+    error: &str,
+) -> Decision {
+    CallFacts::from_parts(env, limits, failures, started_at).date_rule_failed(error)
+}
+
+/// `not_ready` decides a not-ready call only; every other ending ignores it.
+#[expect(clippy::too_many_arguments, reason = "pure evaluation taking the call's facts")]
 pub(crate) fn decide_pure(
     env: DecisionEnv<'_>,
     limits: &Limits,
@@ -73,6 +111,7 @@ pub(crate) fn decide_pure(
     ending: CallEnding,
     warnings: Vec<String>,
     started_at: Timestamp,
+    not_ready: NotReadyRule,
 ) -> Decision {
     let facts = CallFacts::from_parts(env, limits, failures, started_at);
     let mut decision = match ending {
@@ -90,17 +129,7 @@ pub(crate) fn decide_pure(
             Ending::skipped(SkippedBecause::TaskSkipped, reasons::task_skipped(&reason))
                 .with_call(Some(facts.call(CallEnded::Skipped))),
         ),
-        CallEnding::Ended(ChildEnding::NotReady(reason)) => {
-            let next = crate::time::plus(env.now, limits.if_not_ready_wait);
-            Decision::Requeue(Requeue {
-                delay: limits.if_not_ready_wait,
-                until: None,
-                because: QueuedBecause::NotReady,
-                reason: reasons::not_ready(&reason, next, env.zone),
-                counts: Counts::Neither,
-                call: Some(facts.call(CallEnded::NotReady)),
-            })
-        }
+        CallEnding::Ended(ChildEnding::NotReady(reason)) => facts.not_ready(reason, not_ready),
         // An error after the worker asked the run to stop never gets here: the stop
         // decides, so this is an error the function returned on its own.
         CallEnding::Ended(ChildEnding::Error(error)) => {
@@ -153,6 +182,7 @@ pub(crate) fn decide_pure(
         CallEnding::Interrupted { has_checkpoint, stopped_with } => Decision::Requeue(Requeue {
             delay: Duration::ZERO,
             until: None,
+            park: false,
             because: QueuedBecause::NoFreeWorker,
             reason: reasons::interrupted(facts.ran_for(), has_checkpoint, stopped_with.as_deref()),
             counts: Counts::Interruption,
@@ -179,6 +209,7 @@ fn call_ended(failure: FailedBecause) -> CallEnded {
         FailedBecause::BadInput => CallEnded::BadInput,
         FailedBecause::OutputTooLarge => CallEnded::OutputTooLarge,
         FailedBecause::TaskFailed => CallEnded::TaskFailed,
+        FailedBecause::NotReady => CallEnded::NotReady,
     }
 }
 
@@ -222,6 +253,39 @@ impl<'a> CallFacts<'a> {
         crate::time::elapsed(self.started_at, self.env.now)
     }
 
+    /// A call that answered `not_ready`, judged by when it began, so a call begun before
+    /// `ready_by` that ends after it waits: failed from `ready_by` on, otherwise parked until the
+    /// task's next scheduled time, or called again after the task's interval.
+    fn not_ready(&self, reason: String, rule: NotReadyRule) -> Decision {
+        let zone = self.env.zone;
+        match rule.fails_from {
+            Some(at) if self.started_at >= at => {
+                self.fail(FailedBecause::NotReady, reasons::still_not_ready(&reason, at, zone), Some(reason))
+            }
+            fails_from if rule.park => Decision::Requeue(Requeue {
+                delay: Duration::ZERO,
+                until: None,
+                park: true,
+                because: QueuedBecause::NotReady,
+                reason: reasons::waiting_for_next_time(&reason, fails_from, zone),
+                counts: Counts::Neither,
+                call: Some(self.call(CallEnded::NotReady)),
+            }),
+            _ => {
+                let delay = self.limits.not_ready_delay();
+                Decision::Requeue(Requeue {
+                    delay,
+                    until: None,
+                    park: false,
+                    because: QueuedBecause::NotReady,
+                    reason: reasons::not_ready(&reason, crate::time::plus(self.env.now, delay), zone),
+                    counts: Counts::Neither,
+                    call: Some(self.call(CallEnded::NotReady)),
+                })
+            }
+        }
+    }
+
     /// A failed call that never gets another attempt.
     pub(super) fn fail(&self, failure: FailedBecause, reason: String, detail: Option<String>) -> Decision {
         let mut ending = Ending::failed(failure, reason).with_call(Some(self.call(call_ended(failure))));
@@ -246,6 +310,7 @@ impl<'a> CallFacts<'a> {
         Decision::Requeue(Requeue {
             delay,
             until: None,
+            park: false,
             because: QueuedBecause::BackingOff,
             reason: reasons::another_attempt(self.attempt, limits.tries(), &detail, next, self.env.zone),
             counts: Counts::Failure,
@@ -264,6 +329,7 @@ impl<'a> CallFacts<'a> {
             Fate::WaitsUntil { at, reason } => Decision::Requeue(Requeue {
                 delay: Duration::ZERO,
                 until: Some(at),
+                park: false,
                 because: QueuedBecause::ScheduledLater,
                 reason,
                 counts: Counts::Neither,
@@ -348,230 +414,4 @@ async fn report_unreachable(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::task::{Backoff, FailureSet};
-
-    static UTC: IanaZone = IanaZone::UTC;
-
-    fn env() -> DecisionEnv<'static> {
-        DecisionEnv { worker: "w-1", build: "test@1", zone: &UTC, now: Timestamp::now() }
-    }
-
-    #[test]
-    fn decide_pure_uses_passed_now_for_not_ready_and_call_ended_at() {
-        let fixed_start =
-            jiff::tz::TimeZone::UTC.to_timestamp(jiff::civil::date(2026, 11, 23).at(10, 0, 0, 0)).unwrap();
-        let fixed_now = fixed_start + jiff::SignedDuration::from_secs(3);
-        let env = DecisionEnv { worker: "w-1", build: "test@1", zone: &UTC, now: fixed_now };
-        let mut limits = limits_with(2, &[Failure::Error]);
-        limits.if_not_ready_wait = Duration::from_secs(120);
-        let decision = decide_pure(
-            env,
-            &limits,
-            0,
-            None,
-            CallEnding::Ended(ChildEnding::NotReady("feed delayed".into())),
-            Vec::new(),
-            fixed_start,
-        );
-        let Decision::Requeue(requeue) = decision else { panic!("expected Requeue, got {decision:?}") };
-        assert_eq!(requeue.call.as_ref().map(|c| c.ended_at), Some(fixed_now));
-        assert!(requeue.reason.contains("10:02"), "next time uses passed now + 120s: {}", requeue.reason);
-    }
-
-    fn limits_with(retries: u16, retry_on: &[Failure]) -> Limits {
-        let mut limits = Limits::DEFAULT;
-        limits.retries = retries;
-        limits.retry_on = Some(FailureSet::of(retry_on));
-        limits.retry_after = Some(Backoff::from(Duration::from_secs(5)));
-        limits.if_not_ready_wait = Duration::from_secs(12);
-        limits
-    }
-
-    #[test]
-    fn output_and_skip_end_the_run_and_preserve_warnings() {
-        let limits = limits_with(2, &[Failure::Error]);
-        let started = Timestamp::now();
-
-        let ok = decide_pure(
-            env(),
-            &limits,
-            0,
-            None,
-            CallEnding::Ended(ChildEnding::Output(serde_json::json!(42))),
-            vec!["watch out".into()],
-            started,
-        );
-        let Decision::End(ending) = ok else { panic!("expected End, got {ok:?}") };
-        assert_eq!(ending.status, RunStatus::Succeeded);
-        assert_eq!(ending.output, Some(serde_json::json!(42)));
-        assert_eq!(ending.warnings, Some(vec!["watch out".into()]));
-
-        let skipped = decide_pure(
-            env(),
-            &limits,
-            0,
-            None,
-            CallEnding::Ended(ChildEnding::Skip("nothing to do".into())),
-            vec!["w".into()],
-            started,
-        );
-        let Decision::End(ending) = skipped else { panic!("expected End, got {skipped:?}") };
-        assert_eq!(ending.status, RunStatus::Skipped);
-        assert_eq!(ending.skipped_because, Some(SkippedBecause::TaskSkipped));
-        assert_eq!(ending.warnings, Some(vec!["w".into()]));
-    }
-
-    #[test]
-    fn not_ready_and_interrupted_requeue_with_expected_counts_and_drop_warnings() {
-        let limits = limits_with(0, &[]);
-        let started = Timestamp::now();
-
-        let waiting = decide_pure(
-            env(),
-            &limits,
-            0,
-            None,
-            CallEnding::Ended(ChildEnding::NotReady("upstream".into())),
-            vec!["dropped".into()],
-            started,
-        );
-        let Decision::Requeue(req) = waiting else { panic!("expected Requeue, got {waiting:?}") };
-        assert_eq!(req.because, QueuedBecause::NotReady);
-        assert_eq!(req.delay, Duration::from_secs(12));
-        assert!(matches!(req.counts, Counts::Neither));
-
-        let interrupted = decide_pure(
-            env(),
-            &limits,
-            0,
-            None,
-            CallEnding::Interrupted { has_checkpoint: true, stopped_with: None },
-            vec!["dropped".into()],
-            started,
-        );
-        let Decision::Requeue(req) = interrupted else { panic!("expected Requeue, got {interrupted:?}") };
-        assert_eq!(req.because, QueuedBecause::NoFreeWorker);
-        assert_eq!(req.delay, Duration::ZERO);
-        assert!(matches!(req.counts, Counts::Interruption));
-    }
-
-    #[test]
-    fn retry_matrix_respects_failure_kind_and_remaining_attempts() {
-        type Case = (Failure, fn() -> CallEnding, FailedBecause);
-        let started = Timestamp::now();
-        let all_kinds = [Failure::Error, Failure::Crash, Failure::Timeout];
-
-        let cases: [Case; 3] = [
-            (Failure::Error, || CallEnding::Ended(ChildEnding::Error("boom".into())), FailedBecause::Error),
-            (Failure::Crash, || CallEnding::Crashed { code: None, signal: Some(9) }, FailedBecause::Crash),
-            (Failure::Timeout, || CallEnding::TimedOut, FailedBecause::Timeout),
-        ];
-        for (kind, ending, expected_failed_because) in cases {
-            // Allowed kind, attempts remaining -> Requeue(BackingOff, Failure), warnings dropped.
-            let limits = limits_with(2, &[kind]);
-            let retry = decide_pure(env(), &limits, 1, None, ending(), vec!["w".into()], started);
-            let Decision::Requeue(req) = retry else { panic!("{kind:?}: expected Requeue, got {retry:?}") };
-            assert_eq!(req.because, QueuedBecause::BackingOff);
-            assert_eq!(req.delay, Duration::from_secs(5));
-            assert!(matches!(req.counts, Counts::Failure));
-
-            // Allowed kind, attempts exhausted -> End(Failed), warnings preserved.
-            let exhausted = decide_pure(env(), &limits, 2, None, ending(), vec!["w".into()], started);
-            let Decision::End(end) = exhausted else { panic!("{kind:?}: expected End, got {exhausted:?}") };
-            assert_eq!(end.status, RunStatus::Failed);
-            assert_eq!(end.failed_because, Some(expected_failed_because));
-            assert_eq!(end.warnings, Some(vec!["w".into()]));
-
-            // Disallowed kind -> End(Failed) immediately even with retries remaining.
-            let others: Vec<Failure> = all_kinds.iter().copied().filter(|k| *k != kind).collect();
-            let disallowed = limits_with(5, &others);
-            let ended = decide_pure(env(), &disallowed, 0, None, ending(), vec![], started);
-            let Decision::End(end) = ended else { panic!("{kind:?}: expected immediate End, got {ended:?}") };
-            assert_eq!(end.failed_because, Some(expected_failed_because));
-        }
-    }
-
-    #[test]
-    fn non_retryable_endings_fail_immediately_even_with_retries_configured() {
-        let limits = limits_with(5, &[Failure::Error, Failure::Crash, Failure::Timeout]);
-        let started = Timestamp::now();
-
-        for (ending, expected) in [
-            (CallEnding::Ended(ChildEnding::Fail("no retry".into())), FailedBecause::TaskFailed),
-            (CallEnding::Ended(ChildEnding::Panic("panic".into())), FailedBecause::Panic),
-            (CallEnding::Ended(ChildEnding::OutputTooLarge(99_999)), FailedBecause::OutputTooLarge),
-            (CallEnding::Ended(ChildEnding::BadInput("bad".into())), FailedBecause::BadInput),
-        ] {
-            let decision = decide_pure(env(), &limits, 0, None, ending, vec![], started);
-            let Decision::End(end) = decision else { panic!("{expected:?}: expected End, got {decision:?}") };
-            assert_eq!(end.status, RunStatus::Failed);
-            assert_eq!(end.failed_because, Some(expected));
-        }
-    }
-
-    #[test]
-    fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_failure() {
-        let limits = limits_with(1, &[Failure::Error]);
-        let started = Timestamp::now();
-
-        let retry = decide_pure(
-            env(),
-            &limits,
-            0,
-            None,
-            CallEnding::Ended(ChildEnding::ProgramFailed { code: Some(2), signal: None, stderr_tail: "err".into() }),
-            vec![],
-            started,
-        );
-        assert!(matches!(retry, Decision::Requeue(_)));
-
-        let final_exit = decide_pure(
-            env(),
-            &limits,
-            1,
-            None,
-            CallEnding::Ended(ChildEnding::ProgramFailed { code: Some(2), signal: None, stderr_tail: "tail".into() }),
-            vec![],
-            started,
-        );
-        let Decision::End(end) = final_exit else { panic!("expected End") };
-        assert_eq!(end.failed_because, Some(FailedBecause::ExitCode));
-        assert_eq!(end.stderr_tail.as_deref(), Some("tail"));
-
-        let final_sig = decide_pure(
-            env(),
-            &limits,
-            1,
-            None,
-            CallEnding::Ended(ChildEnding::ProgramFailed { code: None, signal: Some(15), stderr_tail: "sig".into() }),
-            vec![],
-            started,
-        );
-        let Decision::End(end) = final_sig else { panic!("expected End") };
-        assert_eq!(end.failed_because, Some(FailedBecause::Signal));
-        assert_eq!(end.stderr_tail.as_deref(), Some("sig"));
-    }
-
-    #[test]
-    fn cancel_ends_run_and_lost_lease_records_nothing() {
-        let limits = limits_with(2, &[Failure::Error]);
-        let started = Timestamp::now();
-
-        let cancelled = decide_pure(
-            env(),
-            &limits,
-            0,
-            None,
-            CallEnding::Stopped(StopReason::CancelRequested("alice".into())),
-            vec![],
-            started,
-        );
-        let Decision::End(end) = cancelled else { panic!("expected End") };
-        assert_eq!(end.status, RunStatus::Cancelled);
-
-        let lost = decide_pure(env(), &limits, 0, None, CallEnding::Stopped(StopReason::Lost), vec![], started);
-        assert!(matches!(lost, Decision::Nothing));
-    }
-}
+mod tests;

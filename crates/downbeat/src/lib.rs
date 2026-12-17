@@ -64,9 +64,9 @@ pub use pipeline::{
 pub use postgres::Postgres;
 pub use schedule::{DateRule, IntoTimes, Occurrence, Schedule, TimeFunction, WindowTime, daily_at, every};
 pub use task::{
-    Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, Json, MAX_VALUE_BYTES, Outcome, Program,
-    ProgramSpec, Queue, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData, TaskError, TaskResult,
-    fail_without_retry, not_ready, skip,
+    Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, Json, MAX_VALUE_BYTES, NotReadyWait,
+    Outcome, Program, ProgramSpec, Queue, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData, TaskError,
+    TaskResult, fail_without_retry, not_ready, skip,
 };
 pub use units::DurationExt;
 

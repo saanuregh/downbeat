@@ -13,10 +13,11 @@ use super::engine::{InFlightCall, StubCallOutput};
 use super::types::SimRun;
 use crate::child_process::protocol::ChildEnding;
 use crate::child_process::{cap_text, ending_of, panic_message};
-use crate::conditions::{self, Fate, RunFacts};
+use crate::conditions::{self, Fate, NotReadyRule, RunFacts};
 use crate::evaluate;
 use crate::pipeline::LinkInput;
 use crate::reasons;
+use crate::registry::RegisteredTask;
 use crate::rpc::types::{FailedBecause, PauseKind, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
@@ -25,7 +26,7 @@ use crate::store::runs::{NewRun, Place, Timeout};
 use crate::task::{Run, RunLink};
 use crate::testing::record::followers;
 use crate::testing::test_run::Records;
-use crate::worker::{CallEnding, Decision, DecisionEnv, decide_fate, decide_pure};
+use crate::worker::{CallEnding, Decision, DecisionEnv, decide_fate, decide_pure, decide_ready_by_failed};
 
 impl Simulator {
     fn output_consumed_by_child(&self, task_name: &str) -> bool {
@@ -108,6 +109,21 @@ impl Simulator {
         for flight in ready {
             let run_idx = flight.run_index;
             let Some(task) = self.registry.task(&self.runs[run_idx].task) else { continue };
+            let not_ready = if matches!(flight.ending, CallEnding::Ended(ChildEnding::NotReady(_))) {
+                match self.not_ready_rule(run_idx, task) {
+                    Ok(rule) => rule,
+                    Err(error) => {
+                        let failures = failures_of(&self.runs[run_idx]);
+                        let limits = &task.spec.limits;
+                        let decision =
+                            decide_ready_by_failed(self.decision_env(), limits, failures, flight.started_at, &error);
+                        self.apply_decision(run_idx, decision);
+                        continue;
+                    }
+                }
+            } else {
+                NotReadyRule::default()
+            };
             let decision = decide_pure(
                 self.decision_env(),
                 &task.spec.limits,
@@ -116,11 +132,21 @@ impl Simulator {
                 flight.ending,
                 flight.warnings,
                 flight.started_at,
+                not_ready,
             );
             self.apply_decision(run_idx, decision);
         }
         self.unblock_waiting_turns();
         true
+    }
+
+    /// How a not-ready call of the run at `idx` ends, as the worker reads it.
+    fn not_ready_rule(&self, idx: usize, task: &RegisteredTask) -> Result<NotReadyRule, String> {
+        let run = &self.runs[idx];
+        let chain_ignores = self.chains.get(&run.chain_id).is_some_and(|chain| chain.ignore_conditions);
+        let input = run.input.as_ref().unwrap_or(&Value::Null);
+        let ignores_conditions = run.ignore_conditions || chain_ignores;
+        conditions::not_ready_rule(&self.registry, task, run.for_date, input, run.started_by, ignores_conditions)
     }
 
     pub(super) async fn claim_and_run_one(&mut self) -> bool {
@@ -322,7 +348,11 @@ impl Simulator {
                 run.status = RunStatus::Queued;
                 run.queued_because = Some(requeue.because);
                 run.reason = Some(requeue.reason);
-                run.run_at = requeue.until.unwrap_or_else(|| crate::time::plus(self.now, requeue.delay));
+                run.run_at = if requeue.park {
+                    run.expires_at
+                } else {
+                    requeue.until.unwrap_or_else(|| crate::time::plus(self.now, requeue.delay))
+                };
                 if requeue.counts == Counts::Failure {
                     run.failures += 1;
                 }

@@ -349,6 +349,10 @@ fn start_by_and_finish_by_by_closure(pipeline: &mut Pipeline) {
         .finish_by(|date: Date| date.to_datetime(time!("21:00")));
 }
 
+fn ready_by_by_closure(pipeline: &mut Pipeline) {
+    pipeline.task(dated_report).ready_by(|date: Date| date.to_datetime(time!("20:30")));
+}
+
 fn window_by_functions(pipeline: &mut Pipeline) {
     pipeline.task(dated_report).not_before(at_six_pm);
 }
@@ -360,6 +364,8 @@ fn a_time_function_written_as_a_closure_is_reported() {
     let problems = problems_of(&[("p", start_by_and_finish_by_by_closure)]);
     assert_reported(&problems, "dated_report: its start_by function is a closure; write it as a named function");
     assert_reported(&problems, "dated_report: its finish_by function is a closure; write it as a named function");
+    let problems = problems_of(&[("p", ready_by_by_closure)]);
+    assert_reported(&problems, "dated_report: its ready_by function is a closure; write it as a named function");
     let problems = problems_of(&[("p", window_by_functions)]);
     assert!(!problems.iter().any(|problem| problem.starts_with("dated_report")), "a named one is fine: {problems:#?}");
 }

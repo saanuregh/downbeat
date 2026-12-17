@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::periodic::every;
 use crate::registry::Registry;
+use crate::store::runs;
 
 /// How often schedules are registered again, which keeps them from being treated as gone.
 const REGISTER_EVERY: Duration = Duration::from_secs(60);
@@ -24,12 +25,18 @@ const REGISTER_EVERY: Duration = Duration::from_secs(60);
 pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: CancellationToken) -> sqlx::Result<()> {
     let build = crate::worker::build_id();
     fire::register(&pool, &registry, &build, true).await?;
+    wake_runs_no_schedule_will_wake(&pool, &registry).await?;
     tracing::info!(schedules = registry.schedules.len(), "server started");
 
     let tick = registry.settings.poll;
     let steps: [(Duration, Step); 5] = [
         (REGISTER_EVERY, |context| {
-            Box::pin(async move { fire::register(&context.pool, &context.registry, &context.build, false).await })
+            Box::pin(async move {
+                fire::register(&context.pool, &context.registry, &context.build, false).await?;
+                // Again after the start, because during a rolling deploy a worker of an earlier
+                // build may park a run this build's schedules will not wake.
+                wake_runs_no_schedule_will_wake(&context.pool, &context.registry).await
+            })
         }),
         (tick, |context| {
             Box::pin(async move { fire::fire_due(&context.pool, &context.registry, &context.build).await })
@@ -48,6 +55,23 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
     }
     while loops.join_next().await.is_some() {}
     tracing::info!("server stopped");
+    Ok(())
+}
+
+/// Wakes the runs an earlier build parked for their task's next scheduled time when this build's
+/// task waits for a duration instead, or is gone: no scheduled time would wake them before they
+/// expire.
+async fn wake_runs_no_schedule_will_wake(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+    let waiting: Vec<&str> = registry
+        .tasks
+        .values()
+        .filter(|task| task.spec.limits.waits_for_next_scheduled_time())
+        .map(|task| task.spec.name)
+        .collect();
+    let woken = runs::wake_parked_except(pool, &waiting).await?;
+    if woken > 0 {
+        tracing::info!(woken, "woke runs parked for a next scheduled time their task no longer waits for");
+    }
     Ok(())
 }
 

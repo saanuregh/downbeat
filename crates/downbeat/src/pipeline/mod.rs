@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use crate::schedule::{DateRule, OnRule, ReplacementSpec, Schedule, ScheduleSpec, TimeFunction};
 use crate::state::LazyState;
-use crate::task::{Backoff, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
+use crate::task::{
+    Backoff, Failure, FailureSet, NotReadyWait, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn,
+};
 
 pub(crate) use link::{HandedOverKey, LinkInput, rule_name, unnamed};
 pub use link::{HandsOver, MapExt, Mapped, Parents, When, WhenChanged, WhenExt, WithInput};
@@ -220,9 +222,11 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
         self
     }
 
-    /// How often a waiting run is looked at again. Default: 1 minute.
-    pub fn if_not_ready_wait(self, every: Duration) -> Self {
-        self.entry.task.limits.if_not_ready_wait = every;
+    /// How a run whose function said `not_ready` waits before it is called again: a duration, or
+    /// [`NotReadyWait::NextScheduledTime`] for a run a schedule started to wait for the task's next
+    /// scheduled time. Default: 1 minute.
+    pub fn if_not_ready_wait(self, wait: impl Into<NotReadyWait>) -> Self {
+        self.entry.task.limits.if_not_ready_wait = wait.into();
         self
     }
 
@@ -298,6 +302,15 @@ impl<J: Task, P> TaskBuilder<'_, J, P> {
     /// itself. With `start_by` too, the earlier latest start holds. Default: none.
     pub fn finish_by<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
         self.entry.task.finish_by = Some(crate::schedule::erase_time(function, "finish_by function", rule_name::<F>()));
+        self
+    }
+
+    /// A call that began at or after the time this named function gives for the run's date, and
+    /// that says `not_ready`, fails the run instead of waiting: what the task needs should have been
+    /// ready by then. Calls still happen after that time; only their `not_ready` changes. A run
+    /// started with `ignore_conditions` waits as before. Default: none.
+    pub fn ready_by<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
+        self.entry.task.ready_by = Some(crate::schedule::erase_time(function, "ready_by function", rule_name::<F>()));
         self
     }
 

@@ -140,6 +140,32 @@ pub async fn always_replaced(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// Whether the test has put a file of this name beside its app's finished runs: each test's app
+/// has a folder of its own, so this is how a test tells the waiting tasks what their call finds.
+fn told(name: &str) -> bool {
+    std::env::var_os(crate::FINISHED_DIR).is_some_and(|dir| std::path::Path::new(&dir).join(name).exists())
+}
+
+/// Not ready until the test puts `ready` beside its app's finished runs. In `firing`, a run its
+/// schedules start waits for their next time when not ready.
+#[task]
+pub async fn waits_for_the_next_time(_run: Run) -> TaskResult<()> {
+    if told("ready") { Ok(()) } else { not_ready("the file is not there yet") }
+}
+
+/// `waits_for_the_next_time`'s `ready_by`: the end of the day, or a second after midnight once the
+/// test puts `cut_off_passed` beside its app's finished runs.
+pub fn ready_by_unless_told(date: Date) -> civil::DateTime {
+    if told("cut_off_passed") { a_second_after_midnight(date) } else { end_of_the_day(date) }
+}
+
+/// Not ready until the test puts `ready` beside its app's finished runs, and then checked again an
+/// hour later, as a wait for a duration does.
+#[task]
+pub async fn waits_an_hour(_run: Run) -> TaskResult<()> {
+    if told("ready") { Ok(()) } else { not_ready("the file is not there yet") }
+}
+
 pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     let at_three = || daily_at(time!("03:00"));
     let midnight = || daily_at(time!("00:00"));
@@ -205,6 +231,21 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
             midnight().named("starts_by_the_evening_quietly").start_by(end_of_the_day).expire_quietly(),
         ))
         .schedule(schedules.when_in(FIRING, midnight().named("starts_by_midnight").start_by(a_second_after_midnight)));
+    // Two midnight-ish times of the same work each, the second a minute later, so a test fires
+    // one, then the other. The wait for the next scheduled time needs a daily_at schedule, so it is
+    // set only where the schedules are.
+    let next_time = pipeline.task(waits_for_the_next_time).ready_by(ready_by_unless_told);
+    if FIRING.contains(&schedules) {
+        next_time
+            .if_not_ready_wait(downbeat::NotReadyWait::NextScheduledTime)
+            .schedule(midnight().named("first_look"))
+            .schedule(daily_at(time!("00:01")).named("second_look"));
+    }
+    pipeline
+        .task(waits_an_hour)
+        .if_not_ready_wait(1.hours())
+        .schedule(schedules.when_in(FIRING, midnight().named("first_hourly_look")))
+        .schedule(schedules.when_in(FIRING, daily_at(time!("00:01")).named("second_hourly_look")));
     // Its task has only the 31sts, so a backfill over a range has few dates.
     pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
     // A replacement needs a schedule to replace, so both are added only in the groups that have

@@ -41,9 +41,26 @@ impl RegisteredTask {
         })
     }
 
+    /// The time the task's `ready_by` gives for `date`, if it has one. Read only to decide a
+    /// not-ready call, and by `check`, because it bounds no call: a window without it.
+    pub(crate) fn ready_by_time(
+        &self,
+        date: Date,
+        input: Option<&Value>,
+        zone: &IanaZone,
+    ) -> Result<Option<Bound>, String> {
+        bound(self.spec.ready_by.as_ref(), date, input, zone)
+    }
+
     /// Whether a run for `date` could start at `now`: the date is one of the task's, and its
     /// `not_before`, if any, is not after `now`. Its latest start is not asked.
-    fn ready_by(&self, date: Date, input: Option<&Value>, zone: &IanaZone, now: Timestamp) -> Result<bool, String> {
+    fn may_start_now(
+        &self,
+        date: Date,
+        input: Option<&Value>,
+        zone: &IanaZone,
+        now: Timestamp,
+    ) -> Result<bool, String> {
         Ok(self.has_date(date, input)?
             && bound(self.spec.not_before.as_ref(), date, input, zone)?.is_none_or(|not_before| not_before.at <= now))
     }
@@ -84,7 +101,7 @@ impl Registry {
         now: Timestamp,
     ) -> Result<Date, String> {
         let today = self.zone.date(now);
-        latest_ready_date(today, |date| task.ready_by(date, input, &self.zone, now))
+        latest_ready_date(today, |date| task.may_start_now(date, input, &self.zone, now))
     }
 
     /// The date a start of this task with this input is for: the date asked for, or the default
