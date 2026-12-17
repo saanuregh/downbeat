@@ -9,12 +9,13 @@ use uuid::Uuid;
 use super::NewRun;
 
 /// The run of task `$1`, date `$2` and input hash `$3` that has begun and holds its turn, when it is
-/// running or waits because its function was not ready, and has not expired: what a request that
-/// wakes waiting work joins.
+/// running or waits because its function was not ready, has not expired, and was not started
+/// deliberately (the same-work rule covers it): what a request that wakes waiting work joins.
 macro_rules! begun_same_work {
     () => {
         "calls > 0 AND finished_at IS NULL AND task_name = $1 AND for_date = $2 AND input_hash = $3
-           AND NOT dry_run AND expires_at > now() AND (status = 'running' OR queued_because = 'not_ready')"
+           AND joins_queued_work AND NOT dry_run AND expires_at > now()
+           AND (status = 'running' OR queued_because = 'not_ready')"
     };
 }
 

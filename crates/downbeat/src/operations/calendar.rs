@@ -170,12 +170,14 @@ fn became(
     let run = run.map(views::summary);
     let no_run = no_run.map(|no_run| {
         let (status, reason) = match no_run.because {
-            // An unfinished run's reason is worked out when its view is read, which costs more
-            // statements than the calendar spends, so until it ends the request says it joined.
+            // A finished run says what it became, as an occurrence's own run does, whether it
+            // needs attention included.
             NoRunBecause::Joined => match joined.get(&no_run.run_id) {
                 Some(joined) if joined.finished_at.is_some() => {
-                    (joined.status, joined.reason.clone().unwrap_or_default())
+                    return RunSummary { at: no_run.at, ..views::summary(joined) };
                 }
+                // An unfinished run's reason is worked out when its view is read, which costs more
+                // statements than the calendar spends, so until it ends the request says it joined.
                 Some(joined) => (joined.status, reasons::joined(no_run.run_id)),
                 None => (RunStatus::Skipped, reasons::joined(no_run.run_id)),
             },

@@ -126,6 +126,24 @@ async fn a_person_s_start_wakes_a_parked_run_and_a_deliberate_one_makes_its_own(
     assert!(preview.effects.contains(&joins), "{:?}", preview.effects);
 }
 
+// A run started deliberately is not joined: when it waits because it was not ready, the next
+// scheduled time makes a run of its own, which waits its turn, rather than waking it.
+#[tokio::test]
+async fn a_deliberate_run_that_is_not_ready_is_not_woken_by_the_next_time() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    measure::register_schedules(pool, firing()).await.unwrap();
+    let _app = worker(&database);
+    let client = InAppClient::connect(firing, &database.url).await.unwrap();
+    let deliberate =
+        client.start(waits_for_the_next_time, ()).for_date(utc_today()).without_children().await.unwrap().run_id();
+    until_run(pool, deliberate, "calls = 1 AND status = 'queued' AND queued_because = 'not_ready'").await;
+
+    fire_today(pool, "second_look").await;
+    assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 2, "the next time made a run of its own");
+    assert_eq!(no_runs(pool).await, Vec::new());
+}
+
 // From the task's `ready_by`, a woken call that is still not ready fails the run.
 #[tokio::test]
 async fn a_woken_call_still_not_ready_from_ready_by_fails_the_run() {
@@ -143,6 +161,14 @@ async fn a_woken_call_still_not_ready_from_ready_by_fails_the_run() {
         ("failed", Some("not_ready"), 2),
         "{ended:?}"
     );
+
+    // The calendar shows the time that woke it as the failure it became, which needs attention.
+    let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
+    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_today()) }).await;
+    let second = a_minute_past_midnight();
+    let entry = calendar.entries.iter().find(|entry| entry.schedule == "second_look" && entry.at == second);
+    let became = entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{calendar:?}"));
+    assert_eq!((became.run_id, became.status, became.needs_attention), (run, RunStatus::Failed, true), "{became:?}");
 }
 
 // A task that waits for a duration is unchanged: the next time's request makes a run of its own,

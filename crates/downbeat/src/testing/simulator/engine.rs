@@ -440,6 +440,7 @@ impl Simulator {
                 && run.task == new.task
                 && run.for_date == new.for_date
                 && run.input_hash == new.input_hash
+                && run.joins_queued_work
                 && !run.dry_run
                 && run.expires_at > self.now
                 && (run.status == RunStatus::Running || run.queued_because == Some(QueuedBecause::NotReady))
