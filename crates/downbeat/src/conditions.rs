@@ -329,6 +329,36 @@ pub(crate) fn check_latest_start(
     }
 }
 
+/// How a call that answered `not_ready` ends, beside the task's interval: whether the run parks
+/// until the task's next scheduled time wakes it, and from when such a call fails instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NotReadyRule {
+    /// The task waits for its next scheduled time and a schedule started the run.
+    pub(crate) park: bool,
+    /// The task's `ready_by` for the run's date: a not-ready call begun at or after it fails.
+    pub(crate) fails_from: Option<Timestamp>,
+}
+
+/// The [`NotReadyRule`] for a run of `task` for `for_date` with `input`, started by `started_by`.
+/// `ready_by` is not read for a run that ignores conditions, or whose chain does, as preparing
+/// skips the window. `Err(error)` if a window function failed. Shared by `worker::decide` and
+/// `testing::Simulator`.
+pub(crate) fn not_ready_rule(
+    registry: &Registry,
+    task: &RegisteredTask,
+    for_date: Date,
+    input: &Value,
+    started_by: StartedBy,
+    ignores_conditions: bool,
+) -> Result<NotReadyRule, String> {
+    let park = task.spec.limits.waits_for_next_scheduled_time() && started_by == StartedBy::Schedule;
+    if ignores_conditions || task.spec.ready_by.is_none() {
+        return Ok(NotReadyRule { park, fails_from: None });
+    }
+    let ready_by = task.ready_by_time(for_date, Some(input), &registry.zone)?;
+    Ok(NotReadyRule { park, fails_from: ready_by.map(|bound| bound.at) })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

@@ -71,7 +71,12 @@ fn window_lines(registry: &Registry, task: &RegisteredTask, date: Date, input: O
     let spec = &task.spec;
     let zone = &registry.zone;
     let mut lines = Vec::new();
-    let functions = [("not before", &spec.not_before), ("start by", &spec.start_by), ("finish by", &spec.finish_by)];
+    let functions = [
+        ("not before", &spec.not_before),
+        ("start by", &spec.start_by),
+        ("finish by", &spec.finish_by),
+        ("ready by", &spec.ready_by),
+    ];
     for (setting, function) in functions {
         if let Some(function) = function {
             lines.push(resolved(setting, function, date, input, zone, |at| {

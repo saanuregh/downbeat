@@ -33,7 +33,7 @@ async fn the_ticker_run(pool: &PgPool) -> TickerRun {
 }
 
 /// Each scheduled request that made no run: schedule, due time, the run it names, and why.
-async fn no_runs(pool: &PgPool) -> Vec<(String, Timestamp, Uuid, String)> {
+pub(super) async fn no_runs(pool: &PgPool) -> Vec<(String, Timestamp, Uuid, String)> {
     let rows: Vec<(String, jiff_sqlx::Timestamp, Uuid, String)> = sqlx::query_as(
         "SELECT schedule, due_at, run_id, skipped_because FROM downbeat.occurrence_without_run ORDER BY schedule, due_at",
     )
@@ -119,13 +119,13 @@ async fn a_schedule_s_next_occurrence_takes_over_its_queued_run() {
 
 /// The test product with the schedules that fire all day, among them the four midnight schedules
 /// of `has_a_schedule_window`, which share its one kind of work for a date.
-fn firing() -> downbeat::Definition<AppState> {
+pub(super) fn firing() -> downbeat::Definition<AppState> {
     definition_for(ScheduleGroup::Firing)
 }
 
 /// Makes only these schedules due, as if they had missed the last day, so the next firing makes
 /// or joins today's midnight run.
-async fn due_today(pool: &PgPool, schedules: &[&str]) {
+pub(super) async fn due_today(pool: &PgPool, schedules: &[&str]) {
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
         .bind(schedules)
         .execute(pool)
@@ -142,7 +142,7 @@ async fn due_today(pool: &PgPool, schedules: &[&str]) {
 }
 
 /// Fires only `schedule`, for today's midnight occurrence.
-async fn fire_today(pool: &PgPool, schedule: &str) {
+pub(super) async fn fire_today(pool: &PgPool, schedule: &str) {
     due_today(pool, &[schedule]).await;
     measure::fire_due_schedules(pool, firing()).await.unwrap();
 }

@@ -34,7 +34,7 @@ pub use dry_run::{run_dry_run, test_dry_run};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{run_date, test_date};
-pub use limits::{Backoff, Failure};
+pub use limits::{Backoff, Failure, NotReadyWait};
 pub(crate) use limits::{FailureSet, Limits, OneAtATimePerField, Turn};
 pub(crate) use outcome::TaskEnding;
 pub use outcome::{Outcome, TaskError, TaskResult, fail_without_retry, not_ready, skip};
@@ -111,6 +111,9 @@ pub struct TaskSpec {
     /// `.finish_by(function)`: a try of a run for a date starts only while its timeout and time to
     /// stop still fit before the time it gives.
     pub(crate) finish_by: Option<TimeFn>,
+    /// `.ready_by(function)`: a not-ready call that began at or after the time it gives for a run's
+    /// date fails the run instead of waiting.
+    pub(crate) ready_by: Option<TimeFn>,
     /// `accepts = rule`: whether the task accepts a run's input; every input without it.
     pub(crate) accepts: Option<AcceptsRule>,
     /// Its function takes `dry_run: DryRun`: only such a task accepts a dry run.
@@ -241,6 +244,7 @@ impl TaskSpec {
             not_before: None,
             start_by: None,
             finish_by: None,
+            ready_by: None,
             accepts: None,
             supports_dry_run: false,
             off: None,

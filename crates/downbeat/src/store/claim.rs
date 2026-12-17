@@ -195,6 +195,9 @@ pub(crate) struct Requeue {
     pub(crate) delay: Duration,
     /// When set (e.g. `.not_before`), sets `run_at` to this exact timestamp instead of `now() + delay`.
     pub(crate) until: Option<Timestamp>,
+    /// Sets `run_at` to the run's `expires_at`, so no worker claims it again: it waits for the
+    /// task's next scheduled time to wake it, or expires.
+    pub(crate) park: bool,
     pub(crate) because: QueuedBecause,
     pub(crate) reason: String,
     pub(crate) counts: Counts,
@@ -228,7 +231,8 @@ pub(crate) enum Requeued {
 pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sqlx::Result<Requeued> {
     let done = sqlx::query(
         "UPDATE downbeat.run
-            SET status = 'queued', fence = fence + 1, run_at = COALESCE($9, now() + $3), lease_owner = NULL, lease_expires_at = NULL,
+            SET status = 'queued', fence = fence + 1, run_at = CASE WHEN $10 THEN expires_at ELSE COALESCE($9, now() + $3) END,
+                lease_owner = NULL, lease_expires_at = NULL,
                 function_started_at = NULL, queued_because = $4, reason = $5,
                 failures = failures + CASE WHEN $6 THEN 1 ELSE 0 END,
                 interruptions = interruptions + CASE WHEN $7 THEN 1 ELSE 0 END,
@@ -244,6 +248,7 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     .bind(requeue.counts == Counts::Interruption)
     .bind(requeue.call.as_ref().map(Json))
     .bind(requeue.until.map(ToSqlx::to_sqlx))
+    .bind(requeue.park)
     .execute(pool)
     .await?;
     if done.rows_affected() == 1 {

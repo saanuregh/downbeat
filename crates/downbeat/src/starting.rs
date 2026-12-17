@@ -143,20 +143,23 @@ impl NewRun {
         work: KeyedInput,
         for_date: Date,
     ) -> Result<NewRun, String> {
+        let task = registry.task_of(schedule)?;
         Ok(NewRun {
             joins_queued_work: true,
+            wakes_waiting_work: task.spec.limits.waits_for_next_scheduled_time(),
             due_at: Some(occurrence.at),
             expires_at: plan::run_expiry(registry, schedule, occurrence, for_date)?,
             schedule: Some(schedule.name.clone()),
-            ..NewRun::of_work(registry.task_of(schedule)?, work, StartedBy::Schedule, None, for_date)
+            ..NewRun::of_work(task, work, StartedBy::Schedule, None, for_date)
         })
     }
 
-    /// With what a start asked for beyond its input and date.
-    pub(crate) fn with_options(self, options: &StartOptions) -> NewRun {
+    /// With what a start of a task with these limits asked for beyond its input and date.
+    pub(crate) fn with_options(self, options: &StartOptions, limits: &Limits) -> NewRun {
         NewRun {
             priority: options.priority.unwrap_or(self.priority),
             joins_queued_work: !options.deliberate(),
+            wakes_waiting_work: start_wakes_waiting_work(options, limits),
             not_before: options.wait_until,
             dry_run: options.dry_run,
             ignore_conditions: options.ignore_conditions,
@@ -165,6 +168,13 @@ impl NewRun {
             ..self
         }
     }
+}
+
+/// Whether a start with these options of a task with these limits joins and wakes a begun run of
+/// the same work: it would join queued work, and the task's not-ready runs wait for its next
+/// scheduled time. A start's run and its preview both ask this.
+pub(crate) fn start_wakes_waiting_work(options: &StartOptions, limits: &Limits) -> bool {
+    !options.deliberate() && limits.waits_for_next_scheduled_time()
 }
 
 /// Refuses every start of a task that is off in this deployment, before a run exists, with
@@ -240,7 +250,7 @@ async fn create_started(
     let run = NewRun {
         actor: request.actor.clone(),
         schedule: request.schedule.clone(),
-        ..NewRun::of_work(task, work, request.started_by, None, for_date).with_options(options)
+        ..NewRun::of_work(task, work, request.started_by, None, for_date).with_options(options, &task.spec.limits)
     };
     let created = runs::create(&mut transaction, &run).await?;
     if let Some(keyed) = &keyed {

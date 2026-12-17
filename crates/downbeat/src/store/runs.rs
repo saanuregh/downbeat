@@ -18,6 +18,10 @@ use crate::rpc::types::{CallEnded, FailedBecause, QueuedBecause, RunStatus, Skip
 use super::interval;
 use crate::task::Limits;
 
+mod same_work;
+use same_work::wake_waiting;
+pub(crate) use same_work::{begun_for_same_work, queued_for_same_work, wake_parked_except};
+
 /// A run, as stored. Its flags mirror the table's columns.
 #[derive(Debug, Clone, FromRow)]
 #[allow(clippy::struct_excessive_bools)]
@@ -135,6 +139,10 @@ pub(crate) struct NewRun {
     pub(crate) turn_key: Option<String>,
     /// Whether the same-work rule applies: a request for work that is queued and has not begun joins it.
     pub(crate) joins_queued_work: bool,
+    /// Whether the request also joins, and wakes, a run of the same work that has begun and waits for
+    /// its task's next scheduled time: set only when the request joins queued work and its task's
+    /// not-ready runs wait for the next scheduled time.
+    pub(crate) wakes_waiting_work: bool,
     pub(crate) due_at: Option<Timestamp>,
     /// Its schedule's own expiry, if that set one.
     pub(crate) expires_at: Option<Timestamp>,
@@ -165,6 +173,7 @@ impl NewRun {
             for_date,
             turn_key: None,
             joins_queued_work: false,
+            wakes_waiting_work: false,
             due_at: None,
             expires_at: None,
             start_within: limits.start_within,
@@ -219,7 +228,9 @@ pub(crate) struct TakenFrom {
 /// parked for its task's `.not_before` (`queued_because = 'scheduled_later'`), and otherwise
 /// advances `run_at` to start no later than the incoming request. A run that joins queued work
 /// leaves no chain behind and does not change the chain of the run it joins; the chain foreign key
-/// is checked at the end of the statement, when a new chain row exists.
+/// is checked at the end of the statement, when a new chain row exists. A request that wakes waiting
+/// work ([`NewRun::wakes_waiting_work`]) first joins a begun run of the same work, if one is running
+/// or waits because it was not ready, and wakes it.
 pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Created> {
     create_with_takeover(connection, run, false, |_| false).await
 }
@@ -230,6 +241,22 @@ pub(crate) async fn create(connection: &mut PgConnection, run: &NewRun) -> sqlx:
 /// never takes over a loud schedule (`!is_quiet(existing)`): it joins instead, keeping the loud
 /// run's schedule and `due_at` intact for the calendar.
 pub(crate) async fn create_with_takeover(
+    connection: &mut PgConnection,
+    run: &NewRun,
+    incoming_quiet: bool,
+    is_quiet: impl FnOnce(&str) -> bool,
+) -> sqlx::Result<Created> {
+    if run.wakes_waiting_work
+        && let Some((run_id, chain_id)) = wake_waiting(connection, run).await?
+    {
+        return Ok(Created::Joined { run_id, chain_id, taken_from: None });
+    }
+    insert_or_join(connection, run, incoming_quiet, is_quiet).await
+}
+
+/// [`create_with_takeover`] once no waiting run was woken: the insert, the same-work join and the
+/// take-over.
+async fn insert_or_join(
     connection: &mut PgConnection,
     run: &NewRun,
     incoming_quiet: bool,
@@ -421,6 +448,11 @@ pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sq
     sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1").bind(run_id).fetch_optional(executor).await
 }
 
+/// The runs with these ids, finished or not; as many as there are ids at most.
+pub(crate) async fn by_ids(executor: impl sqlx::PgExecutor<'_>, run_ids: &[Uuid]) -> sqlx::Result<Vec<RunRow>> {
+    sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = ANY($1)").bind(run_ids).fetch_all(executor).await
+}
+
 /// A run's chain and task.
 #[cfg(feature = "measure")]
 pub(crate) async fn chain_and_task_of(
@@ -431,25 +463,6 @@ pub(crate) async fn chain_and_task_of(
         .bind(run_id)
         .fetch_optional(executor)
         .await
-}
-
-/// The queued run that a start of this same work would join, if one has not begun (the same-work rule).
-pub(crate) async fn queued_for_same_work(
-    executor: impl sqlx::PgExecutor<'_>,
-    task: &str,
-    for_date: Date,
-    input_hash: &str,
-) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run
-          WHERE task_name = $1 AND for_date = $2 AND input_hash = $3 AND calls = 0 AND joins_queued_work
-            AND finished_at IS NULL",
-    )
-    .bind(task)
-    .bind(for_date.to_sqlx())
-    .bind(input_hash)
-    .fetch_optional(executor)
-    .await
 }
 
 /// Who holds the turns some waiting runs need (the turn rule), read in one statement.

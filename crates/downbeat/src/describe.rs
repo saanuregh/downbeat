@@ -108,8 +108,12 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
         let latest = if task.spec.latest_date_only { ", the latest only" } else { "" };
         lines.push(format!("for {dates}{latest}"));
     }
-    let window =
-        [("not before", &task.spec.not_before), ("start by", &task.spec.start_by), ("finish by", &task.spec.finish_by)];
+    let window = [
+        ("not before", &task.spec.not_before),
+        ("start by", &task.spec.start_by),
+        ("finish by", &task.spec.finish_by),
+        ("ready by", &task.spec.ready_by),
+    ];
     for (setting, function) in window {
         if let Some(function) = function {
             lines.push(format!("{setting} {}", function.name));

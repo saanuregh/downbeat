@@ -160,8 +160,8 @@ async fn an_idempotency_key_returns_the_first_run() {
     assert_eq!(again, Started::Repeated(first.run_id()), "a repeat says it is one, rather than joining the queued run");
 }
 
-// A scheduled request that joins is not a run. The calendar shows its occurrence as
-// skipped, pointing at the run it joined; no run list, chain, latest run, report or on_event sees
+// A scheduled request that joins is not a run. The calendar shows its occurrence as the run it
+// joined, with that run's own status; no run list, chain, latest run, report or on_event sees
 // it; and it goes after two days.
 #[tokio::test]
 async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_two_days() {
@@ -212,7 +212,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
         .find(|entry| entry.schedule == "ticker" && entry.at == due_at)
         .expect("the occurrence is on the calendar");
     let run = entry.run.as_ref().expect("the calendar shows where the occurrence went");
-    assert_eq!((run.run_id, run.status), (held, RunStatus::Skipped), "{run:?}");
+    assert_eq!((run.run_id, run.status), (held, RunStatus::Queued), "{run:?}");
     assert!(run.reason.starts_with("Joined run "), "{run:?}");
 
     let listed = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().task("ticker"))).await;

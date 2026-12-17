@@ -29,8 +29,8 @@ pub(crate) struct Limits {
     /// Which failures deserve a retry; `None` until the entry sets it, as for `retry_after`. Read
     /// it through [`Limits::retry_on`].
     pub retry_on: Option<FailureSet>,
-    /// How often a waiting run is looked at again.
-    pub if_not_ready_wait: Duration,
+    /// How a run whose function said `not_ready` waits before it is called again.
+    pub if_not_ready_wait: NotReadyWait,
     /// A run not started this long after it was due, or after it was created when that is later,
     /// ends `expired`.
     pub start_within: Duration,
@@ -56,7 +56,7 @@ impl Limits {
         retries: 0,
         retry_after: None,
         retry_on: None,
-        if_not_ready_wait: Duration::from_mins(1),
+        if_not_ready_wait: NotReadyWait::After(Limits::DEFAULT_NOT_READY_WAIT),
         start_within: Duration::from_hours(24),
         expire_quietly: false,
         turn: Turn::SameWork,
@@ -64,6 +64,24 @@ impl Limits {
         keep_chains_at_most: None,
         expect_success_every: None,
     };
+
+    /// How long a run that is not ready waits when nothing else says: the default, and the wait of a
+    /// run that `NotReadyWait::NextScheduledTime` does not park.
+    pub(crate) const DEFAULT_NOT_READY_WAIT: Duration = Duration::from_mins(1);
+
+    /// Whether a not-ready run a schedule started waits, parked, for the task's next scheduled time.
+    pub(crate) fn waits_for_next_scheduled_time(&self) -> bool {
+        self.if_not_ready_wait == NotReadyWait::NextScheduledTime
+    }
+
+    /// How long a not-ready run waits before it is called again, unless it is parked for the next
+    /// scheduled time.
+    pub(crate) fn not_ready_delay(&self) -> Duration {
+        match self.if_not_ready_wait {
+            NotReadyWait::After(delay) => delay,
+            NotReadyWait::NextScheduledTime => Limits::DEFAULT_NOT_READY_WAIT,
+        }
+    }
 
     /// The delay before a retry when the entry sets none: 30 seconds doubling up to 10 minutes.
     const DEFAULT_RETRY_AFTER: Backoff = Backoff { first: Duration::from_secs(30), max: Duration::from_mins(10) };
@@ -130,7 +148,7 @@ impl Limits {
         // success reports the task overdue all the time.
         let zero = [
             ("timeout", Some(self.timeout)),
-            ("if_not_ready_wait", Some(self.if_not_ready_wait)),
+            ("if_not_ready_wait", Some(self.not_ready_delay())),
             ("start_within", Some(self.start_within)),
             ("time_to_stop", self.time_to_stop),
             ("keep_runs_for", Some(self.keep_runs_for)),
@@ -196,8 +214,10 @@ impl Limits {
         if self.retry_on() != default.retry_on() {
             lines.push(format!("retry on {}", self.retry_on().describe()));
         }
-        if self.if_not_ready_wait != default.if_not_ready_wait {
-            lines.push(format!("if not ready wait {}", format_duration(self.if_not_ready_wait)));
+        match self.if_not_ready_wait {
+            wait if wait == default.if_not_ready_wait => {}
+            NotReadyWait::After(delay) => lines.push(format!("if not ready wait {}", format_duration(delay))),
+            NotReadyWait::NextScheduledTime => lines.push("if not ready wait for the next scheduled time".to_owned()),
         }
         if self.start_within != default.start_within {
             lines.push(format!("start within {}", format_duration(self.start_within)));
@@ -216,6 +236,26 @@ impl Limits {
             lines.push(format!("expect success every {}", format_duration(every)));
         }
         lines
+    }
+}
+
+/// How a run whose function said `not_ready` waits before it is called again: a duration, or until
+/// the task's next scheduled time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotReadyWait {
+    /// Called again this long after the call.
+    After(Duration),
+    /// A run a schedule started waits until the next request for the same work wakes it: the task's
+    /// next scheduled time, or a person's start without options ("check now" also calls it). A run
+    /// started any other way waits one minute, as by default, because no scheduled time is sure to
+    /// wake it. Needs a `daily_at` schedule.
+    NextScheduledTime,
+}
+
+impl From<Duration> for NotReadyWait {
+    fn from(delay: Duration) -> Self {
+        NotReadyWait::After(delay)
     }
 }
 

@@ -96,6 +96,13 @@ fn main() -> std::process::ExitCode {
   `crates/downbeat/src/schedule/` for all builders.
 - Two runs for the same task, date, and input never run concurrently: starting the same work while
   a run is already queued joins it (`Started::Joined`) instead of creating a duplicate.
+- A task that waits for an outside file: return `not_ready("…")` while it is missing. By default
+  the run is called again every `if_not_ready_wait` (1 minute).
+  `.if_not_ready_wait(NotReadyWait::NextScheduledTime)` instead keeps a scheduled run waiting until
+  the task's next scheduled time; it needs a `daily_at` schedule. `.ready_by(fn)` gives each date a
+  time from which a not-ready call fails the run (`failed_because = not_ready`), so it alerts. The
+  first scheduled call at or after that time fails; nothing happens at the time itself, so keep a
+  scheduled time at or after it.
 
 ## Check and run locally
 

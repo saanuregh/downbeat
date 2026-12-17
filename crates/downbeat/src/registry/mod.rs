@@ -7,7 +7,7 @@ use crate::zone::IanaZone;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
 use crate::pipeline::{Entry, LinkInput, LinkSpec, NeedSpec, Pipeline, unnamed};
-use crate::schedule::{CompiledSchedule, ScheduleRole};
+use crate::schedule::{CompiledSchedule, ScheduleRole, Times};
 use crate::store::history::Watched;
 use crate::store::runs::Timeout;
 use crate::task::{ProgramEnv, TaskSpec, Turn};
@@ -382,6 +382,7 @@ fn register(
         ("not_before function", entry.task.not_before.as_ref().map(|function| function.name)),
         ("start_by function", entry.task.start_by.as_ref().map(|function| function.name)),
         ("finish_by function", entry.task.finish_by.as_ref().map(|function| function.name)),
+        ("ready_by function", entry.task.ready_by.as_ref().map(|function| function.name)),
     ];
     for (which, name) in functions {
         if let Some(is) = name.and_then(unnamed) {
@@ -389,6 +390,7 @@ fn register(
         }
     }
     let mut names = Vec::new();
+    let mut wakes_waiting_runs = false;
     let (replaced_by, replacements) =
         replacements(task_name, entry.replacements, !entry.schedules.is_empty(), problems);
     let usual: Vec<_> = entry
@@ -415,6 +417,7 @@ fn register(
             );
         }
         let compiled = add_schedule(&name, &entry.task, schedule, role, zone.clone(), problems);
+        wakes_waiting_runs |= matches!(compiled.times, Times::DailyAt(_));
         if schedules.insert(name.clone(), compiled).is_some() {
             problems.add(&name, "two schedules have this name");
         }
@@ -425,6 +428,13 @@ fn register(
     }
     for problem in entry.task.limits.problems() {
         problems.add(task_name, problem);
+    }
+    if entry.task.limits.waits_for_next_scheduled_time() && !wakes_waiting_runs {
+        problems.add(
+            task_name,
+            "if_not_ready_wait(NotReadyWait::NextScheduledTime) needs a daily_at schedule, whose times wake its \
+             waiting runs; add one, or wait for a duration",
+        );
     }
     for link in &entry.links {
         let after = link.parents.join(" and ");

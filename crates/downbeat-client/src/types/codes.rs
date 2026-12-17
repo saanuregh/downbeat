@@ -298,6 +298,9 @@ words! {
         OutputTooLarge => "output_too_large",
         /// The function returned `fail_without_retry(…)`: never tried again.
         TaskFailed => "task_failed",
+        /// The function said `not_ready` in a call that began at or after its task's `ready_by`
+        /// time for the run's date.
+        NotReady => "not_ready",
     }
 }
 
@@ -461,6 +464,7 @@ mod tests {
             assert_eq!(action.as_str().parse::<AuditAction>(), Ok(*action));
         }
         assert_eq!("scheduled_later".parse(), Ok(QueuedBecause::ScheduledLater));
+        assert_eq!("not_ready".parse(), Ok(FailedBecause::NotReady));
         assert!(!RunStatus::ALL.contains(&RunStatus::Unknown));
     }
 

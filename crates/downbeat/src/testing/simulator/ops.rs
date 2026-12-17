@@ -125,7 +125,7 @@ impl<'a, J: Task> SimStart<'a, J> {
         let started_by = if self.actor.is_some() { StartedBy::Person } else { StartedBy::Client };
         let new = NewRun {
             actor: self.actor,
-            ..NewRun::of_work(task, work, started_by, None, for_date).with_options(&options)
+            ..NewRun::of_work(task, work, started_by, None, for_date).with_options(&options, &task.spec.limits)
         };
         Ok(started(&self.sim.enqueue_run(new)))
     }
@@ -193,7 +193,7 @@ impl<'a> SimRunNow<'a> {
         let new = NewRun {
             actor: Some("simulator".to_owned()),
             schedule: Some(schedule.name),
-            ..NewRun::of_work(task, work, StartedBy::Person, None, for_date).with_options(&options)
+            ..NewRun::of_work(task, work, StartedBy::Person, None, for_date).with_options(&options, &task.spec.limits)
         };
         Ok(started(&self.sim.enqueue_run(new)))
     }

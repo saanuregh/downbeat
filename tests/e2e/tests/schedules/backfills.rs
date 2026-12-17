@@ -288,3 +288,28 @@ async fn unknown_backfill_created_a_day_ago(pool: &PgPool, to: &str) -> i64 {
     .await
     .unwrap()
 }
+
+// A past date's `ready_by` has passed, so a backfill's not-ready call fails at once, as
+// `failed_because = not_ready`, and the backfill stops there.
+#[tokio::test]
+async fn a_backfill_stops_at_a_past_date_still_not_ready_after_its_ready_by() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+    let request = BackfillRequest::new("waits_for_the_next_time", date("2026-01-01"), date("2026-01-03"));
+    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let id = started.id.expect("a backfill's id");
+
+    wait_for_state(pool, id, "failed").await;
+    let ended: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT status, failed_because, reason FROM downbeat.run
+          WHERE task_name = 'waits_for_the_next_time' AND started_by = 'backfill' ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(ended.len(), 1, "it stops at the first date: {ended:?}");
+    let (status, because, reason) = &ended[0];
+    assert_eq!((status.as_str(), because.as_deref()), ("failed", Some("not_ready")), "{reason}");
+    assert!(reason.starts_with("Still not ready at "), "{reason}");
+}

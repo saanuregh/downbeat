@@ -431,3 +431,38 @@ async fn cancelling_a_prune_pass_releases_the_prune_advisory_lock() {
     assert_eq!(remaining, 0, "a subsequent prune pass acquired the lock and pruned");
     prune_pool.close().await;
 }
+
+#[tokio::test]
+async fn a_server_start_wakes_a_run_parked_for_a_next_scheduled_time_its_task_no_longer_waits_for() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let run = queued_echo(&client, "parked by an earlier build").await;
+    // As a build whose `echo` waited for its next scheduled time left it: called once, then parked
+    // until its expiry. This build's `echo` waits for a duration, so no scheduled time wakes it.
+    sql(
+        &database,
+        "UPDATE downbeat.run SET calls = 1, queued_because = 'not_ready', run_at = expires_at WHERE run_id = $1",
+        run,
+    )
+    .await;
+    // Waits for a duration that reaches past its expiry: not parked, so not woken.
+    let waiting = queued_echo(&client, "waits an hour past its expiry").await;
+    sql(
+        &database,
+        "UPDATE downbeat.run SET calls = 1, queued_because = 'not_ready', run_at = expires_at + interval '1 hour'
+          WHERE run_id = $1",
+        waiting,
+    )
+    .await;
+
+    let _app = App::start(&database);
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "the server start woke it: {}", done.reason);
+    let still_waiting: bool =
+        sqlx::query_scalar("SELECT run_at > expires_at FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(waiting)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert!(still_waiting, "a wait for a duration is left alone");
+}

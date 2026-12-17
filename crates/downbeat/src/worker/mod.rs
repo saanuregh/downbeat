@@ -32,7 +32,7 @@ pub(crate) use call::CallEnding;
 use child_handle::ChildHandle;
 use decide::{CallFacts, decide, unreachable};
 #[cfg(feature = "testing")]
-pub(crate) use decide::{DecisionEnv, decide_fate, decide_pure};
+pub(crate) use decide::{DecisionEnv, decide_fate, decide_pure, decide_ready_by_failed};
 use lease::Lease;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
@@ -73,6 +73,7 @@ impl Decision {
         Decision::Requeue(Requeue {
             delay: Duration::from_secs(10),
             until: None,
+            park: false,
             because: QueuedBecause::NoFreeWorker,
             reason: reasons::requeued(reason),
             counts: Counts::Neither,
@@ -85,6 +86,7 @@ impl Decision {
         Decision::PutBack(Requeue {
             delay,
             until: None,
+            park: false,
             because: QueuedBecause::NoFreeWorker,
             reason: reasons::requeued(reason),
             counts: Counts::Neither,
@@ -334,8 +336,8 @@ async fn drive(
     }
 
     let started_at = clock.now();
-    let (outcome, warnings) = call::function(context, &mut child, run, task, input, lease).await;
-    decide(context, run, task, outcome, warnings, started_at, clock.now())
+    let (outcome, warnings) = call::function(context, &mut child, run, task, input.clone(), lease).await;
+    decide(context, run, chain_ignores_conditions, task, &input, outcome, warnings, started_at, clock.now())
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it
@@ -357,6 +359,7 @@ fn waiting_turn(task: &RegisteredTask) -> Decision {
     Decision::Requeue(Requeue {
         delay: Duration::ZERO,
         until: None,
+        park: false,
         because: QueuedBecause::WaitingTurn,
         reason: reasons::waiting_turn(None, task.spec.limits.turn),
         counts: Counts::Neither,
