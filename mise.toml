@@ -1,14 +1,15 @@
 # Development tools and recurring commands. Longer tasks are plain bash files in mise-tasks/.
-# CI does not use mise: it reads the Rust version from rust-toolchain.toml, pins its other tools,
-# and runs the file tasks directly.
+# CI does not use mise: it reads the Rust version from rust-toolchain.toml, installs the same
+# versions of the tools below with .github/install-tools.sh, and runs the file tasks directly.
 min_version = "2026.11.0"
 
 [settings]
 idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
-"aqua:koalaman/shellcheck" = "0.11"
-"aqua:rhysd/actionlint" = "1.7"
+"aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:rhysd/actionlint" = "1.7.12"
+"aqua:rustsec/rustsec/cargo-audit" = "0.23.0"
 
 [tasks.fmt]
 description = "Format the Rust code"

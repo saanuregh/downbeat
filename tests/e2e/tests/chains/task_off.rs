@@ -27,7 +27,7 @@ async fn failed_run(database: &Database) -> Uuid {
     sqlx::query_scalar(
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
                     VALUES (gen_random_uuid(), 'chain_rules', 'switched_off') RETURNING chain_id)
-         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                                            created_at, for_date, calls, status, failed_because, reason,
                                            started_at, finished_at)
          SELECT gen_random_uuid(), 'switched_off', 'default', 0, now(), 'client', chain_id, now(), $1, 1,
@@ -80,10 +80,12 @@ async fn a_task_off_refuses_every_start() {
     let view: TaskView = rpc.call(Request::TasksGet { name: "switched_off".into() }).await;
     assert_eq!(view.off.as_deref(), Some("the tests switch it off"), "the API says why");
 
-    let created: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'switched_off'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let created: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'switched_off'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(created, 0, "no start created a run");
 }
 
@@ -102,13 +104,10 @@ async fn a_link_into_a_task_off_creates_no_child_and_the_chain_says_why() {
         node.reason.as_deref(),
         Some("Left out: switched_off is off in this deployment: the tests switch it off.")
     );
-    let children: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'switched_off')
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'switched_off')",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let children: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'switched_off'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(children, 0);
 }
 
@@ -154,7 +153,7 @@ async fn a_task_off_is_never_overdue() {
     // Its last success, two days ago, is older than its `expect_success_every` of a day.
     let old = failed_run(&database).await;
     sqlx::query(
-        "UPDATE downbeat.run_history SET status = 'succeeded', failed_because = NULL, reason = 'Succeeded.',
+        "UPDATE downbeat.run SET status = 'succeeded', failed_because = NULL, reason = 'Succeeded.',
                 created_at = now() - interval '2 days', started_at = now() - interval '2 days',
                 finished_at = now() - interval '2 days', due_at = now() - interval '2 days'
           WHERE run_id = $1",
@@ -190,9 +189,11 @@ async fn a_backfill_running_when_its_task_went_off_stops() {
         .await
         .unwrap();
     assert_eq!(reason.as_deref(), Some("Stopped: switched_off is off in this deployment: the tests switch it off."));
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'switched_off'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'switched_off'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(runs, 0, "no date of it was started");
 }

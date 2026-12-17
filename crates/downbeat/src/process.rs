@@ -6,6 +6,11 @@
 //! so every process is started from one thread that lives as long as the worker. A child starts a
 //! task's program step the same way, from a thread of its own, except that the program joins the
 //! child's group, which is its run's.
+//!
+//! The worker forbids other processes to inspect it ([`forbid_inspection`]), and a process it forks
+//! keeps that until it execs, so until then its own `/proc` files are not its to write. A child
+//! therefore marks itself as the preferred victim once it runs ([`prefer_as_victim`]); a program
+//! step is marked before it execs, because the child that starts it may be inspected.
 
 #![allow(unsafe_code)]
 
@@ -35,7 +40,28 @@ pub(crate) enum Group {
     Starters,
 }
 
-type Request = (Launch, oneshot::Sender<io::Result<Child>>);
+type Request = (Launch, oneshot::Sender<io::Result<Started>>);
+
+/// A process just started, killed with its group and reaped if it is dropped before a [`Process`]
+/// watches it, such as when the start was given up on while the spawner thread started it.
+struct Started {
+    child: Option<Child>,
+    group: Group,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let pid = i32::try_from(child.id()).expect("a process id fits in i32");
+            // SAFETY: kill only sends a signal, to a process this worker started and has not
+            // reaped, or to the group it leads.
+            unsafe {
+                libc::kill(if self.group == Group::Own { -pid } else { pid }, libc::SIGKILL);
+            }
+            let _ = child.wait();
+        }
+    }
+}
 
 /// Starts processes from one dedicated thread.
 #[derive(Clone)]
@@ -56,11 +82,12 @@ impl Spawner {
             .name("downbeat-spawner".into())
             .spawn(move || {
                 for (launch, answer) in receiver {
+                    let group = launch.group;
                     let result = {
                         let _guard = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         spawn(launch)
                     };
-                    let _ = answer.send(result);
+                    let _ = answer.send(result.map(|child| Started { child: Some(child), group }));
                 }
             })
             .expect("the spawner thread starts");
@@ -71,9 +98,31 @@ impl Spawner {
         let group = launch.group;
         let (answer, receiver) = oneshot::channel();
         self.requests.send((launch, answer)).map_err(|_| io::Error::other("the spawner thread has stopped"))?;
-        let child = receiver.await.map_err(|_| io::Error::other("the spawner thread has stopped"))??;
+        let mut started = receiver.await.map_err(|_| io::Error::other("the spawner thread has stopped"))??;
+        let child = started.child.take().expect("a started process is watched once");
         Process::watch(child, group, &self.spawn_gate)
     }
+}
+
+const OOM_SCORE_ADJ: &std::ffi::CStr = c"/proc/self/oom_score_adj";
+/// The score that makes a process the kernel's first choice when memory runs out.
+const PREFERRED_VICTIM: &[u8] = b"1000";
+
+/// Makes this process the kernel's first choice when memory runs out: a child, as it starts. A
+/// failure is ignored, as it is for a program step, whose start it never stops.
+pub(crate) fn prefer_as_victim() {
+    let _ = std::fs::write(OOM_SCORE_ADJ.to_str().expect("the path is text"), PREFERRED_VICTIM);
+}
+
+/// Stops other processes of this user, such as the processes that run task code, from reading this
+/// process's memory and environment through `/proc` or attaching a debugger, and stops it from
+/// leaving a core dump. A process it starts may be inspected again once it execs a program.
+pub(crate) fn forbid_inspection() -> io::Result<()> {
+    // SAFETY: prctl(PR_SET_DUMPABLE, 0) changes only this process's own dump flag.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn spawn(mut launch: Launch) -> io::Result<Child> {
@@ -82,6 +131,7 @@ fn spawn(mut launch: Launch) -> io::Result<Child> {
     let own_group = launch.group == Group::Own;
     // SAFETY: the closure runs in the forked child before exec and only makes async-signal-safe
     // calls (dup2, fcntl, setpgid, prctl, getppid, open, write, close, _exit) on values copied in.
+    // A child marks itself as the preferred victim once it runs (see the module's doc).
     unsafe {
         launch.command.pre_exec(move || {
             if let Some(fd) = socket {
@@ -103,12 +153,12 @@ fn spawn(mut launch: Launch) -> io::Result<Child> {
             if u32::try_from(libc::getppid()).unwrap_or(0) != parent {
                 libc::_exit(1);
             }
-            let path = c"/proc/self/oom_score_adj";
-            let file = libc::open(path.as_ptr(), libc::O_WRONLY);
-            if file >= 0 {
-                let preferred_victim = b"1000";
-                libc::write(file, preferred_victim.as_ptr().cast(), preferred_victim.len());
-                libc::close(file);
+            if !own_group {
+                let file = libc::open(OOM_SCORE_ADJ.as_ptr(), libc::O_WRONLY);
+                if file >= 0 {
+                    libc::write(file, PREFERRED_VICTIM.as_ptr().cast(), PREFERRED_VICTIM.len());
+                    libc::close(file);
+                }
             }
             Ok(())
         });
@@ -372,6 +422,8 @@ mod tests {
     #[tokio::test]
     async fn killing_a_group_leader_reaps_reparented_members_when_subreaper() {
         let _subreaper = SubreaperGuard::enable();
+        // As a worker is, which must still reap what it started.
+        super::forbid_inspection().unwrap();
         let spawner = Spawner::new();
         let mut command = std::process::Command::new("/bin/sh");
         command

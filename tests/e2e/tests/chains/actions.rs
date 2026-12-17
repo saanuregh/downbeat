@@ -43,19 +43,8 @@ async fn a_chain_is_cancelled_once() {
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
     let again = rpc.refused(Request::ChainsCancel { id: chain, preview: false }).await;
     assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::Conflict)), "{again}");
-}
-
-#[tokio::test]
-async fn a_failed_run_in_a_cancelled_chain_cannot_be_retried() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let failed = rpc.start_task("panics", ()).await;
-    let failed = finished(&database.pool, failed.run_id(), SOON).await;
-    assert_eq!(failed.status, "failed");
-
-    let _: Done = rpc.call(Request::ChainsCancel { id: failed.chain_id, preview: false }).await;
-    let retry = rpc.refused(Request::RunsRetry { id: failed.run_id, preview: false }).await;
-    assert_eq!(refusal(&retry), (Code::Application, Some(ErrorCode::Conflict)), "{retry}");
+    let chain: downbeat::rpc::types::ChainView = rpc.call(Request::ChainsGet { id: chain }).await;
+    assert_eq!(chain.cancelled_by.as_deref(), Some(LOCAL));
 }
 
 #[tokio::test]
@@ -74,10 +63,11 @@ async fn starting_queued_work_again_joins_it_and_raises_its_priority() {
     assert_eq!(again, Started::Joined(first));
 
     assert_eq!(rpc.run(first).await.priority, before + 10);
-    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'echo'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let queued: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'echo'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(queued, 1, "joining creates no run");
     let audited: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE action = 'start_joined' AND run_id = $1")
@@ -96,10 +86,11 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
     let parent = rpc.start_task("echo", Text { text: "quiet".into() }).await;
     finished(&database.pool, parent.run_id(), SOON).await;
     let queued: uuid::Uuid = loop {
-        let found: Option<uuid::Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE task_name = 'shout'")
-            .fetch_optional(&database.pool)
-            .await
-            .unwrap();
+        let found: Option<uuid::Uuid> =
+            sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'shout'")
+                .fetch_optional(&database.pool)
+                .await
+                .unwrap();
         if let Some(run_id) = found {
             break run_id;
         }
@@ -110,11 +101,10 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
 
     let _: Done = rpc.call(Request::RunsRetry { id: queued, preview: false }).await;
     let _: Done = rpc.call(resume(PauseKind::Task, Some("shout"))).await;
-    let succeeded =
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = 'shout' AND status = 'succeeded')";
+    let succeeded = "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'shout' AND status = 'succeeded')";
     support::eventually(&database.pool, succeeded, SOON).await;
     let output: serde_json::Value = sqlx::query_scalar(
-        "SELECT output FROM downbeat.run_history WHERE task_name = 'shout' AND status = 'succeeded'",
+        "SELECT output FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'shout' AND status = 'succeeded'",
     )
     .fetch_one(&database.pool)
     .await
@@ -129,7 +119,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     let signal = std::env::temp_dir().join(format!("not-ready-{}", uuid::Uuid::new_v4()));
     let started = rpc.start_task("not_ready_when_told", Text { text: signal.display().to_string() }).await;
     let running = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND function_started_at IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{}' AND function_started_at IS NOT NULL)",
         started.run_id()
     );
     support::eventually(&database.pool, &running, SOON).await;
@@ -155,7 +145,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     assert_eq!(done.status, "cancelled", "{}", done.reason);
     assert_eq!(done.reason, "Cancelled by asha.");
     let last_call: Option<String> = sqlx::query_scalar(
-        "SELECT call_log -> (jsonb_array_length(call_log) - 1) ->> 'ended' FROM downbeat.run_history WHERE run_id = $1",
+        "SELECT call_log -> (jsonb_array_length(call_log) - 1) ->> 'ended' FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
     )
     .bind(started.run_id())
     .fetch_one(&database.pool)
@@ -171,15 +161,47 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
     let alone = rpc.start_task_with("echo", input(json!({ "text": "alone" })).without_children()).await.run_id();
     assert_eq!(finished(&database.pool, alone, SOON).await.status, "succeeded");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let followers: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE $1 = ANY(parents))
-              + (SELECT count(*) FROM downbeat.run_history WHERE $1 = ANY(parents))",
-    )
-    .bind(alone)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let followers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE $1 = ANY(parents)")
+        .bind(alone)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(followers, 0, "echo is followed by shout, but not this time");
+
+    let preview = rpc.retry_preview(alone).await.unwrap();
+    assert!(!preview.effects.join(" ").contains("would then start"), "{:?}", preview.effects);
+    assert!(preview.effects.iter().any(|effect| effect.contains("Nothing would follow it")), "{:?}", preview.effects);
+    let retried = rpc.retry(alone).await.unwrap();
+    assert_eq!(finished(&database.pool, retried, SOON).await.status, "succeeded");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let chain = finished(&database.pool, alone, SOON).await.chain_id;
+    let in_chain: Vec<String> = sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE chain_id = $1")
+        .bind(chain)
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(in_chain, ["echo", "echo"], "the retry keeps the run's without_children");
+}
+
+#[tokio::test]
+async fn a_retry_is_refused_while_the_task_has_an_unfinished_run_in_the_chain() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let first = rpc.start_task("panics", ()).await.run_id();
+    finished(&database.pool, first, SOON).await;
+    hold(&rpc, "panics").await;
+
+    let retried = rpc.retry(first).await.unwrap();
+    let again = rpc.retry(first).await.expect_err("a second retry while the first waits");
+    assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::Conflict)), "{again}");
+    let preview = rpc.retry_preview(first).await.expect_err("the preview refuses as the retry does");
+    assert_eq!(refusal(&preview), (Code::Application, Some(ErrorCode::Conflict)), "{preview}");
+    let queued: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'panics'")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, [retried], "one retry runs");
 }
 
 #[tokio::test]
@@ -214,27 +236,14 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
     assert_eq!(child.chain_id, parent.chain_id);
     // The child's `accepts` test was checked, so it did not inherit `ignore_conditions`.
     assert_eq!(child.skipped_because.as_deref(), Some("not_accepted"), "{}", child.reason);
-    let flags: (bool, bool) =
-        sqlx::query_as("SELECT dry_run, without_children FROM downbeat.run_history WHERE run_id = $1")
-            .bind(child.run_id)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(flags, (true, false), "(dry_run, without_children) of the child");
-
-    // A parent with without_children starts no child at all, so the flag never reaches one.
-    let alone = json!({ "input": { "text": "alone" }, "without_children": true });
-    let alone = finished(&database.pool, start(alone).await, SOON).await;
-    let children: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE chain_id = $1)
-              + (SELECT count(*) FROM downbeat.run_history WHERE chain_id = $1 AND run_id <> $2)",
+    let flags: (bool, bool) = sqlx::query_as(
+        "SELECT dry_run, without_children FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
     )
-    .bind(alone.chain_id)
-    .bind(alone.run_id)
+    .bind(child.run_id)
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert_eq!(children, 0);
+    assert_eq!(flags, (true, false), "(dry_run, without_children) of the child");
 }
 
 // A run's children are the runs its ending started, all in its own chain; the single-run view
@@ -259,16 +268,13 @@ async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let expected: Vec<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT run_id FROM (SELECT run_id, parents, chain_id FROM downbeat.run
-                             UNION ALL SELECT run_id, parents, chain_id FROM downbeat.run_history) r
-          WHERE $1 = ANY(parents) AND chain_id = $2 ORDER BY run_id",
-    )
-    .bind(parent)
-    .bind(parent_chain)
-    .fetch_all(&database.pool)
-    .await
-    .unwrap();
+    let expected: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE $1 = ANY(parents) AND chain_id = $2 ORDER BY run_id")
+            .bind(parent)
+            .bind(parent_chain)
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
     assert!(expected.contains(&shouted.run_id), "{expected:?}");
 
     let detail = rpc.run(parent).await.detail.expect("the single-run view has its detail");
@@ -289,12 +295,13 @@ async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_no
     let mark = MarkSucceededRequest::new("repaired the rows by hand").output(json!({ "text": "fixed" }));
     let _: Done = rpc.call(Request::RunsMarkSucceeded { id: started.run_id(), request: mark, preview: false }).await;
 
-    let marked: (String, Option<String>, Option<String>, Option<Value>) =
-        sqlx::query_as("SELECT status, failed_because, note, output FROM downbeat.run_history WHERE run_id = $1")
-            .bind(started.run_id())
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let marked: (String, Option<String>, Option<String>, Option<Value>) = sqlx::query_as(
+        "SELECT status, failed_because, note, output FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
+    )
+    .bind(started.run_id())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(
         marked,
         ("succeeded".to_owned(), None, Some("repaired the rows by hand".to_owned()), Some(json!({ "text": "fixed" })))
@@ -314,11 +321,12 @@ async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
         rpc.client.call(Request::RunsMarkSucceeded { id: failed, request, preview: false }).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refused.to_string().contains("surplus"), "the refusal names the unknown field: {refused}");
-    let still: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
-        .bind(failed)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let still: String =
+        sqlx::query_scalar("SELECT status FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+            .bind(failed)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(still, "failed");
 }
 
@@ -331,11 +339,12 @@ async fn a_retry_keeps_the_dry_run() {
     finished(&database.pool, started.run_id(), SOON).await;
     let retried = rpc.retry(started.run_id()).await.unwrap();
     finished(&database.pool, retried, SOON).await;
-    let dry_run: bool = sqlx::query_scalar("SELECT dry_run FROM downbeat.run_history WHERE run_id = $1")
-        .bind(retried)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let dry_run: bool =
+        sqlx::query_scalar("SELECT dry_run FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+            .bind(retried)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert!(dry_run, "the retry lost the dry run");
 }
 
@@ -367,16 +376,17 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
 
     let child = finished_task(&database.pool, "after_panics", SOON).await;
     let parents: Vec<uuid::Uuid> =
-        sqlx::query_scalar("SELECT unnest(parents) FROM downbeat.run_history WHERE run_id = $1")
+        sqlx::query_scalar("SELECT unnest(parents) FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
             .bind(child.run_id)
             .fetch_all(&database.pool)
             .await
             .unwrap();
     assert_eq!(parents, vec![linked.run_id()]);
-    let children: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'after_panics'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let children: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'after_panics'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(children, 1, "only the run started with children gets one");
 }

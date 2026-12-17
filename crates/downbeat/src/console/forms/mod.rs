@@ -1,10 +1,8 @@
 //! Posted HTML forms: their fields, the shared preview-then-confirm flow of every action
-//! ([`action`]), a form built from a task's input or output shape ([`input`], [`shape_form`]), and
-//! the pause form and what it posts ([`pause`]).
+//! ([`action`]), and a form built from a task's input or output shape ([`input`], [`shape_form`]).
 
 pub(crate) mod action;
 pub(crate) use crate::input_fields as input;
-pub(crate) mod pause;
 pub(crate) mod shape_form;
 
 use std::sync::Arc;

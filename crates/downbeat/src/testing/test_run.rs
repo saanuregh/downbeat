@@ -267,16 +267,33 @@ impl<J: Task, S> TestRun<J, S> {
 }
 
 /// What a test run's function did, and the program endings the test gave it.
-#[derive(Debug, Default)]
-struct Records {
-    progress_lines: Mutex<Vec<String>>,
-    warnings: Mutex<Vec<String>>,
-    checkpoints: Mutex<Vec<Value>>,
-    programs: Mutex<Vec<ProgramSpec>>,
-    program_endings: Mutex<VecDeque<Outcome<()>>>,
+#[derive(Default)]
+pub(super) struct Records {
+    pub(super) progress_lines: Mutex<Vec<String>>,
+    pub(super) warnings: Mutex<Vec<String>>,
+    pub(super) checkpoints: Mutex<Vec<Value>>,
+    pub(super) programs: Mutex<Vec<ProgramSpec>>,
+    pub(super) program_endings: Mutex<VecDeque<Outcome<()>>>,
+    /// Says how a program ends once `program_endings` is empty, for `Simulator::on_program`.
+    pub(super) on_program: Option<ProgramHandler>,
 }
 
-fn lock<T>(record: &Mutex<T>) -> MutexGuard<'_, T> {
+/// What `Simulator::on_program` was given.
+pub(super) type ProgramHandler = Arc<Mutex<dyn FnMut(&ProgramSpec) -> Outcome<()> + Send>>;
+
+impl std::fmt::Debug for Records {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Records")
+            .field("progress_lines", &self.progress_lines)
+            .field("warnings", &self.warnings)
+            .field("checkpoints", &self.checkpoints)
+            .field("programs", &self.programs)
+            .field("program_endings", &self.program_endings)
+            .finish_non_exhaustive()
+    }
+}
+
+fn lock<T: ?Sized>(record: &Mutex<T>) -> MutexGuard<'_, T> {
     record.lock().expect("test run records")
 }
 
@@ -304,9 +321,11 @@ impl RunLink for Records {
             Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
         } else {
             let given = lock(&self.program_endings).pop_front();
+            let given = given.or_else(|| self.on_program.as_ref().map(|handler| lock(handler)(&program)));
             let ending = match given {
                 None => Err(TaskError::msg(format!(
-                    "a test run does not start programs; give the ending of {} with TestRun::program_ending",
+                    "a test run does not start programs; give the ending of {} with TestRun::program_ending or \
+                     Simulator::on_program",
                     program.program
                 ))),
                 Some(outcome) => apply_program_outcome(run, outcome),
@@ -320,7 +339,7 @@ impl RunLink for Records {
 
 /// Applies a fake program step's [`Outcome`] to `run`, cancelling `run` on [`Outcome::Stopped`]
 /// and mapping failures to retryable [`TaskEnding::ProgramFailed`] as `run_step` does.
-pub(super) fn apply_program_outcome(run: &Run, outcome: Outcome<()>) -> TaskResult<()> {
+fn apply_program_outcome(run: &Run, outcome: Outcome<()>) -> TaskResult<()> {
     match outcome {
         Outcome::Succeeded(()) => Ok(()),
         Outcome::Skipped(reason) => Err(TaskError(TaskEnding::Skip(reason))),

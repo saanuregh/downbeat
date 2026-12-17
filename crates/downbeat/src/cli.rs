@@ -43,9 +43,9 @@ enum Command {
     Worker,
     /// Build the definition as a real start would, print every pipeline, and fail on problems.
     Check,
-    /// Print each schedule's next runs through its rule: the local time in the definition's zone,
-    /// the date the run is for and its delay. Works from the definition alone, so dated overrides
-    /// and pauses, which are in the database, are not applied.
+    /// Print each schedule's next runs through its rule: the local time in the definition's zone
+    /// and the date the run is for. Works from the definition alone, so dated overrides and pauses,
+    /// which are in the database, are not applied.
     Schedules {
         /// How many runs of each schedule to print.
         #[arg(long, value_name = "N", default_value_t = 5)]
@@ -187,7 +187,7 @@ fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
     let mut queues = Vec::new();
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {
         let (name, slots) = part.split_once('=')?;
-        let name = Some(name.trim()).filter(|name| crate::task::is_queue_name(name))?;
+        let name = Some(name.trim()).filter(|name| crate::task::is_name(name))?;
         let slots: u32 = slots.trim().parse().ok().filter(|slots| *slots > 0)?;
         queues.push((name.to_owned(), slots));
     }
@@ -378,6 +378,11 @@ async fn serve<S>(
     queues: Option<Vec<(String, u32)>>,
     listen: Option<Listen>,
 ) -> Result<ExitCode, ProcessError> {
+    // Task code may run as this process's user, in a worker's child on the same machine; without this
+    // it could read the environment, which holds the secrets, through /proc.
+    if let Err(error) = crate::process::forbid_inspection() {
+        tracing::warn!(%error, "could not stop other processes from reading this one's memory and environment");
+    }
     let common = Common::read()?;
     let connections = connections()?;
     let registry = build_registry(definition())?;
@@ -420,6 +425,8 @@ async fn serve<S>(
             );
             roles.spawn(serving);
         }
+        let schedules = registry.schedules.keys().cloned().collect();
+        tokio::spawn(crate::store::unknown_names::warn_about(store.pool.clone(), registry.task_names(), schedules));
         let server = crate::server::serve(store.pool.clone(), Arc::clone(&registry), stop_server.clone());
         roles.spawn(async move { Ok(server.await?) });
     }
@@ -540,6 +547,7 @@ async fn start<S>(args: StartArgs, definition: Definition<S>, binary: &str) -> R
             Started::New(id) => format!("created run {id}"),
             Started::Joined(id) => format!("joined run {id}, already queued for the same work"),
             Started::Repeated(id) => format!("repeated run {id}, made by an earlier start with the same key"),
+            Started::Unknown(id) => format!("started run {id}"),
         }
     );
     Ok(ExitCode::SUCCESS)

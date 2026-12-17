@@ -6,7 +6,6 @@ use jiff::civil::Date;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
-use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::{DayPlan, plan};
 use crate::store::overrides::{self, OverrideRow};
 use crate::store::{audit, schedules};
@@ -58,8 +57,7 @@ pub(crate) async fn add_override(
     }
     let mut effects = Vec::new();
     let names: Vec<&str> = request.schedules.iter().map(String::as_str).collect();
-    let all_overrides: Vec<ScheduleOverride> =
-        overrides::on_date(&ops.pool, &names, request.date).await?.into_iter().map(ScheduleOverride::from).collect();
+    let all_overrides = overrides::in_range(&ops.pool, &names, request.date, request.date).await?;
     for name in &request.schedules {
         let schedule = known_schedule(&ops.registry, name)?;
         let (before, _) =
@@ -99,12 +97,15 @@ pub(crate) async fn add_override(
 
 /// Removes an override, restoring the schedule's usual times on its date.
 pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
-    let row =
-        overrides::get(&ops.pool, id).await?.ok_or_else(|| Error::NotFound(format!("there is no override {id}")))?;
+    let gone = || Error::NotFound(format!("there is no override {id}"));
+    let row = overrides::get(&ops.pool, id).await?.ok_or_else(gone)?;
     known_schedule(&ops.registry, &row.schedule)?;
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
-    overrides::remove(&mut transaction, id).await?;
+    // Another removal may have taken it since it was read; only the one that removes it is audited.
+    if !overrides::remove(&mut transaction, id).await? {
+        return Err(gone());
+    }
     schedules::due_now(&mut transaction, &row.schedule).await?;
     audit::record(
         &mut transaction,

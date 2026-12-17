@@ -40,7 +40,7 @@ async fn finished_at_local(database: &Database, zone: &str, date: Date, time: &s
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     VALUES (gen_random_uuid(), 'basics', 'noop', ($1::date + $2::time) AT TIME ZONE $3)
                     RETURNING chain_id, started_at)
-         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            status, reason, finished_at, for_date)
          SELECT gen_random_uuid(), 'noop', 'default', 0, started_at, 'client', chain_id, started_at, 'succeeded', 'Succeeded.', started_at,
                 $1::date
@@ -113,7 +113,7 @@ async fn run_now_takes_the_date_in_the_schedules_zone() {
             continue;
         }
         let for_date: Option<jiff_sqlx::Date> =
-            sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE run_id = $1")
+            sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
                 .bind(run)
                 .fetch_one(&database.pool)
                 .await

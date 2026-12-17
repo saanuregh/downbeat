@@ -3,10 +3,7 @@
 //! next. Every run is decided by the worker's own conditions (`crate::conditions`), asked about a
 //! record of the successes the test gave, so the answers are the engine's.
 
-use std::convert::Infallible;
-use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -14,6 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Problems;
+use super::record::{Successes, answered};
 use super::test_chain::{NewRun, TestChain};
 use crate::conditions::History;
 use crate::definition::Definition;
@@ -22,7 +20,6 @@ use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::StartedBy;
 use crate::schedule::plan::{self, Decision};
 use crate::schedule::{CompiledSchedule, DayPlan, WindowTime, instant_of};
-use crate::store::history::LastSuccess;
 use crate::task::{KeyedInput, Task};
 
 /// A definition's chains, played out by a test: start a chain with [`ChainTest::start`] or
@@ -48,7 +45,7 @@ impl ChainTest {
     /// The problems `check` would report.
     pub fn of<S>(definition: Definition<S>) -> Result<ChainTest, Problems> {
         let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
-        let shared = Shared { registry, clock: Timestamp::now(), successes: Vec::new(), last_id: 0 };
+        let shared = Shared { registry, clock: Timestamp::now(), successes: Successes::default(), last_id: 0 };
         Ok(ChainTest { shared: Arc::new(Mutex::new(shared)) })
     }
 
@@ -171,8 +168,8 @@ impl ChainTest {
 pub(super) struct Shared {
     pub(super) registry: Registry,
     pub(super) clock: Timestamp,
-    /// Every success a test gave, oldest first.
-    successes: Vec<Success>,
+    /// Every success a test gave.
+    pub(super) successes: Successes,
     last_id: u128,
 }
 
@@ -190,107 +187,6 @@ impl Shared {
     pub(super) fn new_id(&mut self) -> Uuid {
         self.last_id += 1;
         Uuid::from_u128(self.last_id)
-    }
-
-    /// Records a success at the clock's time.
-    pub(super) fn record_success(&mut self, success: Success) {
-        self.successes.push(success);
-    }
-
-    /// The record, as the conditions ask it at the clock's time.
-    pub(super) fn record(&self) -> Record<'_> {
-        self.record_at(self.clock)
-    }
-
-    /// The record, as the conditions ask it at `now`.
-    pub(super) fn record_at(&self, now: Timestamp) -> Record<'_> {
-        Record { successes: &self.successes, now }
-    }
-}
-
-/// A success a test gave, with what the history queries read about it.
-#[derive(Debug, Clone)]
-pub(super) struct Success {
-    pub(super) id: Uuid,
-    pub(super) task: &'static str,
-    pub(super) date: Date,
-    pub(super) input_hash: String,
-    pub(super) turn_key: String,
-    /// The tasks of its parent runs and their outputs, in its link's order; empty for a run no
-    /// link started.
-    pub(super) parents: Vec<&'static str>,
-    pub(super) handed_over: Vec<Value>,
-    pub(super) finished_at: Timestamp,
-}
-
-/// The record of successes answering the conditions' questions at `now`, from the successes that
-/// had finished by then, as the database's queries answer them (`store/history.rs`).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Record<'a> {
-    successes: &'a [Success],
-    now: Timestamp,
-}
-
-impl Record<'_> {
-    /// The task's successes that had finished by `now`: a run decided at a time the clock has
-    /// passed, at the end of its wait, must not see a success recorded after that time.
-    fn of_task<'b>(&'b self, task: &'b str) -> impl Iterator<Item = &'b Success> {
-        self.successes.iter().filter(move |success| success.task == task && success.finished_at <= self.now)
-    }
-
-    /// The latest of these successes; of two that finished at once, the one recorded later.
-    fn latest<'b>(successes: impl Iterator<Item = &'b Success>) -> Option<&'b Success> {
-        successes.max_by_key(|success| success.finished_at)
-    }
-}
-
-impl History for Record<'_> {
-    type Error = Infallible;
-
-    fn newest_success_after(
-        &self,
-        task: &str,
-        date: Date,
-    ) -> impl Future<Output = Result<Option<Date>, Infallible>> + Send {
-        ready(Ok(self.of_task(task).map(|success| success.date).filter(|found| *found > date).max()))
-    }
-
-    fn done_for(
-        &self,
-        task: &str,
-        input_hash: &str,
-        date: Date,
-    ) -> impl Future<Output = Result<Option<Uuid>, Infallible>> + Send {
-        let same_work = self.of_task(task).filter(|success| success.date == date && success.input_hash == input_hash);
-        ready(Ok(Record::latest(same_work).map(|success| success.id)))
-    }
-
-    fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = Result<bool, Infallible>> + Send {
-        ready(Ok(self.of_task(task).any(|success| success.date == date)))
-    }
-
-    fn succeeded_within(&self, task: &str, within: Duration) -> impl Future<Output = Result<bool, Infallible>> + Send {
-        let since = crate::time::minus(self.now, within);
-        ready(Ok(self.of_task(task).any(|success| success.finished_at > since)))
-    }
-
-    fn last_success_through(
-        &self,
-        task: &str,
-        date: Date,
-        turn_key: Option<&str>,
-        parents: &[&str],
-    ) -> impl Future<Output = Result<Option<LastSuccess>, Infallible>> + Send {
-        let through = self.of_task(task).filter(|success| {
-            success.date == date
-                && turn_key.is_none_or(|key| success.turn_key == key)
-                && success.parents.as_slice() == parents
-        });
-        let last = Record::latest(through).map(|success| LastSuccess {
-            finished_at: success.finished_at,
-            outputs: Some(success.handed_over.clone()),
-        });
-        ready(Ok(last))
     }
 }
 
@@ -325,7 +221,7 @@ fn firing(shared: &Shared, schedule: &str, at: Timestamp) -> Fired {
     };
     let KeyedInput { input, hash, .. } = keyed(shared.task(task), compiled.input.clone());
     if compiled.unless_already_done
-        && let Some(by) = answered(shared.record().done_for(task, &hash, for_date))
+        && let Some(by) = answered(shared.successes.at(shared.clock).done_for(task, &hash, for_date))
     {
         return Fired::NoRun { date: for_date, task, reason: reasons::already_done(by) };
     }
@@ -364,15 +260,6 @@ fn keyed(task: &RegisteredTask, input: Value) -> KeyedInput {
     task.spec
         .keyed(input, false)
         .unwrap_or_else(|error| panic!("a start of {} with this input would be refused: {error}", task.spec.name))
-}
-
-/// Answers a question the record answers at once.
-pub(super) fn answered<T>(question: impl Future<Output = Result<T, Infallible>>) -> T {
-    futures_util::FutureExt::now_or_never(question).expect("the record answers at once").unwrap_or_else(never)
-}
-
-pub(super) fn never<T>(never: Infallible) -> T {
-    match never {}
 }
 
 pub(super) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {

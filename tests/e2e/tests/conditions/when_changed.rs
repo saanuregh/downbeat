@@ -5,25 +5,19 @@
 
 use crate::support;
 
-use downbeat::InAppClient;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done};
+use downbeat_e2e::Text;
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::runtime_tasks::*;
-use downbeat_e2e::{Text, definition};
-use jiff::civil::Date;
 use serde_json::json;
 use sqlx::PgPool;
 use support::rpc::{Rpc, input, local_rpc};
-use support::{App, Database, SOON, eventually, finished};
+use support::{Database, SOON, date, eventually, finished, started_app};
 use uuid::Uuid;
 
 const FIRST_DAY: &str = "2030-01-03";
 const SECOND_DAY: &str = "2030-01-04";
-
-fn date(text: &str) -> Date {
-    text.parse().unwrap()
-}
 
 fn ran() -> (String, Option<String>) {
     ("succeeded".to_owned(), None)
@@ -36,10 +30,10 @@ fn unchanged() -> (String, Option<String>) {
 /// The run of `task` in this chain, once it has finished.
 async fn finished_in_chain(pool: &PgPool, task: &str, chain: Uuid) -> support::Finished {
     let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE task_name = '{task}' AND chain_id = '{chain}')"
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = '{task}' AND chain_id = '{chain}')"
     );
     eventually(pool, &sql, SOON).await;
-    sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = $1 AND chain_id = $2")
+    sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 AND chain_id = $2")
         .bind(task)
         .bind(chain)
         .fetch_one(pool)
@@ -130,7 +124,7 @@ async fn a_start_a_retry_and_a_backfill_run_whatever_the_parents_handed_over() {
     let id = backfill.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
     let backfilled: (String,) = sqlx::query_as(
-        "SELECT status FROM downbeat.run_history WHERE task_name = 'rebuilds_when_changed' AND started_by = 'backfill'",
+        "SELECT status FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'rebuilds_when_changed' AND started_by = 'backfill'",
     )
     .fetch_one(pool)
     .await
@@ -156,9 +150,7 @@ async fn only_successes_through_the_same_link_are_compared() {
 
 #[tokio::test]
 async fn when_changed_with_one_at_a_time_per_compares_only_successes_with_the_same_turn_key() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let child_of = |key: &'static str, value: &'static str, fail: bool| {
         let client = client.clone();
         let pool = database.pool.clone();
@@ -183,12 +175,27 @@ async fn when_changed_with_one_at_a_time_per_compares_only_successes_with_the_sa
     assert_eq!(child_of("a", "three", false).await, unchanged());
 }
 
-// Rule 6.7: a dry run's success is not the last success.
+// Turn keys are indexed, and Postgres refuses an index entry over a few kilobytes.
+#[tokio::test]
+async fn a_very_long_one_at_a_time_per_value_still_takes_turns() {
+    let (database, client, _app) = started_app().await;
+    // Random text, since Postgres compresses a repeated one to a few bytes.
+    let long: String = (0..600).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect();
+    let child = async || {
+        let input = Keyed { key: long.clone(), value: "same".into(), fail: false };
+        let parent = client.start(keyed_parent, input).await.unwrap().run_id();
+        let chain = finished(&database.pool, parent, SOON).await.chain_id;
+        ending(&finished_in_chain(&database.pool, "changed_per_key", chain).await)
+    };
+
+    assert_eq!(child().await, ran());
+    assert_eq!(child().await, unchanged(), "compared with the last success of the same long value");
+}
+
+// A dry run's success is not the last success.
 #[tokio::test]
 async fn when_changed_ignores_a_dry_run_success() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let child_of = |dry: bool| {
         let client = client.clone();
         let pool = database.pool.clone();

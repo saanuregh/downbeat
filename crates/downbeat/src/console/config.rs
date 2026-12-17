@@ -164,7 +164,7 @@ impl Config {
             client_secret,
             cookie_key,
             session_idle: Duration::from_hours(args.session_idle_hours.unwrap_or(12)),
-            session_absolute: Duration::from_hours(args.session_absolute_hours.unwrap_or(7 * 24)),
+            session_absolute: Duration::from_hours(args.session_absolute_hours.unwrap_or(24)),
             loopback_http,
         }))
     }

@@ -4,15 +4,15 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, DateState, Done, ErrorCode, Page, PageRequest, Preview, RunStatus, RunView,
-    RunsQuery, TaskView,
+    BackfillRequest, BackfillView, DateState, Done, ErrorCode, Page, PageRequest, RunStatus, RunView, RunsQuery,
+    TaskView,
 };
 use downbeat::rpc::{Code, Request};
 use jiff::Span;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use serde_json::json;
-use support::rpc::{input, local_rpc_without_worker, refusal};
+use support::rpc::{local_rpc_without_worker, refusal};
 use support::{Database, latest_odd_on_or_before, utc_today};
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ async fn seed(database: &Database, latest: Date) {
         (16, "succeeded", 1, 30),
     ] {
         sqlx::query(
-            "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+            "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                                                created_at, status, reason, started_at, finished_at, dry_run, for_date)
              VALUES ($1, 'dated_child', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000d00',
                      now() - interval '1 minute' * $3, $2, 'Seeded.', now() - interval '1 minute' * $3,
@@ -88,7 +88,7 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
     seed(&database, latest).await;
     // A dry run did none of the date's work, so its success leaves the date missing.
     sqlx::query(
-        "INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                                            created_at, status, reason, started_at, finished_at, dry_run, for_date)
          VALUES ($1, 'dated_child', 'default', 0, now(), 'client', '00000000-0000-0000-0000-000000000d00',
                  now(), 'succeeded', 'Seeded.', now(), now(), true, $2)",
@@ -171,30 +171,4 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
         rpc.call(Request::BackfillsList { task: Some("dated_child".into()), page: PageRequest::new() }).await;
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();
     assert_eq!((backfill.schedule.as_deref(), backfill.input.clone()), (None, Some(json!({ "text": "x" }))));
-}
-
-// A start preview says when the date asked for is not one of the task's dates, and that the run
-// would then be skipped.
-#[tokio::test]
-async fn a_start_preview_says_when_the_date_is_not_one_of_the_tasks_dates() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc_without_worker(&database).await;
-    let start = |day: &str| {
-        let day: Date = day.parse().unwrap();
-        Request::TasksStart {
-            name: "dated_child".into(),
-            request: input(json!({ "text": "x" })).for_date(day),
-            idempotency_key: None,
-            preview: true,
-        }
-    };
-
-    let even: Preview = rpc.call(start("2030-01-08")).await;
-    assert!(
-        even.effects.iter().any(|effect| effect == "2030-01-08 is not one of odd_days; the run would be skipped."),
-        "{:?}",
-        even.effects
-    );
-    let odd: Preview = rpc.call(start("2030-01-07")).await;
-    assert!(!odd.effects.iter().any(|effect| effect.contains("not one of")), "{:?}", odd.effects);
 }

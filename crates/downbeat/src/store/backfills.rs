@@ -61,6 +61,42 @@ pub(crate) async fn running_ids(
     .await
 }
 
+/// A running backfill of a task or schedule this build does not have is failed once nothing has
+/// moved it for this long. A newer build in a rolling deploy that has them starts a date within a
+/// poll, so one that waited this long has no build left to drive it.
+pub(crate) const UNKNOWN_GIVEN_UP_AFTER: std::time::Duration = std::time::Duration::from_hours(24);
+
+/// Fails, with `reason`, each running backfill whose task (or schedule, when named) is not among
+/// these, created over [`UNKNOWN_GIVEN_UP_AFTER`] ago, whose current date's chain has no queued or
+/// running run and no run that ended within that time: nothing could have moved it since. One
+/// another server holds is passed over.
+pub(crate) async fn fail_unknown_and_stalled(
+    executor: impl sqlx::PgExecutor<'_>,
+    tasks: &[&str],
+    schedules: &[&str],
+    reason: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE downbeat.backfill SET state = 'failed', reason = $3, current_chain_id = NULL
+          WHERE backfill_id IN (
+              SELECT b.backfill_id FROM downbeat.backfill b
+               WHERE b.state = 'running'
+                 AND NOT (b.task_name = ANY($1) AND (b.schedule IS NULL OR b.schedule = ANY($2)))
+                 AND b.created_at < now() - $4
+                 AND NOT EXISTS (SELECT 1 FROM downbeat.run r
+                                  WHERE r.chain_id = b.current_chain_id
+                                    AND (r.finished_at IS NULL OR r.finished_at > now() - $4))
+               FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(tasks)
+    .bind(schedules)
+    .bind(reason)
+    .bind(super::interval(UNKNOWN_GIVEN_UP_AFTER))
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// Locks one running backfill, returning `None` if it is no longer running or another server holds it.
 pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) -> sqlx::Result<Option<BackfillRow>> {
     sqlx::query_as(
@@ -75,7 +111,7 @@ pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) ->
 /// cancelled.
 pub(crate) async fn failure_in_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
-        "SELECT task_name || ' ' || status FROM downbeat.run_history
+        "SELECT task_name || ' ' || status FROM downbeat.run
                   WHERE chain_id = $1 AND status IN ('failed', 'expired', 'cancelled') LIMIT 1",
     )
     .bind(chain_id)
@@ -129,6 +165,26 @@ pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill
     .bind(backfill.continue_on_failure)
     .bind(backfill.by)
     .fetch_one(connection)
+    .await
+}
+
+/// The running backfill with the same task, schedule, input and range, if there is one: the one
+/// the unique index `backfill_once` would not let this one beside.
+pub(crate) async fn running_same(
+    executor: impl sqlx::PgExecutor<'_>,
+    backfill: &NewBackfill<'_>,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT backfill_id FROM downbeat.backfill
+          WHERE state = 'running' AND task_name = $1 AND schedule IS NOT DISTINCT FROM $2
+            AND md5(input::text) IS NOT DISTINCT FROM md5($3::jsonb::text) AND from_date = $4 AND to_date = $5",
+    )
+    .bind(backfill.task)
+    .bind(backfill.schedule)
+    .bind(backfill.input)
+    .bind(backfill.from.to_sqlx())
+    .bind(backfill.to.to_sqlx())
+    .fetch_optional(executor)
     .await
 }
 

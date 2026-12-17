@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{App, Database, eventually, finished};
+use support::{App, Database, SOON, eventually, finished, started_app};
 
 #[tokio::test]
 async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint() {
@@ -16,17 +16,23 @@ async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint
 
     let run = client.start(counts, Seconds { seconds: 6 }).await.unwrap();
     let checkpointed = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND checkpoint IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{}' AND checkpoint IS NOT NULL)",
         run.run_id()
     );
     eventually(&database.pool, &checkpointed, Duration::from_secs(20)).await;
     first.kill();
+    // A count no call reaches by itself, so only the stored checkpoint can give it.
+    sqlx::query("UPDATE downbeat.run SET checkpoint = '100' WHERE run_id = $1")
+        .bind(run.run_id())
+        .execute(&database.pool)
+        .await
+        .unwrap();
 
     let _second = App::start(&database);
     let done = finished(&database.pool, run.run_id(), Duration::from_secs(60)).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.failures, 1, "the lost call is a failed attempt");
-    assert_eq!(done.output, Some(serde_json::json!(6)));
+    assert_eq!(done.output, Some(serde_json::json!(100)), "the second call continued from the checkpoint");
 }
 
 #[tokio::test]
@@ -37,7 +43,7 @@ async fn a_shutdown_releases_a_long_run_for_another_worker() {
 
     let run = client.start(counts, Seconds { seconds: 6 }).await.unwrap();
     let checkpointed = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND checkpoint IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{}' AND checkpoint IS NOT NULL)",
         run.run_id()
     );
     eventually(&database.pool, &checkpointed, Duration::from_secs(20)).await;
@@ -78,9 +84,7 @@ fn children_of(pid: u32) -> Vec<u32> {
 
 #[tokio::test]
 async fn children_are_the_first_to_go_when_memory_runs_out_and_die_with_their_worker() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (_database, client, app) = started_app().await;
     let pid = app.pid();
     // A busy run in each of the two slots, each in a child of its own.
     for n in [60_000, 60_001] {
@@ -115,14 +119,13 @@ async fn children_are_the_first_to_go_when_memory_runs_out_and_die_with_their_wo
 
 #[tokio::test]
 async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(counts, Seconds { seconds: 12 }).await.unwrap();
     let id = run.run_id();
-    let checkpointed =
-        format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{id}' AND checkpoint IS NOT NULL)");
+    let checkpointed = format!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{id}' AND checkpoint IS NOT NULL)"
+    );
     eventually(&database.pool, &checkpointed, Duration::from_secs(20)).await;
 
     // As if the reaper had given the run to someone else.
@@ -133,20 +136,23 @@ async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
         .unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let checkpoint_of = || async {
-        sqlx::query_scalar::<_, Option<serde_json::Value>>("SELECT checkpoint FROM downbeat.run WHERE run_id = $1")
-            .bind(id)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap()
+        sqlx::query_scalar::<_, Option<serde_json::Value>>(
+            "SELECT checkpoint FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
     };
     let after_stop = checkpoint_of().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(checkpoint_of().await, after_stop, "the old holder kept writing");
-    let ended: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_history WHERE run_id = $1)")
-        .bind(id)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let ended: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1)")
+            .bind(id)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert!(!ended, "the old holder ended the run");
 
     // The lease lapses, the reaper takes the run back, and it continues from its checkpoint.
@@ -163,4 +169,19 @@ async fn a_process_removes_its_own_worker_row_when_it_stops() {
     app.stop();
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.worker").fetch_one(&database.pool).await.unwrap();
     assert_eq!(left, 0, "a stopped process leaves no row that would look alive");
+}
+
+#[tokio::test]
+async fn a_worker_whose_row_was_removed_adds_it_back_with_its_queues() {
+    let database = Database::fresh().await;
+    let _app = App::start(&database);
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    // Pruning removes the row of a worker it has not seen for a day.
+    sqlx::query("DELETE FROM downbeat.worker").execute(&database.pool).await.unwrap();
+    eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.worker WHERE queues = '{\"default\": 2}' AND build <> '')",
+        SOON,
+    )
+    .await;
 }

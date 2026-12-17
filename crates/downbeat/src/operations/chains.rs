@@ -9,23 +9,23 @@ use uuid::Uuid;
 use super::{Acted, Actor, Error, Mode, Operations};
 use crate::reasons::{self, NotInChain, ParentRun};
 use crate::registry::RegisteredTask;
-use crate::store::chains::{self, ChainRow};
-use crate::store::ending::{HistoryRow, lock_chain};
-use crate::store::runs::{self, RunRow};
-use crate::store::{audit, cancel, history};
+use crate::store::chains::{self, ChainRow, RunInChain};
+use crate::store::ending::lock_chain;
+use crate::store::runs;
+use crate::store::{audit, cancel};
 use crate::views;
 
-/// The chain, with a node for every task it could reach, in order from its first task.
+/// The most runs of one task a chain's view lists, newest first.
+const RUNS_PER_TASK: i64 = 20;
+
+/// The chain, with a node for every task it could reach, in order from its first task, and the
+/// newest [`RUNS_PER_TASK`] runs of each.
 pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error> {
-    // One snapshot, so a run that ends between reads, and the links its ending creates, are
-    // never missing from both lists.
-    let mut snapshot = ops.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
-    let chain = chains::get(&mut *snapshot, id).await?;
+    let chain = chains::get(&ops.pool, id).await?;
     let ChainRow { pipeline, first_task, started_at, cancelled_at, cancelled_by, .. } =
         chain.ok_or_else(|| no_chain(id))?;
-    let ended = history::in_chain(&mut *snapshot, id).await?;
-    let unfinished = runs::in_chain(&mut *snapshot, id).await?;
-    snapshot.commit().await?;
+    let (unfinished, ended): (Vec<RunInChain>, Vec<RunInChain>) =
+        chains::runs_in(&ops.pool, id, RUNS_PER_TASK).await?.into_iter().partition(|run| run.unfinished);
 
     // Every task the chain could reach, in order from its first task.
     let mut order = Vec::new();
@@ -40,22 +40,12 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
         order.push(task);
     }
     // Every run in a chain is a dry run or none is.
-    let dry_run = ended.iter().any(|row| row.dry_run) || unfinished.iter().any(|run| run.dry_run);
+    let dry_run = ended.iter().chain(&unfinished).any(|run| run.dry_run);
     let left_out = if dry_run { left_out_of_dry_chain(ops, &order, &first_task) } else { HashMap::new() };
     let mut nodes = Vec::new();
     for task in &order {
-        let mut runs: Vec<RunSummary> = unfinished
-            .iter()
-            .filter(|run| &run.task_name == task)
-            .map(|run| RunSummary {
-                run_id: run.run_id,
-                status: run.status,
-                reason: run.queued_reason.clone().unwrap_or_default(),
-                at: run.created_at,
-                needs_attention: false,
-            })
-            .collect();
-        runs.extend(ended.iter().filter(|row| &row.task_name == task).map(views::summary));
+        let runs: Vec<RunSummary> =
+            unfinished.iter().chain(&ended).filter(|run| &run.task_name == task).map(summary).collect();
         let found = ops.registry.task(task);
         let parents = found.map_or_default(|found| parents_in_chain(found, &order));
         let reason = runs.is_empty().then(|| {
@@ -121,8 +111,8 @@ fn left_out_for<'a>(
 /// it out for, if it did.
 fn why_not(
     parents: &[String],
-    ended: &[HistoryRow],
-    unfinished: &[RunRow],
+    ended: &[RunInChain],
+    unfinished: &[RunInChain],
     cancelled: bool,
     left_out_for: Option<&str>,
     off: Option<(&str, &str)>,
@@ -146,6 +136,24 @@ fn why_not(
                 .map_or(ParentRun::NotRun, |row| ParentRun::Ended(row.status))
         }
     }))
+}
+
+/// A run of the chain as its node lists it. Only a finished run can need attention.
+fn summary(run: &RunInChain) -> RunSummary {
+    let facts = views::Finished {
+        status: run.status,
+        warnings: run.warnings.as_ref(),
+        marked_by: run.marked_by.as_ref(),
+        expired_quietly: run.expired_quietly,
+        dry_run: run.dry_run,
+    };
+    RunSummary {
+        run_id: run.run_id,
+        status: run.status,
+        reason: run.reason.clone(),
+        at: run.at,
+        needs_attention: !run.unfinished && facts.needs_attention(),
+    }
 }
 
 /// Cancels the chain: everything queued or running in it stops; nothing more is created.

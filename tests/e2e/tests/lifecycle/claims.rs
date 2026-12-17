@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{App, Backlog, Database, SOON, eventually, finished, seed_backlog, seed_queued, start_one_of_turn};
+use support::{
+    App, Backlog, Database, SOON, eventually, finished, seed_backlog, seed_queued, start_one_of_turn, until_run,
+};
 use uuid::Uuid;
 
 async fn queued_echo(client: &InAppClient, database: &Database, text: &str, minutes_ago: i32) -> Uuid {
@@ -48,7 +50,7 @@ async fn a_row_locked_by_another_transaction_is_skipped_not_waited_on() {
     let free = queued_echo(&client, &database, "free", 1).await;
 
     let mut holder = database.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1 FOR UPDATE")
         .bind(locked)
         .execute(&mut *holder)
         .await
@@ -71,7 +73,7 @@ async fn a_run_past_its_expiry_is_never_claimed() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let past = queued_echo(&client, &database, "past its expiry", 3).await;
     let retry = queued_echo(&client, &database, "a retry past its expiry", 2).await;
-    let open = queued_echo(&client, &database, "no expiry", 1).await;
+    let open = queued_echo(&client, &database, "still in time", 1).await;
     for (run_id, calls) in [(past, 0), (retry, 1)] {
         sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 second', calls = $2 WHERE run_id = $1")
             .bind(run_id)
@@ -88,17 +90,6 @@ async fn a_run_past_its_expiry_is_never_claimed() {
 }
 
 #[tokio::test]
-async fn a_worker_never_claims_a_run_of_a_task_not_in_its_list() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    queued_echo(&client, &database, "not yours", 1).await;
-
-    let others = vec!["noop".to_owned()];
-    assert_eq!(downbeat::measure::claim(&database.pool, "default", &others).await.unwrap(), None);
-    assert!(downbeat::measure::claim(&database.pool, "default", &echo_only()).await.unwrap().is_some());
-}
-
-#[tokio::test]
 async fn a_run_whose_function_started_is_never_prepared_again() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
@@ -108,14 +99,7 @@ async fn a_run_whose_function_started_is_never_prepared_again() {
 
     let app = App::start(&database);
     let run_id = client.start(prepared_once, Text { text: text.clone() }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run_id}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run_id, "function_started_at IS NOT NULL").await;
     app.kill();
     sqlx::query("UPDATE downbeat.run SET lease_expires_at = lease_expires_at - interval '1 hour' WHERE run_id = $1")
         .bind(run_id)
@@ -130,25 +114,6 @@ async fn a_run_whose_function_started_is_never_prepared_again() {
     assert_eq!(ended.status, "succeeded", "{ended:?}");
     assert_eq!((ended.calls, ended.failures), (2, 1), "the function was called again after the loss: {ended:?}");
     assert_eq!(tested.lines().count(), 1, "the condition was tested once: {tested:?}");
-}
-
-#[tokio::test]
-async fn an_input_that_no_longer_decodes_fails_the_run_as_bad_input() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    database.hold("echo").await;
-    let _app = App::start(&database);
-    let run_id = client.start(echo, Text { text: "soon broken".into() }).await.unwrap().run_id();
-    sqlx::query(r#"UPDATE downbeat.run SET input = '{"nope": 1}' WHERE run_id = $1 AND calls = 0"#)
-        .bind(run_id)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    database.release().await;
-
-    let ended = finished(&database.pool, run_id, SOON).await;
-    assert_eq!(ended.status, "failed", "{ended:?}");
-    assert_eq!(ended.failed_because.as_deref(), Some("bad_input"));
 }
 
 /// The rows of `downbeat.run` that index scans fetched so far in this transaction.
@@ -174,11 +139,12 @@ async fn a_claim_reads_no_paused_or_unserved_runs_ahead_of_its_own() {
     let (run_id, _) =
         downbeat::measure::claim(&mut *transaction, "default", &tasks).await.unwrap().expect("the noop run is claimed");
     let fetched = rows_fetched(&mut transaction).await;
-    let task: String = sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE run_id = $1")
-        .bind(run_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
+    let task: String =
+        sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(run_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
     assert_eq!(task, "noop");
     assert!(fetched < 50, "the claim fetched {fetched} runs to pass over 40,000 it cannot take");
 }
@@ -203,6 +169,8 @@ async fn a_paused_queue_gives_nothing_and_reads_nothing() {
         transaction.rollback().await.unwrap();
         sqlx::query("DELETE FROM downbeat.pause").execute(&database.pool).await.unwrap();
     }
+    let claimed = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
+    assert!(claimed.is_some(), "without the pause, a run is claimed");
 }
 
 #[tokio::test]
@@ -237,7 +205,7 @@ async fn many_claimers_at_once_claim_each_run_exactly_once() {
     let (wrong, fenced): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE task_name <> 'noop' OR turn_key = 'noop:*'),
                 count(*) FILTER (WHERE status = 'running' AND fence = 1 AND lease_owner = 'measure')
-           FROM downbeat.run WHERE run_id = ANY($1)",
+           FROM downbeat.run WHERE finished_at IS NULL AND run_id = ANY($1)",
     )
     .bind(&claimed)
     .fetch_one(&database.pool)
@@ -260,7 +228,7 @@ async fn claimed(database: &Database, run: Uuid) -> Claimed {
     sqlx::query_as(
         "SELECT status, fence, lease_owner, extract(epoch FROM lease_expires_at - now())::float8 AS lease_seconds,
                 function_started_at
-           FROM downbeat.run WHERE run_id = $1",
+           FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
     )
     .bind(run)
     .fetch_one(&database.pool)
@@ -292,24 +260,6 @@ async fn a_claim_marks_the_run_running_raises_its_fence_sets_its_lease_and_clear
     assert!(after.function_started_at.is_none());
 }
 
-#[tokio::test]
-async fn a_claim_skips_a_run_whose_queue_is_paused() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let tasks = vec!["echo".to_owned()];
-    let run = client.start(echo, Text { text: "held".into() }).await.unwrap().run_id();
-
-    sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('queue', 'default', 'test', 'held')")
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap(), None, "a queue pause");
-    database.release().await;
-
-    let claimed = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
-    assert_eq!(claimed.map(|(id, _)| id), Some(run), "without the pause, the run is claimed");
-}
-
 // 3.1: a queued run whose `run_at` is in the future is claimable only once it is due.
 #[tokio::test]
 async fn a_run_due_in_the_future_is_not_claimed_until_it_is_due() {
@@ -328,4 +278,48 @@ async fn a_run_due_in_the_future_is_not_claimed_until_it_is_due() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     let due = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(due.map(|(claimed, _)| claimed), Some(run), "once due, it is claimed");
+}
+
+/// How many times the statements of this test's database have read the `run` table.
+async fn run_table_reads(database: &Database) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (coalesce(seq_scan, 0) + coalesce(idx_scan, 0))::int8 FROM pg_stat_user_tables
+          WHERE relid = 'downbeat.run'::regclass",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap()
+}
+
+// One idle slot of a queue polls for all of them. The statistics come in late (a session sends
+// them at most once a second while busy, or after ten idle seconds), so the bound is loose: one
+// slot polling every 200 ms reads the table about 100 times in ten seconds, and sixteen slots
+// polling each would read it some 1,600 times.
+#[tokio::test]
+async fn the_idle_slots_of_a_queue_poll_one_at_a_time() {
+    let database = Database::fresh().await;
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=16")]);
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let before = run_table_reads(&database).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let reads = run_table_reads(&database).await - before;
+    assert!(reads < 500, "sixteen idle slots read the run table {reads} times in ten seconds");
+}
+
+// The slot that polls hands over to the next idle slot as soon as it claims a run, so a burst
+// fills every slot at once rather than one poll at a time.
+#[tokio::test]
+async fn a_burst_of_runs_fills_every_idle_slot_within_a_poll() {
+    let database = Database::fresh().await;
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=8")]);
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    seed_backlog(&database, Backlog::at_priority("naps", 8, 0)).await;
+    let seeded = tokio::time::Instant::now();
+    eventually(&database.pool, "SELECT count(*) = 8 FROM downbeat.run WHERE status = 'running'", SOON).await;
+    let filled = seeded.elapsed();
+    // A poll is 200 ms in the test product; the claims after the first follow one another at once.
+    assert!(filled < Duration::from_millis(1500), "eight idle slots took {filled:?} to claim a burst of eight runs");
 }

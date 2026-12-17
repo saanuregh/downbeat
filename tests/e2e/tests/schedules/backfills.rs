@@ -1,4 +1,4 @@
-//! Backfills (spec section 8, rules 19 and 20): due now, never expiring and never joining, stopping
+//! Backfills: due now, never expiring and never joining, stopping
 //! at an expired or failed date, and moving on at most every poll.
 
 use crate::support;
@@ -8,16 +8,11 @@ use std::time::Duration;
 
 use downbeat::rpc::Request;
 use downbeat::rpc::types::{BackfillRequest, Done, Started};
-use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 use support::rpc::{Rpc, input, local_rpc_in};
-use support::{Database, SOON, eventually, finished};
+use support::{Database, SOON, date, eventually, finished};
 use uuid::Uuid;
-
-fn date(text: &str) -> Date {
-    text.parse().unwrap()
-}
 
 /// A backfill of `task` that takes each date's input and expiry from `schedule`.
 async fn start_backfill(
@@ -37,8 +32,16 @@ const BACKFILLED_DAY: (&str, &str) = ("backfilled_day", "backfilled_on_the_31st"
 
 /// The id of the backfill's run, once it has created one.
 async fn backfill_run(pool: &PgPool) -> Uuid {
-    eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE started_by = 'backfill')", SOON).await;
-    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE started_by = 'backfill'").fetch_one(pool).await.unwrap()
+    eventually(
+        pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND started_by = 'backfill')",
+        SOON,
+    )
+    .await;
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND started_by = 'backfill'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn backfill_state(pool: &PgPool, id: i64) -> (String, Option<String>) {
@@ -54,10 +57,10 @@ async fn wait_for_state(pool: &PgPool, id: i64, state: &str) {
     eventually(pool, &sql, SOON).await;
 }
 
-// Rule 20 (started_by, due now, no expiry, never joins, the chain's backfill id), then rule 19 for
-// a cancelled run.
+// A backfill's run is due now, expires only by its task's `start_within`, never joins and has its chain name the backfill. A
+// cancelled run stops it.
 #[tokio::test]
-async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
+async fn a_backfill_run_is_due_now_and_never_joins_queued_work() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     database.hold("backfilled_day").await;
@@ -84,14 +87,16 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     .unwrap();
     assert_eq!(for_date.map(jiff_sqlx::Date::to_jiff), Some(date("2030-01-31")));
     assert!(due_in.abs() < 1.0, "due when it was created, not at the occurrence: {due_in}");
-    assert_eq!(expires_in, None, "a person asked for it, so the schedule's hour does not apply");
+    assert_eq!(expires_in, Some(86_400.0), "its task's start_within: the schedule's hour does not apply");
     assert_eq!(backfill_id, Some(id));
-    assert!(!covered, "not covered by rule 1");
+    assert!(!covered, "not covered by the same-work rule");
     assert_ne!(run, queued.run_id());
-    let queued_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'backfilled_day'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let queued_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'backfilled_day'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(queued_runs, 2, "the backfill's run did not join the same work already queued");
 
     let _: Done = rpc.call(Request::RunsCancel { id: run, preview: false }).await;
@@ -101,7 +106,7 @@ async fn a_backfill_run_is_due_now_never_expires_and_never_joins_queued_work() {
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("cancelled")), "{reason:?}");
 }
 
-// Rule 19 for an expired run. Backfill runs no longer expire (rule 20), so the test sets the
+// An expired run stops the backfill. Backfill runs have a day to start, so the test sets the
 // expiry by hand.
 #[tokio::test]
 async fn a_backfill_stops_when_a_date_s_run_expires() {
@@ -122,14 +127,16 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("expired")), "{reason:?}");
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let later: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'backfilled_day'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let later: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'backfilled_day'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(later, 0, "no later date starts");
 }
 
-// Rule 20: an error starting a date makes the backfill failed.
+// An error starting a date makes the backfill failed.
 #[tokio::test]
 async fn an_error_starting_a_date_fails_the_backfill() {
     let database = Database::fresh().await;
@@ -140,17 +147,39 @@ async fn an_error_starting_a_date_fails_the_backfill() {
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("panicked")), "{reason:?}");
-    let runs: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'on_a_panicking_rule')
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'on_a_panicking_rule')",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'on_a_panicking_rule'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
     assert_eq!(runs, 0);
 }
 
-// Rule 19: the driver runs every poll (the test product's poll is 200 ms), so dates start at
+// A database error starting a date is a passing fault: the backfill stays running and tries again
+// at the next poll, and the backfills after it still move on.
+#[tokio::test]
+async fn a_database_error_starting_a_date_leaves_the_backfill_running_and_the_others_move_on() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    for statement in [
+        "CREATE FUNCTION refuse_a_date() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'the database refuses this date'; END $$",
+        "CREATE TRIGGER refuse_a_date BEFORE INSERT ON downbeat.run FOR EACH ROW
+         WHEN (NEW.task_name = 'backfilled_day' AND NEW.for_date = '2030-01-31') EXECUTE FUNCTION refuse_a_date()",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+    let refused = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-01-31", false).await;
+    let after_it = start_backfill(&rpc, BACKFILLED_DAY, "2030-03-31", "2030-03-31", false).await;
+
+    wait_for_state(pool, after_it, "done").await;
+    assert_eq!(backfill_state(pool, refused).await, ("running".to_owned(), None));
+
+    sqlx::query("DROP TRIGGER refuse_a_date ON downbeat.run").execute(pool).await.unwrap();
+    wait_for_state(pool, refused, "done").await;
+}
+
+// The driver runs every poll (the test product's poll is 200 ms), so dates start at
 // least about 200 ms apart. Timed loosely, because the processes share a busy machine.
 #[tokio::test]
 async fn a_backfill_moves_on_at_most_every_poll() {
@@ -167,7 +196,7 @@ async fn a_backfill_moves_on_at_most_every_poll() {
     .await;
 
     let created: Vec<jiff_sqlx::Timestamp> = sqlx::query_scalar(
-        "SELECT created_at FROM downbeat.run_history WHERE task_name = 'backfilled_day' ORDER BY created_at",
+        "SELECT created_at FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'backfilled_day' ORDER BY created_at",
     )
     .fetch_all(pool)
     .await
@@ -182,9 +211,9 @@ async fn a_backfill_moves_on_at_most_every_poll() {
 }
 
 // Rolling deploy: an older server ignores running backfills for tasks or schedules it does not know
-// rather than locking and permanently failing them.
+// rather than locking and permanently failing them, until nothing has moved one for a day.
 #[tokio::test]
-async fn a_server_leaves_running_backfills_for_unknown_tasks_and_schedules_alone() {
+async fn a_server_leaves_running_backfills_for_unknown_tasks_and_schedules_alone_for_a_day() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let unknown_task: i64 = sqlx::query_scalar(
@@ -204,14 +233,58 @@ async fn a_server_leaves_running_backfills_for_unknown_tasks_and_schedules_alone
     .await
     .unwrap();
 
+    // Created over a day ago: one nothing has moved since, and one whose date a newer build ran
+    // an hour ago.
+    let stalled = unknown_backfill_created_a_day_ago(pool, "2030-01-03").await;
+    let moving = unknown_backfill_created_a_day_ago(pool, "2030-01-04").await;
+    let chain = Uuid::new_v4();
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, backfill_id)
+                    VALUES ($1, 'newer', 'task_from_newer_build', $2))
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+                                           status, reason, finished_at, for_date)
+         VALUES ($3, 'task_from_newer_build', 'default', 0, now(), 'backfill', $1, now() - interval '2 hours',
+                 'succeeded', 'Succeeded.', now() - interval '1 hour', '2030-01-01')",
+    )
+    .bind(chain)
+    .bind(moving)
+    .bind(Uuid::new_v4())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE downbeat.backfill SET current_chain_id = $1 WHERE backfill_id = $2")
+        .bind(chain)
+        .bind(moving)
+        .execute(pool)
+        .await
+        .unwrap();
+
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     // Drive a known backfill to completion so we know the server's backfill driver has polled.
     let known = start_backfill(&rpc, BACKFILLED_DAY, "2030-01-31", "2030-01-31", false).await;
     wait_for_state(pool, known, "done").await;
 
-    for (label, id) in [("unknown task", unknown_task), ("unknown schedule", unknown_schedule)] {
+    for (label, id) in
+        [("unknown task", unknown_task), ("unknown schedule", unknown_schedule), ("moved an hour ago", moving)]
+    {
         let (state, reason) = backfill_state(pool, id).await;
         assert_eq!(state, "running", "{label} backfill must stay running during rolling deploy; reason: {reason:?}");
         assert_eq!(reason, None, "{label} backfill must have no failure reason");
     }
+    let (state, reason) = backfill_state(pool, stalled).await;
+    assert_eq!(state, "failed");
+    assert!(reason.as_deref().is_some_and(|reason| reason.contains("no running server has its task")), "{reason:?}");
+}
+
+/// A running backfill up to `to` of a task this build does not have, created a day and an hour ago.
+async fn unknown_backfill_created_a_day_ago(pool: &PgPool, to: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by, created_at)
+         VALUES ('task_from_newer_build', '2030-01-01', $1::date, '2030-01-01', 'test', now() - interval '25 hours')
+         RETURNING backfill_id",
+    )
+    .bind(to)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }

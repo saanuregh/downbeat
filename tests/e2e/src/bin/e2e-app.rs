@@ -7,6 +7,12 @@ fn main() -> std::process::ExitCode {
             std::thread::park();
         }
     }
+    // For the test of a cancel during a child's start: a child that takes this long to be ready.
+    if let Some(millis) = std::env::var("E2E_CHILD_STARTS_SLOWLY_MS").ok().and_then(|millis| millis.parse().ok())
+        && std::env::var_os("DOWNBEAT_CHILD_FD").is_some()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+    }
     // For the measurement of the schedules list: how many schedules `on_many_schedules` gets.
     if let Some(count) = std::env::var("E2E_MEASURED_SCHEDULES").ok().and_then(|count| count.parse().ok()) {
         downbeat_e2e::measured::MEASURED_SCHEDULES.store(count, std::sync::atomic::Ordering::Relaxed);

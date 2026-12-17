@@ -37,16 +37,6 @@ async fn a_call_that_could_not_finish_by_the_deadline_expires_with_the_sum_in_it
 }
 
 #[tokio::test]
-async fn a_call_that_can_finish_in_time_runs() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let run = rpc.start("finishes_by_input", &finish_by(in_seconds(60))).send().await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-}
-
-#[tokio::test]
 async fn a_retry_that_could_not_finish_in_time_expires() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;

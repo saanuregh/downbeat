@@ -8,7 +8,6 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::pauses::pause_active;
 use crate::events::Event;
 
 /// Records what someone did.
@@ -58,6 +57,8 @@ pub(crate) enum StoredEvent {
         count: i64,
         #[serde(default)]
         at_least: bool,
+        #[serde(default)]
+        quiet: bool,
         first: Timestamp,
         last: Timestamp,
     },
@@ -76,8 +77,8 @@ impl From<StoredEvent> for Event {
             StoredEvent::WorkerLost { run_id, task, worker } => Event::WorkerLost { run_id, task, worker },
             StoredEvent::TaskOverdue { task, last_success } => Event::TaskOverdue { task, last_success },
             StoredEvent::TaskRecovered { task, overdue_since } => Event::TaskRecovered { task, overdue_since },
-            StoredEvent::OccurrencesDropped { schedule, count, at_least, first, last } => {
-                Event::OccurrencesDropped { schedule, count, at_least, first, last }
+            StoredEvent::OccurrencesDropped { schedule, count, at_least, quiet, first, last } => {
+                Event::OccurrencesDropped { schedule, count, at_least, quiet, first, last }
             }
             StoredEvent::ScheduleFailed { schedule, error } => Event::ScheduleFailed { schedule, error },
             StoredEvent::DatabaseUnreachable { worker } => Event::DatabaseUnreachable { worker },
@@ -109,73 +110,37 @@ pub(crate) async fn event(
     Ok(())
 }
 
-/// Whether a task's lapse needs no `TaskOverdue` event: it is paused as a run would be (rule 2.5), by
-/// its task, its queue, everything, or all of its schedules, or it was already told overdue after `since`.
-pub(crate) async fn overdue_quiet(
+/// Whether the task was already told overdue after `since`, the start of its current wait, so this
+/// lapse needs no other `TaskOverdue` event. Pauses that quiet the alert were read before
+/// (`overdue::evaluate_db`); this is asked under [`lock_lapses`], so two servers tell it once.
+pub(crate) async fn told_overdue_since(
     connection: &mut PgConnection,
     task: &str,
-    queue: &str,
-    schedules: &[String],
     since: Timestamp,
 ) -> sqlx::Result<bool> {
-    sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.pause
-                         WHERE ((kind = 'task' AND name = $1) OR (kind = 'queue' AND name = $2) OR kind = 'all')
-                           AND ",
-        pause_active!(""),
-        ")
-             OR (cardinality($4::text[]) > 0
-                 AND NOT EXISTS (
-                     SELECT 1 FROM unnest($4::text[]) AS s(name)
-                      WHERE NOT EXISTS (
-                          SELECT 1 FROM downbeat.pause p
-                           WHERE p.kind = 'schedule' AND p.name = s.name AND ",
-        pause_active!("p."),
-        ")))
-             OR EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND task_name = $1 AND schedule IS NULL
-                         AND detail->>'event' = 'task_overdue' AND at > $3)"
-    ))
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND task_name = $1 AND schedule IS NULL
+                         AND detail->>'event' = 'task_overdue' AND at > $2)",
+    )
     .bind(task)
-    .bind(queue)
     .bind(since.to_sqlx())
-    .bind(schedules)
     .fetch_one(connection)
     .await
 }
 
-/// When the task was told overdue, if that is its latest lapse event and it came before `success`.
+/// Each of `(task, success)` whose latest lapse event is `task_overdue`, recorded before `success`,
+/// with when it was told: the tasks that have recovered. One statement for all of them.
 pub(crate) async fn told_overdue_before(
-    connection: &mut PgConnection,
-    task: &str,
-    success: Timestamp,
-) -> sqlx::Result<Option<Timestamp>> {
-    let at: Option<jiff_sqlx::Timestamp> = sqlx::query_scalar(
-        "SELECT at FROM (SELECT at, detail->>'event' AS event FROM downbeat.audit
-                          WHERE action = 'event' AND task_name = $1 AND schedule IS NULL
-                            AND detail->>'event' IN ('task_overdue', 'task_recovered')
-                          ORDER BY at DESC LIMIT 1) AS latest
-          WHERE event = 'task_overdue' AND at < $2",
-    )
-    .bind(task)
-    .bind(success.to_sqlx())
-    .fetch_optional(connection)
-    .await?;
-    Ok(at.map(jiff_sqlx::Timestamp::to_jiff))
-}
-
-/// Which of `(task, success)` currently have `task_overdue` as their latest lapse event before
-/// `success`, in one query so healthy tasks pay no N+1 round trips.
-pub(crate) async fn told_overdue_batch(
-    pool: &sqlx::PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     candidates: &[(&str, Timestamp)],
-) -> sqlx::Result<Vec<String>> {
+) -> sqlx::Result<Vec<(String, Timestamp)>> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
     let (tasks, times): (Vec<&str>, Vec<jiff_sqlx::Timestamp>) =
         candidates.iter().map(|&(task, time)| (task, time.to_sqlx())).unzip();
-    sqlx::query_scalar(
-        "SELECT c.task_name
+    let rows: Vec<(String, jiff_sqlx::Timestamp)> = sqlx::query_as(
+        "SELECT c.task_name, latest.at
            FROM unnest($1::text[], $2::timestamptz[]) AS c(task_name, success)
           CROSS JOIN LATERAL (
               SELECT a.at, a.detail->>'event' AS event
@@ -188,8 +153,9 @@ pub(crate) async fn told_overdue_batch(
     )
     .bind(tasks)
     .bind(times)
-    .fetch_all(pool)
-    .await
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(task, at)| (task, at.to_jiff())).collect())
 }
 
 /// Serializes the overdue and recovered checks of one task across servers.
@@ -273,6 +239,7 @@ mod tests {
                     schedule: "hourly".into(),
                     count: 3,
                     at_least: true,
+                    quiet: true,
                     first: at(1),
                     last: at(3),
                 },
@@ -281,6 +248,7 @@ mod tests {
                     schedule: "hourly".into(),
                     count: 3,
                     at_least: true,
+                    quiet: true,
                     first: at(1),
                     last: at(3),
                 },
@@ -322,6 +290,7 @@ mod tests {
                 schedule: "hourly".into(),
                 count: 2,
                 at_least: false,
+                quiet: false,
                 first: at(1),
                 last: at(2),
             }

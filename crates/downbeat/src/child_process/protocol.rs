@@ -82,7 +82,7 @@ pub(crate) enum ChildEnding {
 
 impl ChildEnding {
     /// Whether the function ended with a failure that an earlier stop of its run may have caused:
-    /// an error, or a program step's failure, which then reads as the stop (spec 11.2). `fail_without_retry(…)`,
+    /// an error, or a program step's failure, which then reads as the stop. `fail_without_retry(…)`,
     /// a panic and a too-large output are the function's own doing.
     pub(crate) fn may_be_the_stop(&self) -> bool {
         match self {

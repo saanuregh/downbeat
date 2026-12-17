@@ -11,11 +11,17 @@ keywords = ["jobs", "scheduler", "cron", "pipeline", "postgres"]
 categories = ["asynchronous", "date-and-time"]
 exclude = ["examples/"]
 
+# The published docs show the whole test kit.
+[package.metadata.docs.rs]
+features = ["testing"]
+
 [features]
 default = ["console"]
 # The built-in server-rendered console and its OIDC sign-in. Disable with `default-features = false`
 # for headless or worker-only binaries.
 console = ["dep:cookie", "dep:maud", "dep:openidconnect", "dep:reqwest"]
+# The test kit's `ChainTest` and `Simulator`, for a product's own tests.
+testing = []
 # Hidden entry points that run one engine step against a database, for the end-to-end tests and the
 # measurements. Not part of the API.
 measure = []
@@ -29,7 +35,7 @@ clap.workspace = true
 cookie = { workspace = true, optional = true }
 futures-util.workspace = true
 hex.workspace = true
-inventory.workspace = true
+hyper-util.workspace = true
 jiff = { workspace = true, default-features = true, features = ["tzdb-bundle-always"] }
 jiff-sqlx.workspace = true
 libc.workspace = true
@@ -55,6 +61,8 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
+# This crate's own tests use the whole test kit.
+downbeat = { path = ".", features = ["testing"] }
 # A paused clock, so a test of the reaper's hourly pruning takes no time.
 tokio = { workspace = true, features = ["test-util"] }
 trybuild.workspace = true

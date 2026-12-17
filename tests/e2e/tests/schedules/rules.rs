@@ -1,4 +1,4 @@
-//! Schedule rules (spec section 8, rules 2 and 8): a date the `.on` rule is false for leaves no run
+//! Schedule rules: a date the `.on` rule is false for leaves no run
 //! and shows on the calendar; a replacement schedule runs instead of the schedule it replaces, which
 //! shows on the calendar naming it; catching up passes over skips; only occurrences the rule would
 //! run are reported dropped. Firing is driven one
@@ -24,7 +24,7 @@ use super::firing::{ago, due_only, events, fire, instant, registered, turn_off};
 /// work (`odd_days` and `even_days` start the same task with the same input).
 async fn due_times(pool: &PgPool, schedule: &str) -> Vec<Timestamp> {
     let rows: Vec<jiff_sqlx::Timestamp> = sqlx::query_scalar(
-        "SELECT due_at FROM downbeat.run WHERE schedule = $1
+        "SELECT due_at FROM downbeat.run WHERE finished_at IS NULL AND schedule = $1
          UNION ALL SELECT due_at FROM downbeat.occurrence_without_run WHERE schedule = $1
          ORDER BY due_at",
     )
@@ -77,7 +77,7 @@ async fn the_calendar_shows_a_day_the_rule_skips_entirely_as_off_with_the_reason
     assert!(calendar.entries.iter().all(|entry| entry.schedule != "rule_always_skips"), "no occurrence is listed");
 }
 
-// Rule 8: catching up walks the missed occurrences newest first and passes over each skip.
+// Catching up walks the missed occurrences newest first and passes over each skip.
 #[tokio::test]
 async fn catching_up_passes_over_a_skipped_latest_occurrence_and_runs_the_one_before() {
     let database = registered().await;
@@ -100,7 +100,7 @@ async fn catching_up_passes_over_a_skipped_latest_occurrence_and_runs_the_one_be
     assert_eq!(newest.duration_since(other), SignedDuration::from_hours(24), "{ran:?}");
 }
 
-// Rule 8: only occurrences the rule would have run are reported dropped.
+// Only occurrences the rule would have run are reported dropped.
 #[tokio::test]
 async fn the_dropped_count_leaves_out_the_occurrences_the_rule_skips() {
     let database = registered().await;
@@ -142,7 +142,7 @@ async fn assert_ran_only_on_its_days(pool: &PgPool, schedule: &str, odd: bool, w
 const REPLACED: &str = "replaced_on_odd_days";
 const REPLACEMENT: &str = "replaced_on_odd_days_on_is_odd_day";
 
-// Spec 8.1 and 8.2: on a date a replacement rule is true for, the entry's schedule makes no run and
+// On a date a replacement rule is true for, the entry's schedule makes no run and
 // the replacement does; on the other dates, the other way round.
 #[tokio::test]
 async fn a_replaced_occurrence_makes_no_run_and_its_replacement_runs_instead() {

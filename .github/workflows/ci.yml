@@ -14,14 +14,43 @@ env:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Reads the version and components from rust-toolchain.toml.
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      # Reads the version and components from rust-toolchain.toml, and caches the build.
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install tools
+        run: .github/install-tools.sh shellcheck actionlint
 
-      # The same checks as `mise run check`.
+      # The same checks as `mise run check`, on the default Postgres version.
       - name: Check
         run: mise-tasks/check
+
+  # The Rust tests on the oldest supported Postgres version.
+  test-postgres-17:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+
+      - name: Test
+        env:
+          DEV_PG_IMAGE: docker.io/library/postgres:17.12
+        run: mise-tasks/test-rust --locked
+
+  # Apart from the check, so a new advisory against a dependency does not hide other failures.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install cargo-audit
+        run: .github/install-tools.sh cargo-audit
+
+      - name: Audit
+        run: mise-tasks/audit

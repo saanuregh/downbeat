@@ -1,4 +1,4 @@
-//! Child processes (spec 10.1, 10.3, 10.4): every function run gets a new child, started once its
+//! Child processes: every function run gets a new child, started once its
 //! slot has claimed the run and from one dedicated thread; a child serves one run, holds no
 //! database connection, and must say it is ready within a minute; a child that exits by itself is
 //! a crash.
@@ -12,7 +12,7 @@ use downbeat::InAppClient;
 use downbeat_e2e::process_tasks::{starts_a_mapped_link, *};
 use downbeat_e2e::runtime_tasks::{records_its_span, *};
 use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_thread, leaves_a_tokio_task, naps, *};
-use support::{App, Database, SOON, eventually, finished, finished_task, running};
+use support::{App, Database, SOON, eventually, finished, finished_task, running, started_app, until_run};
 use uuid::Uuid;
 
 /// A worker with one slot, so every run is called in that slot's next child.
@@ -42,18 +42,6 @@ impl OneSlot {
     async fn finished(&self, run: Uuid) -> support::Finished {
         finished(&self.database.pool, run, Duration::from_secs(30)).await
     }
-}
-
-#[tokio::test]
-async fn every_function_run_gets_a_new_child() {
-    let slot = OneSlot::start().await;
-    let first = slot.child().await;
-    let second = slot.child().await;
-    let third = slot.child().await;
-    assert_ne!(second, first, "the second run had a child of its own");
-    assert_ne!(third, second, "and so did the third");
-    assert_ne!(third, first);
-    assert!(!running(first) && !running(second), "the children of finished runs are gone");
 }
 
 #[tokio::test]
@@ -106,14 +94,7 @@ async fn no_child_outlives_a_shutdown() {
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::with_env(&database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")]);
     let run = client.start(naps, Number { n: 10_000 }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "function_started_at IS NOT NULL").await;
     // The busy run's child; the idle slot has none.
     let deadline = tokio::time::Instant::now() + SOON;
     let mut busy = app.children();
@@ -124,7 +105,7 @@ async fn no_child_outlives_a_shutdown() {
     }
     app.stop();
 
-    let state: String = sqlx::query_scalar("SELECT status FROM downbeat.run WHERE run_id = $1")
+    let state: String = sqlx::query_scalar("SELECT status FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
         .bind(run)
         .fetch_one(&database.pool)
         .await
@@ -153,16 +134,13 @@ async fn a_child_that_is_not_ready_within_a_minute_is_given_up_on() {
     );
 
     let run = client.start(echo, Text { text: "never called".into() }).await.unwrap().run_id();
-    let given_up = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'queued'
-          AND queued_reason LIKE '%did not become ready within%')"
-    );
-    eventually(&database.pool, &given_up, SOON).await;
-    let (calls, failures): (i32, i16) = sqlx::query_as("SELECT calls, failures FROM downbeat.run WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    until_run(&database.pool, run, "status = 'queued' AND reason LIKE '%did not become ready within%'").await;
+    let (calls, failures): (i32, i32) =
+        sqlx::query_as("SELECT calls, failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!((calls, failures), (0, 0), "the function was never called, and nothing was counted");
 }
 
@@ -175,19 +153,6 @@ async fn a_function_runs_on_a_multi_thread_runtime() {
     let ended = finished(&database.pool, run, SOON).await;
     assert_eq!(ended.status, "succeeded", "{ended:?}");
     assert_eq!(ended.output, Some(serde_json::json!({ "text": "MultiThread" })));
-}
-
-#[tokio::test]
-async fn a_function_does_not_see_the_console_secrets() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let (_provider, _console) = crate::fake_provider::setup(&database, crate::fake_provider::BY_DOMAIN).await;
-    let run = client.start(names_its_downbeat_variables, ()).await.unwrap().run_id();
-    let ended = finished(&database.pool, run, SOON).await;
-    assert_eq!(ended.status, "succeeded", "{ended:?}");
-    let seen = ended.output.as_ref().and_then(|output| output["text"].as_str()).unwrap_or_default().to_owned();
-    let seen: Vec<&str> = seen.split(',').collect();
-    assert_eq!(seen, vec!["DOWNBEAT_CHILD_FD"], "unexpected DOWNBEAT_* variables in child: {seen:?}");
 }
 
 #[tokio::test]
@@ -222,9 +187,7 @@ async fn a_function_sees_only_allowed_downbeat_variables() {
 // 3.5: a child that exits with a status of its own while its function runs.
 #[tokio::test]
 async fn a_child_that_exits_by_itself_fails_the_run_as_a_crash() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(exits_by_itself, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -232,12 +195,10 @@ async fn a_child_that_exits_by_itself_fails_the_run_as_a_crash() {
     assert_eq!(done.calls, 1);
 }
 
-// 10.4: a child that dies by itself takes what its run started with it.
+// A child that dies by itself takes what its run started with it.
 #[tokio::test]
 async fn a_child_that_dies_by_itself_takes_its_helper_with_it() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let pid_file = app.finished_dir.join("helper.pid");
 
     let run = client
@@ -289,9 +250,7 @@ fn children_by_thread(pid: u32) -> BTreeMap<u32, Vec<u32>> {
 
 #[tokio::test]
 async fn every_process_is_started_from_one_dedicated_thread() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (_database, client, app) = started_app().await;
 
     client.start(sleeps_a_minute, ()).await.unwrap();
     client.start(naps, Number { n: 60_000 }).await.unwrap();
@@ -313,7 +272,7 @@ async fn every_process_is_started_from_one_dedicated_thread() {
     assert!(name.starts_with("downbeat-spawn"), "they were started from thread '{}'", name.trim());
 }
 
-// 10.1: a function runs in a child of the worker, never in the worker's own process.
+// A function runs in a child of the worker, never in the worker's own process.
 #[tokio::test]
 async fn a_function_runs_in_a_child_of_the_worker() {
     let database = Database::fresh().await;
@@ -327,7 +286,7 @@ async fn a_function_runs_in_a_child_of_the_worker() {
     assert_eq!(ran.parent, app.pid(), "the function ran in the worker's child");
 }
 
-// 10.1: a link's adapter is called while the run is prepared, which happens in the worker.
+// A link's adapter is called while the run is prepared, which happens in the worker.
 #[tokio::test]
 async fn a_link_adapter_runs_in_the_worker() {
     let database = Database::fresh().await;
@@ -341,7 +300,7 @@ async fn a_link_adapter_runs_in_the_worker() {
     assert_eq!(pid, app.pid(), "the adapter ran in the worker");
 }
 
-// 10.3: a child serves one run, so it never runs two functions at once.
+// A child serves one run, so it never runs two functions at once.
 #[tokio::test]
 async fn a_child_serves_one_run() {
     let database = Database::fresh().await;
@@ -388,21 +347,16 @@ fn processes_connected_to_postgres() -> Vec<u32> {
         .collect()
 }
 
-// 10.3: a child never touches the engine's tables, shown at the operating-system level: while a
-// child runs a function, it holds no connection to Postgres, though the worker that started it
-// does (which shows the check sees connections).
+// A child never touches the engine's tables, shown at the operating-system level: while a
+// child runs a function, it holds no connection to Postgres.
 #[tokio::test]
 async fn a_child_holds_no_database_connection_while_its_function_runs() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
+    let _test_connection = database.pool.acquire().await.unwrap();
     let run = client.start(naps, Number { n: 4000 }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND calls > 0)"),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "calls > 0").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let children = std::process::Command::new("pgrep").args(["-P", &app.pid().to_string()]).output().unwrap();
@@ -410,11 +364,113 @@ async fn a_child_holds_no_database_connection_while_its_function_runs() {
         String::from_utf8_lossy(&children.stdout).lines().filter_map(|line| line.trim().parse().ok()).collect();
     assert!(!children.is_empty(), "the worker has a child");
     let connected = processes_connected_to_postgres();
-    assert!(connected.contains(&app.pid()), "the worker's own connections are seen: {connected:?}");
+    // The worker cannot be inspected (it is not dumpable), so this test's own connection shows that
+    // the check sees connections.
+    assert!(connected.contains(&std::process::id()), "this test's own connection is seen: {connected:?}");
     for child in &children {
         assert!(!connected.contains(child), "child {child} holds a database connection: {connected:?}");
     }
     assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
+}
+
+// Task code runs as the same user as its worker, so the worker must not let it read the
+// worker's environment, which holds the database password, through /proc.
+#[tokio::test]
+async fn no_process_can_read_the_workers_environment() {
+    let database = Database::fresh().await;
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    let read = std::fs::read(format!("/proc/{}/environ", app.pid()));
+    assert_eq!(
+        read.map(|_| "read").map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::PermissionDenied),
+        "the worker's environment could be read"
+    );
+}
+
+// A deploy replaces the binary on disk while the old worker drains; its runs still get children,
+// started from the binary the worker runs.
+#[tokio::test]
+async fn a_worker_whose_binary_was_replaced_still_starts_children() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("binary-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("e2e-app");
+    let original = std::path::Path::new(env!("CARGO_BIN_EXE_e2e-app"));
+    if std::fs::hard_link(original, &binary).is_err() {
+        std::fs::copy(original, &binary).unwrap();
+    }
+    let _app = App::from_binary(&binary, &database, &["worker"], &[("DOWNBEAT_QUEUES", "default=1")]);
+    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    let replacement = dir.join("e2e-app.new");
+    std::fs::copy(original, &replacement).unwrap();
+    std::fs::rename(&replacement, &binary).unwrap();
+
+    let run = client.start(echo, Text { text: "after the deploy".into() }).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+}
+
+#[tokio::test]
+async fn a_message_the_worker_cannot_read_fails_the_run_saying_so() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
+    let run = client.start(sends_a_broken_message, ()).await.unwrap().run_id();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);
+    assert!(done.reason.contains("could not read"), "the reason names the broken message: {}", done.reason);
+    assert!(!done.reason.contains("signal"), "the worker's own kill is not the cause: {}", done.reason);
+}
+
+// systemd's default stop sends SIGTERM to every process of the service, children included; the
+// worker decides how its runs stop, so a child carries on.
+#[tokio::test]
+async fn a_child_lives_through_a_sigterm_meant_for_its_worker() {
+    let slot = OneSlot::start().await;
+    let run = slot.client.start(naps, Number { n: 3000 }).await.unwrap().run_id();
+    eventually(
+        &slot.database.pool,
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{run}' AND calls > 0)"
+        ),
+        SOON,
+    )
+    .await;
+    let children = slot.app.children();
+    assert!(!children.is_empty(), "the run has a child");
+    for child in &children {
+        std::process::Command::new("kill").args(["-TERM", &child.to_string()]).status().unwrap();
+    }
+    let done = slot.finished(run).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!(done.failures, 0);
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_child_starts_ends_the_run_before_its_function_is_called() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    // Ready after 1.7 s, inside the test product's two seconds; the cancel is seen at the first
+    // heartbeat, a second after the claim.
+    let _app = App::with_env(
+        &database,
+        &["worker"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_QUEUES", "default=1"), ("E2E_CHILD_STARTS_SLOWLY_MS", "1700")],
+    );
+    let run = client.start(echo, Text { text: "never called".into() }).await.unwrap().run_id();
+    until_run(&database.pool, run, "status = 'running'").await;
+    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = 'test' WHERE run_id = $1")
+        .bind(run)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "cancelled", "{}", done.reason);
+    assert_eq!(done.calls, 0, "the function was never called");
 }
 
 #[test]

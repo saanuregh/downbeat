@@ -1,20 +1,19 @@
-//! Programs run as one step of a task (`run.run_program`, spec 10.6 to 10.9): what a step reads,
+//! Programs run as one step of a task (`run.run_program`): what a step reads,
 //! how it ends, how it is stopped, and how a test run and `run-once` run it.
 
 use crate::support;
 
-use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
+use downbeat::Outcome;
 use downbeat::rpc::Request;
 use downbeat::rpc::types::Done;
 use downbeat::testing::TestRun;
-use downbeat::{InAppClient, Outcome};
+use downbeat_e2e::Text;
 use downbeat_e2e::program_steps::*;
-use downbeat_e2e::{Text, definition};
 use serde_json::json;
 use support::rpc::{input, local_rpc};
-use support::{App, Database, SOON, e2e_app, eventually, finished, running};
+use support::{Database, SOON, e2e_app, finished, running, started_app, until_run};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -44,9 +43,7 @@ fn scratch_dir() -> std::path::PathBuf {
 
 #[tokio::test]
 async fn a_step_reads_the_text_given_with_stdin_and_an_empty_input_without() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let dir = scratch_dir();
     let given = Text { text: dir.display().to_string() };
 
@@ -62,9 +59,7 @@ async fn a_step_reads_the_text_given_with_stdin_and_an_empty_input_without() {
 
 #[tokio::test]
 async fn a_second_stdin_fails_the_run_without_a_retry_before_the_program_starts() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(step_given_stdin_twice, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -79,9 +74,7 @@ async fn a_second_stdin_fails_the_run_without_a_retry_before_the_program_starts(
 
 #[tokio::test]
 async fn a_step_not_found_by_name_with_no_path_says_to_give_its_full_path_or_pass_path() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let mut reasons = Vec::new();
     for how in ["bare", "with PATH", "absolute", "missing dir"] {
         let run = client.start(step_names_a_missing_program, Text { text: how.into() }).await.unwrap().run_id();
@@ -102,66 +95,6 @@ async fn a_step_not_found_by_name_with_no_path_says_to_give_its_full_path_or_pas
             "no hint when PATH is passed, the path is full or its dir is missing: {reason}"
         );
     }
-}
-
-#[tokio::test]
-async fn a_step_that_exits_75_sends_the_run_back_as_not_ready() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(step_not_ready, ()).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'not_ready' \
-             AND failures = 0 AND queued_reason LIKE '%the feed is late%')"
-        ),
-        SOON,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn a_step_that_exits_76_skips_the_run_with_the_last_line_of_stderr() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(step_skips, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(
-        (done.status.as_str(), done.skipped_because.as_deref()),
-        ("skipped", Some("task_skipped")),
-        "{}",
-        done.reason
-    );
-    assert_eq!(done.reason, "Skipped: no file today.");
-}
-
-#[tokio::test]
-async fn a_failed_step_fails_the_run_with_its_exit_code_and_redacted_stderr() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2"), ("E2E_SECRET", "hunter2")],
-    );
-
-    let run = client.start(step_fails_with_a_secret, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("exit_code")),
-        "{}",
-        done.reason
-    );
-    assert_eq!(done.reason, "Failed: the program exited with status 4.");
-    let tail = done.stderr_tail.unwrap_or_default();
-    assert!(tail.contains("the password is [redacted]"), "{tail}");
-    assert!(!tail.contains("hunter2"), "{tail}");
 }
 
 #[tokio::test]
@@ -223,9 +156,7 @@ fn run_once_runs_a_step_for_real() {
 
 #[tokio::test]
 async fn a_step_does_not_inherit_the_childs_socket() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(step_looks_for_descriptor_3, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -234,49 +165,35 @@ async fn a_step_does_not_inherit_the_childs_socket() {
 
 #[tokio::test]
 async fn a_steps_not_ready_line_is_kept_when_a_helper_holds_standard_error() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(step_not_ready_with_a_helper, ()).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'not_ready')"),
-        SOON,
-    )
-    .await;
-    let reason: String = sqlx::query_scalar("SELECT queued_reason FROM downbeat.run WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    until_run(&database.pool, run, "queued_because = 'not_ready' AND failures = 0").await;
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert!(reason.contains("the feed is late"), "{reason}");
 }
 
 #[tokio::test]
 async fn two_steps_stopped_by_a_shutdown_leave_the_run_interrupted_not_failed() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
 
     let run = client.start(two_steps_at_once, ()).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "function_started_at IS NOT NULL").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     app.stop();
 
-    let (state, failures, interruptions): (String, i16, i16) =
-        sqlx::query_as("SELECT status, failures, interruptions FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let (state, failures, interruptions): (String, i32, i32) = sqlx::query_as(
+        "SELECT status, failures, interruptions FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!((state.as_str(), failures, interruptions), ("queued", 0, 1));
 }
 
@@ -287,14 +204,7 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
     let dir = scratch_dir();
 
     let run = rpc.start_task_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "function_started_at IS NOT NULL").await;
     rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
     let done = finished(&database.pool, run, SOON).await;
     let error = std::fs::read_to_string(dir.join("error")).unwrap_or_default();

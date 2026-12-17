@@ -13,7 +13,7 @@ async fn connections_after_200_runs(variables: &[(&str, &str)]) -> i64 {
     let mut variables = variables.to_vec();
     variables.push(("DOWNBEAT_QUEUES", "default=64"));
     let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &variables);
-    eventually(&database.pool, "SELECT count(*) = 200 FROM downbeat.run_history", SOON).await;
+    eventually(&database.pool, "SELECT count(*) = 200 FROM downbeat.run WHERE finished_at IS NOT NULL", SOON).await;
     sqlx::query_scalar(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'downbeat'",
     )
@@ -26,7 +26,8 @@ async fn connections_after_200_runs(variables: &[(&str, &str)]) -> i64 {
 async fn a_worker_with_many_slots_holds_few_connections() {
     let held = connections_after_200_runs(&[]).await;
     // The engine's pool, at most 40, and the two of the lease pool.
-    assert!(held <= 40 + 2, "a worker with 64 slots holds {held} connections");
+    // At least one, so a query that counts nothing cannot pass.
+    assert!((1..=40 + 2).contains(&held), "a worker with 64 slots holds {held} connections");
 }
 
 #[tokio::test]

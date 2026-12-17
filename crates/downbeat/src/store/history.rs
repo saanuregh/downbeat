@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::conditions::SameInput;
 use crate::rpc::types::DateState;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -10,15 +11,42 @@ use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::ending::HistoryRow;
+use super::runs::RunRow;
 use super::{interval, pg_time};
+
+/// A success that says how fresh its task's work is, for `done_within`, `expect_success_every` and
+/// what pruning keeps: not a dry run, which does no work, nor a backfill's, which redoes a past date.
+/// Compare and order by [`succeeded_at`]. The argument is the run's alias. A macro, not a constant, so
+/// each statement stays one literal text.
+macro_rules! fresh_success {
+    ($run:literal) => {
+        concat!(
+            $run,
+            ".status = 'succeeded' AND NOT ",
+            $run,
+            ".dry_run AND NOT EXISTS (SELECT 1 FROM downbeat.chain fresh WHERE fresh.chain_id = ",
+            $run,
+            ".chain_id AND fresh.backfill_id IS NOT NULL)"
+        )
+    };
+}
+pub(super) use fresh_success;
+
+/// When a run succeeded: when it ended, or when a person marked it as succeeded. The `run_success`
+/// index is on this expression.
+macro_rules! succeeded_at {
+    ($run:literal) => {
+        concat!("GREATEST(", $run, ".finished_at, ", $run, ".marked_at)")
+    };
+}
+pub(super) use succeeded_at;
 
 /// The task's latest real success, not a dry run, for this date, through the link after
 /// `parents`: when it finished, and what its parent runs handed over, in the link's order. A
 /// success came through the link when its parent runs are of the link's tasks, in its order.
 /// `outputs` is `None` when a parent run is gone, so the link cannot be told and nothing is
 /// compared. With a turn key, only runs that held that turn count (for `one_at_a_time_per`, "the
-/// same value"). One statement; served by `run_history_by_date` and the primary key.
+/// same value"). One statement; served by `run_by_date` and the primary key.
 pub(crate) async fn last_success_through(
     pool: &PgPool,
     task: &str,
@@ -28,14 +56,15 @@ pub(crate) async fn last_success_through(
 ) -> sqlx::Result<Option<LastSuccess>> {
     sqlx::query_as(
         "SELECT child.finished_at, CASE WHEN handed.complete THEN handed.outputs END AS outputs
-           FROM downbeat.run_history child
+           FROM downbeat.run child
           CROSS JOIN LATERAL (
                 SELECT array_agg(COALESCE(parent.output, 'null'::jsonb) ORDER BY p.position) AS outputs,
                        count(parent.run_id) = count(*) AS complete,
                        bool_and(parent.run_id IS NULL OR parent.task_name = ($5::text[])[p.position]) AS through
                   FROM unnest(child.parents) WITH ORDINALITY AS p(run_id, position)
-                  LEFT JOIN downbeat.run_history parent ON parent.run_id = p.run_id) AS handed
-          WHERE child.task_name = $1 AND child.for_date = $2 AND child.status = 'succeeded' AND NOT child.dry_run
+                  LEFT JOIN downbeat.run parent ON parent.run_id = p.run_id) AS handed
+          WHERE child.task_name = $1 AND child.for_date = $2 AND child.finished_at IS NOT NULL
+            AND child.status = 'succeeded' AND NOT child.dry_run
             AND ($3::text IS NULL OR child.turn_key = $3)
             AND cardinality(child.parents) = $4 AND handed.through
           ORDER BY child.finished_at DESC LIMIT 1",
@@ -61,8 +90,9 @@ pub(crate) struct LastSuccess {
 /// Whether the task has succeeded for this date, not as a dry run.
 pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Date) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history
-                         WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded' AND NOT dry_run)",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run
+                         WHERE task_name = $1 AND for_date = $2 AND finished_at IS NOT NULL
+                           AND status = 'succeeded' AND NOT dry_run)",
     )
     .bind(task)
     .bind(for_date.to_sqlx())
@@ -70,21 +100,34 @@ pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Date)
     .await
 }
 
-/// The newest date after `for_date` the task has succeeded for, not as a dry run, if any.
-pub(crate) async fn newest_success_after(pool: &PgPool, task: &str, for_date: Date) -> sqlx::Result<Option<Date>> {
+/// The newest date after `for_date` the task has succeeded for with the `same` input, not as a dry
+/// run, if any.
+pub(crate) async fn newest_success_after(
+    pool: &PgPool,
+    task: &str,
+    for_date: Date,
+    same: SameInput<'_>,
+) -> sqlx::Result<Option<Date>> {
+    let (turn_key, input_hash) = match same {
+        SameInput::Turn(key) => (Some(key), None),
+        SameInput::Hash(hash) => (None, Some(hash)),
+    };
     let newest: Option<jiff_sqlx::Date> = sqlx::query_scalar(
-        "SELECT max(for_date) FROM downbeat.run_history WHERE task_name = $1 AND for_date > $2 AND status = 'succeeded'
-           AND NOT dry_run",
+        "SELECT max(for_date) FROM downbeat.run
+          WHERE task_name = $1 AND for_date > $2 AND finished_at IS NOT NULL AND status = 'succeeded' AND NOT dry_run
+            AND (turn_key = $3 OR input_hash = $4)",
     )
     .bind(task)
     .bind(for_date.to_sqlx())
+    .bind(turn_key)
+    .bind(input_hash)
     .fetch_one(pool)
     .await?;
     Ok(newest.map(jiff_sqlx::Date::to_jiff))
 }
 
 /// The latest run that did this work, not as a dry run: the same task and input, succeeded, for
-/// the same date. For `.unless_already_done()`. Served by `run_history_by_date`.
+/// the same date. For `.unless_already_done()`. Served by `run_by_date`.
 pub(crate) async fn done_for(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
@@ -92,9 +135,9 @@ pub(crate) async fn done_for(
     for_date: Date,
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run_history
-          WHERE task_name = $1 AND for_date = $2 AND status = 'succeeded' AND NOT dry_run
-            AND input_hash = $3
+        "SELECT run_id FROM downbeat.run
+          WHERE task_name = $1 AND for_date = $2 AND finished_at IS NOT NULL AND status = 'succeeded'
+            AND NOT dry_run AND input_hash = $3
           ORDER BY finished_at DESC LIMIT 1",
     )
     .bind(task)
@@ -104,17 +147,15 @@ pub(crate) async fn done_for(
     .await
 }
 
-/// Whether the task has succeeded within this long, not as a dry run and outside a backfill: a
-/// backfill redoes a past date, so its runs say nothing about how fresh the task's work is now.
+/// Whether the task has had a [`fresh_success`] within this long.
 pub(crate) async fn succeeded_within(pool: &PgPool, task: &str, within: Duration) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run_history history
-                         WHERE history.task_name = $1 AND history.status = 'succeeded' AND NOT history.dry_run
-                           AND history.finished_at > now() - $2
-                           AND NOT EXISTS (SELECT 1 FROM downbeat.chain
-                                            WHERE chain.chain_id = history.chain_id
-                                              AND chain.backfill_id IS NOT NULL))",
-    )
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run h WHERE h.task_name = $1 AND ",
+        succeeded_at!("h"),
+        " > now() - $2 AND ",
+        fresh_success!("h"),
+        ")"
+    ))
     .bind(task)
     .bind(interval(within))
     .fetch_one(pool)
@@ -122,9 +163,12 @@ pub(crate) async fn succeeded_within(pool: &PgPool, task: &str, within: Duration
 }
 
 /// Finished runs by id, in the order asked for.
-pub(crate) async fn by_ids(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<HistoryRow>> {
-    let rows: Vec<HistoryRow> =
-        sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = ANY($1)").bind(ids).fetch_all(pool).await?;
+pub(crate) async fn by_ids(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<RunRow>> {
+    let rows: Vec<RunRow> =
+        sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = ANY($1) AND finished_at IS NOT NULL")
+            .bind(ids)
+            .fetch_all(pool)
+            .await?;
     Ok(ids.iter().filter_map(|id| rows.iter().find(|row| row.run_id == *id).cloned()).collect())
 }
 
@@ -141,9 +185,9 @@ pub(crate) async fn expected_durations(
                 percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
            FROM (SELECT DISTINCT name FROM unnest($1::text[]) AS name) task
           CROSS JOIN LATERAL (SELECT EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds
-                                FROM downbeat.run_history
+                                FROM downbeat.run
                                WHERE task_name = task.name AND status = 'succeeded' AND NOT dry_run AND started_at IS NOT NULL
-                               ORDER BY finished_at DESC LIMIT 20) recent
+                               ORDER BY GREATEST(finished_at, marked_at) DESC LIMIT 20) recent
           GROUP BY task.name",
     )
     .bind(tasks)
@@ -163,7 +207,7 @@ pub(crate) async fn expected_durations(
 /// How long a task has gone without a success, for `expect_success_every`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct Wait {
-    /// When the wait began: the latest success, or, if there is none, the first run or the first
+    /// When the wait began: the latest success, or, if there is none, the first run to end or the first
     /// registration of one of the task's schedules, whichever came first.
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) since: Timestamp,
@@ -185,8 +229,9 @@ pub(crate) struct Watched<'a> {
 /// for every watched task in one statement, by task name. A task that has never run and has no
 /// registered schedule among its `schedules` has none. No statement for no tasks.
 ///
-/// A dry run does no work, so it is not a success here. A run a person marked as succeeded counts
-/// from when it was marked. A run still waiting to start counts from when it may first start, so a
+/// A dry run does no work, so it is not a success here, and a backfill redoes past dates, so its
+/// runs say nothing about the task's work now and count neither as a success nor as a first run.
+/// A run a person marked as succeeded counts from when it was marked. A run still waiting to start counts from when it may first start, so a
 /// run started with `wait_until` is not overdue before it was due, and one still queued or running
 /// counts at all, so a task whose runs never finish is overdue too.
 pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) -> sqlx::Result<HashMap<String, Wait>> {
@@ -200,35 +245,38 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
         .unzip();
     // Each read names the task twice: `w.task` picks its rows, and `ANY($1)` lets the planner estimate
     // them from the names given rather than from an average task, which for a table holding one
-    // other task's backlog is every row, read by a sequential scan for each watched task.
-    let rows: Vec<WaitRow> = sqlx::query_as(
+    // other task's backlog is every row, read by a sequential scan for each watched task. `OFFSET 0`
+    // keeps the latest success read once for each task, not once for each place that uses it.
+    let rows: Vec<WaitRow> = sqlx::query_as(concat!(
         "SELECT w.task, waiting.since, success.at AS last_success, now() AS now
            FROM unnest($1::text[]) AS w(task)
-          CROSS JOIN LATERAL (
-                SELECT GREATEST(
-                    (SELECT finished_at FROM downbeat.run_history
-                      WHERE task_name = w.task AND task_name = ANY($1) AND status = 'succeeded' AND NOT dry_run
-                      ORDER BY finished_at DESC LIMIT 1),
-                    (SELECT marked_at FROM downbeat.run_history
-                      WHERE task_name = w.task AND task_name = ANY($1) AND status = 'succeeded' AND NOT dry_run
-                        AND marked_at IS NOT NULL
-                      ORDER BY marked_at DESC LIMIT 1)
-                ) AS at) AS success
+          CROSS JOIN LATERAL (SELECT (SELECT ",
+        succeeded_at!("h"),
+        " FROM downbeat.run h WHERE h.task_name = w.task AND h.task_name = ANY($1) AND ",
+        fresh_success!("h"),
+        " ORDER BY ",
+        succeeded_at!("h"),
+        " DESC LIMIT 1) AS at OFFSET 0) AS success
           CROSS JOIN LATERAL (
                 SELECT COALESCE(success.at, (
                          SELECT min(began) FROM (
-                           SELECT created_at AS began FROM downbeat.run_history
-                            WHERE task_name = w.task AND task_name = ANY($1)
+                           (SELECT h.created_at AS began FROM downbeat.run h
+                             WHERE h.task_name = w.task AND h.task_name = ANY($1) AND h.finished_at IS NOT NULL
+                               AND NOT EXISTS (SELECT 1 FROM downbeat.chain c
+                                                WHERE c.chain_id = h.chain_id AND c.backfill_id IS NOT NULL)
+                             ORDER BY h.finished_at LIMIT 1)
                            UNION ALL
-                           SELECT CASE WHEN calls = 0 THEN run_at ELSE created_at END FROM downbeat.run
-                            WHERE task_name = w.task AND task_name = ANY($1)
+                           SELECT CASE WHEN r.calls = 0 THEN r.run_at ELSE r.created_at END FROM downbeat.run r
+                            WHERE r.task_name = w.task AND r.task_name = ANY($1) AND r.finished_at IS NULL
+                              AND NOT EXISTS (SELECT 1 FROM downbeat.chain c
+                                               WHERE c.chain_id = r.chain_id AND c.backfill_id IS NOT NULL)
                            UNION ALL
                            SELECT registered_at FROM downbeat.schedule_state
                             WHERE schedule IN (SELECT o.schedule FROM unnest($2::text[], $3::text[]) AS o(schedule, task)
                                                 WHERE o.task = w.task)
                          ) runs)) AS since) AS waiting
-          WHERE waiting.since IS NOT NULL",
-    )
+          WHERE waiting.since IS NOT NULL"
+    ))
     .bind(&tasks)
     .bind(&schedules)
     .bind(&schedule_tasks)
@@ -244,27 +292,14 @@ struct WaitRow {
     wait: Wait,
 }
 
-/// One finished run, by id.
-pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Option<HistoryRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.run_history WHERE run_id = $1").bind(run_id).fetch_optional(executor).await
-}
-
-/// The finished runs of a chain, newest first.
-pub(crate) async fn in_chain(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<Vec<HistoryRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.run_history WHERE chain_id = $1 ORDER BY finished_at DESC")
-        .bind(chain_id)
-        .fetch_all(executor)
-        .await
-}
-
 /// The latest finished run of each of these tasks that has one.
 pub(crate) async fn latest_of_tasks(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[String],
-) -> sqlx::Result<Vec<HistoryRow>> {
+) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
         "SELECT h.* FROM unnest($1::text[]) AS task(name)
-          CROSS JOIN LATERAL (SELECT * FROM downbeat.run_history WHERE task_name = task.name
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.run WHERE task_name = task.name AND finished_at IS NOT NULL
                                ORDER BY finished_at DESC LIMIT 1) h",
     )
     .bind(tasks)
@@ -279,11 +314,12 @@ pub(crate) async fn of_occurrences(
     schedules: &[&str],
     firsts: &[Timestamp],
     lasts: &[Timestamp],
-) -> sqlx::Result<Vec<HistoryRow>> {
+) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (h.schedule, h.due_at) h.*
            FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
-           JOIN downbeat.run_history h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
+           JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
+                                  AND h.finished_at IS NOT NULL
           ORDER BY h.schedule, h.due_at, h.finished_at DESC",
     )
     .bind(schedules)
@@ -306,12 +342,12 @@ pub(crate) async fn latest_by_date(
     let rows: Vec<(jiff_sqlx::Date, DateState, Uuid)> = sqlx::query_as(
         "SELECT for_date, status, run_id FROM (
             (SELECT for_date, status, run_id, 0 AS finished, created_at AS at FROM downbeat.run
-              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND NOT dry_run
+              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND NOT dry_run AND finished_at IS NULL
               ORDER BY created_at DESC LIMIT $4)
             UNION ALL
-            (SELECT DISTINCT ON (for_date) for_date, status, run_id, 1, finished_at FROM downbeat.run_history
-              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND status IN ('succeeded', 'failed', 'skipped')
-                AND NOT dry_run
+            (SELECT DISTINCT ON (for_date) for_date, status, run_id, 1, finished_at FROM downbeat.run
+              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND finished_at IS NOT NULL
+                AND status IN ('succeeded', 'failed', 'skipped') AND NOT dry_run
               ORDER BY for_date, finished_at DESC)
          ) dated
          ORDER BY for_date, finished, at DESC",

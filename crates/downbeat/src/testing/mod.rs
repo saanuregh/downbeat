@@ -1,7 +1,10 @@
 //! The test kit: run a task function with a [`TestRun`] and read what it did, check a definition
 //! with [`check`], read what [`task_on_date`] and [`day`] print, ask a definition's [`Schedules`] about any date or instant, and play out its
-//! chains with a [`ChainTest`], with no database and no waiting. The clock is whatever the test
+//! chains with a `ChainTest` or a `Simulator`, with no database and no waiting. The clock is whatever the test
 //! passes in.
+//!
+//! `ChainTest` and `Simulator` need the `testing` feature, so a product build does not carry them: turn it
+//! on for `downbeat` in `[dev-dependencies]`.
 //!
 //! ```ignore
 //! let schedules = downbeat::testing::Schedules::of(definition_for(Deployment::Production)).unwrap();
@@ -10,19 +13,27 @@
 //! assert_eq!(times.first().unwrap().local().time(), time!("09:15"));
 //! ```
 
+#[cfg(feature = "testing")]
 mod chain_test;
+#[cfg(feature = "testing")]
+mod record;
 pub(crate) mod schedules;
+#[cfg(feature = "testing")]
 mod simulator;
 pub(crate) mod test_call;
+#[cfg(feature = "testing")]
 mod test_chain;
 mod test_run;
 
+#[cfg(feature = "testing")]
 pub use chain_test::ChainTest;
 pub use schedules::{Firing, ScheduleLookup, Schedules, TaskSchedules};
+#[cfg(feature = "testing")]
 pub use simulator::{
-    BackfillState, Pause, SimBackfill, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, SimRunNow, SimRunStatus,
-    SimStart, Simulator, StubContext,
+    Pause, SimBackfill, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, SimRunNow, SimStart, Simulator,
+    StubContext,
 };
+#[cfg(feature = "testing")]
 pub use test_chain::{TestChain, Waiting};
 pub use test_run::{TestRun, TestState};
 
@@ -65,7 +76,7 @@ pub struct Checked {
 
 /// What `check` reports for a definition, with its year-ahead pass from today: every schedule's
 /// rule and its task's `dates` rule called for each occurrence of the next 366 days (7 for an
-/// `every` schedule), reporting a rule that panics, a delay that reaches the next occurrence and a
+/// `every` schedule), reporting a rule that panics and a
 /// schedule input the task's `accepts` rule rejects.
 ///
 /// # Errors
@@ -80,8 +91,7 @@ pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
 /// What `check` reports for a definition, with its year-ahead pass starting from `today` instead
 /// of the current date: every schedule's rule and its task's `dates` rule called for each
 /// occurrence of the next 366 days from `today` (7 for an `every` schedule), reporting a rule
-/// that panics, a delay that reaches the next occurrence and a schedule input the task's `accepts`
-/// rule rejects.
+/// that panics and a schedule input the task's `accepts` rule rejects.
 ///
 /// # Errors
 ///

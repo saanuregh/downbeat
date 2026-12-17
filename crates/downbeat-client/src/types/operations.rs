@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::codes::{AuditAction, BackfillState, QueuedBecause};
-use super::requests::PauseKind;
+use super::codes::{AuditAction, BackfillState, PauseKind, QueuedBecause};
 
 /// A pause of a schedule, task, queue or everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,7 +27,7 @@ pub struct PauseView {
 pub struct ActivePause {
     /// What is paused.
     pub kind: PauseKind,
-    /// The schedule, task or queue; `all` for a pause of everything.
+    /// The schedule, task or queue; [`PauseKind::EVERYTHING`] for a pause of everything.
     pub name: String,
     /// The pause.
     pub pause: PauseView,
@@ -115,4 +114,19 @@ pub struct AuditEntry {
     pub schedule: Option<String>,
     /// The action's own details, such as a note or an event's fields.
     pub detail: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_pause_of_a_kind_this_version_does_not_know_is_still_read() {
+        let pause = json!({ "paused_by": "asha", "note": "n", "until": null, "paused_at": "2030-01-07T00:00:00Z" });
+        let listed = json!({ "kind": "worker", "name": "w1", "pause": pause });
+        let read: ActivePause = serde_json::from_value(listed).unwrap();
+        assert_eq!(read.name, "w1");
+    }
 }

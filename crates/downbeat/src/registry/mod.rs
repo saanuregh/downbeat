@@ -10,11 +10,12 @@ use crate::pipeline::{Entry, LinkInput, LinkSpec, NeedSpec, Pipeline, unnamed};
 use crate::schedule::{CompiledSchedule, ScheduleRole};
 use crate::store::history::Watched;
 use crate::store::runs::Timeout;
-use crate::task::{ProgramEnv, TaskSpec};
+use crate::task::{ProgramEnv, TaskSpec, Turn};
 
 mod checks;
 mod dates;
 mod schedules;
+mod waits;
 
 use checks::check_graph;
 use schedules::{add_schedule, replacements};
@@ -146,6 +147,7 @@ impl Registry {
         };
 
         let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
+        let mut handles: HashMap<&'static str, std::any::TypeId> = HashMap::new();
         let mut pipelines = BTreeMap::new();
         let mut pipeline_order = Vec::new();
         let mut schedules = BTreeMap::new();
@@ -159,6 +161,17 @@ impl Registry {
             for entry in pipeline.entries {
                 let task_name = entry.task.name;
                 names.push(task_name);
+                if !crate::task::is_name(task_name) {
+                    problems.add(
+                        task_name,
+                        format!("a task's name has only {NAME_CHARACTERS}; give it another with name = \"…\""),
+                    );
+                }
+                if handles.get(task_name).is_some_and(|handle| *handle != entry.handle) {
+                    problems.add(task_name, "two tasks have this name; give one of them another with name = \"…\"");
+                    continue;
+                }
+                handles.insert(task_name, entry.handle);
                 if let Some(existing) = tasks.get(task_name) {
                     problems.add(
                         task_name,
@@ -177,18 +190,6 @@ impl Registry {
             }
         }
 
-        let mut compiled_names = std::collections::HashSet::new();
-        for compiled in crate::task::compiled_tasks() {
-            if !compiled_names.insert(compiled) {
-                problems.add(
-                    compiled,
-                    "two tasks in this binary have this name; give one of them another with name = \"…\"",
-                );
-            }
-            if !tasks.contains_key(compiled) {
-                problems.add(compiled, format!("no pipeline names this task; add pipeline.task({compiled}) to the pipeline it belongs to, or remove it"));
-            }
-        }
         let children = check_graph(&tasks, &mut problems);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
@@ -241,6 +242,11 @@ impl Registry {
 
     pub(crate) fn task(&self, name: &str) -> Option<&RegisteredTask> {
         self.tasks.get(name)
+    }
+
+    /// Whether a task in this build runs in this queue.
+    pub(crate) fn uses_queue(&self, name: &str) -> bool {
+        self.tasks.values().any(|task| task.spec.limits.queue.name() == name)
     }
 
     /// Each pipeline with its tasks, both in the order written.
@@ -301,11 +307,48 @@ impl Registry {
         self.tasks.keys().map(|name| (*name).to_owned()).collect()
     }
 
+    /// Each circle of tasks waiting on each other that a run with `ignore_conditions`, or the
+    /// tasks' dates, may still let through, as `check` warns about it; the circles that can never
+    /// be met are problems.
+    pub(crate) fn waits_worth_a_look(&self) -> Vec<String> {
+        let cycles = waits::wait_cycles(&self.tasks);
+        cycles
+            .iter()
+            .filter(|cycle| !cycle.never_met())
+            .map(|cycle| format!("{}: {}", cycle.subject(), cycle.explain()))
+            .collect()
+    }
+
+    /// The tasks whose `latest_date_only` may never skip a run: their input is what their parents
+    /// handed over, which may differ on every date, and nothing says which part of it to compare.
+    pub(crate) fn latest_dates_worth_a_look(&self) -> Vec<String> {
+        let handed_over = |task: &&RegisteredTask| {
+            task.links.iter().any(|link| matches!(link.input, LinkInput::HandedOver | LinkInput::Mapped(_)))
+        };
+        self.tasks
+            .values()
+            .filter(|task| task.off().is_none() && task.spec.latest_date_only && task.spec.takes_input)
+            .filter(|task| task.spec.limits.turn == Turn::SameWork)
+            .filter(handed_over)
+            .map(|task| {
+                format!(
+                    "{}: latest_date_only compares its whole input, which its parents hand over: if any of it \
+                     changes from date to date, no older run is ever skipped. Name the field to compare with \
+                     one_at_a_time_per, or mark the others #[task_data(not_compared)]",
+                    task.spec.name
+                )
+            })
+            .collect()
+    }
+
     /// The link to a run's logs.
     pub(crate) fn log_link_for(&self, run_id: uuid::Uuid) -> Option<String> {
         self.log_link.as_ref().map(|template| template.replace("{run_id}", &run_id.to_string()))
     }
 }
+
+/// What [`crate::task::is_name`] allows, as a problem says it.
+const NAME_CHARACTERS: &str = "ASCII letters, digits, `_` and `-`";
 
 #[derive(Default)]
 pub(crate) struct Problems(BTreeSet<Problem>);
@@ -364,6 +407,13 @@ fn register(
         })
         .collect();
     for (name, schedule, role) in usual.into_iter().chain(replacements) {
+        // A schedule named after a task whose name is refused is fixed with the task's name.
+        if crate::task::is_name(task_name) && !crate::task::is_name(&name) {
+            problems.add(
+                &name,
+                format!("a schedule's name has only {NAME_CHARACTERS}; give it another with .named(\"…\")"),
+            );
+        }
         let compiled = add_schedule(&name, &entry.task, schedule, role, zone.clone(), problems);
         if schedules.insert(name.clone(), compiled).is_some() {
             problems.add(&name, "two schedules have this name");
@@ -397,11 +447,12 @@ fn register(
     }
 }
 
-/// Why a task's `one_at_a_time_per` field cannot be read from its input: a name its input does not have.
+/// Why a task's `one_at_a_time_per` field cannot be read from its input: a name its input does not
+/// have as its type writes it, which is how the turn reads it from the stored input.
 fn one_at_a_time_per_problem(task: &crate::task::TaskSpec) -> Option<String> {
     let crate::task::Turn::OneAtATimePer(field) = task.limits.turn else { return None };
     let shape = task.input_shape();
-    let fields: Vec<&str> = shape.fields.iter().map(|shape| shape.name.as_str()).collect();
+    let fields: Vec<&str> = shape.fields.iter().map(crate::task::FieldShape::written_name).collect();
     if fields.contains(&field.0) {
         return None;
     }

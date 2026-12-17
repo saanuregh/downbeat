@@ -2,16 +2,13 @@
 
 use crate::support;
 
-use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{ALL_DELIVERED, App, Database, SOON, eventually, finished};
+use support::{ALL_DELIVERED, Database, SOON, eventually, finished, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn pruning_checks_a_locked_chain_again_as_the_data_is_then() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let mut chains = Vec::new();
     for n in [1, 2] {
         let run = client.start(noop, Number { n }).await.unwrap();
@@ -60,9 +57,7 @@ async fn chain_exists(database: &Database, chain: Uuid) -> bool {
 
 #[tokio::test]
 async fn a_change_committed_between_pruning_s_two_steps_keeps_the_chain() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(&database);
+    let (database, client, app) = started_app().await;
     let mut runs = Vec::new();
     for n in [1, 2] {
         let run = client.start(noop, Number { n }).await.unwrap().run_id();
@@ -75,11 +70,12 @@ async fn a_change_committed_between_pruning_s_two_steps_keeps_the_chain() {
         .execute(&database.pool)
         .await
         .unwrap();
-    let old: Uuid = sqlx::query_scalar("SELECT chain_id FROM downbeat.run_history WHERE run_id = $1")
-        .bind(runs[0])
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let old: Uuid =
+        sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+            .bind(runs[0])
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
 
     // Between taking the locks and removing, another connection commits a change that makes the
     // old chain one that may not go: a delivery its first run still owes.

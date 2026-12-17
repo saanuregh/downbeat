@@ -5,7 +5,7 @@ Read [docs/architecture.md](docs/architecture.md) first if you are changing the 
 ## Setup
 
 Requires **Linux** (workers use process groups, parent-death signals, and `/proc`),
-[mise](https://mise.jdx.dev) (pins `shellcheck` and `actionlint` in [`mise.toml`](mise.toml)),
+[mise](https://mise.jdx.dev) (pins `shellcheck`, `actionlint` and `cargo-audit` in [`mise.toml`](mise.toml)),
 Rust from [`rust-toolchain.toml`](rust-toolchain.toml), `python3`, and [Podman](https://podman.io)
 (runs a throwaway Postgres for tests — no running database or credentials needed).
 
@@ -22,9 +22,10 @@ mise.
 
 | Command | Purpose |
 | --- | --- |
-| `mise run check` | Full check suite: `rustfmt`, `clippy` (`-D warnings`), `shellcheck`, `actionlint`, `check-links`, `check-vocabulary`, `cargo doc -D warnings`, market example `check`, and `test-rust`. Run before opening a PR. |
+| `mise run check` | Full check suite: `rustfmt`, `clippy` (`-D warnings`), `shellcheck`, `check-links`, `check-vocabulary`, `cargo doc -D warnings`, market example `check`, `cargo package`, and `test-rust`; also `actionlint` and `cargo audit` when installed. Run before opening a PR. |
 | `mise run fmt` | Format Rust code. |
 | `mise run test-rust [args]` | Run Rust tests against a throwaway podman Postgres (`args` pass to `cargo test`). |
+| `mise run audit` | Check the dependencies for known vulnerabilities. |
 | `mise run demo` | Run the market example locally with a throwaway Postgres and console (no sign-in). |
 | `mise run measure` / `measure-scale` | Opt-in release benchmarks (`tests/e2e/tests/measure*.rs`). |
 
@@ -43,7 +44,9 @@ mise run test-rust -p downbeat schedule              # matching unit tests
   own database (`Database::fresh()`).
 - **Unit and compile tests** live beside the code (`#[cfg(test)]`), in
   [`crates/downbeat/tests/`](crates/downbeat/tests) (authoring, `check`, `trybuild` compile-fail),
-  and in [`tests/guide`](tests/guide) (compiles every `rust` block in `README.md` and `docs/`).
+  and in [`tests/guide`](tests/guide) (compiles every `rust` block in the READMEs and `docs/`).
+- `DEV_PG_IMAGE=docker.io/library/postgres:17.12` runs the tests on the oldest supported Postgres, as
+  CI also does. `E2E_CHAOS_SEED` replays a failed chaos test.
 - Worktrees share one Cargo build directory, so run e2e suites one worktree at a time.
 
 ## Code style
@@ -62,7 +65,9 @@ mise run test-rust -p downbeat schedule              # matching unit tests
 
 ## Adding a migration
 
-1. Add `crates/downbeat/migrations/000N_<what>.sql` with every object qualified by `downbeat.`.
+1. Add `crates/downbeat/migrations/000N_<what>.sql` with every object qualified by `downbeat.`
+   and every constraint named (`<table>_pk`, `<table>_<other table>_fk`, or what it ensures), on its
+   own line after the table's columns.
 2. Register it in `MIGRATIONS` in [`crates/downbeat/src/store/migrate.rs`](crates/downbeat/src/store/migrate.rs).
 3. Keep migrations additive for rolling deploys (set `breaking: true` only when older builds must
    refuse to start). Never edit a released migration. Cover it with an e2e test.
@@ -75,7 +80,8 @@ mise run test-rust -p downbeat schedule              # matching unit tests
 3. Push tag `v<version>`. [`.github/workflows/release.yml`](.github/workflows/release.yml) verifies
    the tag matches `Cargo.toml`, runs `mise-tasks/check`, publishes `downbeat-macros`,
    `downbeat-client`, and `downbeat` to crates.io via Trusted Publishing, and creates the GitHub
-   Release.
+   Release. A run that failed half way can be run again: it passes over the crates already
+   published.
 
 ## Pull requests
 

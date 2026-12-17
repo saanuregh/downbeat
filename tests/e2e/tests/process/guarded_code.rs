@@ -1,4 +1,4 @@
-//! Product code outside a child is guarded (spec 10.1): a panic while an input is decoded, hashed
+//! Product code outside a child is guarded: a panic while an input is decoded, hashed
 //! or read at start, in a start preview's condition, in `on_event`, or in marking as succeeded,
 //! costs only that call.
 
@@ -22,7 +22,10 @@ async fn a_condition_that_panics_in_a_start_preview_counts_as_false() {
     assert_eq!(panicked.false_conditions, ["calm does not accept this input"], "{panicked:?}");
     let calm: Preview = preview("fine").await.unwrap();
     assert!(calm.false_conditions.is_empty(), "the API still answers after the panic: {calm:?}");
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(runs, 0, "a preview creates nothing");
 }
 
@@ -42,18 +45,19 @@ async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
     let refused = rpc.client.call(mark("panic")).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refused.to_string().contains("panicked"), "the refusal says the decoding panicked: {refused}");
-    let still: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
-        .bind(failed)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let still: String =
+        sqlx::query_scalar("SELECT status FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+            .bind(failed)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(still, "failed");
 
     let marked = rpc.client.call_as::<Done>(mark("fine")).await;
     assert!(marked.is_ok(), "the RPC still works after the panic: {marked:?}");
 }
 
-// 10.1: decoding and hashing an input at start. Its `one_at_a_time_per` field is read from the stored input,
+// Decoding and hashing an input at start. Its `one_at_a_time_per` field is read from the stored input,
 // which runs no product code.
 #[tokio::test]
 async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_working() {
@@ -69,7 +73,10 @@ async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_work
             "{stage}: the answer says the input's code panicked: {refused}"
         );
     }
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!(runs, 0, "no run was created for a panicking input");
 
     let fine = rpc.start("takes_fragile", &json!({ "stage": "fine", "account": "a" })).send().await.unwrap();
@@ -77,7 +84,7 @@ async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_work
     assert_eq!(done.status, "succeeded", "the server still starts and runs work: {}", done.reason);
 }
 
-// 10.1: `on_event`, for a finished run and for an event. The test product's own callbacks cannot panic, so this hands
+// `on_event`, for a finished run and for an event. The test product's own callbacks cannot panic, so this hands
 // delivery a definition with the same pipelines and callbacks that do.
 #[tokio::test]
 async fn a_callback_that_panics_costs_only_that_delivery() {
@@ -120,7 +127,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     assert!((240.0..=360.0).contains(&event_ahead), "the event comes round again in five minutes: {event_ahead}");
 }
 
-// 10.1: a `dates` rule of the product that panics is the product's failure, not the request's:
+// A `dates` rule of the product that panics is the product's failure, not the request's:
 // `rule_failed`, wherever the rule is read.
 #[tokio::test]
 async fn a_panicking_dates_rule_answers_rule_failed() {

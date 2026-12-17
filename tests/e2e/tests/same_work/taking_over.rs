@@ -1,5 +1,5 @@
 //! A scheduled occurrence that asks for work another scheduled occurrence queued takes that run
-//! over while it is still queued (spec section 5, rules 5.2 and 5.5); any other join merges.
+//! over while it is still queued; any other join merges.
 
 use crate::support;
 
@@ -23,7 +23,7 @@ type TickerRun = (Uuid, i16, Timestamp, Option<Timestamp>);
 /// The one queued run of `ticker`.
 async fn the_ticker_run(pool: &PgPool) -> TickerRun {
     let runs: Vec<(Uuid, i16, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> =
-        sqlx::query_as("SELECT run_id, priority, due_at, expires_at FROM downbeat.run WHERE task_name = 'ticker'")
+        sqlx::query_as("SELECT run_id, priority, due_at, expires_at FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'ticker'")
             .fetch_all(pool)
             .await
             .unwrap();
@@ -53,14 +53,14 @@ async fn expire<S>(pool: &PgPool, definition: downbeat::Definition<S>, run: Uuid
         .unwrap();
     let engine = measure::Engine::new(definition).unwrap();
     assert_eq!(engine.sweep(pool).await, Vec::<String>::new());
-    sqlx::query_as("SELECT status, expired_quietly FROM downbeat.run_history WHERE run_id = $1")
+    sqlx::query_as("SELECT status, expired_quietly FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
         .bind(run)
         .fetch_one(pool)
         .await
         .unwrap()
 }
 
-// Rule 5.2: a schedule's next occurrence takes over its queued run, keeping the higher priority
+// A schedule's next occurrence takes over its queued run, keeping the higher priority
 // and never shrinking the run's expiry.
 #[tokio::test]
 async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority() {
@@ -90,7 +90,7 @@ async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority(
     assert_eq!(expires_at, Some(far_expiry), "take-over never shrinks an existing later expiry");
 }
 
-// Rule 5.2 and 5.5, one schedule: its next occurrence takes over its queued run. The run is due
+// One schedule: its next occurrence takes over its queued run. The run is due
 // at the later occurrence and expires one interval after it, still quietly; the earlier
 // occurrence is the one recorded as having made no run.
 #[tokio::test]
@@ -155,7 +155,7 @@ type WindowRunRow = (Uuid, Option<String>, jiff_sqlx::Timestamp, bool, Option<ji
 async fn the_window_run(pool: &PgPool) -> WindowRun {
     let runs: Vec<WindowRunRow> = sqlx::query_as(
         "SELECT run_id, schedule, due_at, run_at > now(), expires_at FROM downbeat.run
-          WHERE task_name = 'has_a_schedule_window'",
+          WHERE finished_at IS NULL AND task_name = 'has_a_schedule_window'",
     )
     .fetch_all(pool)
     .await
@@ -172,7 +172,7 @@ fn today_s_window() -> (Timestamp, Timestamp) {
     (utc_midnight(today), utc_at(today, Time::new(23, 59, 59, 0).unwrap()))
 }
 
-// Rule 5.2 and 5.5, two schedules: a scheduled occurrence that joins a queued run another schedule
+// Two schedules: a scheduled occurrence that joins a queued run another schedule
 // started takes it over, with its own due time and window, and the earlier occurrence is the one
 // that made no run, as the calendar shows.
 #[tokio::test]
@@ -184,15 +184,19 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
 
     fire_today(pool, "at_midnight_without_a_window").await;
     let (run, _, _, waits, expires_at) = the_window_run(pool).await;
-    assert!(!waits && expires_at.is_none(), "the first schedule's run may start now and never expires");
+    let a_day_from_now = Timestamp::now() + SignedDuration::from_hours(24);
+    assert!(
+        !waits && expires_at > Some(a_day_from_now - SignedDuration::from_mins(1)),
+        "the first schedule's run may start now and has its task's whole start_within: {expires_at:?}"
+    );
     fire_today(pool, "starts_by_the_evening").await;
 
-    let (taken, schedule, due_at, waits, expires_at) = the_window_run(pool).await;
+    let (taken, schedule, due_at, waits, kept_expiry) = the_window_run(pool).await;
     assert_eq!(taken, run, "the second schedule's occurrence joined the queued run");
     assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"), "the run is the later occurrence's");
     assert_eq!(due_at, midnight);
     assert!(!waits, "it still may start now");
-    assert_eq!(expires_at, None, "take-over widens expiry and never shrinks a durable run");
+    assert_eq!(kept_expiry, expires_at, "take-over keeps the later expiry");
     let earlier = ("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned());
     assert_eq!(no_runs(pool).await, vec![earlier], "only the earlier occurrence made no run");
 
@@ -215,7 +219,7 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     assert_eq!((later.run_id, later.status), (run, RunStatus::Expired), "{later:?}");
 }
 
-// Rule 5.2: a loud schedule may take over a quiet run, upgrading alerting, while a quiet schedule
+// A loud schedule may take over a quiet run, upgrading alerting, while a quiet schedule
 // joins a loud run without taking it over or silencing its expiry.
 #[tokio::test]
 async fn a_quiet_schedule_joins_a_loud_run_while_a_loud_schedule_takes_over_a_quiet_run() {
@@ -263,7 +267,7 @@ async fn a_quiet_schedule_joins_a_loud_run_while_a_loud_schedule_takes_over_a_qu
     assert_eq!(expire(pool, firing(), loud_run).await, ("expired".to_owned(), false));
 }
 
-// Rule 5.2: a scheduled occurrence that joins a run a person started merges into it as any
+// A scheduled occurrence that joins a run a person started merges into it as any
 // request does, and is the one recorded as having made no run.
 #[tokio::test]
 async fn a_scheduled_occurrence_that_joins_a_person_s_run_merges_into_it() {
@@ -281,37 +285,14 @@ async fn a_scheduled_occurrence_that_joins_a_person_s_run_merges_into_it() {
 
     fire_today(pool, "starts_by_the_evening").await;
     let (run, schedule, due_at, _, expires_at) = the_window_run(pool).await;
-    assert_eq!((run, schedule, expires_at), (started, None, None), "the run stays the person's, with no expiry");
+    assert_eq!((run, schedule), (started, None), "the run stays the person's");
+    assert!(expires_at > Some(Timestamp::now() + SignedDuration::from_hours(23)), "it keeps its own expiry");
     assert!(due_at > midnight, "it keeps the later due time, the start's: {due_at}");
     let joined = ("starts_by_the_evening".to_owned(), midnight, run, "joined".to_owned());
     assert_eq!(no_runs(pool).await, vec![joined]);
 }
 
-// Rule 5.2: a run already claimed, still being prepared, is not taken over: the occurrence that
-// joins it merges into it as any request does.
-#[tokio::test]
-async fn a_scheduled_occurrence_that_joins_a_claimed_run_merges_into_it() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    measure::register_schedules(pool, firing()).await.unwrap();
-    let (midnight, _) = today_s_window();
-    fire_today(pool, "starts_by_the_evening").await;
-    let (run, ..) = the_window_run(pool).await;
-    let claimed = measure::claim(pool, "default", &["has_a_schedule_window".to_owned()]).await.unwrap();
-    assert_eq!(claimed.map(|(id, _)| id), Some(run));
-
-    fire_today(pool, "starts_by_the_evening_quietly").await;
-    let (joined, schedule, ..) = the_window_run(pool).await;
-    assert_eq!(
-        (joined, schedule.as_deref()),
-        (run, Some("starts_by_the_evening")),
-        "the claimed run keeps its schedule"
-    );
-    let joined = ("starts_by_the_evening_quietly".to_owned(), midnight, run, "joined".to_owned());
-    assert_eq!(no_runs(pool).await, vec![joined]);
-}
-
-// Rule 5.2: only a later occurrence takes a run over. An earlier one, as when catching up after
+// Only a later occurrence takes a run over. An earlier one, as when catching up after
 // downtime fires it after a later occurrence's run is queued, joins the run as any request does.
 #[tokio::test]
 async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
@@ -330,14 +311,14 @@ async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
         .await
         .unwrap();
 
-    fire_today(pool, "starts_by_the_evening_quietly").await;
+    fire_today(pool, "at_midnight_without_a_window").await;
     let (joined, schedule, due_at, ..) = the_window_run(pool).await;
     assert_eq!(
         (joined, schedule.as_deref(), due_at),
         (run, Some("starts_by_the_evening"), later),
         "the run keeps its schedule and its later due time"
     );
-    let joined = ("starts_by_the_evening_quietly".to_owned(), midnight, run, "joined".to_owned());
+    let joined = ("at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned());
     assert_eq!(no_runs(pool).await, vec![joined]);
 }
 
@@ -350,7 +331,7 @@ async fn waiting_for_a_lock(pool: &PgPool, count: i64) {
     support::eventually(pool, &waiting, SOON).await;
 }
 
-// Rule 5.2 under concurrency: two schedules fire at once for the work a third one queued. The run's
+// Two schedules fire at once for the work a third one queued. The run's
 // row lock makes them take it over one after the other, so there is one run, the last one's, and
 // each earlier occurrence is recorded once.
 #[tokio::test]
@@ -367,7 +348,7 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
     let (one, other) = ("starts_by_the_evening", "starts_by_the_evening_quietly");
     due_today(pool, &[one, other]).await;
     let mut holds_the_run = pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1 FOR UPDATE")
         .bind(run)
         .execute(&mut *holds_the_run)
         .await
@@ -440,10 +421,10 @@ async fn a_manual_start_joining_a_scheduled_run_preserves_its_due_at() {
     assert_eq!(due_at, earlier_due, "manual join must not overwrite a scheduled run's due_at");
 }
 
-// A later scheduled occurrence joining a claimed (`running`, `calls = 0`) scheduled run must not
-// overwrite its `due_at` either.
+// A run already claimed, still being prepared (`running`, `calls = 0`), is not taken over: a later
+// occurrence that joins it leaves it its schedule and its `due_at`.
 #[tokio::test]
-async fn a_scheduled_occurrence_joining_a_claimed_run_preserves_its_due_at() {
+async fn a_scheduled_occurrence_that_joins_a_claimed_run_merges_into_it() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();

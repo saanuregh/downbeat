@@ -12,7 +12,10 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;
     let (run, chain): (uuid::Uuid, uuid::Uuid) =
-        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE finished_at IS NULL")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     let (_app, console) = local_console(&database).await;
 
     let screens = [
@@ -151,6 +154,16 @@ async fn in_local_mode_only_this_machines_own_names_on_its_port_are_answered() {
         .send()
         .await;
     assert_eq!(rpc.unwrap().status(), 403, "the local RPC key is guarded against DNS rebinding too");
+    let here = format!("127.0.0.1:{port}");
+    for (header, value) in [
+        ("forwarded", "for=192.0.2.60;proto=https"),
+        ("x-forwarded-for", "192.0.2.60"),
+        ("x-forwarded-host", "attacker.example"),
+        ("via", "1.1 proxy.example"),
+    ] {
+        let proxied = http.get(format!("{}/", console.base)).header("host", &here).header(header, value).send().await;
+        assert_eq!(proxied.unwrap().status(), 403, "a request through a proxy, with {header}");
+    }
     let health = http.get(format!("{}/healthz", console.base)).header("host", "attacker.example").send().await;
     assert_eq!(health.unwrap().status(), 200, "the health checks are not the console's");
 }

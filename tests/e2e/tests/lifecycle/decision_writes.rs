@@ -1,99 +1,127 @@
-//! A decision that cannot be written is tried again, then left to the reaper.
+//! A decision that cannot be written is tried again for as long as the worker holds the run's
+//! lease, and a database error before the call puts the run back at once.
 
 use crate::support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, finished};
+use sqlx::PgPool;
+use support::{App, Database, SOON, finished, until_run};
 
-#[tokio::test]
-async fn a_failed_write_of_a_decision_is_tried_again() {
-    let database = Database::fresh().await;
-    // A sequence counts the tries, because a counter row written in the failing transaction would
-    // be rolled back with it.
-    for statement in [
-        "CREATE SEQUENCE public.history_insert_tries",
-        "CREATE FUNCTION public.fail_twice() RETURNS trigger LANGUAGE plpgsql AS $$
+/// Makes the ending of an `echo` run fail its first `failing` tries. A sequence counts the
+/// tries, because a counter row written in the failing transaction would be rolled back with it.
+async fn refuse_endings(pool: &PgPool, failing: i64) {
+    let function = format!(
+        "CREATE FUNCTION public.refuse_ending() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.task_name = 'echo' AND nextval('public.history_insert_tries') <= 2 THEN
+             IF NEW.task_name = 'echo' AND nextval('public.ending_tries') <= {failing} THEN
                  RAISE EXCEPTION 'refused on purpose';
              END IF;
              RETURN NEW;
-         END $$",
-        "CREATE TRIGGER fail_twice BEFORE INSERT ON downbeat.run_history
-             FOR EACH ROW EXECUTE FUNCTION public.fail_twice()",
+         END $$"
+    );
+    for statement in [
+        "CREATE SEQUENCE public.ending_tries",
+        function.as_str(),
+        "CREATE TRIGGER refuse_ending BEFORE UPDATE ON downbeat.run
+             FOR EACH ROW WHEN (NEW.finished_at IS NOT NULL) EXECUTE FUNCTION public.refuse_ending()",
     ] {
-        sqlx::query(statement).execute(&database.pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(statement)).execute(pool).await.unwrap();
     }
+}
+
+async fn ending_tries(pool: &PgPool) -> i64 {
+    let (value, called): (i64, bool) =
+        sqlx::query_as("SELECT last_value, is_called FROM public.ending_tries").fetch_one(pool).await.unwrap();
+    if called { value } else { 0 }
+}
+
+// The test product's lease is three seconds. Five refused writes, backing off, take longer than
+// that, so the worker must keep renewing the lease while it tries, or the reaper takes the run.
+#[tokio::test]
+async fn a_decision_is_tried_again_for_as_long_as_the_lease_is_kept() {
+    let database = Database::fresh().await;
+    refuse_endings(&database.pool, 5).await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
 
-    let run = client.start(echo, Text { text: "written at last".into() }).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    let run = client.start(echo, Text { text: "written after an outage".into() }).await.unwrap();
+    let done = finished(&database.pool, run.run_id(), Duration::from_secs(40)).await;
+    assert_eq!(done.status, "succeeded", "the true ending was written: {}", done.reason);
     assert_eq!((done.calls, done.failures), (1, 0), "the worker wrote the ending itself, not the reaper");
-    let tries: i64 = sqlx::query_scalar("SELECT last_value FROM public.history_insert_tries")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(tries, 3, "the history row was inserted on the third try");
+    assert_eq!(ending_tries(&database.pool).await, 6, "the ending was written once, on the sixth try");
+}
+
+// Seven refused tries last longer than three of the test product's three-second leases.
+#[tokio::test]
+async fn a_worker_gives_up_a_decision_the_database_keeps_refusing() {
+    let database = Database::fresh().await;
+    refuse_endings(&database.pool, 7).await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(echo, Text { text: "refused for good".into() }).await.unwrap();
+    let done = finished(&database.pool, run.run_id(), Duration::from_secs(60)).await;
+    assert_eq!(done.status, "failed", "the reaper ended the run the worker gave up: {}", done.reason);
 }
 
 #[tokio::test]
-async fn a_decision_that_cannot_be_written_is_tried_three_times_a_second_apart_then_left_to_the_reaper() {
+async fn a_worker_stops_trying_to_write_a_decision_once_it_lost_the_run() {
     let database = Database::fresh().await;
+    refuse_endings(&database.pool, i64::MAX).await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::start(&database);
+
+    let run = client.start(echo, Text { text: "never written".into() }).await.unwrap().run_id();
+    let deadline = tokio::time::Instant::now() + SOON;
+    while ending_tries(&database.pool).await < 2 {
+        assert!(tokio::time::Instant::now() < deadline, "the worker did not try to write the ending");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Another holder takes the run: the worker's next heartbeat finds the fence moved.
+    sqlx::query("UPDATE downbeat.run SET fence = fence + 1 WHERE run_id = $1")
+        .bind(run)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    // A heartbeat (one second) notices the loss; a try already sent may still land after it.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let after_loss = ending_tries(&database.pool).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(ending_tries(&database.pool).await, after_loss, "the worker kept writing a run it had lost");
+}
+
+#[tokio::test]
+async fn a_database_error_before_the_call_puts_the_run_back_at_once() {
+    let database = Database::fresh().await;
+    // The function start's write fails once.
     for statement in [
-        "CREATE SEQUENCE public.history_insert_tries",
-        "CREATE FUNCTION public.fail_three_times() RETURNS trigger LANGUAGE plpgsql AS $$
+        "CREATE SEQUENCE public.start_tries",
+        "CREATE FUNCTION public.refuse_start() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.task_name = 'echo' AND nextval('public.history_insert_tries') <= 3 THEN
+             IF NEW.calls > OLD.calls AND nextval('public.start_tries') = 1 THEN
                  RAISE EXCEPTION 'refused on purpose';
              END IF;
              RETURN NEW;
          END $$",
-        "CREATE TRIGGER fail_three_times BEFORE INSERT ON downbeat.run_history
-             FOR EACH ROW EXECUTE FUNCTION public.fail_three_times()",
+        "CREATE TRIGGER refuse_start BEFORE UPDATE ON downbeat.run
+             FOR EACH ROW EXECUTE FUNCTION public.refuse_start()",
     ] {
         sqlx::query(statement).execute(&database.pool).await.unwrap();
     }
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::start(&database);
-    let run = client.start(echo, Text { text: "written by the second worker call".into() }).await.unwrap();
 
-    // A sequence is not rolled back with the failed insert, so watching it times each try.
-    let mut tries: Vec<Instant> = Vec::new();
-    let deadline = Instant::now() + SOON;
-    while tries.len() < 3 {
-        assert!(Instant::now() < deadline, "only {} tries were seen", tries.len());
-        let (value, called): (i64, bool) =
-            sqlx::query_as("SELECT last_value, is_called FROM public.history_insert_tries")
-                .fetch_one(&database.pool)
-                .await
-                .unwrap();
-        let seen = if called { usize::try_from(value).unwrap() } else { 0 };
-        while tries.len() < seen.min(3) {
-            tries.push(Instant::now());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    for pair in tries.windows(2) {
-        let gap = pair[1] - pair[0];
-        assert!(gap >= Duration::from_millis(800) && gap <= Duration::from_millis(2000), "tries were {gap:?} apart");
-    }
-
-    let done = finished(&database.pool, run.run_id(), Duration::from_secs(40)).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("crash")),
-        "the reaper took the run back after the worker gave up, with no attempt left: {}",
-        done.reason
-    );
-    assert_eq!(done.calls, 1, "the run was not called again");
-    let last: i64 = sqlx::query_scalar("SELECT last_value FROM public.history_insert_tries")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(last, 4, "the worker stopped after three tries; the fourth insert is the reaper's");
+    let run = client.start(echo, Text { text: "started on the second claim".into() }).await.unwrap().run_id();
+    until_run(
+        &database.pool,
+        run,
+        "status = 'queued' AND queued_because = 'no_free_worker' AND reason LIKE '%database error%'",
+    )
+    .await;
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!((done.calls, done.failures), (1, 0), "nothing was counted for the failed start");
 }

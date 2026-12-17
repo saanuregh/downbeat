@@ -47,7 +47,7 @@ pub(crate) async fn evaluate_db(
     }
 
     // Read every relevant pause (all, queue, task, schedule) in one bounded query.
-    let mut asked: Vec<(PauseKind, String)> = vec![(PauseKind::All, "all".to_owned())];
+    let mut asked: Vec<(PauseKind, String)> = vec![(PauseKind::All, PauseKind::EVERYTHING.to_owned())];
     let mut seen_queues: HashSet<&str> = HashSet::new();
     let mut seen_schedules: HashSet<&str> = HashSet::new();
     for (task, _, _) in &candidates {
@@ -107,8 +107,7 @@ pub(crate) async fn evaluate_db(
     override_schedules.dedup();
     let overrides_by_schedule: HashMap<String, Vec<ScheduleOverride>> = match range {
         Some((from, to)) if !override_schedules.is_empty() => {
-            let rows = overrides::in_range(pool, &override_schedules, from, to).await?;
-            plan::by_schedule(rows.into_iter().map(ScheduleOverride::from).collect())
+            plan::by_schedule(overrides::in_range(pool, &override_schedules, from, to).await?)
         }
         _ => HashMap::new(),
     };

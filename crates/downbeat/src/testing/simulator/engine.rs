@@ -3,25 +3,27 @@
 
 use std::time::Duration;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
-use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::Simulator;
-use super::types::{BackfillState, SimEvent, SimRun, SimRunStatus};
+use super::types::{SimEvent, SimNoRun, SimNoRunBecause, SimRun};
+use crate::conditions;
+use crate::evaluate::HandedOver;
 use crate::events::Event;
 use crate::reasons;
-use crate::registry::RegisteredTask;
-use crate::rpc::types::{QueuedBecause, StartedBy};
-use crate::store::runs::Timeout;
-use crate::task::{Outcome, ProgramSpec, Started, TaskError};
+use crate::rpc::types::{BackfillState, QueuedBecause, RunStatus, StartedBy};
+use crate::store::ending::Ending;
+use crate::store::runs::{Created, NewRun, Place, TakenFrom};
+use crate::task::{KeyedInput, TaskError};
+use crate::testing::record::Success;
+use crate::testing::test_run::Records;
 use crate::worker::CallEnding;
 
 /// Guard against runaway zero-duration loops at a single simulated instant.
 const MAX_SAME_INSTANT_STEPS: usize = 10_000;
-/// Full-outage watermark reset cap (matches `store/schedules.rs`).
-const OUTAGE_WATERMARK_CAP: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 pub(super) struct ScheduleState {
     pub(super) registered_at: Timestamp,
@@ -43,9 +45,7 @@ pub(super) struct ActiveBackfill {
     pub(super) id: i64,
     pub(super) task: &'static str,
     pub(super) schedule: Option<String>,
-    pub(super) input: Value,
-    pub(super) input_hash: String,
-    pub(super) turn_value: Option<String>,
+    pub(super) work: KeyedInput,
     pub(super) dates: Vec<Date>,
     pub(super) next_index: usize,
     pub(super) current_chain_id: Option<Uuid>,
@@ -61,102 +61,13 @@ pub(super) struct InFlightCall {
     pub(super) warnings: Vec<String>,
 }
 
-#[expect(clippy::struct_excessive_bools, reason = "independent run creation flags")]
-pub(super) struct NewSimRun {
-    pub(super) task: &'static str,
-    pub(super) queue: String,
-    pub(super) priority: i16,
-    pub(super) for_date: Date,
-    pub(super) started_by: StartedBy,
-    pub(super) actor: Option<String>,
-    pub(super) schedule: Option<String>,
-    pub(super) input: Option<Value>,
-    pub(super) input_hash: Option<String>,
-    pub(super) turn_key: Option<String>,
-    pub(super) joins_queued_work: bool,
-    pub(super) due_at: Timestamp,
-    pub(super) run_at: Timestamp,
-    pub(super) expires_at: Option<Timestamp>,
-    pub(super) dry_run: bool,
-    pub(super) ignore_conditions: bool,
-    pub(super) without_children: bool,
-    pub(super) timeout_override: Option<Timeout>,
-    pub(super) queued_because: Option<QueuedBecause>,
-    pub(super) queued_reason: Option<String>,
-    pub(super) chain_id: Option<Uuid>,
-    pub(super) parents: Vec<Uuid>,
-    pub(super) backfill_id: Option<i64>,
-}
-
-impl NewSimRun {
-    pub(super) fn for_task(task: &RegisteredTask, for_date: Date, started_by: StartedBy, now: Timestamp) -> Self {
-        let limits = &task.spec.limits;
-        NewSimRun {
-            task: task.spec.name,
-            queue: limits.queue.name().to_owned(),
-            priority: limits.priority,
-            for_date,
-            started_by,
-            actor: None,
-            schedule: None,
-            input: None,
-            input_hash: None,
-            turn_key: None,
-            joins_queued_work: true,
-            due_at: now,
-            run_at: now,
-            expires_at: None,
-            dry_run: false,
-            ignore_conditions: false,
-            without_children: false,
-            timeout_override: None,
-            queued_because: None,
-            queued_reason: None,
-            chain_id: None,
-            parents: Vec::new(),
-            backfill_id: None,
-        }
-    }
-}
-
-pub(super) enum EnqueueOutcome {
-    Created { run_id: Uuid, chain_id: Uuid },
-    Joined { run_id: Uuid, taken_from: Option<(String, Timestamp)> },
-}
-
-impl EnqueueOutcome {
-    pub(super) fn into_started(self) -> Started {
-        match self {
-            EnqueueOutcome::Created { run_id, .. } => Started::New(run_id),
-            EnqueueOutcome::Joined { run_id, .. } => Started::Joined(run_id),
-        }
-    }
-}
-
-pub(super) fn done_for(runs: &[SimRun], task_indices: &[usize], input_hash: &str, date: Date) -> Option<Uuid> {
-    task_indices
-        .iter()
-        .map(|&idx| &runs[idx])
-        .filter(|r| {
-            !r.dry_run
-                && r.status == SimRunStatus::Succeeded
-                && r.for_date == date
-                && r.input_hash.as_deref() == Some(input_hash)
-        })
-        .max_by_key(|r| (r.finished_at, r.seq))
-        .map(|r| r.run_id)
-}
-
 pub(super) struct StubCallOutput {
     pub(super) result: Result<Value, TaskError>,
-    pub(super) warnings: Vec<String>,
-    pub(super) progress: Vec<String>,
-    pub(super) checkpoints: Vec<Value>,
+    pub(super) records: Records,
 }
 
 pub(super) type ErasedStub = Box<dyn FnMut(&SimRun, Timestamp, &Value) -> StubCallOutput>;
 pub(super) type ErasedDuration = Box<dyn FnMut(&SimRun, Timestamp, &Value) -> Duration>;
-pub(super) type ProgramHandler = std::sync::Arc<std::sync::Mutex<Box<dyn FnMut(&ProgramSpec) -> Outcome<()> + Send>>>;
 
 impl Simulator {
     pub(super) fn next_uuid(&mut self) -> Uuid {
@@ -167,7 +78,8 @@ impl Simulator {
 
     pub(super) fn on_server_reconnected(&mut self) {
         let offline_since = self.server_offline_since.take().unwrap_or(self.now);
-        let reset_watermark = self.now.duration_since(offline_since) > OUTAGE_WATERMARK_CAP;
+        let reset_watermark =
+            crate::time::elapsed(offline_since, self.now) > crate::store::schedules::OUTAGE_CATCH_UP_LIMIT;
         for (name, state) in &mut self.schedules {
             let is_off = self
                 .registry
@@ -184,20 +96,66 @@ impl Simulator {
         self.next_watch_at = self.next_watch_at.min(self.now);
     }
 
-    pub(super) fn mark_run_finished(&mut self, idx: usize) {
+    /// Ends an unfinished run, as `store::ending::finish` does.
+    pub(super) fn end_run(&mut self, idx: usize, ending: Ending) {
+        let run = &mut self.runs[idx];
+        run.status = ending.status;
+        run.finished_at = Some(self.now);
+        run.queued_because = None;
+        run.skipped_because = ending.skipped_because;
+        run.failed_because = ending.failed_because;
+        run.reason = Some(ending.reason);
+        run.expired_quietly = ending.expired_quietly;
+        run.failures += u32::from(ending.failed_call);
+        run.output = ending.output;
+        run.warnings = ending.warnings.unwrap_or_default();
         self.active_run_indices.retain(|&active| active != idx);
+        self.told_of_ending(idx);
     }
 
-    pub(super) fn record_task_success(&mut self, task: &str, dry_run: bool, at: Timestamp) {
-        if dry_run {
+    /// Sends the event for a run that has ended and, when it succeeded, records the success and
+    /// creates what follows it.
+    pub(super) fn told_of_ending(&mut self, idx: usize) {
+        let run = &self.runs[idx];
+        self.events.push(SimEvent { at: self.now, event: Event::Finished(run.to_view(&self.registry)) });
+        if run.status != RunStatus::Succeeded {
             return;
         }
-        self.last_success_by_task.entry(task.to_owned()).and_modify(|prev| *prev = (*prev).max(at)).or_insert(at);
+        if !run.dry_run {
+            let parents = self.parents_of(run);
+            let success = Success {
+                id: run.run_id,
+                date: run.for_date,
+                input_hash: run.input_hash.clone().unwrap_or_default(),
+                turn_key: run.turn_key.clone().unwrap_or_default(),
+                parents: parents.tasks,
+                handed_over: parents.outputs,
+                finished_at: run.finished_at.unwrap_or(self.now),
+                succeeded_at: self.now,
+                in_backfill: self.in_backfill(run),
+            };
+            self.successes.add(&run.task, success);
+        }
+        if !run.without_children {
+            self.create_followers(idx);
+        }
+    }
+
+    /// The run's parent runs' tasks and outputs, in its link's order.
+    pub(super) fn parents_of(&self, run: &SimRun) -> HandedOver {
+        let parents = run.parents.iter().filter_map(|id| self.run(*id));
+        let (tasks, outputs) = parents.map(|run| (run.task.clone(), run.output.clone().unwrap_or(Value::Null))).unzip();
+        HandedOver { tasks, outputs }
+    }
+
+    /// Whether the run is in a backfill's chain.
+    pub(super) fn in_backfill(&self, run: &SimRun) -> bool {
+        self.chains.get(&run.chain_id).is_some_and(|chain| chain.backfill_id.is_some())
     }
 
     pub(super) fn unblock_waiting_turns(&mut self) {
         for &idx in &self.active_run_indices {
-            if self.runs[idx].status == SimRunStatus::Queued {
+            if self.runs[idx].status == RunStatus::Queued {
                 self.runs[idx].waiting_turn_blocked = false;
             }
         }
@@ -277,17 +235,10 @@ impl Simulator {
         if self.server_online || self.workers_online {
             for &idx in &self.active_run_indices {
                 let run = &self.runs[idx];
-                if run.status != SimRunStatus::Queued {
+                if run.status != RunStatus::Queued {
                     continue;
                 }
-                if let Some(exp) = run.expires_at {
-                    consider(exp);
-                }
-                if let Some(task) = self.registry.task(&run.task)
-                    && let Ok(deadline) = run.became_due().checked_add(task.spec.limits.start_within)
-                {
-                    consider(deadline);
-                }
+                consider(run.expires_at);
             }
         }
         if self.server_online {
@@ -299,7 +250,11 @@ impl Simulator {
             if self.has_watched_tasks {
                 consider(self.next_watch_at);
             }
-            if self.backfills.iter().any(|bf| bf.state == BackfillState::Running && self.backfill_ready(bf)) {
+            if self
+                .backfills
+                .iter()
+                .any(|backfill| backfill.state == BackfillState::Running && self.backfill_ready(backfill))
+            {
                 consider(self.now);
             }
         }
@@ -357,45 +312,31 @@ impl Simulator {
         acted
     }
 
+    /// Expires queued runs past their stored expiry as the reaper does (`reaper.rs`), each saying what it
+    /// waited for (`paused` when a pause holds it now).
     fn sweep_expired_runs(&mut self) -> bool {
         let mut expired: Vec<(usize, String, bool)> = Vec::new();
         for &idx in &self.active_run_indices {
             let run = &self.runs[idx];
-            if run.status != SimRunStatus::Queued {
+            if run.status != RunStatus::Queued {
                 continue;
             }
-            let due_at = run.due_at;
-            let expires_at = run.expires_at;
-            let became_due = run.became_due();
-            let queued_because = run.queued_because;
-            let reason = if let Some(exp) = expires_at.filter(|e| *e <= self.now) {
-                Some(reasons::expired(due_at, exp, &self.registry.zone, queued_because))
-            } else if let Some(task) = self.registry.task(&run.task)
-                && let Ok(deadline) = became_due.checked_add(task.spec.limits.start_within)
-                && deadline <= self.now
-            {
-                Some(reasons::expired(due_at, deadline, &self.registry.zone, queued_because))
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                let quietly = self.registry.expires_quietly(&run.task, run.schedule.as_deref());
-                expired.push((idx, reason, quietly));
+            if run.expires_at > self.now {
+                continue;
             }
+            let paused =
+                matches!(run.queued_because, None | Some(QueuedBecause::NoFreeWorker | QueuedBecause::ScheduledLater))
+                    && self.is_paused_for(&run.task, &run.queue);
+            let waited = if paused { Some(QueuedBecause::Paused) } else { run.queued_because };
+            let zone = &self.registry.zone;
+            let reason = reasons::expired(run.due_at, run.expires_at, zone, waited, run.reason.as_deref());
+            expired.push((idx, reason, self.registry.expires_quietly(&run.task, run.schedule.as_deref())));
         }
         if expired.is_empty() {
             return false;
         }
         for (idx, reason, quietly) in expired {
-            let run = &mut self.runs[idx];
-            run.status = SimRunStatus::Expired;
-            run.finished_at = Some(self.now);
-            run.queued_because = None;
-            run.expired_quietly = quietly;
-            run.reason = Some(reason);
-            let view = run.to_view(&self.registry);
-            self.events.push(SimEvent { at: self.now, event: Event::Finished(view) });
-            self.mark_run_finished(idx);
+            self.end_run(idx, Ending::expired(reason, quietly));
         }
         self.unblock_waiting_turns();
         true
@@ -403,5 +344,138 @@ impl Simulator {
 
     pub(super) fn queue_crash(&mut self, task: &'static str, exit_code: i32) {
         self.crashes.entry(task).or_default().push_back(exit_code);
+    }
+}
+
+/// Creating runs in memory as `store::runs` creates them in Postgres.
+impl Simulator {
+    /// Creates a run, or joins or takes over one queued for the same work, as
+    /// `store::runs::create_with_takeover` does.
+    pub(super) fn enqueue_run(&mut self, new: NewRun) -> Created {
+        let due_at = new.due_at.or(new.not_before).unwrap_or(self.now);
+        let run_at = new.not_before.unwrap_or(self.now);
+        let expires_at = conditions::expiry(new.expires_at, due_at, self.now, new.start_within);
+        let queued_because = new.not_before.map(|_| QueuedBecause::ScheduledLater);
+        if let Some(idx) = self.queued_for(&new) {
+            return self.join(idx, new, due_at, run_at, expires_at, queued_because);
+        }
+        let run_id = self.next_uuid();
+        let (chain_id, parents) = match new.place {
+            Place::Chain { chain_id, parents } => (chain_id, parents),
+            Place::NewChain { backfill_id, .. } => {
+                let chain = ChainState { backfill_id, ignore_conditions: new.ignore_conditions, cancelled: false };
+                let id = self.next_uuid();
+                self.chains.insert(id, chain);
+                (id, Vec::new())
+            }
+        };
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let idx = self.runs.len();
+        self.active_run_indices.push(idx);
+        self.run_index_by_id.insert(run_id, idx);
+        self.runs_by_task.entry(new.task.clone()).or_default().push(idx);
+        self.runs_by_chain.entry(chain_id).or_default().push(idx);
+        self.runs.push(SimRun {
+            run_id,
+            chain_id,
+            task: new.task,
+            queue: new.queue,
+            schedule: new.schedule,
+            for_date: new.for_date,
+            status: RunStatus::Queued,
+            started_by: new.started_by,
+            actor: new.actor,
+            priority: new.priority,
+            dry_run: new.dry_run,
+            ignore_conditions: new.ignore_conditions,
+            without_children: new.without_children,
+            due_at,
+            created_at: self.now,
+            run_at,
+            expires_at,
+            started_at: None,
+            finished_at: None,
+            calls: 0,
+            failures: 0,
+            expired_quietly: false,
+            queued_because,
+            skipped_because: None,
+            failed_because: None,
+            reason: new.reason,
+            input: new.input,
+            output: None,
+            warnings: Vec::new(),
+            progress: Vec::new(),
+            checkpoints: Vec::new(),
+            programs: Vec::new(),
+            marked_at: None,
+            parents,
+            input_hash: new.input_hash,
+            turn_key: new.turn_key,
+            joins_queued_work: new.joins_queued_work,
+            timeout_override: new.timeout_override,
+            seq,
+            waiting_turn_blocked: false,
+        });
+        Created::New { run_id, chain_id }
+    }
+
+    /// The queued run of the same work that `new` joins, if any.
+    fn queued_for(&self, new: &NewRun) -> Option<usize> {
+        new.input_hash.as_ref().filter(|_| new.joins_queued_work)?;
+        self.active_run_indices.iter().copied().find(|&i| {
+            let run = &self.runs[i];
+            run.calls == 0
+                && run.joins_queued_work
+                && run.status == RunStatus::Queued
+                && run.task == new.task
+                && run.for_date == new.for_date
+                && run.input_hash == new.input_hash
+        })
+    }
+
+    fn join(
+        &mut self,
+        idx: usize,
+        new: NewRun,
+        due_at: Timestamp,
+        run_at: Timestamp,
+        expires_at: Timestamp,
+        queued_because: Option<QueuedBecause>,
+    ) -> Created {
+        let quiet = |schedule: Option<&str>| self.registry.expires_quietly(&new.task, schedule);
+        let existing = &mut self.runs[idx];
+        let (run_id, chain_id) = (existing.run_id, existing.chain_id);
+        existing.priority = existing.priority.max(new.priority);
+        existing.expires_at = existing.expires_at.max(expires_at);
+        if existing.queued_because != Some(QueuedBecause::ScheduledLater) && run_at < existing.run_at {
+            existing.run_at = run_at;
+            existing.queued_because = queued_because;
+            existing.reason = new.reason;
+        }
+        let Some(earlier) = existing.schedule.clone() else {
+            existing.due_at = existing.due_at.max(due_at);
+            return Created::Joined { run_id, chain_id, taken_from: None };
+        };
+        let both_scheduled = new.started_by == StartedBy::Schedule && existing.started_by == StartedBy::Schedule;
+        let takes_over =
+            both_scheduled && due_at >= existing.due_at && (quiet(Some(&earlier)) || !quiet(new.schedule.as_deref()));
+        let taken_from = takes_over.then_some(TakenFrom { schedule: earlier, due_at: existing.due_at });
+        if takes_over {
+            existing.schedule = new.schedule;
+            existing.due_at = due_at;
+        }
+        Created::Joined { run_id, chain_id, taken_from }
+    }
+
+    pub(super) fn record_no_run(
+        &mut self,
+        (schedule, due_at): (String, Timestamp),
+        run_id: Uuid,
+        because: SimNoRunBecause,
+        taken_by: Option<(String, Timestamp)>,
+    ) {
+        self.no_runs.push(SimNoRun { schedule, due_at, run_id, at: self.now, because, taken_by });
     }
 }

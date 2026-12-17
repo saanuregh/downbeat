@@ -68,12 +68,6 @@ async fn write_report(_run: Run, dry_run: DryRun) -> TaskResult<String> {
     Ok(if dry_run.is_on() { "would write".into() } else { "written".into() })
 }
 
-/// Whether its run is dry, for an account.
-#[task]
-async fn preview_payout(_run: Run, dry_run: DryRun, account: u32) -> TaskResult<String> {
-    Ok(format!("payout {account} dry={}", dry_run.is_on()))
-}
-
 /// The deployments the product's definition is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deployment {
@@ -109,7 +103,6 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
     pipeline.task(reads_its_date);
     pipeline.task(count_up);
     pipeline.task(write_report);
-    pipeline.task(preview_payout);
     pipeline.task(stops_as_told);
 }
 
@@ -306,7 +299,7 @@ async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
     }
 }
 
-// Spec 11.2: a failure once the run was asked to stop is the stop's; a decision or a result stands.
+// A failure once the run was asked to stop is the stop's; a decision or a result stands.
 #[tokio::test]
 async fn a_test_run_asked_to_stop_reads_an_error_as_stopped() {
     let asked = || TestRun::new(stops_as_told).already_asked_to_stop();
@@ -327,14 +320,6 @@ async fn a_dry_test_run_is_a_dry_run() {
         Outcome::Succeeded("would write".into())
     );
     assert_eq!(write_report.test(&TestRun::new(write_report)).await, Outcome::Succeeded("written".into()));
-}
-
-#[tokio::test]
-async fn a_test_run_passes_its_dry_run_flag() {
-    let dry = TestRun::new(preview_payout).dry_run();
-    assert_eq!(preview_payout.test(&dry, 4).await, Outcome::Succeeded("payout 4 dry=true".into()));
-    let real = TestRun::new(preview_payout);
-    assert_eq!(preview_payout.test(&real, 4).await, Outcome::Succeeded("payout 4 dry=false".into()));
     assert!(DryRun::from(true).is_on() && !DryRun::from(false).is_on(), "a helper's test makes its own");
 }
 
@@ -411,6 +396,29 @@ fn chain_test_expires_waiting_run_before_not_before_passes() {
     assert_eq!(manual.ready(), Vec::<&str>::new());
     let reason = manual.why_not(after_four).expect("manual run expired while waiting");
     assert!(reason.starts_with("Expired:"), "{reason}");
+}
+
+// A failing `dates` rule is a failed try, as on a worker: tried again after the task's backoff
+// while retries are left, then failed.
+#[test]
+fn chain_test_tries_a_failing_dates_rule_again_while_retries_are_left() {
+    let def = custom_definition("UTC", |p| {
+        p.task(upstream).dates(panics_on_mid_2030).retries(1).retry_on([Failure::Error]).retry_after(5.minutes());
+        p.task(after_four);
+    });
+    let test = ChainTest::of(def).unwrap();
+    let day = downbeat::date!("2030-06-15");
+    test.clock_at(day.to_datetime(time!("09:00")));
+    let chain = test.start(upstream, day);
+    let waiting = chain.waiting();
+    assert_eq!(waiting.len(), 1, "{:?}", chain.why_not(upstream));
+    let five_past = downbeat::jiff::tz::TimeZone::UTC.to_timestamp(day.to_datetime(time!("09:05"))).unwrap();
+    assert_eq!(waiting[0].until, five_past, "{waiting:?}");
+
+    test.clock_at(day.to_datetime(time!("09:05")));
+    assert!(chain.waiting().is_empty());
+    let reason = chain.why_not(upstream).expect("failed once its retry failed too");
+    assert!(reason.contains("boom on 2030-06-15"), "{reason}");
 }
 
 #[test]

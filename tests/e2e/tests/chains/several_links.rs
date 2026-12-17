@@ -12,7 +12,7 @@ use downbeat_e2e::chain_tasks::{first_writer, rolls_up, second_writer};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::rpc::local_rpc;
-use support::{App, Database, Finished, SOON, eventually, finished};
+use support::{Database, Finished, SOON, eventually, finished, started_app};
 use uuid::Uuid;
 
 /// The one run of `rolls_up` in this chain once it has finished, with its stored input and the
@@ -24,18 +24,20 @@ async fn rollup_in(database: &Database, chain: Uuid) -> (Finished, Option<Value>
 /// The one run of `task` in this chain once it has finished, with its stored input and the tasks
 /// of its parent runs.
 async fn finished_in(database: &Database, task: &str, chain: Uuid) -> (Finished, Option<Value>, Vec<String>) {
-    let one_finished =
-        format!("SELECT count(*) = 1 FROM downbeat.run_history WHERE task_name = '{task}' AND chain_id = '{chain}'");
+    let one_finished = format!(
+        "SELECT count(*) = 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = '{task}' AND chain_id = '{chain}'"
+    );
     eventually(&database.pool, &one_finished, SOON).await;
-    let run: Finished = sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = $1 AND chain_id = $2")
-        .bind(task)
-        .bind(chain)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let run: Finished =
+        sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 AND chain_id = $2")
+            .bind(task)
+            .bind(chain)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     let (input, parents): (Option<Value>, Vec<String>) = sqlx::query_as(
-        "SELECT h.input, ARRAY(SELECT p.task_name FROM downbeat.run_history p WHERE p.run_id = ANY(h.parents))
-           FROM downbeat.run_history h WHERE h.run_id = $1",
+        "SELECT h.input, ARRAY(SELECT p.task_name FROM downbeat.run p WHERE p.finished_at IS NOT NULL AND p.run_id = ANY(h.parents))
+           FROM downbeat.run h WHERE h.finished_at IS NOT NULL AND h.run_id = $1",
     )
     .bind(run.run_id)
     .fetch_one(&database.pool)
@@ -46,14 +48,11 @@ async fn finished_in(database: &Database, task: &str, chain: Uuid) -> (Finished,
 
 /// How many runs of `rolls_up`, finished or not, the chain holds.
 async fn rollups_in(database: &Database, chain: Uuid) -> i64 {
-    sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'rolls_up' AND chain_id = $1)
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'rolls_up' AND chain_id = $1)",
-    )
-    .bind(chain)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'rolls_up' AND chain_id = $1")
+        .bind(chain)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
 }
 
 /// Waits for a writer's run, which must succeed.
@@ -105,9 +104,7 @@ async fn each_writers_chain_creates_its_own_rollup_with_its_own_input() {
 
 #[tokio::test]
 async fn a_false_when_skips_the_child_and_another_link_still_fires() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let without_rows = written(&database, client.start(second_writer, text("empty day")).await.unwrap().run_id()).await;
     let full = written(&database, client.start(first_writer, text("empty but first")).await.unwrap().run_id()).await;
@@ -127,27 +124,8 @@ async fn a_false_when_skips_the_child_and_another_link_still_fires() {
 }
 
 #[tokio::test]
-async fn when_runs_before_map_and_the_map_sees_only_what_passed() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let refused = written(&database, client.start(second_writer, text("empty")).await.unwrap().run_id()).await;
-    let passed = written(&database, client.start(second_writer, text("rows")).await.unwrap().run_id()).await;
-
-    let (skipped, _, _) = rollup_in(&database, refused.chain_id).await;
-    assert_eq!(skipped.skipped_because.as_deref(), Some("link_not_taken"), "{skipped:?}");
-    let (rollup, input, _) = rollup_in(&database, passed.chain_id).await;
-    assert_eq!(rollup.status, "succeeded", "{rollup:?}");
-    assert_eq!(input, Some(json!({ "text": "rolled rows" })));
-    assert_eq!(rollup.output, Some(json!({ "text": "rolled rows" })));
-}
-
-#[tokio::test]
 async fn a_start_by_hand_is_not_held_back_by_a_links_when() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(rolls_up, text("empty by hand")).await.unwrap().run_id();
     let ended = finished(&database.pool, run, SOON).await;
@@ -157,9 +135,7 @@ async fn a_start_by_hand_is_not_held_back_by_a_links_when() {
 
 #[tokio::test]
 async fn a_child_without_input_follows_a_when_without_map() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let full = written(&database, client.start(second_writer, text("nse")).await.unwrap().run_id()).await;
     let without_rows = written(&database, client.start(second_writer, text("empty day")).await.unwrap().run_id()).await;

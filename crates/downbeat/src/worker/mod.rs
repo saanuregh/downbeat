@@ -7,27 +7,32 @@ mod child_handle;
 mod decide;
 mod lease;
 mod prepare;
+mod record;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
+use crate::rpc::types::{FailedBecause, QueuedBecause, SkippedBecause};
 use jiff::Timestamp;
 use sqlx::PgPool;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store::claim::{self, Claimed, Counts, FunctionStart, Held, Requeue};
-use crate::store::ending::{self, Ending};
+use crate::store::ending::Ending;
 use crate::store::runs::RunRow;
 use crate::store::workers;
+#[cfg(feature = "testing")]
 pub(crate) use call::CallEnding;
 use child_handle::ChildHandle;
-use decide::{CallFacts, CallFailure, decide, unreachable};
-pub(crate) use decide::{DecisionEnv, decide_date_rule_failed, decide_pure};
+use decide::{CallFacts, decide, unreachable};
+#[cfg(feature = "testing")]
+pub(crate) use decide::{DecisionEnv, decide_fate, decide_pure};
 use lease::Lease;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
@@ -56,6 +61,9 @@ pub(crate) struct WorkerContext {
 pub(crate) enum Decision {
     End(Ending),
     Requeue(Requeue),
+    /// Put the run back after a database error or a stop before its function was called. Tried
+    /// once: if that write fails too, the lease lapses and the reaper takes the run back.
+    PutBack(Requeue),
     /// The worker no longer holds the run, or cannot write: record nothing.
     Nothing,
 }
@@ -72,10 +80,23 @@ impl Decision {
         })
     }
 
+    /// Nothing was called yet, so nothing counts, and the run goes back to be claimed after `delay`.
+    fn put_back(delay: Duration, reason: &str) -> Decision {
+        Decision::PutBack(Requeue {
+            delay,
+            until: None,
+            because: QueuedBecause::NoFreeWorker,
+            reason: reasons::requeued(reason),
+            counts: Counts::Neither,
+            call: None,
+        })
+    }
+
     #[allow(clippy::needless_pass_by_value)] // Used as `map_err(Decision::database)`.
     fn database(error: sqlx::Error) -> Decision {
-        tracing::error!(%error, "a database error while handling a run; its lease will lapse and it will be retried");
-        Decision::Nothing
+        tracing::error!(%error, "a database error before a run's function was called; putting the run back");
+        let reason = format!("a database error stopped the run before its function was called ({error})");
+        Decision::put_back(Duration::from_secs(5), &reason)
     }
 }
 
@@ -103,11 +124,13 @@ pub(crate) async fn serve(
     register(&context, &queues).await?;
     tracing::info!(worker = %context.id, ?queues, "worker started");
 
-    let refresher = tokio::spawn(refresh(Arc::clone(&context)));
+    let refresher = tokio::spawn(refresh(Arc::clone(&context), queues_json(&queues)));
     let mut slots = tokio::task::JoinSet::new();
+    let mut polling: HashMap<&str, Arc<tokio::sync::Mutex<()>>> = HashMap::new();
     for (queue, count) in &queues {
+        let polling = polling.entry(queue.as_str()).or_default();
         for _ in 0..*count {
-            slots.spawn(serve_slot(Arc::clone(&context), queue.clone()));
+            slots.spawn(serve_slot(Arc::clone(&context), queue.clone(), Arc::clone(polling)));
         }
     }
 
@@ -122,6 +145,9 @@ pub(crate) async fn serve(
         })
         .await;
     }
+    // A slot still trying to write a decision stops here, so the worker keeps to `stop_within`: its
+    // lease lapses, and the reaper takes its run back.
+    slots.shutdown().await;
     refresher.abort();
     workers::remove(&pool, &context.id).await?;
     tracing::info!(worker = %context.id, "worker stopped");
@@ -146,39 +172,69 @@ fn warn_of_unused_queues(registry: &Registry, queues: &[(String, u32)]) {
     }
 }
 
-async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {
-    let queues: serde_json::Map<String, serde_json::Value> =
-        queues.iter().map(|(name, slots)| (name.clone(), (*slots).into())).collect();
-    workers::register(&context.pool, &context.id, serde_json::Value::Object(queues), &context.build).await
+/// The queues with their slots, as the worker's row stores them.
+fn queues_json(queues: &[(String, u32)]) -> serde_json::Value {
+    serde_json::Value::Object(queues.iter().map(|(name, slots)| (name.clone(), (*slots).into())).collect())
 }
 
-async fn refresh(context: Arc<WorkerContext>) {
+async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {
+    workers::seen(&context.pool, &context.id, &queues_json(queues), &context.build).await
+}
+
+async fn refresh(context: Arc<WorkerContext>, queues: serde_json::Value) {
     let mut tick = tokio::time::interval(context.registry.settings.heartbeat);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(error) = workers::refresh(&context.leases, &context.id).await {
+        if let Err(error) = workers::seen(&context.leases, &context.id, &queues, &context.build).await {
             tracing::warn!(%error, "the worker's own heartbeat failed");
         }
     }
 }
 
-/// One slot: claim a run from its queue, execute it, repeat.
-async fn serve_slot(context: Arc<WorkerContext>, queue: String) {
-    let settings = &context.registry.settings;
-    while !context.shutdown.stop_claiming.is_cancelled() {
-        match claim::claim(&context.pool, &queue, &context.id, settings.lease, &context.tasks).await {
-            Ok(Some(claimed)) => execute(&context, claimed).await,
-            Ok(None) => {
-                tokio::select! {
-                    () = tokio::time::sleep(settings.poll) => {}
-                    () = context.shutdown.stop_claiming.cancelled() => {}
-                }
+/// One slot: claim a run from its queue, execute it, repeat. A slot that finds nothing waits for
+/// `polling`, the queue's turn to poll, so the idle slots of a queue send one claim a `poll`
+/// between them; the slot that holds it hands it on as soon as it claims a run, so the next idle
+/// slot claims at once and a burst fills every slot.
+async fn serve_slot(context: Arc<WorkerContext>, queue: String, polling: Arc<tokio::sync::Mutex<()>>) {
+    let stop = &context.shutdown.stop_claiming;
+    while !stop.is_cancelled() {
+        if let Some(claim) = claim_once(&context, &queue).await {
+            execute(&context, claim).await;
+            continue;
+        }
+        let turn = tokio::select! {
+            turn = polling.lock() => turn,
+            () = stop.cancelled() => return,
+        };
+        loop {
+            if let Some(claim) = claim_once(&context, &queue).await {
+                drop(turn);
+                execute(&context, claim).await;
+                break;
             }
-            Err(error) => {
-                tracing::warn!(%error, queue, "claiming failed");
-                tokio::time::sleep(settings.poll).await;
+            tokio::select! {
+                () = tokio::time::sleep(context.registry.settings.poll) => {}
+                () = stop.cancelled() => return,
             }
+        }
+    }
+}
+
+/// A claimed run, and when the claim was sent: the lease runs from then.
+struct Claim {
+    claimed: Claimed,
+    sent: Instant,
+}
+
+/// Claims a run from the queue, if one is due; a failure is logged and claims nothing.
+async fn claim_once(context: &WorkerContext, queue: &str) -> Option<Claim> {
+    let sent = Instant::now();
+    match claim::claim(&context.pool, queue, &context.id, context.registry.settings.lease, &context.tasks).await {
+        Ok(claimed) => claimed.map(|claimed| Claim { claimed, sent }),
+        Err(error) => {
+            tracing::warn!(%error, queue, "claiming failed");
+            None
         }
     }
 }
@@ -201,14 +257,19 @@ impl DbClock {
     }
 }
 
-/// Executes one claimed run and records how its turn ended.
-async fn execute(context: &WorkerContext, claimed: Claimed) {
-    let Claimed { run, chain_ignores_conditions, db_now } = claimed;
+/// Executes one claimed run and records how its turn ended. The lease is kept until the decision is
+/// written.
+async fn execute(context: &WorkerContext, claim: Claim) {
+    let Claim { claimed: Claimed { run, chain_ignores_conditions, db_now }, sent } = claim;
     let clock = DbClock::from_claim(db_now);
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
-    let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease);
+    let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease, sent);
     let decision = match context.registry.task(&run.task_name) {
+        // The worker began to stop while the claim was in flight.
+        _ if context.shutdown.stop_claiming.is_cancelled() => {
+            Decision::put_back(Duration::ZERO, "the worker began to stop as it claimed the run")
+        }
         // A run queued before a deploy switched its task off; the task's own code is not called.
         Some(task) if let Some(reason) = task.off() => {
             Decision::End(Ending::skipped(SkippedBecause::TaskSkipped, reasons::skipped_off(task.spec.name, reason)))
@@ -221,8 +282,7 @@ async fn execute(context: &WorkerContext, claimed: Claimed) {
         Some(task) => drive(context, &run, chain_ignores_conditions, task, &mut lease, clock).await,
         None => Decision::child_failed("this worker's build does not have the task"),
     };
-    drop(lease);
-    record(context, &run, decision).await;
+    record::record(context, &run, decision, &mut lease).await;
 }
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
@@ -253,11 +313,18 @@ async fn drive(
     };
 
     // The child is started before the turn, so a child that fails to start never leaves a run that
-    // holds its turn without having been called.
-    let mut child = match ChildHandle::start(&context.spawner, context.registry.settings.child_ready_within).await {
-        Ok(child) => child,
-        Err(error) => {
+    // holds its turn without having been called. A cancel, a lost lease or a shutdown ends the wait
+    // for it, so a run stopped meanwhile is never called.
+    let starting = ChildHandle::start(&context.spawner, context.registry.settings.child_ready_within);
+    let started_at = clock.now();
+    let mut child = match call::watched(lease, None, &context.shutdown.stop_running, starting).await {
+        Ok(Ok(child)) => child,
+        Ok(Err(error)) => {
             return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
+        }
+        Err(unfinished) => {
+            let facts = CallFacts::new(context, task, run, started_at, clock.now());
+            return prepare::cut_short(context, run, &facts, unfinished);
         }
     };
 
@@ -295,53 +362,6 @@ fn waiting_turn(task: &RegisteredTask) -> Decision {
         counts: Counts::Neither,
         call: None,
     })
-}
-
-/// Writes the decision, fenced. A failed write is tried twice more, a second apart; after that
-/// the lease lapses and the reaper takes the run back. A re-queue that turns into a cancel is not
-/// a failed write, so it does not use up a try.
-async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision) {
-    const TRIES: u32 = 3;
-    let held = Held { run_id: run.run_id, fence: run.fence };
-    let mut failed_writes = 0;
-    loop {
-        let result = match &decision {
-            Decision::Nothing => return,
-            Decision::End(ending) => ending::end_for_task(
-                &context.pool,
-                &context.registry,
-                &run.task_name,
-                run.run_id,
-                run.chain_id,
-                run.fence,
-                ending.clone(),
-            )
-            .await
-            .map(|_| None),
-            Decision::Requeue(requeue) => {
-                claim::requeue(&context.pool, held, requeue).await.map(|answer| match answer {
-                    // Someone asked for a cancel while the function ran: the run ends instead.
-                    claim::Requeued::CancelRequested(by) => {
-                        Some(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by)).with_call(requeue.call.clone()))
-                    }
-                    claim::Requeued::Queued | claim::Requeued::Lost => None,
-                })
-            }
-        };
-        match result {
-            Ok(Some(cancelled)) => decision = Decision::End(cancelled),
-            Ok(None) => break,
-            Err(error) if failed_writes + 1 < TRIES => {
-                failed_writes += 1;
-                tracing::warn!(%error, run_id = %run.run_id, "recording a run's ending failed; trying again");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            Err(error) => {
-                tracing::error!(%error, run_id = %run.run_id, "recording a run's ending failed; its lease will lapse");
-                break;
-            }
-        }
-    }
 }
 
 /// `<host>-<process id>-<4 hex digits>`; `health` reads the host back out of it.

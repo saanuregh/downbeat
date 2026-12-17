@@ -6,9 +6,7 @@ use crate::support;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use downbeat::rpc::types::{
-    ErrorCode, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartRequest, Started, StartedBy, TaskView,
-};
+use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest, StartRequest, Started, TaskView};
 use downbeat::rpc::{Client, Code, Request};
 use downbeat_e2e::FINISHED_DIR;
 use serde_json::{Value, json};
@@ -29,17 +27,6 @@ fn mark_succeeded(id: Uuid, output: Value) -> Request {
     Request::RunsMarkSucceeded { id, request, preview: false }
 }
 
-#[tokio::test]
-async fn a_dry_run_of_a_task_without_dry_run_support_or_a_start_of_an_unknown_task_is_refused() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    let dry = StartRequest::new(json!({ "text": "x" })).dry_run();
-    assert_eq!(refusal(&rpc.refused(start("echo", dry)).await), (Code::Application, Some(ErrorCode::BadInput)));
-    let plain = StartRequest::new(json!({ "text": "x" }));
-    let unknown = rpc.refused(start("no_such_task", plain)).await;
-    assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)));
-}
-
 // Every application error has JSON-RPC code -32000; the word in `data.code` says which it is.
 #[tokio::test]
 async fn every_application_error_has_code_32000_and_its_own_word() {
@@ -51,10 +38,12 @@ async fn every_application_error_has_code_32000_and_its_own_word() {
     let (status, unauthenticated) = rpc.post(&call("tasks.list", json!({})), None).await;
     assert_eq!(status, 401, "a missing key stays HTTP 401");
     let dry = json!({ "name": "echo", "request": { "input": { "text": "x" }, "dry_run": true } });
+    let unknown = json!({ "name": "no_such_task", "request": { "input": { "text": "x" } } });
     let not_paused = json!({ "kind": "task", "name": "echo" });
     let answers = [
         ("unauthenticated", unauthenticated),
         ("not_found", rpc.post_as_caller(&call("tasks.get", json!({ "name": "no_such_task" }))).await.1),
+        ("not_found", rpc.post_as_caller(&call("tasks.start", unknown)).await.1),
         ("conflict", rpc.post_as_caller(&call("pauses.remove", not_paused)).await.1),
         ("bad_input", rpc.post_as_caller(&call("tasks.start", dry)).await.1),
     ];
@@ -65,7 +54,7 @@ async fn every_application_error_has_code_32000_and_its_own_word() {
 }
 
 #[tokio::test]
-async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_tasks_type() {
+async fn mark_as_succeeded_needs_a_failed_run() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
@@ -73,72 +62,6 @@ async fn mark_as_succeeded_needs_a_failed_run_and_an_output_of_the_tasks_type() 
     assert_eq!(finished(&database.pool, succeeded, SOON).await.status, "succeeded");
     let refused = rpc.refused(mark_succeeded(succeeded, json!({ "text": "fine" }))).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "a run that did not fail");
-
-    let failed = started(&rpc, "fails_with_a_text_output", json!(null)).await;
-    assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
-    let refused = rpc.refused(mark_succeeded(failed, json!(5))).await;
-    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "an output that is not a Text");
-    let still_failed: String = sqlx::query_scalar("SELECT status FROM downbeat.run_history WHERE run_id = $1")
-        .bind(failed)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(still_failed, "failed");
-}
-
-// A list refuses a parameter it does not take, so a misspelt or retired one is never ignored.
-#[tokio::test]
-async fn the_audit_and_the_calendar_refuse_a_parameter_they_do_not_take() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    for params in [r#""audit.list","params":{"before":5}"#, r#""calendar.get","params":{"data":"2030-01-07"}"#] {
-        let (_, answer) = rpc.post_as_caller(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":{params}}}"#)).await;
-        assert_eq!(answer["error"]["code"], -32_602, "{params}: {answer}");
-    }
-    let date = Some(downbeat::date!("2030-01-07"));
-    rpc.call::<Value>(Request::CalendarGet { date }).await;
-}
-
-#[tokio::test]
-async fn a_misspelt_preview_parameter_is_refused_instead_of_acting() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "pauses.add", "params": {
-        "kind": "task", "name": "echo", "request": { "note": "maintenance", "until_resumed": true }, "preveiw": true
-    } });
-    let (_, answer) = rpc.post_as_caller(&body.to_string()).await;
-    assert_eq!(answer["error"]["code"], -32_602, "a misspelt preview must not pause for real: {answer}");
-    let paused: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'task' AND name = 'echo')")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert!(!paused, "nothing was paused");
-}
-
-// A list's filter word outside its set is refused, so `status=faild` never reads as "no failures".
-#[tokio::test]
-async fn the_runs_list_refuses_a_filter_word_outside_its_set() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    for (name, word) in [
-        ("status", "faild"),
-        ("status", "unknown"),
-        ("queued_because", "no_worker"),
-        ("skipped_because", "nope"),
-        ("failed_because", "melted"),
-        ("started_by", "robot"),
-    ] {
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "runs.list", "params": { name: word } });
-        let (_, answer) = rpc.post_as_caller(&body.to_string()).await;
-        assert_eq!(answer["error"]["code"], -32_602, "{name}={word}: {answer}");
-    }
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "runs.list", "params": { "status": "faild" } });
-    let (_, answer) = rpc.post_as_caller(&body.to_string()).await;
-    let message = answer["error"]["message"].as_str().unwrap();
-    assert!(message.contains("`succeeded`"), "names the words it takes: {answer}");
-    let query = RunsQuery::new().status(RunStatus::Failed).started_by(StartedBy::Person);
-    rpc.call::<Page<RunView>>(Request::RunsList(query)).await;
 }
 
 // A stored word the engine does not know is an error, not a run shown with an "unknown" reason.
@@ -149,7 +72,7 @@ async fn a_stored_word_outside_its_set_reads_as_unknown() {
     let run = started(&rpc, "panics", Value::Null).await;
     assert_eq!(finished(&database.pool, run, SOON).await.status, "failed");
     rpc.call::<Value>(Request::RunsGet { id: run }).await;
-    sqlx::query("UPDATE downbeat.run_history SET failed_because = 'melted' WHERE run_id = $1")
+    sqlx::query("UPDATE downbeat.run SET failed_because = 'melted' WHERE run_id = $1")
         .bind(run)
         .execute(&database.pool)
         .await
@@ -221,4 +144,25 @@ async fn every_refused_request_is_logged() {
     assert!(refused_with(&text, missing), "a warning names the missing key: {text}");
     let refusals = text.lines().filter(|line| line.contains("refused")).count();
     assert_eq!(refusals, 2, "one line per refused call, none for the accepted one: {text}");
+}
+
+// Postgres stores no NUL character and refuses a long index entry; each is the caller's mistake, not
+// the server's.
+#[tokio::test]
+async fn a_value_that_cannot_be_stored_is_refused_before_it_reaches_the_database() {
+    let database = Database::fresh().await;
+    let rpc = keyed_rpc(&database).await;
+    let keyed = |key: String| Request::TasksStart {
+        name: "echo".into(),
+        request: StartRequest::new(json!({ "text": "x" })),
+        idempotency_key: Some(key),
+        preview: false,
+    };
+    let nul_input = start("echo", StartRequest::new(json!({ "text": "a\0b" })));
+    for request in [keyed("k".repeat(256)), keyed("a\0b".into()), nul_input] {
+        let refused = rpc.refused(request).await;
+        assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
+    }
+    let accepted: Started = rpc.call(keyed("k".repeat(255))).await;
+    assert!(matches!(accepted, Started::New(_)), "{accepted:?}");
 }

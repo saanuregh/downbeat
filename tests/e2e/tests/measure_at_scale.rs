@@ -148,7 +148,10 @@ fn percentile(samples: &mut [Duration], share: usize) -> Duration {
 }
 
 async fn history_count(database: &Database) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history").fetch_one(&database.pool).await.unwrap()
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
 }
 
 async fn running_count(database: &Database) -> i64 {
@@ -317,12 +320,11 @@ async fn workers_holding_long_runs() {
         let deadline = Instant::now() + Duration::from_secs(180);
         while running_count(&database).await < i64::try_from(slots).unwrap() {
             if Instant::now() > deadline {
-                let states: Vec<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT status, queued_because FROM downbeat.run UNION ALL SELECT status, reason FROM downbeat.run_history LIMIT 5",
-                )
-                .fetch_all(&database.pool)
-                .await
-                .unwrap();
+                let states: Vec<(String, Option<String>)> =
+                    sqlx::query_as("SELECT status, COALESCE(queued_because, reason) FROM downbeat.run LIMIT 5")
+                        .fetch_all(&database.pool)
+                        .await
+                        .unwrap();
                 let held = running_count(&database).await;
                 panic!("every slot holds a run within three minutes; {held} of {slots} do; runs: {states:?}");
             }
@@ -409,8 +411,10 @@ async fn firing_many_schedules() {
             }
         }
         let firing = started.elapsed();
-        let created: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+        let created: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
         let started = Instant::now();
         engine.fire_due(&database.pool).await.unwrap();
         let idle_pass = started.elapsed();

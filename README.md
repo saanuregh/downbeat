@@ -14,7 +14,7 @@ downbeat as a library in your binary, and run everything against your existing P
 
 ## Example
 
-From [`crates/downbeat/examples/market/main.rs`](crates/downbeat/examples/market/main.rs):
+Adapted from [`crates/downbeat/examples/market/main.rs`](crates/downbeat/examples/market/main.rs):
 
 ```rust
 #[task]
@@ -57,7 +57,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>) {
 ## Quick start
 
 Requires Linux, the Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml), and
-[podman](https://podman.io) (or a running Postgres 15+).
+[podman](https://podman.io) (or a running Postgres 17+).
 
 With [mise](https://mise.jdx.dev) and podman (starts a throwaway Postgres and opens the console
 with no sign-in):

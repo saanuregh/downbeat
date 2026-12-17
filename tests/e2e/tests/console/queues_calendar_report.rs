@@ -129,18 +129,20 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     let (_app, console) = local_console(&database).await;
     let list = console.page("/queues").await;
     assert!(list.texts("name").contains(&"default".to_owned()));
-    assert!(console.page("/pause-everything").await.text("pause-form").is_some());
+    assert!(console.page("/pauses/all/all").await.text("pause-form").is_some());
 
     let fields = [("note", "disk maintenance"), ("until_resumed", "true")];
     let before = written(&database).await;
-    let preview = console.preview("/pause-everything", &fields).await;
+    let preview = console.preview("/pauses/all/all", &fields).await;
     assert_eq!(preview.status, 200);
     let effects = preview.text("effects").unwrap();
     assert!(effects.starts_with("Would hold every run of every task until resumed"), "{effects}");
     assert_eq!(preview.attribute("[data-test=note]", "value").as_deref(), Some("disk maintenance"));
+    let misnamed = console.preview("/pauses/all/everything", &fields).await;
+    assert_eq!(misnamed.status, 404, "any other name would hold every run and show nowhere");
     assert_eq!(written(&database).await, before, "a preview writes nothing");
 
-    let after = console.act("/pause-everything", &fields).await;
+    let after = console.act("/pauses/all/all", &fields).await;
     assert_eq!(after.text("heading").as_deref(), Some("Queues"), "the confirmed pause goes back to the queues");
     let paused = after.text("paused-everything").expect("the page says everything is paused");
     assert!(paused.contains("by local@localhost: disk maintenance"), "{paused}");
@@ -170,7 +172,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     let queued: Vec<String> = fragment.select(&queued).map(|element| element.text().collect()).collect();
     assert!(queued.contains(&"1".to_owned()), "{queued:?}");
 
-    let after = console.act("/resume-everything", &[]).await;
+    let after = console.act("/pauses/all/all/resume", &[]).await;
     assert!(after.text("paused-everything").is_none());
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume all".to_owned()));
 }
@@ -180,7 +182,7 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
     let database = Database::fresh().await;
     let (_app, console) = local_console(&database).await;
 
-    let form = console.page("/queues/default/pause").await;
+    let form = console.page("/pauses/queue/default").await;
     let unpaused_queues = console.page("/queues").await;
     assert_eq!(
         unpaused_queues.html.select(&scraper::Selector::parse("h2 form").unwrap()).count(),
@@ -191,14 +193,14 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
         unpaused_queues.html.select(&scraper::Selector::parse(".section-head > h2").unwrap()).next().is_some(),
         "queue headings use .section-head"
     );
-    assert_eq!(form.attribute("form[data-test=pause-form]", "action").as_deref(), Some("/queues/default/pause"));
+    assert_eq!(form.attribute("form[data-test=pause-form]", "action").as_deref(), Some("/pauses/queue/default"));
     let fields = [("note", "nightly copy"), ("until", "2099-01-02T03:04")];
     let before = written(&database).await;
-    let preview = console.preview("/queues/default/pause", &fields).await;
+    let preview = console.preview("/pauses/queue/default", &fields).await;
     assert!(preview.text("effects").unwrap().starts_with("Would hold every run on queue default until"));
     assert_eq!(written(&database).await, before, "a preview writes nothing");
 
-    let after = console.act("/queues/default/pause", &fields).await;
+    let after = console.act("/pauses/queue/default", &fields).await;
     assert_eq!(
         after.html.select(&scraper::Selector::parse("h2 form").unwrap()).count(),
         0,
@@ -217,9 +219,9 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
     assert!(until.starts_with("2099-01-02 03:04:00"), "the test product's zone is UTC: {until}");
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "pause queue".to_owned()));
 
-    let resume = console.preview("/queues/default/resume", &[]).await;
+    let resume = console.preview("/pauses/queue/default/resume", &[]).await;
     assert!(resume.text("effects").unwrap().starts_with("Would resume queue default"));
-    console.act("/queues/default/resume", &[]).await;
+    console.act("/pauses/queue/default/resume", &[]).await;
     assert_eq!(count(&database, "SELECT count(*) FROM downbeat.pause").await, 0);
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume queue".to_owned()));
 }
@@ -230,16 +232,16 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
     let (_app, console) = local_console(&database).await;
     let before = written(&database).await;
 
-    let no_note = console.preview("/pause-everything", &[("note", " "), ("until_resumed", "true")]).await;
+    let no_note = console.preview("/pauses/all/all", &[("note", " "), ("until_resumed", "true")]).await;
     assert_eq!(no_note.status, 400);
     assert!(no_note.text("refused").unwrap().starts_with("A pause needs a note saying why"));
-    let not_paused = console.preview("/queues/default/resume", &[("confirm", "yes")]).await;
+    let not_paused = console.preview("/pauses/queue/default/resume", &[("confirm", "yes")]).await;
     assert_eq!(not_paused.status, 409);
     assert!(not_paused.text("refused").unwrap().starts_with("Queue default is not paused"));
-    let bad_time = console.preview("/queues/default/pause", &[("note", "copy"), ("until", "soon")]).await;
+    let bad_time = console.preview("/pauses/queue/default", &[("note", "copy"), ("until", "soon")]).await;
     assert_eq!(bad_time.status, 422);
     assert!(bad_time.text("refused").unwrap().starts_with("Soon is not a date and time"));
-    let unknown = console.preview("/queues/nobody/pause", &[("note", "x"), ("until_resumed", "true")]).await;
+    let unknown = console.preview("/pauses/queue/nobody", &[("note", "x"), ("until_resumed", "true")]).await;
     assert_eq!(unknown.status, 404);
     let no_schedule = console.preview("/calendar/overrides", &[("date", "2030-01-07"), ("note", "holiday")]).await;
     assert!(no_schedule.text("refused").unwrap().starts_with("Name at least one schedule"));

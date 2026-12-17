@@ -4,19 +4,8 @@
 #![allow(dead_code, unused_imports, clippy::all, clippy::pedantic)]
 
 pub use downbeat::prelude::*;
-pub use downbeat::{Event, EventDelivery, RunView, Started};
+pub use downbeat::{Event, Started};
 pub use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct Account {
-    pub id: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct Statement {
-    pub account: Account,
-    pub month: u32,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
 pub struct Prices {
@@ -31,17 +20,6 @@ pub struct Prices {
 pub struct Candles {
     pub date: Date,
     pub rows: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct Summary {
-    pub date: Date,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct RefreshReport {
-    pub refreshed: u32,
-    pub failed: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -70,14 +48,6 @@ impl Exchange {
     }
 }
 
-pub fn load_holidays() -> Vec<Date> {
-    Vec::new()
-}
-
-pub fn secret_prefix() -> String {
-    "secret".to_owned()
-}
-
 pub fn trading_days(_date: Date) -> bool {
     true
 }
@@ -86,25 +56,10 @@ pub fn definition() -> Definition<Market> {
     Definition::new("UTC", Market::connect)
 }
 
-/// A product's deployments, as the schedules page writes them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum AppEnv {
-    Production,
-    Staging,
-}
-
-pub fn definition_for(_env: AppEnv) -> Definition<Market> {
-    Definition::new("UTC", Market::connect)
-}
-
 pub mod alerts {
     pub async fn page(_key: &str, _summary: &str) -> anyhow::Result<()> {
         Ok(())
     }
-}
-
-pub mod metrics {
-    pub fn record(_event: &downbeat::Event) {}
 }
 
 /// As in the market example.
@@ -129,51 +84,6 @@ pub async fn export_csv(run: Run, candles: Candles) -> TaskResult<()> {
 }
 
 #[task]
-pub async fn send_summary(_run: Run, _summary: Summary) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn refresh_cache(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn day_digest(_run: Run, _date: Date) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn refresh_tokens(_run: Run) -> TaskResult<RefreshReport> {
-    Ok(RefreshReport { refreshed: 0, failed: 0 })
-}
-
-#[task]
-pub async fn notify_users(_run: Run, _report: RefreshReport) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
 pub async fn daily_report(_run: Run, _date: ForDate) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn refresh_token(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn sync_account(_run: Run, _account: Account) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn sync_accounts(_run: Run) -> TaskResult<()> {
-    Ok(())
-}
-
-#[task]
-pub async fn housekeeping(_run: Run) -> TaskResult<()> {
     Ok(())
 }

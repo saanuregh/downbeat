@@ -1,4 +1,4 @@
-//! Shutdown (spec 11.1): SIGINT stops a process as SIGTERM does.
+//! Shutdown: SIGINT stops a process as SIGTERM does.
 
 use crate::support;
 
@@ -18,7 +18,7 @@ fn exited(pid: u32) -> bool {
         .map_or(true, |stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
 }
 
-async fn wait_started(pool: &PgPool, run: Uuid, interruptions: i16) {
+async fn wait_started(pool: &PgPool, run: Uuid, interruptions: i32) {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'running'
            AND function_started_at IS NOT NULL AND interruptions = {interruptions})"
@@ -26,7 +26,7 @@ async fn wait_started(pool: &PgPool, run: Uuid, interruptions: i16) {
     eventually(pool, &sql, SOON).await;
 }
 
-// 11.1: SIGINT stops the process as SIGTERM does: the run goes back to the queue, the API stops
+// SIGINT stops the process as SIGTERM does: the run goes back to the queue, the API stops
 // answering and the server fires nothing more.
 #[tokio::test]
 async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
@@ -46,18 +46,18 @@ async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    let (state, because, interruptions): (String, Option<String>, i16) =
-        sqlx::query_as("SELECT status, queued_because, interruptions FROM downbeat.run WHERE run_id = $1")
-            .bind(run)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let (state, because, interruptions): (String, Option<String>, i32) = sqlx::query_as(
+        "SELECT status, queued_because, interruptions FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!((state.as_str(), because.as_deref(), interruptions), ("queued", Some("no_free_worker"), 1));
     let workers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.worker").fetch_one(pool).await.unwrap();
     assert_eq!(workers, 0);
     assert!(reqwest::get(format!("{base}/healthz")).await.is_err(), "the API stopped answering");
-    let ticks = "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = 'ticker')
-                      + (SELECT count(*) FROM downbeat.run_history WHERE task_name = 'ticker')";
+    let ticks = "SELECT count(*) FROM downbeat.run WHERE task_name = 'ticker'";
     let before: i64 = sqlx::query_scalar(ticks).fetch_one(pool).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let after: i64 = sqlx::query_scalar(ticks).fetch_one(pool).await.unwrap();

@@ -86,7 +86,7 @@ async fn a_call_with_no_key_is_unauthorized_whatever_the_size_of_its_body() {
     }
 }
 
-/// 14.12: a call that fails on the database (here a missing table) answers `internal`.
+/// A call that fails on the database (here a missing table) answers `internal`.
 #[tokio::test]
 async fn a_database_error_is_answered_as_internal() {
     let database = Database::fresh().await;

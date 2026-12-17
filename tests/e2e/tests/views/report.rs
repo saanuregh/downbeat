@@ -14,7 +14,7 @@ use uuid::Uuid;
 /// Moves finished runs back by whole days, as if they had run then.
 async fn move_back(database: &Database, runs: &[Uuid], days: i32) {
     sqlx::query(
-        "UPDATE downbeat.run_history SET finished_at = finished_at - make_interval(days => $2),
+        "UPDATE downbeat.run SET finished_at = finished_at - make_interval(days => $2),
                 started_at = started_at - make_interval(days => $2)
           WHERE run_id = ANY($1)",
     )
@@ -157,14 +157,14 @@ async fn the_reports_lists_of_yesterday_read_the_attention_index() {
     ] {
         ended_yesterday(&database.pool, ended).await;
     }
-    sqlx::query("ANALYZE downbeat.run_history").execute(&database.pool).await.unwrap();
+    sqlx::query("ANALYZE downbeat.run").execute(&database.pool).await.unwrap();
 
     let today = support::utc_today();
     let yesterday = today.yesterday().unwrap();
     let plans = downbeat::measure::report_list_plans(&database.pool, "UTC", (yesterday, today)).await.unwrap();
     assert_eq!(plans.len(), 3, "failed, expired and warned");
     for plan in plans {
-        assert!(plan.contains("run_history_attention"), "{plan}");
+        assert!(plan.contains("run_attention"), "{plan}");
     }
 }
 
@@ -199,13 +199,15 @@ async fn the_report_counts_only_kept_history() {
     // The links' runs (echo starts shout) end too, and every callback is delivered.
     eventually(
         &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run)
+        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL)
             AND NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)",
         SOON,
     )
     .await;
-    let everything: Vec<Uuid> =
-        sqlx::query_scalar("SELECT run_id FROM downbeat.run_history").fetch_all(&database.pool).await.unwrap();
+    let everything: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL")
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
     move_back(&database, &everything, 1).await;
 
     // Every chain is past its retention.
@@ -219,8 +221,8 @@ async fn the_report_counts_only_kept_history() {
         let (task, status) = (task.to_owned(), status.to_owned());
         async move {
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM downbeat.run_history
-                  WHERE task_name = $1 AND status = $2 AND NOT dry_run",
+                "SELECT count(*) FROM downbeat.run
+                  WHERE finished_at IS NOT NULL AND task_name = $1 AND status = $2 AND NOT dry_run",
             )
             .bind(task)
             .bind(status)

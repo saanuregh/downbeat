@@ -25,12 +25,12 @@ async fn two_servers_fire_each_occurrence_once() {
 
     eventually(
         &database.pool,
-        "SELECT count(*) >= 4 FROM downbeat.run_history WHERE task_name = 'ticker' AND status = 'succeeded'",
+        "SELECT count(*) >= 4 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'ticker' AND status = 'succeeded'",
         Duration::from_secs(20),
     )
     .await;
     let duplicates: i64 = sqlx::query_scalar(
-        "SELECT count(*) - count(DISTINCT due_at) FROM downbeat.run_history WHERE task_name = 'ticker'",
+        "SELECT count(*) - count(DISTINCT due_at) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'ticker'",
     )
     .fetch_one(&database.pool)
     .await
@@ -43,10 +43,11 @@ async fn a_schedule_the_definition_leaves_out_does_not_fire() {
     let database = Database::fresh().await;
     let _app = App::start(&database);
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'ticker'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'ticker'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(runs, 0);
 }
 
@@ -160,12 +161,12 @@ async fn the_next_occurrence_passes_over_what_the_schedule_s_rule_skips() {
 async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedule_is_paused() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
-    let finished = "SELECT count(*) >= 2 FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded'";
+    let finished = "SELECT count(*) >= 2 FROM downbeat.run WHERE finished_at IS NOT NULL AND schedule = 'ticker' AND status = 'succeeded'";
     eventually(&database.pool, finished, support::SOON).await;
     rpc.pause_until_resumed(PauseKind::Schedule, "ticker", "enough").await;
     // A run a busy worker claims over a second late expires instead; those are not looked at.
     let runs: Vec<(Uuid, jiff_sqlx::Timestamp)> = sqlx::query_as(
-        "SELECT run_id, due_at FROM downbeat.run_history WHERE schedule = 'ticker' AND status = 'succeeded' ORDER BY due_at",
+        "SELECT run_id, due_at FROM downbeat.run WHERE finished_at IS NOT NULL AND schedule = 'ticker' AND status = 'succeeded' ORDER BY due_at",
     )
     .fetch_all(&database.pool)
     .await
@@ -195,7 +196,7 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
     );
 }
 
-/// 16.9: the schedules list says which schedules cannot fire, with the latest error and since when, from
+/// The schedules list says which schedules cannot fire, with the latest error and since when, from
 /// the failures recorded after the schedule last fired; a fire that succeeds clears it.
 #[tokio::test]
 async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_again() {
@@ -240,4 +241,22 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
     let after = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
     assert_eq!(after.failing, None);
+
+    // Paused, it has nothing to run, but the rule still fails for its next time.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'dates_rule_panics', 'test', 'held')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = 'dates_rule_panics'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let failed_again = "SELECT count(*) = 2 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
+                         AND schedule = 'dates_rule_panics'";
+    eventually(&database.pool, failed_again, SOON).await;
+    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let paused = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
+    assert!(paused.failing.is_some(), "a paused schedule that cannot fire still shows so");
 }

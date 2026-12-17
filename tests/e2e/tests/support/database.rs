@@ -70,6 +70,7 @@ async fn template_dbs(base: &str) -> &'static [String] {
 pub struct Database {
     pub url: String,
     pub pool: PgPool,
+    name: String,
 }
 
 impl Database {
@@ -90,7 +91,7 @@ impl Database {
         }
         let url = base.replacen("/postgres", &format!("/{name}"), 1);
         let pool = PgPool::connect(&url).await.expect("the test database is reachable");
-        Database { url, pool }
+        Database { url, pool, name }
     }
 
     /// A database of its own with nothing in it: no `downbeat` schema.
@@ -105,7 +106,7 @@ impl Database {
         let _ = admin.close().await;
         let url = base.replacen("/postgres", &format!("/{name}"), 1);
         let pool = PgPool::connect(&url).await.expect("the test database is reachable");
-        Database { url, pool }
+        Database { url, pool, name }
     }
 
     /// Pauses a task directly in the database, so the runs started after stay queued until the test
@@ -121,6 +122,26 @@ impl Database {
     /// Lifts every pause `hold` made.
     pub async fn release(&self) {
         sqlx::query("DELETE FROM downbeat.pause WHERE paused_by = 'test'").execute(&self.pool).await.unwrap();
+    }
+}
+
+/// Drops the database once its test is done, so the cluster's memory does not grow with every test.
+/// On a thread of its own, because the test's runtime is shutting down; a drop still under way when
+/// the test process exits is left, and the throwaway cluster goes with it.
+impl Drop for Database {
+    fn drop(&mut self) {
+        let statement = format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                let mut admin = PgConnection::connect(&base_url()).await.expect("the test cluster is reachable");
+                sqlx::query(sqlx::AssertSqlSafe(statement))
+                    .execute(&mut admin)
+                    .await
+                    .expect("the test database is dropped");
+                let _ = admin.close().await;
+            });
+        });
     }
 }
 
@@ -172,7 +193,7 @@ pub async fn seed_backlog(database: &Database, backlog: Backlog<'_>) {
 pub async fn start_one_of_turn(database: &Database, turn_key: &str) {
     sqlx::query(
         "UPDATE downbeat.run SET status = 'running', calls = 1, lease_owner = 'serving'
-          WHERE run_id = (SELECT run_id FROM downbeat.run WHERE turn_key = $1 LIMIT 1)",
+          WHERE run_id = (SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND turn_key = $1 LIMIT 1)",
     )
     .bind(turn_key)
     .execute(&database.pool)
@@ -195,7 +216,7 @@ pub async fn start_first_runs(database: &Database, count: i64) {
     sqlx::query(
         "UPDATE downbeat.run SET status = 'running', calls = 1, lease_owner = 'serving',
                 lease_expires_at = now() + interval '3 minutes', function_started_at = now()
-          WHERE run_id IN (SELECT run_id FROM downbeat.run ORDER BY run_id LIMIT $1)",
+          WHERE run_id IN (SELECT run_id FROM downbeat.run WHERE finished_at IS NULL ORDER BY run_id LIMIT $1)",
     )
     .bind(count)
     .execute(&database.pool)
@@ -220,7 +241,7 @@ pub async fn seed_history(database: &Database, tasks: &[String], days: i64, per_
               c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     SELECT gen_random_uuid(), 'basics', $1[1 + g % cardinality($1)], at FROM n
                     RETURNING chain_id, first_task, started_at)
-         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            calls, status, skipped_because, failed_because, reason, started_at, finished_at,
                                            for_date)
          SELECT gen_random_uuid(), first_task, 'default', 0, started_at, 'client', chain_id, started_at, 1,
@@ -242,7 +263,7 @@ pub async fn seed_history(database: &Database, tasks: &[String], days: i64, per_
     .execute(&database.pool)
     .await
     .unwrap();
-    sqlx::query("ANALYZE downbeat.chain, downbeat.run_history").execute(&database.pool).await.unwrap();
+    sqlx::query("ANALYZE downbeat.chain, downbeat.run").execute(&database.pool).await.unwrap();
 }
 
 /// Runs one statement that takes no parameters.
@@ -268,7 +289,7 @@ pub async fn finished_chain(pool: &PgPool, pipeline: &str, task: &str, minutes_a
     for minutes in minutes_ago {
         sqlx::query(
             "WITH h AS (
-                INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+                INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
                         created_at, status, reason, finished_at, for_date)
                 VALUES ($1, $2, 'default', 0, now(), 'person', $3, now() - make_interval(mins => $4), 'succeeded',
                         'Succeeded.', now() - make_interval(mins => $4), CURRENT_DATE)
@@ -315,7 +336,7 @@ pub async fn ended_yesterday(pool: &PgPool, ended: Ended<'_>) -> Uuid {
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     VALUES (gen_random_uuid(), 'basics', $2, now() - interval '1 day 1 second')
                     RETURNING chain_id, started_at)
-         INSERT INTO downbeat.run_history (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, created_at,
                                            dry_run, calls, status, reason, warnings, started_at, finished_at,
                                            marked_by, marked_at, expired_quietly, for_date)
          SELECT $1, $2, 'default', 0, started_at, 'client', chain_id, started_at, $8, 1, $3, $4,
@@ -345,14 +366,11 @@ pub async fn sql(database: &Database, statement: &'static str, run: Uuid) {
     sqlx::query(statement).bind(run).execute(&database.pool).await.unwrap();
 }
 
-/// The chain of this run, whether it is still in `run` or already in `run_history`.
+/// The chain of this run.
 pub async fn chain_of(database: &Database, run: Uuid) -> Uuid {
-    sqlx::query_scalar(
-        "SELECT chain_id FROM downbeat.run WHERE run_id = $1
-         UNION ALL SELECT chain_id FROM downbeat.run_history WHERE run_id = $1",
-    )
-    .bind(run)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
 }

@@ -1,5 +1,4 @@
-//! Dated overrides and backfills through the RPC (spec section 8, rules 3, 16, 17 and 19),
-//! with the test app running with the `Rules` schedule group.
+//! Dated overrides and backfills through the RPC, with the test app running with the `Rules` schedule group.
 
 use crate::support;
 
@@ -14,7 +13,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use support::rpc::{Rpc, local_rpc_in, refusal};
-use support::{Database, SOON, eventually, utc_at, utc_date};
+use support::{Database, SOON, date, eventually, utc_at, utc_date};
 
 /// Saves an override; answers its new ids.
 async fn add_override(rpc: &Rpc, request: &OverrideRequest) -> Vec<i64> {
@@ -44,10 +43,6 @@ fn request(schedule: &str, date: Date, note: &str) -> OverrideRequest {
     OverrideRequest::new([schedule], date, note)
 }
 
-fn date(text: &str) -> Date {
-    text.parse().unwrap()
-}
-
 /// The first 31st whose 09:00, the first time of `three_times_on_the_31st`, is still to come.
 fn next_31st_after(after: Timestamp) -> Date {
     std::iter::successors(Some(utc_date(after)), |day| day.tomorrow().ok())
@@ -55,7 +50,6 @@ fn next_31st_after(after: Timestamp) -> Date {
         .unwrap()
 }
 
-// Rules 3 and 16.
 #[tokio::test]
 async fn an_off_override_lists_the_date_as_a_day_off() {
     let database = Database::fresh().await;
@@ -84,7 +78,6 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
     assert_eq!(reasons, ["exchange holiday (dated override)"]);
 }
 
-// Rule 16.
 #[tokio::test]
 async fn an_override_is_refused_without_a_note_or_a_schedule() {
     let database = Database::fresh().await;
@@ -101,7 +94,6 @@ async fn an_override_is_refused_without_a_note_or_a_schedule() {
     add_override(&rpc, &request("never_fires", day, "a test")).await;
 }
 
-// Rule 16.
 #[tokio::test]
 async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let database = Database::fresh().await;
@@ -117,7 +109,7 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     assert_eq!(saved[0].date, day);
 }
 
-// Rule 17. Each change puts the next time a day away first, so the test sees it worked out again.
+// Each change puts the next time a day away first, so the test sees it worked out again.
 #[tokio::test]
 async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     let database = Database::fresh().await;
@@ -152,7 +144,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     eventually(pool, &next_due_is(first_time), Duration::from_secs(5)).await;
 }
 
-// Rule 19, and its counterpart when the backfill continues on failure.
+// A failed date stops the backfill, unless it continues on failure.
 #[tokio::test]
 async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     let database = Database::fresh().await;
@@ -167,11 +159,12 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'failed')", SOON).await;
     let reason: Option<String> =
         sqlx::query_scalar("SELECT reason FROM downbeat.backfill").fetch_one(pool).await.unwrap();
-    let runs: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'fails_on_its_day'")
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'fails_on_its_day'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("Stopped at 2030-01-31")), "{reason:?}");
     assert_eq!(runs, 1, "no date after the failed one runs");
     let failed = &backfills(&rpc, None, None, None).await.items[0];
@@ -180,11 +173,12 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     start_backfill(&rpc, backfill(true)).await;
     eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')", Duration::from_secs(30))
         .await;
-    let days: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_history WHERE task_name = 'fails_on_its_day'")
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let days: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'fails_on_its_day'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(days, 3, "one failed run before, then both dates");
     let done = &backfills(&rpc, None, None, None).await.items[0];
     assert_eq!(done.reached, date("2030-03-31"), "the last date it ran");

@@ -66,12 +66,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
     let schedules: BTreeSet<String> = day.entries.iter().map(|entry| entry.schedule.clone()).collect();
     let each = query.schedule.clone();
     let rows = match &each {
-        Some(schedule) => day
-            .entries
-            .into_iter()
-            .filter(|entry| entry.schedule == *schedule)
-            .map(|entry| Row::One(Entry::new(entry, clock, date, now)))
-            .collect(),
+        Some(schedule) => day.entries.into_iter().filter(|entry| entry.schedule == *schedule).map(Row::One).collect(),
         None => group(day.entries, clock, date, now),
     };
     let days_off: Vec<(String, String)> = day.days_off.into_iter().map(|off| (off.schedule, off.reason)).collect();
@@ -127,7 +122,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
             tr { th { "Time" } th { "Schedule" } th { "Task" } th { "What happened" } th { "Notes" } }
             @for row in &rows {
                 @match row {
-                    Row::One(entry) => { (entry_row(entry)) }
+                    Row::One(entry) => { (entry_row(entry, clock, date, now)) }
                     Row::Repeated(repeated) => { (repeated_row(repeated, date)) }
                 }
             }
@@ -139,23 +134,23 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
 }
 
 /// One occurrence: when, and what it became.
-fn entry_row(entry: &Entry) -> Markup {
+fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Markup {
     html! {
         tr data-test="entry" {
-            td.nowrap { (entry.at) }
+            td.nowrap { (clock.short_on(entry.at, date)) }
             td data-test="schedule" { (entry.schedule) }
             td { a href=(format!("/tasks/{}", path_segment(&entry.task))) { (entry.task) } }
             td.text {
-                @match &entry.became {
-                    Became::Run { id, status, reason } => {
-                        (status_badge(*status, None))
+                @match &entry.run {
+                    Some(run) => {
+                        (status_badge(run.status, None))
                         " "
-                        a.mono href=(format!("/runs/{id}")) { (crate::reasons::short(*id)) }
+                        a.mono href=(format!("/runs/{}", run.run_id)) { (crate::reasons::short(run.run_id)) }
                         " "
-                        span.muted { (reason) }
+                        span.muted { (run.reason) }
                     }
-                    Became::Upcoming => { span.muted { "upcoming" } }
-                    Became::Nothing => { span.muted { "no run" } }
+                    None if entry.at > now => { span.muted { "upcoming" } }
+                    None => { span.muted { "no run" } }
                 }
             }
             td.text {
@@ -253,7 +248,7 @@ fn override_form(session: &Session, date: Date, schedules: &BTreeSet<String>) ->
 
 /// A row of the occurrences table.
 enum Row {
-    One(Entry),
+    One(CalendarEntry),
     Repeated(Repeated),
 }
 
@@ -290,7 +285,7 @@ fn group(entries: Vec<CalendarEntry>, clock: Clock<'_>, date: Date, now: Timesta
         .filter_map(|schedule| by_schedule.remove(&schedule))
         .map(|mut occurrences| {
             if occurrences.len() == 1 {
-                Row::One(Entry::new(occurrences.remove(0), clock, date, now))
+                Row::One(occurrences.remove(0))
             } else {
                 Row::Repeated(Repeated::new(occurrences, clock, date, now))
             }
@@ -326,44 +321,6 @@ impl Repeated {
             repeated.paused |= occurrence.paused;
         }
         repeated
-    }
-}
-
-/// An occurrence as the table shows it.
-struct Entry {
-    at: String,
-    schedule: String,
-    task: String,
-    became: Became,
-    paused: bool,
-}
-
-/// What an occurrence became.
-enum Became {
-    Run {
-        id: uuid::Uuid,
-        status: crate::rpc::types::RunStatus,
-        reason: String,
-    },
-    Upcoming,
-    /// Its time has passed and no run came of it.
-    Nothing,
-}
-
-impl Entry {
-    fn new(entry: CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Entry {
-        let became = match entry.run {
-            Some(run) => Became::Run { id: run.run_id, status: run.status, reason: run.reason },
-            None if entry.at > now => Became::Upcoming,
-            None => Became::Nothing,
-        };
-        Entry {
-            at: clock.short_on(entry.at, date),
-            schedule: entry.schedule,
-            task: entry.task,
-            became,
-            paused: entry.paused,
-        }
     }
 }
 

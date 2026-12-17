@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::codes::{DateState, LinkKind, RunStatus, TaskKind};
+use super::codes::{DateState, RunStatus};
 use super::operations::PauseView;
 use super::runs::RunSummary;
 
@@ -25,9 +25,6 @@ pub struct TaskView {
     /// The tasks it follows, across its links (`.after(…)`, `.or_after(…)`), each once, in the
     /// order written; empty for a task with no link.
     pub parents: Vec<String>,
-    /// Always `function`: every task is a Rust function, which may run programs as its steps.
-    /// Older servers sent `program` for a task done by a program.
-    pub kind: TaskKind,
     /// The queue its runs wait in.
     pub queue: String,
     /// What starts it and on what conditions, in words.
@@ -102,8 +99,6 @@ pub struct PipelineView {
 pub struct PipelineNode {
     /// The task's name.
     pub task: String,
-    /// How the task is linked to its parents, when it is.
-    pub link: Option<LinkKind>,
     /// The tasks it follows, across its links, each once, in the order written.
     pub parents: Vec<String>,
     /// The names of its schedules.
@@ -165,7 +160,8 @@ pub struct ChainNode {
     /// The parents of the link through which this chain reaches the task, in the order written;
     /// for the chain's first task, every task it follows.
     pub parents: Vec<String>,
-    /// Its runs in this chain, newest first (more than one after a retry).
+    /// Its newest 20 runs in this chain, unfinished first, then newest first (more than one after a
+    /// retry).
     pub runs: Vec<RunSummary>,
     /// When it has no run: why.
     pub reason: Option<String>,

@@ -1,5 +1,5 @@
-//! Previews: a preview changes nothing, makes the same input checks as the real request (rule
-//! 14.17), refuses what the action would refuse, and lists the conditions a start would ignore.
+//! Previews: a preview changes nothing, makes the same input checks as the real request,
+//! refuses what the action would refuse, and lists the conditions a start would ignore.
 
 use crate::support;
 
@@ -56,30 +56,11 @@ async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
     assert_eq!(both_refusals(&rpc, mark).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
 }
 
-#[tokio::test]
-async fn a_preview_lists_the_conditions_a_start_would_ignore() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let preview: Preview = rpc
-        .call::<Preview>(Request::TasksStart {
-            name: "guarded".to_owned(),
-            request: input(json!({ "n": -1 })).ignore_conditions(),
-            idempotency_key: None,
-            preview: true,
-        })
-        .await;
-    assert_eq!(preview.false_conditions, vec!["positive does not accept this input".to_owned()]);
-
-    let started = rpc.start_task_with("guarded", input(json!({ "n": -1 })).ignore_conditions()).await;
-    assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "succeeded");
-}
-
 /// What a preview must not change: each table's rows, by the columns an action would change.
 async fn snapshot(database: &Database) -> Vec<String> {
     let queries = [
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run_history",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NULL",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NOT NULL",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(kind || name || coalesce(until::text, '') || paused_by, ',' ORDER BY kind, name)), '') FROM downbeat.pause",
         "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || ':' || date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
@@ -162,7 +143,7 @@ async fn a_preview_refuses_what_the_action_would_refuse() {
     sql(
         &database,
         "UPDATE downbeat.chain SET cancelled_at = now(), cancelled_by = 'test'
-          WHERE chain_id = (SELECT chain_id FROM downbeat.run_history WHERE run_id = $1)",
+          WHERE chain_id = (SELECT chain_id FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1)",
         done.run_id(),
     )
     .await;

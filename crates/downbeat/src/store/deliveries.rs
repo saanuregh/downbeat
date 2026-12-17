@@ -1,14 +1,14 @@
 //! The rows waiting for `on_event`, each a narrow row with its `deliver_after`: finished runs in
 //! `run_delivery` and the engine's events in `event_delivery`. Claiming a batch pushes it five
 //! minutes ahead, so a crash or a failed callback means the row comes round again; a delivered row
-//! is deleted. The history and audit rows themselves are never rewritten.
+//! is deleted. The runs and audit rows themselves are never rewritten.
 
 use jiff::Timestamp;
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Postgres};
 use uuid::Uuid;
 
-use super::ending::HistoryRow;
+use super::runs::RunRow;
 
 /// A table of rows waiting for `on_event`, and the table it reads them from.
 pub(crate) trait Source {
@@ -60,7 +60,7 @@ impl Source for FinishedRuns {
                                ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
             RETURNING run_id)
         SELECT h.*, greatest(h.finished_at, h.marked_at) < now() - interval '1 day' AS stale
-          FROM downbeat.run_history h JOIN due ON due.run_id = h.run_id";
+          FROM downbeat.run h JOIN due ON due.run_id = h.run_id";
     // Not when the run was marked as succeeded while its call ran: marking made it due again, and
     // that delivery is still to come. A call ends well inside the five minutes the claim pushed
     // the row ahead, so a row still ahead is one nothing has touched since.
@@ -72,11 +72,11 @@ impl Source for FinishedRuns {
     }
 }
 
-/// A history row claimed for delivery, and whether it is too old to deliver.
+/// A finished run claimed for delivery, and whether it is too old to deliver.
 #[derive(sqlx::FromRow)]
 pub(crate) struct ClaimedRun {
     #[sqlx(flatten)]
-    pub(crate) row: HistoryRow,
+    pub(crate) row: RunRow,
     pub(crate) stale: bool,
 }
 

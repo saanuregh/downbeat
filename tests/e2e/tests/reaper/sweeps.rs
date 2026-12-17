@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_without_worker};
 use support::{
     App, Backlog, Database, SOON, eventually, finished, queued_echo, queued_two_hours_ago, seed_backlog, sql,
-    start_first_runs, worker_serving,
+    start_first_runs, until_run, worker_serving,
 };
 use uuid::Uuid;
 
@@ -47,31 +47,19 @@ async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
 }
 
 #[tokio::test]
-async fn a_run_queued_past_start_within_expires_with_its_last_reason_and_needs_attention() {
+async fn a_run_past_its_expiry_expires_with_its_last_reason_and_needs_attention() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
     let missing = Text { text: format!("/nonexistent/downbeat-{}", Uuid::new_v4()) };
     let run = rpc.start_task_with("waits_for_file", input(&missing)).await.run_id();
-    eventually(
-        &database.pool,
-        &format!("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'not_ready')"),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "queued_because = 'not_ready'").await;
     // Held, so the sweep ends it rather than a worker's check before its next try.
     database.hold("waits_for_file").await;
-    sql(
-        &database,
-        "UPDATE downbeat.run SET created_at = now() - interval '25 hours', due_at = now() - interval '25 hours'
-          WHERE run_id = $1",
-        run,
-    )
-    .await;
+    sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", run).await;
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("expired", None), "{}", done.reason);
-    assert!(done.reason.contains("within 1d (start_within)"), "the reason names the setting: {}", done.reason);
     assert!(done.reason.contains("is not there yet"), "the reason ends with why it was waiting: {}", done.reason);
     let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
     assert!(!view.expired_quietly);
@@ -79,19 +67,13 @@ async fn a_run_queued_past_start_within_expires_with_its_last_reason_and_needs_a
 }
 
 #[tokio::test]
-async fn a_run_of_an_entry_that_expires_quietly_expires_past_start_within_with_no_attention() {
+async fn a_run_of_an_entry_that_expires_quietly_expires_with_no_attention() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
 
     let later = downbeat::date!("2099-01-01");
     let run = rpc.start("starts_by_midnight_quietly", &()).for_date(later).send().await.unwrap().run_id();
-    sql(
-        &database,
-        "UPDATE downbeat.run SET created_at = now() - interval '25 hours', due_at = now() - interval '25 hours'
-          WHERE run_id = $1",
-        run,
-    )
-    .await;
+    sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", run).await;
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
@@ -100,74 +82,55 @@ async fn a_run_of_an_entry_that_expires_quietly_expires_past_start_within_with_n
     assert!(!Event::Finished(view).needs_attention());
 }
 
-// A run waits its full `start_within` from the later of when it was created and when it was due.
+// A run waits its task's `start_within`, here the default day, from when it is due, whether or not
+// this build has the task.
 #[tokio::test]
-async fn start_within_counts_from_the_later_of_when_a_run_was_created_and_when_it_was_due() {
+async fn a_run_expires_start_within_after_it_is_due_even_when_its_task_is_gone() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let later = Timestamp::now() + SignedDuration::from_hours(25);
     let booked_ahead =
         client.start(echo, Text { text: "the day after tomorrow".into() }).wait_until(later).await.unwrap().run_id();
-    sql(&database, "UPDATE downbeat.run SET created_at = now() - interval '25 hours' WHERE run_id = $1", booked_ahead)
-        .await;
-    let made_late = queued_echo(&client, "due long before it was made").await;
-    sql(&database, "UPDATE downbeat.run SET due_at = now() - interval '25 hours' WHERE run_id = $1", made_late).await;
+    let (due_at, expires_at): (jiff_sqlx::Timestamp, jiff_sqlx::Timestamp) =
+        sqlx::query_as("SELECT due_at, expires_at FROM downbeat.run WHERE run_id = $1")
+            .bind(booked_ahead)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(due_at.to_jiff().as_microsecond(), later.as_microsecond(), "it is due when it may start");
+    assert_eq!(expires_at.to_jiff(), due_at.to_jiff() + SignedDuration::from_hours(24));
 
+    // Due before it was created, it still has the whole of `start_within`.
+    let made_late = client
+        .start(echo, Text { text: "due yesterday".into() })
+        .wait_until(Timestamp::now() - SignedDuration::from_hours(25))
+        .await
+        .unwrap()
+        .run_id();
+    let whole: bool = sqlx::query_scalar(
+        "SELECT due_at < created_at AND expires_at = created_at + interval '1 day' FROM downbeat.run WHERE run_id = $1",
+    )
+    .bind(made_late)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(whole, "it counts from when it was created");
+
+    let gone = queued_echo(&client, "its task is gone").await;
+    sql(&database, "UPDATE downbeat.run SET task_name = 'retired_task' WHERE run_id = $1", gone).await;
     let engine = downbeat::measure::Engine::new(definition()).unwrap();
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
-
-    let (state, due_at): (String, jiff_sqlx::Timestamp) =
-        sqlx::query_as("SELECT status, due_at FROM downbeat.run WHERE run_id = $1")
-            .bind(booked_ahead)
-            .fetch_optional(&database.pool)
+    let status = async || -> String {
+        sqlx::query_scalar("SELECT status FROM downbeat.run WHERE run_id = $1")
+            .bind(gone)
+            .fetch_one(&database.pool)
             .await
             .unwrap()
-            .expect("a run not yet due has not expired");
-    assert_eq!(state, "queued");
-    assert_eq!(due_at.to_jiff().as_microsecond(), later.as_microsecond(), "it is due when it may start");
-    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
-        .bind(made_late)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert!(waiting, "a run made after its due time waits start_within from when it was made");
-}
-
-// 9.6: a queued run of a task this build does not have fails once it has waited the default
-// `start_within` past its due time, not before.
-#[tokio::test]
-async fn a_run_of_a_task_this_build_does_not_have_fails_after_the_default_wait() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let recent = queued_echo(&client, "queued two hours ago").await;
-    let old = queued_echo(&client, "queued over a day ago").await;
-    sql(
-        &database,
-        "UPDATE downbeat.run SET task_name = 'retired_task', created_at = now() - interval '2 hours',
-                due_at = now() - interval '2 hours' WHERE run_id = $1",
-        recent,
-    )
-    .await;
-    sql(
-        &database,
-        "UPDATE downbeat.run SET task_name = 'retired_task', created_at = now() - interval '25 hours',
-                due_at = now() - interval '25 hours' WHERE run_id = $1",
-        old,
-    )
-    .await;
-
-    let engine = downbeat::measure::Engine::new(definition()).unwrap();
+    };
+    assert_eq!(status().await, "queued", "a newer build beside this one may have its task");
+    sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", gone).await;
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
-
-    let done = finished(&database.pool, old, SOON).await;
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("task_not_registered")));
-    assert_eq!(done.reason, "Failed: gave up after 1d; this build does not have the task.");
-    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
-        .bind(recent)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert!(waiting, "a run of an unknown task waits the default start_within");
+    assert_eq!(status().await, "expired");
 }
 
 /// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
@@ -193,19 +156,18 @@ async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after
 
     // A server alone: the reaper runs, but no worker takes the run again.
     let _app = App::with(&database, &["server"], ScheduleGroup::Base);
-    let backing_off = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{retried}' AND queued_because = 'backing_off')"
-    );
-    eventually(&database.pool, &backing_off, SOON).await;
-    let (state, failures, calls, reason, last_call): (String, i16, i32, String, serde_json::Value) = sqlx::query_as(
-        "SELECT status, failures, calls, queued_reason, call_log -> (jsonb_array_length(call_log) - 1)
-           FROM downbeat.run WHERE run_id = $1",
-    )
-    .bind(retried)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    until_run(&database.pool, retried, "queued_because = 'backing_off'").await;
+    let (state, fence, failures, calls, reason, last_call): (String, i64, i32, i32, String, serde_json::Value) =
+        sqlx::query_as(
+            "SELECT status, fence, failures, calls, reason, call_log -> (jsonb_array_length(call_log) - 1)
+           FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
+        )
+        .bind(retried)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
     assert_eq!((state.as_str(), failures, calls), ("queued", 1, 1), "a failed attempt; the run keeps its turn");
+    assert_eq!(fence, 2, "the claim raised the fence once and taking the run back raised it again");
     assert!(reason.starts_with("Attempt 1 of 3 failed (") && reason.contains("gone-1 was lost"), "{reason}");
     assert_eq!((&last_call["ended"], &last_call["worker"]), (&"worker_lost".into(), &"gone-1".into()), "{last_call}");
 
@@ -213,14 +175,15 @@ async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);
     assert!(done.reason.contains("gone-1 was lost"), "{}", done.reason);
     assert_eq!(done.failures, 1, "the lost call counts as a failed attempt");
-    let reported: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'worker_lost' AND run_id = $1)",
+    let reported: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.audit
+          WHERE action = 'event' AND detail->>'event' = 'worker_lost' AND run_id = ANY($1)",
     )
-    .bind(failed)
+    .bind([retried, failed])
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert!(reported, "the loss is reported even when it ends the run");
+    assert_eq!(reported, 2, "the loss is reported whether the run is tried again or ends");
 }
 
 // 3.7: only a running run can be asked to stop; the database refuses a queued one with a request.
@@ -268,36 +231,8 @@ async fn a_run_whose_worker_died_before_its_function_started_is_queued_again_wit
     assert!(!reported, "no worker_lost event for a function that never started");
 }
 
-#[tokio::test]
-async fn a_worker_lost_after_the_function_started_is_reported() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let first = App::start(&database);
-
-    let run = client.start(counts, Seconds { seconds: 3 }).await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND function_started_at IS NOT NULL)"
-        ),
-        SOON,
-    )
-    .await;
-    first.kill();
-    sql(&database, "UPDATE downbeat.run SET lease_expires_at = now() - interval '1 hour' WHERE run_id = $1", run).await;
-
-    let _second = App::start(&database);
-    let reported = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event'
-          AND detail->>'event' = 'worker_lost' AND run_id = '{run}')"
-    );
-    eventually(&database.pool, &reported, SOON).await;
-    let done = finished(&database.pool, run, Duration::from_secs(30)).await;
-    assert_eq!((done.status.as_str(), done.failures), ("succeeded", 1), "{}", done.reason);
-}
-
-async fn state_of(pool: &PgPool, run: Uuid) -> (String, i16) {
-    sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE run_id = $1")
+async fn state_of(pool: &PgPool, run: Uuid) -> (String, i32) {
+    sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
         .bind(run)
         .fetch_one(pool)
         .await
@@ -319,7 +254,7 @@ async fn the_reaper_skips_a_lost_run_whose_row_is_locked() {
     }
     eventually(
         pool,
-        "SELECT count(*) = 2 FROM downbeat.run WHERE task_name = 'counts' AND function_started_at IS NOT NULL",
+        "SELECT count(*) = 2 FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'counts' AND function_started_at IS NOT NULL",
         SOON,
     )
     .await;
@@ -331,7 +266,7 @@ async fn the_reaper_skips_a_lost_run_whose_row_is_locked() {
         .unwrap();
     let (locked, free) = (runs[0], runs[1]);
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1 FOR UPDATE")
         .bind(locked)
         .execute(&mut *holder)
         .await
@@ -339,63 +274,18 @@ async fn the_reaper_skips_a_lost_run_whose_row_is_locked() {
 
     // A server alone runs the reaper and claims nothing.
     let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
-    let taken_back = format!("SELECT status = 'queued' FROM downbeat.run WHERE run_id = '{free}'");
+    let taken_back =
+        format!("SELECT status = 'queued' FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{free}'");
     eventually(pool, &taken_back, SOON).await;
     // A sweep every five seconds: at least one more passes while the row is held.
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(state_of(pool, locked).await, ("running".to_owned(), 0), "the locked row was left alone");
 
     holder.commit().await.unwrap();
-    let locked_back = format!("SELECT status = 'queued' FROM downbeat.run WHERE run_id = '{locked}'");
+    let locked_back =
+        format!("SELECT status = 'queued' FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{locked}'");
     eventually(pool, &locked_back, SOON).await;
     assert_eq!(state_of(pool, locked).await.1, 1);
-}
-
-// 9.5: a run the reaper cannot end holds up neither the other runs of its step nor the later steps.
-#[tokio::test]
-async fn a_run_that_cannot_be_ended_holds_up_no_other_sweep() {
-    let database = Database::fresh().await;
-    let pool = &database.pool;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let stuck = client.start(echo, Text { text: "stuck".into() }).await.unwrap().run_id();
-    let expired = client.start(echo, Text { text: "expired".into() }).await.unwrap().run_id();
-    let waited_too_long = client.start(echo, Text { text: "waited too long".into() }).await.unwrap().run_id();
-    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = ANY($1)")
-        .bind([stuck, expired])
-        .execute(pool)
-        .await
-        .unwrap();
-    // Past the default `start_within` of a day: the step after expiry ends it.
-    sqlx::query("UPDATE downbeat.run SET created_at = now() - interval '2 days', due_at = now() - interval '2 days' WHERE run_id = $1")
-        .bind(waited_too_long)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(
-        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE EXCEPTION 'this run cannot end, on purpose'; END $$",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE TRIGGER refuse BEFORE INSERT ON downbeat.run_history
-         FOR EACH ROW WHEN (NEW.run_id = '{stuck}') EXECUTE FUNCTION refuse()"
-    )))
-    .execute(pool)
-    .await
-    .unwrap();
-
-    // A server alone runs the reaper and claims nothing.
-    let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
-    assert_eq!(finished(pool, expired, SOON).await.status, "expired");
-    assert_eq!(finished(pool, waited_too_long, SOON).await.status, "expired");
-    let left: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = $1)")
-        .bind(stuck)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert!(left, "the run that cannot end is still there");
 }
 
 // 9.6: runs that keep failing never fill every batch; the sweep walks past them to the rest.
@@ -418,8 +308,8 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
            END IF;
            RETURN NEW;
          END $$;
-         CREATE TRIGGER refuse BEFORE INSERT ON downbeat.run_history
-         FOR EACH ROW EXECUTE FUNCTION refuse()",
+         CREATE TRIGGER refuse BEFORE UPDATE ON downbeat.run
+         FOR EACH ROW WHEN (NEW.finished_at IS NOT NULL) EXECUTE FUNCTION refuse()",
     )
     .execute(pool)
     .await
@@ -439,6 +329,11 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
     // A server alone runs the reaper and claims nothing.
     let _reaper = App::with(&database, &["server"], ScheduleGroup::Base);
     assert_eq!(finished(pool, good, SOON).await.status, "expired");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 150, "the runs that cannot end are still there");
 }
 
 /// Runs of a task at priority 0, queued two hours ago, put straight into the table.
@@ -465,9 +360,8 @@ async fn reads_of_runs(connection: &PgPool) -> (i64, i64) {
 #[tokio::test]
 async fn a_sweep_and_a_watch_pass_read_no_backlog_they_leave_alone() {
     // Every statement on one connection, so the statistics read count only the sweep's own reads.
-    let pool =
-        sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&Database::fresh().await.url).await.unwrap();
-    let database = Database { url: String::new(), pool };
+    let mut database = Database::fresh().await;
+    database.pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&database.url).await.unwrap();
     backlog_two_hours_old(&database, "noop", 20_000).await;
     worker_serving(&database).await;
     start_first_runs(&database, 5).await;

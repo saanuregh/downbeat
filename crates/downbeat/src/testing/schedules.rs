@@ -317,7 +317,7 @@ impl Firing {
     }
 }
 
-/// When a scheduled run may start, as a worker decides each try of it (spec 6.9).
+/// When a scheduled run may start, as a worker decides each try of it.
 struct RunStart {
     earliest: Timestamp,
     latest: Option<Timestamp>,

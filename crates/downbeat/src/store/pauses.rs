@@ -4,8 +4,7 @@
 use crate::rpc::types::PauseKind;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 
 /// A pause is in force until its `until`, which may be none. Pruning removes ended pauses only
 /// hourly, so every statement that reads pauses tests this. The argument is the table's alias with
@@ -18,41 +17,16 @@ macro_rules! pause_active {
 pub(crate) use pause_active;
 
 /// A pause, as stored.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct PauseRow {
     pub(crate) kind: PauseKind,
     pub(crate) name: String,
     pub(crate) paused_by: String,
     pub(crate) note: String,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
     pub(crate) until: Option<Timestamp>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) created_at: Timestamp,
-}
-
-impl sqlx::FromRow<'_, PgRow> for PauseRow {
-    fn from_row(row: &PgRow) -> sqlx::Result<Self> {
-        let word: String = row.try_get("kind")?;
-        // The table's check allows only these words.
-        let kind = match word.as_str() {
-            "schedule" => PauseKind::Schedule,
-            "task" => PauseKind::Task,
-            "queue" => PauseKind::Queue,
-            "all" => PauseKind::All,
-            _ => {
-                return Err(sqlx::Error::ColumnDecode {
-                    index: "kind".to_owned(),
-                    source: format!("the database holds a pause of an unknown kind {word}").into(),
-                });
-            }
-        };
-        Ok(PauseRow {
-            kind,
-            name: row.try_get("name")?,
-            paused_by: row.try_get("paused_by")?,
-            note: row.try_get("note")?,
-            until: row.try_get::<Option<jiff_sqlx::Timestamp>, _>("until")?.map(jiff_sqlx::Timestamp::to_jiff),
-            created_at: row.try_get::<jiff_sqlx::Timestamp, _>("created_at")?.to_jiff(),
-        })
-    }
 }
 
 /// The pauses in force among these kinds and names, in one statement.

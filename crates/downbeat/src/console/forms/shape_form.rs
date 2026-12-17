@@ -216,7 +216,7 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
                 }
             };
         }
-        Kind::Boolean => html! {
+        Kind::Boolean if field.required => html! {
             input
                 id=(id.as_str())
                 type="checkbox"
@@ -224,6 +224,14 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
                 value="true"
                 checked[text == "true"]
                 data-test=(id.as_str());
+        },
+        // A checkbox cannot say "unset", so an optional yes or no is a choice of three.
+        Kind::Boolean => html! {
+            select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
+                @for (value, label) in [("", "—"), ("true", "yes"), ("false", "no")] {
+                    option value=(value) selected[text == value] { (label) }
+                }
+            }
         },
         Kind::Choice(values) => html! {
             select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
@@ -240,29 +248,33 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
                 (text)
             }
         },
-        kind => {
-            let control = match kind {
-                Kind::Date => "date",
-                Kind::Time => "time",
-                Kind::DateTime => "datetime-local",
-                _ => "text",
-            };
-            html! {
-                input
-                    id=(id.as_str())
-                    type=(control)
-                    name=(name.as_str())
-                    value=(text)
-                    step=[matches!(kind, Kind::Time | Kind::DateTime).then_some("1")]
-                    data-test=(id.as_str())
-                    aria-invalid=[invalid];
-            }
-        }
+        kind => text_control(kind, &id, &name, &text, invalid),
     };
     html! {
         label for=(id.as_str()) { (field.name.as_str()) " " span.muted { (words) } }
         (input)
         (notes)
+    }
+}
+
+/// A one-line control: a date, a time, a date and time, or text.
+fn text_control(kind: &Kind, id: &str, name: &str, text: &str, invalid: Option<&str>) -> Markup {
+    // A browser's date and time control holds milliseconds at most, so a finer time is shown as
+    // text, which reads back the same.
+    let fraction = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+    let control = match kind {
+        Kind::Date => "date",
+        Kind::Time if fraction <= 3 => "time",
+        Kind::DateTime if fraction <= 3 => "datetime-local",
+        _ => "text",
+    };
+    let step = match kind {
+        Kind::Time | Kind::DateTime if fraction > 0 => Some("0.001"),
+        Kind::Time | Kind::DateTime => Some("1"),
+        _ => None,
+    };
+    html! {
+        input id=(id) type=(control) name=(name) value=(text) step=[step] data-test=(id) aria-invalid=[invalid];
     }
 }
 

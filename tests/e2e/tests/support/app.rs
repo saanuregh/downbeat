@@ -1,10 +1,12 @@
 //! The test product running as real processes: the roles a test asks for, with or without the
 //! RPC, and the test app run to its end.
 
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use downbeat_e2e::ScheduleGroup;
+use downbeat::InAppClient;
+use downbeat_e2e::{ScheduleGroup, definition};
 use uuid::Uuid;
 
 use super::{Database, SOON, free_port};
@@ -43,10 +45,26 @@ impl App {
         App::spawn(database, args, schedules, env, true)
     }
 
+    /// `with_env`, running the test product from this copy of its binary.
+    pub fn from_binary(binary: &Path, database: &Database, args: &[&str], env: &[(&str, &str)]) -> App {
+        App::spawn_binary(binary, database, args, ScheduleGroup::Base, env, false)
+    }
+
     fn spawn(database: &Database, args: &[&str], schedules: ScheduleGroup, env: &[(&str, &str)], to_file: bool) -> App {
+        App::spawn_binary(Path::new(env!("CARGO_BIN_EXE_e2e-app")), database, args, schedules, env, to_file)
+    }
+
+    fn spawn_binary(
+        binary: &Path,
+        database: &Database,
+        args: &[&str],
+        schedules: ScheduleGroup,
+        env: &[(&str, &str)],
+        to_file: bool,
+    ) -> App {
         let finished_dir = std::env::temp_dir().join(format!("finished-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&finished_dir).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
+        let mut command = Command::new(binary);
         command
             .args(args)
             .envs(env.iter().copied())
@@ -94,11 +112,24 @@ impl App {
             .collect()
     }
 
-    /// Sends SIGTERM and waits for the process to stop.
+    /// Sends SIGTERM and waits for the process to stop; kills it and panics if it is still running
+    /// after 30 seconds, so a shutdown that hangs fails the test instead of hanging the suite.
     pub fn stop(mut self) {
+        self.terminate();
+    }
+
+    fn terminate(&mut self) {
         let pid = self.process.id().to_string();
         Command::new("kill").args(["-TERM", &pid]).status().unwrap();
-        let _ = self.process.wait();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while self.process.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = self.process.kill();
+                let _ = self.process.wait();
+                panic!("the test app (pid {pid}) did not stop within 30 s of SIGTERM; killed it");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// What a process started with `logging` has logged so far.
@@ -107,13 +138,9 @@ impl App {
     }
 
     /// `stop`, answering what the process logged, for a test that reports it on failure.
-    pub fn stop_and_read_log(self) -> String {
-        let log_file = self.finished_dir.join("app.log");
-        let pid = self.process.id().to_string();
-        Command::new("kill").args(["-TERM", &pid]).status().unwrap();
-        let mut app = self;
-        let _ = app.process.wait();
-        std::fs::read_to_string(log_file).unwrap_or_default()
+    pub fn stop_and_read_log(mut self) -> String {
+        self.terminate();
+        self.log()
     }
 
     /// Kills the process outright, as a crash or a lost machine would.
@@ -174,4 +201,12 @@ pub fn e2e_app_with(args: &[&str], variables: &[(&str, &str)]) -> (bool, String)
 /// The test product as server and worker with one slot.
 pub fn one_slot(database: &Database) -> App {
     App::with_env(database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")])
+}
+
+/// A fresh database, a client and the product with its default roles, started.
+pub async fn started_app() -> (Database, InAppClient, App) {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let app = App::start(&database);
+    (database, client, app)
 }

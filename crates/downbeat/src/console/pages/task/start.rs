@@ -3,7 +3,8 @@
 //! `GET /tasks/{name}/start` is the start form: the date the run is for, its input from
 //! its shape (filled from its last run's input, or from a schedule's with `?schedule=`), and the
 //! start options. It posts to `POST /tasks/{name}/start`, which shows the form again with each
-//! field's error, or the preview, then starts the run on confirm and opens it.
+//! field's error or why the start was refused, or the preview, then starts the run on confirm and
+//! opens it. The form carries a new idempotency key, so a confirm posted twice starts one run.
 //! `POST /tasks/{name}/schedules/{schedule}/run-now` previews and, confirmed, starts the
 //! schedule's task with the input the schedule gives a run now.
 
@@ -13,19 +14,20 @@ use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use maud::{Markup, html};
 use serde::Deserialize;
 
 use super::task_path;
 use crate::console::components::{csrf_field, heading, with_query};
-use crate::console::forms::action::{Action, Note, Tone, act};
+use crate::console::forms::action::{Action, Note, Tone, act, act_or_form, refusal};
 use crate::console::forms::input::{FieldError, FieldErrors};
-use crate::console::forms::shape_form::{ShapeForm, shape_controls};
+use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
+use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::start::{start as start_task, start_schedule};
+use crate::operations::start::{Idempotency, start as start_task, start_schedule};
 use crate::operations::{runs, schedules, tasks};
 use crate::rpc::types::{DateState, ScheduleView, StartRequest, TaskView};
 
@@ -41,6 +43,8 @@ const DRY_RUN: &str = "dry_run";
 const WITHOUT_CHILDREN: &str = "without_children";
 const EVEN_IF_QUEUED: &str = "even_if_queued";
 const IGNORE_CONDITIONS: &str = "ignore_conditions";
+/// The field holding the form's idempotency key.
+const START_KEY: &str = "start_key";
 
 /// The options of a start as the form shows them.
 #[derive(Debug, Clone, Default)]
@@ -118,42 +122,75 @@ async fn start_form(
     };
     let form = ShapeForm::input(&task, earlier.as_ref());
     let options = Options { for_date: default_date(&task).unwrap_or_default(), ..Options::default() };
-    page.ok(start_page(&page, &task, &schedules, &form, &FieldErrors::default(), &options, filled_from.as_deref()))
+    let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &random_token() };
+    page.ok(start_page(&page, &task, &schedules, &shown, filled_from.as_deref(), None))
 }
 
 async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Tasks);
     let ops = page.ops();
-    let zone = page.zone();
-    let task = tasks::task(ops, &name).await.map_err(|error| page.err(error))?;
-    let form = ShapeForm::input(&task, None);
+    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
+    let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let options = Options::posted(&fields);
-    let read = form.read(&fields, zone).and_then(|input| options.request(input));
+    let read = form.read(&fields, page.zone()).and_then(|input| options.request(input));
+    let posted_key = fields.get(START_KEY).map(str::to_owned);
+    let key = posted_key.clone().unwrap_or_else(random_token);
     let request = match read {
         Ok(request) => request,
         Err(errors) => {
-            let schedules = schedules::schedules(ops, Some(&name)).await.map_err(|error| page.err(error))?;
-            let form = form.refilled(&fields);
-            return page.status(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                start_page(&page, &task, &schedules, &form, &errors, &options, None),
-            );
+            let shown = Shown { form: &form.refilled(&fields), errors: &errors, options: &options, key: &key };
+            return Ok(start_again(&page, &name, &shown, StatusCode::UNPROCESSABLE_ENTITY, None).await);
         }
     };
     let actor = page.session().actor();
+    let idempotency = posted_key.map(|key| Idempotency::of(&actor, key));
     let title = format!("Start {name}?");
     let back = format!("{}/start", task_path(&name));
     let confirm = if request.dry_run { "Start a dry run" } else { "Start" };
     let action =
         Action { title: &title, subtitle: None, confirm, tone: Tone::Primary, back: &back, note: Note::Absent };
-    Ok(act(
+    let task = name.clone();
+    let (page_ref, fields_ref) = (&page, &fields);
+    let refill = |status, message: String| async move {
+        let form = form.refilled(fields_ref);
+        // A conflict made no run, and may be of this key itself, which the person cannot change.
+        let key = if status == StatusCode::CONFLICT { random_token() } else { key };
+        let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &key };
+        start_again(page_ref, &name, &shown, status, Some(&message)).await
+    };
+    Ok(act_or_form(
         &page,
         &action,
         &fields,
-        move |mode| async move { start_task(ops, &actor, mode, &name, &request, None).await },
+        move |mode| async move { start_task(ops, &actor, mode, &task, &request, idempotency).await },
         |started| format!("/runs/{}", started.run_id()),
+        refill,
     )
     .await)
+}
+
+/// The start form again, with what was posted, its fields' errors, and why the start was
+/// `refused` when it was. Only now is the task's whole page read, for the rest of the form.
+async fn start_again(
+    page: &Page,
+    name: &str,
+    shown: &Shown<'_>,
+    status: StatusCode,
+    refused: Option<&str>,
+) -> Response {
+    let ops = page.ops();
+    match tokio::try_join!(tasks::task(ops, name), schedules::schedules(ops, Some(name))) {
+        Ok((task, schedules)) => page.render(status, start_page(page, &task, &schedules, shown, None, refused)),
+        Err(error) => page.err(error).into_response(),
+    }
+}
+
+/// What the start form shows: its input controls, their errors, the options, and its key.
+struct Shown<'a> {
+    form: &'a ShapeForm,
+    errors: &'a FieldErrors,
+    options: &'a Options,
+    key: &'a str,
 }
 
 async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, fields: Fields) -> Response {
@@ -192,11 +229,11 @@ fn start_page(
     page: &Page,
     task: &TaskView,
     schedules: &[ScheduleView],
-    form: &ShapeForm,
-    errors: &FieldErrors,
-    options: &Options,
+    shown: &Shown<'_>,
     filled_from: Option<&str>,
+    refused: Option<&str>,
 ) -> Markup {
+    let Shown { form, errors, options, key } = *shown;
     let path = task_path(&task.name);
     let title = format!("Start {}", task.name);
     let fills: Vec<&str> = if form.is_empty() {
@@ -212,8 +249,12 @@ fn start_page(
     let takes_input = !form.is_empty();
     html! {
         (heading(page.clock(), &title, task.description.as_deref().and_then(|text| text.split("\n\n").next())))
+        @if let Some(refused) = refused {
+            (refusal(refused))
+        }
         form.panel method="post" action=(format!("{path}/start")) data-test="start-form" {
             (csrf_field(page.session()))
+            input type="hidden" name=(START_KEY) value=(key);
             label for="for-date" { "Date " span.muted { "the date this run is for" } }
             input
                 id="for-date"

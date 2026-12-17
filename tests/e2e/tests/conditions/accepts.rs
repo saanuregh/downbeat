@@ -12,7 +12,7 @@ use downbeat_e2e::{ScheduleGroup, definition, definition_for};
 use serde_json::json;
 use support::console::local_console;
 use support::rpc::local_rpc;
-use support::{App, Database, SOON, finished, finished_task};
+use support::{Database, SOON, finished, finished_task, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -65,7 +65,7 @@ async fn checked(client: &InAppClient, database: &Database, passes: bool) -> (St
     let deadline = tokio::time::Instant::now() + SOON;
     loop {
         let child: Option<support::Finished> =
-            sqlx::query_as("SELECT * FROM downbeat.run_history WHERE task_name = 'checked_in_order' AND chain_id = $1")
+            sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'checked_in_order' AND chain_id = $1")
                 .bind(parent.chain_id)
                 .fetch_optional(&database.pool)
                 .await
@@ -80,9 +80,7 @@ async fn checked(client: &InAppClient, database: &Database, passes: bool) -> (St
 
 #[tokio::test]
 async fn the_first_condition_that_stops_a_run_decides_accepts_then_needs_then_when_changed() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
     let some = |text: &str| Some(text.to_owned());
 
     let recent = client.start(done_recently, ()).await.unwrap().run_id();
@@ -138,10 +136,11 @@ async fn a_false_accepts_skips_a_person_s_a_linked_and_a_scheduled_start() {
     .await
     .unwrap();
     measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
-    let scheduled: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE schedule = 'may_skip_zero'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let scheduled: Uuid =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'may_skip_zero'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
 
     let (_app, console) = local_console(&database).await;
     let done = finished(pool, scheduled, SOON).await;
@@ -150,13 +149,10 @@ async fn a_false_accepts_skips_a_person_s_a_linked_and_a_scheduled_start() {
 
     let page = console.act("/tasks/guarded/start", &[("input.n", "0")]).await;
     assert_eq!(page.status, 200, "the started run's page");
-    let by_hand: Uuid = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE task_name = 'guarded'
-         UNION ALL SELECT run_id FROM downbeat.run_history WHERE task_name = 'guarded'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let by_hand: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE task_name = 'guarded'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
     let done = finished(pool, by_hand, SOON).await;
     assert_eq!(done.started_by, "person");
     assert_eq!(not_accepted(&done), expected("positive"));

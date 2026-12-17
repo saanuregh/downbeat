@@ -1,28 +1,26 @@
 //! Simulated server background loops: schedule firing, sequential backfills, and overdue watching.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
 
 use super::Simulator;
-use super::engine::{ActiveBackfill, EnqueueOutcome, NewSimRun, done_for};
-use super::types::{BackfillState, SimEvent, SimNoRunBecause, SimRunStatus};
+use super::engine::ActiveBackfill;
+use super::types::{SimEvent, SimNoRunBecause};
+use crate::conditions::History;
 use crate::events::Event;
 use crate::overdue;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{PauseKind, StartedBy};
+use crate::rpc::types::{BackfillState, PauseKind, RunStatus, StartedBy};
+use crate::schedule::firing::{self, Fired};
 use crate::schedule::plan;
-use crate::starting::turn_key;
-use crate::task::KeyedInput;
-
-/// Active schedule with no occurrence in 370 days re-checks after 24 hours (matches `server/fire.rs`).
-const RECHECK_WHEN_NONE: Duration = Duration::from_hours(24);
-/// Failed schedule firing retries after 60 seconds (matches `server/fire.rs`).
-const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
+use crate::store::runs::{Created, NewRun};
+use crate::testing::record::answered;
 
 impl Simulator {
+    /// Fires each due schedule as `server/fire.rs` does, on the same decision
+    /// ([`firing::fire`]), storing what it comes to in memory.
     pub(super) fn fire_due_schedules(&mut self) -> bool {
         let mut due_names: Vec<(Timestamp, String)> = self
             .schedules
@@ -35,55 +33,24 @@ impl Simulator {
         due_names.sort();
         for (_, name) in due_names {
             let Some(schedule) = self.registry.schedules.get(&name).cloned() else { continue };
-            let Some(task) = self.registry.task(schedule.task) else { continue };
-            if task.off().is_some() {
-                if let Some(state) = self.schedules.get_mut(&name) {
-                    state.watermark = state.watermark.max(self.now);
-                    state.next_due_at = None;
-                }
-                continue;
-            }
             let watermark = self.schedules[&name].watermark;
             let paused = self.pauses.contains_key(&(PauseKind::Schedule, name.clone()));
             let own_overrides: Vec<plan::ScheduleOverride> =
                 self.overrides.iter().filter(|o| o.schedule == name).cloned().collect();
-
-            let fire_result: Result<Option<Timestamp>, String> = (|| {
-                if !paused {
-                    let caught_up =
-                        plan::catch_up_between(&self.registry, &schedule, &own_overrides, watermark, self.now)?;
-                    if let Some((occurrence, for_date)) = &caught_up.runs {
-                        self.create_scheduled_run(&schedule, occurrence, *for_date)?;
-                    }
-                    if let (Some(first), Some(last)) = (caught_up.dropped.last(), caught_up.dropped.first()) {
-                        let event = Event::OccurrencesDropped {
-                            schedule: schedule.name.clone(),
-                            count: i64::try_from(caught_up.dropped.len()).unwrap_or(i64::MAX),
-                            at_least: caught_up.dropped_at_least,
-                            first: first.at,
-                            last: last.at,
-                        };
-                        self.events.push(SimEvent { at: self.now, event });
-                    }
-                }
-                let next = plan::next_after(&self.registry, &schedule, &own_overrides, self.now)?
-                    .or_else(|| Some(crate::time::plus(self.now, RECHECK_WHEN_NONE)));
-                Ok(next)
-            })();
-
-            match fire_result {
-                Ok(next) => {
-                    if let Some(state) = self.schedules.get_mut(&name) {
-                        state.watermark = state.watermark.max(self.now);
-                        state.next_due_at = next;
-                    }
-                }
-                Err(error) => {
-                    if let Some(state) = self.schedules.get_mut(&name) {
-                        state.next_due_at = Some(crate::time::plus(self.now, RETRY_FAILED_AFTER));
-                    }
-                    self.events.push(SimEvent { at: self.now, event: Event::ScheduleFailed { schedule: name, error } });
-                }
+            let fired = firing::fire(&self.registry, &schedule, &own_overrides, paused, watermark, self.now);
+            let fired = match &fired.run {
+                Some((occurrence, for_date)) => match self.create_scheduled_run(&schedule, occurrence, *for_date) {
+                    Ok(()) => fired,
+                    Err(error) => Fired::could_not_fire(watermark, self.now, error),
+                },
+                None => fired,
+            };
+            for event in [fired.dropped_event(&name), fired.failed_event(&name)].into_iter().flatten() {
+                self.events.push(SimEvent { at: self.now, event: Event::from(event) });
+            }
+            if let Some(state) = self.schedules.get_mut(&name) {
+                state.watermark = state.watermark.max(fired.watermark);
+                state.next_due_at = fired.next_due_at;
             }
         }
         true
@@ -96,107 +63,78 @@ impl Simulator {
         for_date: Date,
     ) -> Result<(), String> {
         let task = self.registry.task_of(schedule)?;
-        let KeyedInput { input, hash, turn_value } = task.spec.keyed(schedule.input.clone(), false)?;
+        let work = task.spec.keyed(schedule.input.clone(), false)?;
+        let this = (schedule.name.clone(), occurrence.at);
         if schedule.unless_already_done
-            && let Some(indices) = self.runs_by_task.get(schedule.task)
-            && let Some(done_id) = done_for(&self.runs, indices, &hash, for_date)
+            && let Some(by) = answered(self.successes.at(self.now).done_for(schedule.task, &work.hash, for_date))
         {
-            self.record_no_run(schedule.name.clone(), occurrence.at, done_id, SimNoRunBecause::AlreadyDone, None);
+            self.record_no_run(this, by, SimNoRunBecause::AlreadyDone, None);
             return Ok(());
         }
-        let limits = &task.spec.limits;
-        let expires_at = plan::run_expiry(&self.registry, schedule, occurrence, for_date)?;
-        let incoming_quiet = self.registry.expires_quietly(schedule.task, Some(&schedule.name));
-        let mut new = NewSimRun::for_task(task, for_date, StartedBy::Schedule, self.now);
-        new.schedule = Some(schedule.name.clone());
-        new.input = Some(input);
-        new.turn_key = Some(turn_key(schedule.task, limits, for_date, &hash, turn_value.as_deref()));
-        new.input_hash = Some(hash);
-        new.due_at = occurrence.at;
-        new.expires_at = expires_at;
-        if let EnqueueOutcome::Joined { run_id, taken_from } = self.enqueue_run(new, incoming_quiet) {
-            match taken_from {
-                Some((earlier, due_at)) if earlier == schedule.name && due_at == occurrence.at => {}
-                Some((earlier, due_at)) => {
-                    self.record_no_run(
-                        earlier,
-                        due_at,
-                        run_id,
-                        SimNoRunBecause::TakenOver,
-                        Some((schedule.name.clone(), occurrence.at)),
-                    );
-                }
-                None => {
-                    self.record_no_run(schedule.name.clone(), occurrence.at, run_id, SimNoRunBecause::Joined, None);
-                }
-            }
+        let new = NewRun::scheduled(&self.registry, schedule, occurrence, work, for_date)?;
+        let Created::Joined { run_id, taken_from, .. } = self.enqueue_run(new) else { return Ok(()) };
+        match taken_from.map(|earlier| (earlier.schedule, earlier.due_at)) {
+            Some(earlier) if earlier == this => {}
+            Some(earlier) => self.record_no_run(earlier, run_id, SimNoRunBecause::TakenOver, Some(this)),
+            None => self.record_no_run(this, run_id, SimNoRunBecause::Joined, None),
         }
         Ok(())
     }
 
-    pub(super) fn backfill_ready(&self, bf: &ActiveBackfill) -> bool {
-        match bf.current_chain_id {
+    pub(super) fn backfill_ready(&self, backfill: &ActiveBackfill) -> bool {
+        match backfill.current_chain_id {
             None => true,
             Some(chain_id) => self
                 .runs_by_chain
                 .get(&chain_id)
-                .is_none_or(|indices| !indices.iter().any(|&i| !self.runs[i].status.is_finished())),
+                .is_none_or(|indices| !indices.iter().any(|&i| self.runs[i].status.is_unfinished())),
         }
     }
 
+    /// Moves each running backfill one date on once its current date's chain has finished, as
+    /// `server/backfill.rs` does: one date at a time, in order, stopping at a date whose chain
+    /// failed, expired or was cancelled unless it continues on failure.
     pub(super) fn drive_backfills(&mut self) -> bool {
         let mut acted = false;
-        for idx in 0..self.backfills.len() {
-            if self.backfills[idx].state != BackfillState::Running {
+        for index in 0..self.backfills.len() {
+            if self.backfills[index].state != BackfillState::Running {
                 continue;
             }
-            if let Some(chain_id) = self.backfills[idx].current_chain_id {
+            if let Some(chain_id) = self.backfills[index].current_chain_id {
                 let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
-                if chain_indices.iter().any(|&i| !self.runs[i].status.is_finished()) {
+                if chain_indices.iter().any(|&i| self.runs[i].status.is_unfinished()) {
                     continue;
                 }
                 let chain_failed = chain_indices.iter().any(|&i| {
-                    matches!(
-                        self.runs[i].status,
-                        SimRunStatus::Failed | SimRunStatus::Expired | SimRunStatus::Cancelled
-                    )
+                    matches!(self.runs[i].status, RunStatus::Failed | RunStatus::Expired | RunStatus::Cancelled)
                 });
-                self.backfills[idx].current_chain_id = None;
-                if chain_failed && !self.backfills[idx].continue_on_failure {
-                    self.backfills[idx].state = BackfillState::Stopped;
+                self.backfills[index].current_chain_id = None;
+                if chain_failed && !self.backfills[index].continue_on_failure {
+                    self.backfills[index].state = BackfillState::Failed;
                     acted = true;
                     continue;
                 }
             }
-            let next_index = self.backfills[idx].next_index;
-            if next_index >= self.backfills[idx].dates.len() {
-                self.backfills[idx].state = BackfillState::Done;
+            let next_index = self.backfills[index].next_index;
+            if next_index >= self.backfills[index].dates.len() {
+                self.backfills[index].state = BackfillState::Done;
                 acted = true;
                 continue;
             }
-            let date = self.backfills[idx].dates[next_index];
-            self.backfills[idx].next_index += 1;
-            let bf_id = self.backfills[idx].id;
-            let task_name = self.backfills[idx].task;
-            let schedule = self.backfills[idx].schedule.clone();
-            let input = self.backfills[idx].input.clone();
-            let hash = self.backfills[idx].input_hash.clone();
-            let turn_value = self.backfills[idx].turn_value.clone();
-            let Some(task) = self.registry.task(task_name) else {
-                self.backfills[idx].state = BackfillState::Stopped;
+            let date = self.backfills[index].dates[next_index];
+            self.backfills[index].next_index += 1;
+            let backfill = &self.backfills[index];
+            let Some(task) = self.registry.task(backfill.task) else {
+                self.backfills[index].state = BackfillState::Failed;
                 acted = true;
                 continue;
             };
-            let limits = &task.spec.limits;
-            let mut new = NewSimRun::for_task(task, date, StartedBy::Backfill, self.now);
-            new.schedule = schedule;
-            new.input = Some(input);
-            new.turn_key = Some(turn_key(task_name, limits, date, &hash, turn_value.as_deref()));
-            new.input_hash = Some(hash);
-            new.joins_queued_work = false;
-            new.backfill_id = Some(bf_id);
-            if let EnqueueOutcome::Created { chain_id, .. } = self.enqueue_run(new, false) {
-                self.backfills[idx].current_chain_id = Some(chain_id);
+            let new = NewRun {
+                schedule: backfill.schedule.clone(),
+                ..NewRun::of_work(task, backfill.work.clone(), StartedBy::Backfill, Some(backfill.id), date)
+            };
+            if let Created::New { chain_id, .. } = self.enqueue_run(new) {
+                self.backfills[index].current_chain_id = Some(chain_id);
             }
             acted = true;
         }
@@ -204,18 +142,20 @@ impl Simulator {
     }
 
     pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(Timestamp, Option<Timestamp>)> {
-        let last_success = self.last_success_by_task.get(task.spec.name).copied();
+        let last_success = self.successes.last_fresh(task.spec.name);
         let since = if let Some(at) = last_success {
             at
         } else {
             let from_runs = self.runs_by_task.get(task.spec.name).and_then(|indices| {
-                indices
+                let counted: Vec<_> =
+                    indices.iter().map(|&index| &self.runs[index]).filter(|run| !self.in_backfill(run)).collect();
+                let first_ended =
+                    counted.iter().filter(|run| run.finished_at.is_some()).min_by_key(|run| run.finished_at);
+                let unfinished = counted
                     .iter()
-                    .map(|&i| {
-                        let r = &self.runs[i];
-                        if !r.status.is_finished() && r.calls == 0 { r.run_at } else { r.created_at }
-                    })
-                    .min()
+                    .filter(|run| run.status.is_unfinished())
+                    .map(|run| if run.calls == 0 { run.run_at } else { run.created_at });
+                unfinished.chain(first_ended.map(|run| run.created_at)).min()
             });
             let from_schedules =
                 task.schedules.iter().filter_map(|s| self.schedules.get(s).map(|st| st.registered_at)).min();
@@ -228,75 +168,42 @@ impl Simulator {
         Some((since, last_success))
     }
 
-    fn paused_schedules(&self) -> HashSet<&str> {
-        self.pauses.keys().filter(|(kind, _)| *kind == PauseKind::Schedule).map(|(_, name)| name.as_str()).collect()
-    }
-
     pub(super) fn is_task_overdue(&self, task: &RegisteredTask) -> bool {
+        self.wait_for_task(task).is_some_and(|(since, _)| self.is_overdue_since(task, since))
+    }
+
+    fn is_overdue_since(&self, task: &RegisteredTask, since: Timestamp) -> bool {
         let Some(every) = task.spec.limits.expect_success_every else { return false };
-        let Some((since, _)) = self.wait_for_task(task) else { return false };
-        let paused_schedules = self.paused_schedules();
-        self.is_task_overdue_with(task, every, since, &paused_schedules)
+        let schedules = self.pauses.keys().filter(|(kind, _)| *kind == PauseKind::Schedule);
+        let paused: HashSet<&str> = schedules.map(|(_, name)| name.as_str()).collect();
+        let quiet = self.is_paused_for(task.spec.name, task.spec.limits.queue.name());
+        overdue::is_overdue(&self.registry, task, every, since, self.now, &self.overrides, &paused, quiet)
     }
 
-    fn is_task_overdue_with(
-        &self,
-        task: &RegisteredTask,
-        every: Duration,
-        since: Timestamp,
-        paused_schedules: &HashSet<&str>,
-    ) -> bool {
-        let task_quiet = self.is_paused_for(task.spec.name, task.spec.limits.queue.name());
-        overdue::is_overdue(&self.registry, task, every, since, self.now, &self.overrides, paused_schedules, task_quiet)
-    }
-
+    /// Tells of each watched task that became overdue or recovered, as `server/watch.rs` does.
     pub(super) fn run_watch(&mut self) {
-        let mut names: Vec<&'static str> = self
-            .registry
-            .tasks
-            .values()
-            .filter(|task| task.off().is_some() || task.spec.limits.expect_success_every.is_some())
-            .map(|task| task.spec.name)
-            .collect();
-        names.sort_unstable();
-        let paused_schedules: HashSet<&str> = self
-            .pauses
-            .keys()
-            .filter(|(kind, _)| *kind == PauseKind::Schedule)
-            .map(|(_, name)| name.as_str())
-            .collect();
-        for name in names {
-            let Some(task) = self.registry.task(name) else { continue };
-            if task.off().is_some() {
-                if let Some(overdue_since) = self.overdue_lapses.remove(name) {
-                    self.events.push(SimEvent {
-                        at: self.now,
-                        event: Event::TaskRecovered { task: name.to_owned(), overdue_since },
-                    });
-                }
-                continue;
-            }
-            let Some(every) = task.spec.limits.expect_success_every else { continue };
+        let watched = |task: &&RegisteredTask| task.off().is_none() && task.spec.limits.expect_success_every.is_some();
+        let mut tasks: Vec<&RegisteredTask> = self.registry.tasks.values().filter(watched).collect();
+        tasks.sort_unstable_by_key(|task| task.spec.name);
+        for task in tasks {
             let Some((since, last_success)) = self.wait_for_task(task) else { continue };
-            if self.is_task_overdue_with(task, every, since, &paused_schedules) {
-                let already_told = self.overdue_lapses.get(name).is_some_and(|told_at| *told_at > since);
-                if !already_told {
-                    self.overdue_lapses.insert(name.to_owned(), self.now);
-                    self.events.push(SimEvent {
-                        at: self.now,
-                        event: Event::TaskOverdue { task: name.to_owned(), last_success },
-                    });
+            let name = task.spec.name.to_owned();
+            let told_at = self.overdue_lapses.get(&name).copied();
+            let event = if self.is_overdue_since(task, since) {
+                if told_at.is_some_and(|told_at| told_at > since) {
+                    continue;
                 }
-            } else if let Some(last_success) = last_success
-                && let Some(&overdue_since) = self.overdue_lapses.get(name)
-                && overdue_since < last_success
+                self.overdue_lapses.insert(name.clone(), self.now);
+                Event::TaskOverdue { task: name, last_success }
+            } else if let Some(overdue_since) = told_at
+                && last_success.is_some_and(|last_success| overdue_since < last_success)
             {
-                self.overdue_lapses.remove(name);
-                self.events.push(SimEvent {
-                    at: self.now,
-                    event: Event::TaskRecovered { task: name.to_owned(), overdue_since },
-                });
-            }
+                self.overdue_lapses.remove(&name);
+                Event::TaskRecovered { task: name, overdue_since }
+            } else {
+                continue;
+            };
+            self.events.push(SimEvent { at: self.now, event });
         }
     }
 }

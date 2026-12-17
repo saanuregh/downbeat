@@ -36,7 +36,8 @@ impl StartOptions {
         }
     }
 
-    /// The options that differ from a plain start, for the audit: `null` when there are none.
+    /// The options that differ from a plain start, for the audit and to tell whether an
+    /// idempotency key is used for the same request: `null` when there are none.
     pub(crate) fn chosen(&self) -> serde_json::Value {
         let mut chosen = serde_json::Map::new();
         if let Some(priority) = self.priority {
@@ -67,7 +68,7 @@ impl StartOptions {
         if chosen.is_empty() { serde_json::Value::Null } else { chosen.into() }
     }
 
-    /// Rule 1 of "the same work is done once" does not apply to a deliberate run.
+    /// The same-work rule, that queued work is joined rather than made twice, does not apply to a deliberate run.
     pub(crate) fn deliberate(&self) -> bool {
         self.even_if_queued
             || self.dry_run

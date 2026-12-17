@@ -1,6 +1,5 @@
 //! `check` reports each registry problem a definition can have, naming the task or schedule.
-//! Every test builds its own definition; the tasks a test leaves out only add "no pipeline names
-//! this task" problems, which the assertions ignore.
+//! Every test builds its own definition.
 
 use std::time::Duration;
 
@@ -64,6 +63,47 @@ fn two_pipelines_with_one_name_are_reported() {
 fn a_task_in_two_pipelines_is_reported() {
     let problems = problems_of(&[("first", only_plain), ("second", only_plain)]);
     assert_reported(&problems, "plain: named in pipeline 'first' and again in 'second'");
+}
+
+#[task(name = "plain")]
+async fn plain_again(_run: Run) -> TaskResult<u32> {
+    Ok(1)
+}
+
+fn two_named_plain(pipeline: &mut Pipeline) {
+    pipeline.task(plain);
+    pipeline.task(plain_again);
+}
+
+#[task(name = "nightly report")]
+async fn spaced_name(_run: Run) -> TaskResult<u32> {
+    Ok(1)
+}
+
+fn names_with_spaces(pipeline: &mut Pipeline) {
+    pipeline.task(spaced_name);
+    pipeline.task(plain).schedule(every(Duration::from_secs(60)).named("every minute"));
+    pipeline.task(other).schedule(every(Duration::from_secs(60)).named("Every_minute-2"));
+}
+
+#[test]
+fn a_task_or_schedule_name_with_other_characters_is_reported() {
+    let problems = problems_of(&[("p", names_with_spaces)]);
+    assert_reported(
+        &problems,
+        "nightly report: a task's name has only ASCII letters, digits, `_` and `-`; give it another with name = \"…\"",
+    );
+    assert_reported(
+        &problems,
+        "every minute: a schedule's name has only ASCII letters, digits, `_` and `-`; give it another with .named(\"…\")",
+    );
+    assert!(!problems.iter().any(|problem| problem.starts_with("Every_minute-2")), "{problems:#?}");
+}
+
+#[test]
+fn two_tasks_with_one_name_are_reported() {
+    let problems = problems_of(&[("p", two_named_plain)]);
+    assert_reported(&problems, "plain: two tasks have this name; give one of them another with name = \"…\"");
 }
 
 fn shared_schedule_name(pipeline: &mut Pipeline) {
@@ -154,44 +194,6 @@ fn when_by_closure(pipeline: &mut Pipeline) {
 fn when_by_function(pipeline: &mut Pipeline) {
     pipeline.task(plain);
     pipeline.task(takes_number).after(plain.when(is_positive));
-}
-
-fn when_by_reference(pipeline: &mut Pipeline) {
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain.when(&is_positive));
-}
-
-fn when_by_box(pipeline: &mut Pipeline) {
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain.when(Box::new(is_positive)));
-}
-
-fn when_by_pointer(pipeline: &mut Pipeline) {
-    let rule: fn(&u32) -> bool = is_positive;
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain.when(rule));
-}
-
-fn when_by_capturing_closure(pipeline: &mut Pipeline) {
-    let least = std::hint::black_box(0_u32);
-    pipeline.task(plain);
-    pipeline.task(takes_number).after(plain.when(move |n: &u32| *n > least));
-}
-
-#[test]
-fn a_when_rule_by_reference_box_or_pointer_is_refused() {
-    let pointer =
-        "takes_number: its .when rule after plain is a function pointer or reference; write it as a named function";
-    for (form, pipeline) in [
-        ("a reference", when_by_reference as fn(&mut Pipeline)),
-        ("a box", when_by_box),
-        ("a pointer", when_by_pointer),
-    ] {
-        let problems = problems_of(&[("p", pipeline)]);
-        assert!(problems.iter().any(|problem| problem.starts_with(pointer)), "{form}: {problems:#?}");
-    }
-    let problems = problems_of(&[("p", when_by_capturing_closure)]);
-    assert_reported(&problems, "takes_number: its .when rule after plain is a closure; write it as a named function");
 }
 
 #[test]

@@ -9,20 +9,8 @@ use downbeat::rpc::types::Done;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
 use support::rpc::local_rpc;
-use support::{App, Database, SOON, eventually, execute, finished};
+use support::{App, Database, SOON, execute, finished, started_app, until_run};
 use uuid::Uuid;
-
-#[tokio::test]
-async fn a_program_step_that_exits_with_a_failure_is_tried_again_as_an_error() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(exits_with_three, ()).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("exit_code"), "{}", done.reason);
-    assert_eq!(done.calls, 2);
-}
 
 #[tokio::test]
 async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() {
@@ -62,36 +50,10 @@ async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() 
     }
 }
 
-#[tokio::test]
-async fn a_crash_is_retried_by_default() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(aborts_with_a_retry, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("crash"), "{}", done.reason);
-    assert_eq!((done.calls, done.failures), (2, 2), "the crash was retried once: {}", done.reason);
-}
-
-#[tokio::test]
-async fn a_crash_is_not_retried_when_retry_on_leaves_it_out() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(aborts_retried_on_errors_only, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.failed_because.as_deref(), Some("crash"), "{}", done.reason);
-    assert_eq!((done.calls, done.failures), (1, 1), "a crash is not an error: {}", done.reason);
-}
-
 // 9.1: a checkpoint saved just before a call fails is read by the next attempt.
 #[tokio::test]
 async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attempt() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
+    let (database, client, _app) = started_app().await;
 
     let run = client.start(checkpoints_then_fails, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -100,78 +62,19 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
     assert_eq!(done.calls, 2);
 }
 
-// 4.2: `fail_without_retry` ends the run as `task_failed` on its first call, whatever `retries` and `retry_on` say.
-#[tokio::test]
-async fn fail_ends_the_run_at_once_though_retries_remain() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(fails_for_good, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(
-        (done.status.as_str(), done.failed_because.as_deref()),
-        ("failed", Some("task_failed")),
-        "{}",
-        done.reason
-    );
-    assert_eq!(done.reason, "Failed: the account is closed.");
-    assert_eq!((done.calls, done.failures), (1, 1), "{}", done.reason);
-}
-
 #[tokio::test]
 async fn check_now_makes_a_run_backing_off_due_at_once() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
     let run = rpc.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id();
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND queued_because = 'backing_off')"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&database.pool, run, "queued_because = 'backing_off'").await;
 
     // Its `retry_after` is a minute, so only "check now" calls it again this soon.
     rpc.client.call_as::<Done>(Request::RunsCheckNow { id: run }).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.calls, 2, "the second attempt ran at once");
-}
-
-#[tokio::test]
-async fn a_program_step_killed_by_a_signal_fails_as_signal_after_its_attempts() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(kills_itself, ()).await.unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.status, "failed", "{}", done.reason);
-    assert_eq!(done.failed_because.as_deref(), Some("signal"), "{}", done.reason);
-    assert_eq!(done.calls, 2, "a signal is a program failure of kind Error, so it was tried again");
-}
-
-// 4.2: a program step that cannot start is a failure of kind `Error`, retried while attempts remain.
-#[tokio::test]
-async fn a_program_step_that_cannot_start_is_an_error_and_is_tried_again() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let _app = App::start(&database);
-
-    let run = client.start(program_is_missing, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    // A program that never started fails as an `error`, the kind the default `retry_on` lists, so
-    // a second attempt is made; the reason says why it could not start.
-    assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("error")), "{}", done.reason);
-    assert_eq!((done.calls, done.failures), (2, 2), "both attempts were made: {}", done.reason);
-    assert_eq!(
-        done.reason,
-        "Failed on attempt 2 of 2: the program could not be started (/nonexistent/downbeat-no-such-program: No such \
-         file or directory (os error 2))."
-    );
 }
 
 #[tokio::test]
@@ -185,7 +88,8 @@ async fn the_retry_after_wait_the_worker_applies_doubles_from_one_attempt_to_the
              RETURN NEW;
          END $$",
         "CREATE TRIGGER record_backoff BEFORE UPDATE ON downbeat.run
-             FOR EACH ROW WHEN (NEW.failures > OLD.failures) EXECUTE FUNCTION public.record_backoff()",
+             FOR EACH ROW WHEN (NEW.failures > OLD.failures AND NEW.finished_at IS NULL)
+             EXECUTE FUNCTION public.record_backoff()",
     ] {
         execute(&database, statement).await;
     }
@@ -203,4 +107,50 @@ async fn the_retry_after_wait_the_worker_applies_doubles_from_one_attempt_to_the
     assert!((0.8..=1.5).contains(&first), "the first retry waited {first} s");
     let ratio = second / first;
     assert!((1.6..=2.4).contains(&ratio), "the second retry waited {second} s, {ratio} times the first");
+}
+
+// Retries can be up to 65,535, so the counts go past what a two-byte integer holds.
+#[tokio::test]
+async fn a_run_counts_more_failures_than_a_small_integer_holds() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    database.hold("echo").await;
+    let run = client.start(echo, Text { text: "tried often".into() }).await.unwrap().run_id();
+    sqlx::query("UPDATE downbeat.run SET failures = 40000, interruptions = 40000 WHERE run_id = $1")
+        .bind(run)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    database.release().await;
+    let _app = App::start(&database);
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!(done.status, "succeeded", "{}", done.reason);
+    assert_eq!((done.failures, done.interruptions), (40000, 40000));
+}
+
+// A crash, a failed program, a signal and a program that cannot start are tried again while retries
+// remain; `retry_on` can leave a kind out, and `fail_without_retry` ends the run on its first call.
+#[tokio::test]
+async fn each_kind_of_failure_is_tried_again_as_its_task_says() {
+    let (database, client, _app) = started_app().await;
+    let runs = [
+        (client.start(exits_with_three, ()).await.unwrap(), "exit_code", 2, ""),
+        (client.start(aborts_with_a_retry, ()).await.unwrap(), "crash", 2, ""),
+        (client.start(aborts_retried_on_errors_only, ()).await.unwrap(), "crash", 1, ""),
+        (client.start(fails_for_good, ()).await.unwrap(), "task_failed", 1, "Failed: the account is closed."),
+        (client.start(kills_itself, ()).await.unwrap(), "signal", 2, ""),
+        (
+            client.start(program_is_missing, ()).await.unwrap(),
+            "error",
+            2,
+            "Failed on attempt 2 of 2: the program could not be started (/nonexistent/downbeat-no-such-program: No \
+             such file or directory (os error 2)).",
+        ),
+    ];
+    for (run, because, calls, reason) in runs {
+        let done = finished(&database.pool, run.run_id(), SOON).await;
+        let ended = (done.status.as_str(), done.failed_because.as_deref(), done.calls, done.failures);
+        assert_eq!(ended, ("failed", Some(because), calls, calls), "{}: {}", done.task_name, done.reason);
+        assert!(reason.is_empty() || done.reason == reason, "{}: {}", done.task_name, done.reason);
+    }
 }

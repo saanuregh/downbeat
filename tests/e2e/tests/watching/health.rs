@@ -1,10 +1,9 @@
-//! Health (spec 16.6 and 16.7): the health endpoints and the `health` command say whether the
+//! Health: the health endpoints and the `health` command say whether the
 //! server and the workers on this host can do their work.
 
 use crate::support;
 
 use downbeat_e2e::ScheduleGroup;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -12,7 +11,7 @@ use sqlx::PgPool;
 use support::rpc::local_rpc;
 use support::{App, Database, SOON, free_port};
 
-/// 16.6: `/healthz` needs no key.
+/// `/healthz` needs no key.
 #[tokio::test]
 async fn health_answers_without_a_key() {
     let database = Database::fresh().await;
@@ -23,7 +22,7 @@ async fn health_answers_without_a_key() {
     assert_eq!(health["ok"], true);
 }
 
-/// 16.6: `/readyz` answers only while the database does.
+/// `/readyz` answers only while the database does.
 #[tokio::test]
 async fn ready_only_while_the_database_answers() {
     let database = Database::fresh().await;
@@ -78,17 +77,10 @@ async fn ready_only_while_the_database_answers() {
 }
 
 fn health(database: &Database) -> bool {
-    Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .arg("health")
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .status()
-        .expect("the health command runs")
-        .success()
+    support::e2e_app_with(&["health"], &[("DOWNBEAT_DATABASE_URL", &database.url)]).0
 }
 
-/// 16.7: `health` succeeds while a worker on this host runs, and fails once none has refreshed its
+/// `health` succeeds while a worker on this host runs, and fails once none has refreshed its
 /// row within two heartbeats (one second each in the test product).
 #[tokio::test]
 async fn health_follows_the_workers_on_this_host() {
@@ -119,7 +111,7 @@ async fn health_follows_the_workers_on_this_host() {
     assert!(health(&database), "its row is fresh");
 }
 
-/// 16.7: a server alone is not a worker.
+/// A server alone is not a worker.
 #[tokio::test]
 async fn health_fails_with_only_a_server() {
     let database = Database::fresh().await;
@@ -128,7 +120,7 @@ async fn health_fails_with_only_a_server() {
     assert!(!health(&database));
 }
 
-/// 16.7: the host is matched whole, so a worker on `<host>-2` does not make this host healthy.
+/// The host is matched whole, so a worker on `<host>-2` does not make this host healthy.
 #[tokio::test]
 async fn health_counts_only_workers_on_exactly_this_host() {
     let database = Database::fresh().await;

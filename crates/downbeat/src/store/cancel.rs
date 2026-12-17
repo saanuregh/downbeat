@@ -29,10 +29,11 @@ pub(crate) async fn cancel_run(
     by: &str,
     chain: LockedChain,
 ) -> sqlx::Result<Cancelled> {
-    let row: Option<RunRow> = sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
-        .bind(run_id)
-        .fetch_optional(&mut *connection)
-        .await?;
+    let row: Option<RunRow> =
+        sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1 AND finished_at IS NULL FOR UPDATE")
+            .bind(run_id)
+            .fetch_optional(&mut *connection)
+            .await?;
     let Some(row) = row else { return Ok(Cancelled::Gone) };
     if row.status == RunStatus::Queued {
         let ending = Ending::new(RunStatus::Cancelled, reason);
@@ -61,10 +62,11 @@ pub(crate) async fn cancel_chain(
     if marked.rows_affected() == 0 {
         return Ok(false);
     }
-    let unfinished: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE chain_id = $1")
-        .bind(chain_id)
-        .fetch_all(&mut *connection)
-        .await?;
+    let unfinished: Vec<Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE chain_id = $1 AND finished_at IS NULL")
+            .bind(chain_id)
+            .fetch_all(&mut *connection)
+            .await?;
     for run_id in unfinished {
         cancel_run(connection, registry, run_id, reason, by, LockedChain { cancelled: true }).await?;
     }

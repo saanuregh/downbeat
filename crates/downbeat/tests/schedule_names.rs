@@ -47,20 +47,6 @@ fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
     definition
 }
 
-/// Every task but those named, so a definition has no "no pipeline names this task" problem.
-fn the_rest(pipeline: &mut Pipeline, named: &[&str]) {
-    let named = |task: &str| named.contains(&task);
-    if !named("sync_banners") {
-        pipeline.task(sync_banners);
-    }
-    if !named("expire_tokens") {
-        pipeline.task(expire_tokens);
-    }
-    if !named("intraday") {
-        pipeline.task(intraday);
-    }
-}
-
 fn monday() -> Date {
     downbeat::date!("2026-11-23")
 }
@@ -77,7 +63,6 @@ enum Deployment {
 fn definition_for(deployment: Deployment) -> Definition {
     let mut definition = Definition::without_state("Asia/Kolkata");
     definition.pipeline("all", move |pipeline| {
-        the_rest(pipeline, &["sync_banners"]);
         let banners = pipeline.task(sync_banners);
         if deployment == Deployment::Production {
             banners.schedule(every(5.minutes()));
@@ -108,7 +93,6 @@ fn each_deployment_s_definition_has_only_its_own_schedule() {
 }
 
 fn per_broker(pipeline: &mut Pipeline) {
-    the_rest(pipeline, &["expire_tokens", "intraday"]);
     let mut tokens = pipeline.task(expire_tokens);
     for (broker, name) in [(Broker::North, "north"), (Broker::South, "south"), (Broker::East, "east")] {
         tokens = tokens.schedule(daily_at(time!("04:19")).with_input(broker).named(format!("expire_tokens_{name}")));
@@ -154,7 +138,6 @@ fn assert_reported(problems: &[String], expected: &str) {
 }
 
 fn misuses(pipeline: &mut Pipeline) {
-    the_rest(pipeline, &["expire_tokens", "intraday"]);
     pipeline.task(expire_tokens).schedule(
         [Broker::North, Broker::South].map(|broker| daily_at(time!("04:19")).with_input(broker).named("tokens")),
     );

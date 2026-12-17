@@ -42,11 +42,12 @@ async fn a_run_that_warns_succeeds_starts_its_children_and_needs_attention() {
     let quiet = rpc.call::<RunView>(Request::RunsGet { id: quiet }).await;
     assert!(quiet.warnings.is_empty());
     assert_eq!(quiet.reason, "Succeeded.");
-    let stored: Option<Vec<String>> = sqlx::query_scalar("SELECT warnings FROM downbeat.run_history WHERE run_id = $1")
-        .bind(quiet.run_id)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let stored: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT warnings FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+            .bind(quiet.run_id)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
     assert_eq!(stored, None, "a run without warnings stores none");
     rpc.app.stop();
 }

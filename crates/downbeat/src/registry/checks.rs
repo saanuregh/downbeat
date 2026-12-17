@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::waits::wait_cycles;
 use super::{Problems, RegisteredTask};
 use crate::pipeline::NeedTest;
 use crate::units::format_duration;
@@ -58,10 +59,11 @@ pub(super) fn check_graph(
         list.dedup();
     }
 
-    // Cycles: Tarjan strongly connected components in O(V + E). A task is in a cycle when its
-    // component has more than one task or it has a self-loop.
     for name in cyclic_tasks(tasks) {
         problems.add(name, "its links form a cycle");
+    }
+    for cycle in wait_cycles(tasks).iter().filter(|cycle| cycle.never_met()) {
+        problems.add(cycle.subject(), cycle.explain());
     }
     let parents_of = |name: &str| -> Vec<&'static str> { tasks.get(name).map_or_default(RegisteredTask::parents) };
 
@@ -77,7 +79,12 @@ pub(super) fn check_graph(
                 });
             }
             if common.is_some_and(|set| set.is_empty()) {
-                problems.add(*name, "its parents can never end in the same chain: they share no first task. Give them a common first task (see the pipelines chapter)");
+                problems.add(
+                    *name,
+                    "its parents can never end in the same chain: they share no first task, and it starts only once \
+                     all of them have succeeded in one chain. Link each parent, directly or through other tasks, after \
+                     one common first task",
+                );
             }
         }
     }
@@ -110,7 +117,9 @@ fn check_alternatives(
                 problems.add(
                     name,
                     format!(
-                        "its links after {} and after {} share the task '{shared}', so one chain could create it twice. Give each link parents that no one task leads to (see the pipelines chapter)",
+                        "its links after {} and after {} share the task '{shared}', so one chain could create it twice, \
+                         once through each link. Give each link parents that no one task leads to, so a chain reaches \
+                         it through one link at most",
                         link.parents.join(" and "),
                         other.parents.join(" and ")
                     ),
@@ -133,16 +142,37 @@ fn ancestors_and_self<'a>(name: &'a str, parents_of: &impl Fn(&str) -> Vec<&'sta
     seen
 }
 
-/// Every task that belongs to a directed cycle in the parent links, in O(V + E) via Tarjan's SCC.
+/// Every task that belongs to a directed cycle in the parent links: one in a group of tasks that
+/// lead to each other, or one that is its own parent.
 fn cyclic_tasks(tasks: &BTreeMap<&'static str, RegisteredTask>) -> BTreeSet<&'static str> {
+    let parents = |name: &str| -> Vec<&'static str> {
+        tasks
+            .get(name)
+            .map_or_default(RegisteredTask::parents)
+            .into_iter()
+            .filter(|parent| tasks.contains_key(parent))
+            .collect()
+    };
+    let mut cyclic: BTreeSet<&'static str> =
+        components(tasks.keys().copied(), &parents).into_iter().filter(|group| group.len() > 1).flatten().collect();
+    cyclic.extend(tasks.keys().copied().filter(|name| parents(name).contains(name)));
+    cyclic
+}
+
+/// The strongly connected groups of `nodes` along the edges `next` gives, each node in one: the
+/// nodes that each lead to every other one of the group, in O(V + E) by Tarjan's algorithm.
+pub(super) fn components(
+    nodes: impl Iterator<Item = &'static str>,
+    next: &dyn Fn(&str) -> Vec<&'static str>,
+) -> Vec<BTreeSet<&'static str>> {
     struct Tarjan<'a> {
-        tasks: &'a BTreeMap<&'static str, RegisteredTask>,
+        next: &'a dyn Fn(&str) -> Vec<&'static str>,
         next_index: usize,
         indices: BTreeMap<&'static str, usize>,
         lowlink: BTreeMap<&'static str, usize>,
         stack: Vec<&'static str>,
         on_stack: BTreeSet<&'static str>,
-        cyclic: BTreeSet<&'static str>,
+        components: Vec<BTreeSet<&'static str>>,
     }
 
     impl Tarjan<'_> {
@@ -154,53 +184,44 @@ fn cyclic_tasks(tasks: &BTreeMap<&'static str, RegisteredTask>) -> BTreeSet<&'st
             self.stack.push(node);
             self.on_stack.insert(node);
 
-            let parents = self.tasks.get(node).map_or_default(RegisteredTask::parents);
-            for parent in parents {
-                if !self.tasks.contains_key(parent) {
-                    continue;
-                }
-                if parent == node {
-                    self.cyclic.insert(node);
-                }
-                if !self.indices.contains_key(parent) {
-                    self.visit(parent);
-                    let low = self.lowlink[node].min(self.lowlink[parent]);
+            for to in (self.next)(node) {
+                if !self.indices.contains_key(to) {
+                    self.visit(to);
+                    let low = self.lowlink[node].min(self.lowlink[to]);
                     self.lowlink.insert(node, low);
-                } else if self.on_stack.contains(parent) {
-                    let low = self.lowlink[node].min(self.indices[parent]);
+                } else if self.on_stack.contains(to) {
+                    let low = self.lowlink[node].min(self.indices[to]);
                     self.lowlink.insert(node, low);
                 }
             }
 
             if self.lowlink[node] == index {
-                let mut component = Vec::new();
+                let mut component = BTreeSet::new();
                 while let Some(member) = self.stack.pop() {
                     self.on_stack.remove(member);
-                    component.push(member);
+                    component.insert(member);
                     if member == node {
                         break;
                     }
                 }
-                if component.len() > 1 {
-                    self.cyclic.extend(component);
-                }
+                self.components.push(component);
             }
         }
     }
 
     let mut state = Tarjan {
-        tasks,
+        next,
         next_index: 0,
         indices: BTreeMap::new(),
         lowlink: BTreeMap::new(),
         stack: Vec::new(),
         on_stack: BTreeSet::new(),
-        cyclic: BTreeSet::new(),
+        components: Vec::new(),
     };
-    for &name in tasks.keys() {
+    for name in nodes {
         if !state.indices.contains_key(name) {
             state.visit(name);
         }
     }
-    state.cyclic
+    state.components
 }

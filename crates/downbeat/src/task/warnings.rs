@@ -1,5 +1,5 @@
 //! A call's warnings: what `run.warn` collected, bounded so a task that warns per row cannot grow
-//! its run's history row.
+//! its run's row.
 
 use super::run::storable_text;
 

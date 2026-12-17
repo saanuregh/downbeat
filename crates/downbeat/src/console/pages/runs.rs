@@ -38,7 +38,7 @@ async fn list(ctx: PageCtx) -> PageResult {
     let filters = Filters::parse(query);
     let runs_query = filters.runs_query(page.zone()).map_err(|error| page.err(error))?;
     let runs_page = runs::runs(page.ops(), &runs_query).await.map_err(|error| page.err(error))?;
-    let unfinished = runs_page.items.iter().any(|run| is_unfinished(run.status));
+    let unfinished = runs_page.items.iter().any(|run| run.status.is_unfinished());
     let next_cursor = runs_page.next_cursor;
     let items = runs_page.items;
     page.ok(html! {
@@ -50,11 +50,6 @@ async fn list(ctx: PageCtx) -> PageResult {
             (pager(page.address(), next_cursor.as_deref()))
         }))
     })
-}
-
-/// Whether a run with this status may still change.
-pub(super) fn is_unfinished(status: RunStatus) -> bool {
-    matches!(status, RunStatus::Queued | RunStatus::Running)
 }
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for.

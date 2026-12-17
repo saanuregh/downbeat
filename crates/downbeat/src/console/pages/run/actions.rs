@@ -100,7 +100,7 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
 }
 
 /// Starts the run's task again with the same input and date, in a new chain, even if the same
-/// work is queued.
+/// work is queued; a dry run again as a dry run.
 async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
     let run_id: Uuid = page.parse_path(&raw)?;
@@ -110,14 +110,17 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     let back = format!("/runs/{run_id}");
     let subtitle = super::title(&run);
     let title = format!("Restart a new chain from {}?", run.task);
-    let request = StartRequest::new(run.input.clone().unwrap_or_default()).even_if_queued().for_date(run.for_date);
+    let mut request = StartRequest::new(run.input.clone().unwrap_or_default()).even_if_queued().for_date(run.for_date);
+    if run.dry_run {
+        request = request.dry_run();
+    }
     // The run page's button carries a new key, which the confirm form posts again.
     let idempotency = fields.get(RESTART_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
     let task = run.task.clone();
     let action = Action {
         title: &title,
         subtitle: Some(&subtitle),
-        confirm: "Restart",
+        confirm: if run.dry_run { "Restart as a dry run" } else { "Restart" },
         tone: Tone::Primary,
         back: &back,
         note: Note::Absent,

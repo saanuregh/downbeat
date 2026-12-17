@@ -174,7 +174,7 @@ pub struct RunSummary {
 /// What starting a task did, however it was started: by a task, by code in the product, or through
 /// the RPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "result", content = "run_id", rename_all = "snake_case")]
+#[serde(tag = "result", content = "run_id", rename_all = "snake_case", from = "StartedAnswer")]
 pub enum Started {
     /// A new run was created.
     New(Uuid),
@@ -183,13 +183,33 @@ pub enum Started {
     /// The request was made before, with the same idempotency key; this is the run it
     /// produced then.
     Repeated(Uuid),
+    /// A result a newer server sent that this version does not know, with its run.
+    Unknown(Uuid),
 }
 
 impl Started {
     /// The run's id, whether it is new, joined or repeated.
     pub fn run_id(self) -> Uuid {
         match self {
-            Started::New(id) | Started::Joined(id) | Started::Repeated(id) => id,
+            Started::New(id) | Started::Joined(id) | Started::Repeated(id) | Started::Unknown(id) => id,
+        }
+    }
+}
+
+/// [`Started`] as the wire has it, so a result this version does not know still reads, with its run.
+#[derive(Deserialize)]
+struct StartedAnswer {
+    result: String,
+    run_id: Uuid,
+}
+
+impl From<StartedAnswer> for Started {
+    fn from(StartedAnswer { result, run_id }: StartedAnswer) -> Started {
+        match result.as_str() {
+            "new" => Started::New(run_id),
+            "joined" => Started::Joined(run_id),
+            "repeated" => Started::Repeated(run_id),
+            _ => Started::Unknown(run_id),
         }
     }
 }
@@ -232,5 +252,14 @@ mod tests {
         assert!(!warned(RunStatus::Succeeded, false, true).needs_attention());
         assert!(!warned(RunStatus::Succeeded, true, false).needs_attention());
         assert!(!warned(RunStatus::Skipped, false, false).needs_attention(), "only success is told about warnings");
+    }
+
+    #[test]
+    fn a_start_result_this_version_does_not_know_still_names_its_run() {
+        let id = Uuid::from_u128(7);
+        let read: Started = serde_json::from_value(serde_json::json!({ "result": "scheduled", "run_id": id })).unwrap();
+        assert_eq!(read.run_id(), id);
+        let known: Started = serde_json::from_value(serde_json::json!({ "result": "joined", "run_id": id })).unwrap();
+        assert_eq!(known, Started::Joined(id));
     }
 }

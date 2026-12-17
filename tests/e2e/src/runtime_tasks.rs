@@ -43,6 +43,12 @@ pub struct MarketDay {
     pub holidays_of: Vec<Market>,
 }
 
+/// Returns a text Postgres cannot store.
+#[task]
+pub async fn returns_a_nul(_run: Run) -> TaskResult<String> {
+    Ok("a\0b".into())
+}
+
 /// Reads one market's files.
 ///
 /// Each market publishes at its own time.
@@ -427,5 +433,6 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(records_its_span);
     pipeline.task(ends_as_told);
     pipeline.task(follows_success).after(ends_as_told);
+    pipeline.task(returns_a_nul);
     pipeline.task(expected_often).expect_success_every(2.seconds());
 }

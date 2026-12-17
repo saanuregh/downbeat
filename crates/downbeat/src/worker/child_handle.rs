@@ -3,7 +3,9 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::net::UnixStream;
@@ -37,17 +39,22 @@ pub(crate) struct ChildHandle {
     pub(crate) process: Process,
     writer: OwnedWriteHalf,
     messages: mpsc::Receiver<FromChild>,
+    /// Why a message from the child could not be read, once one could not.
+    broken: Arc<OnceLock<String>>,
 }
 
 impl ChildHandle {
-    /// Starts a child from the worker's own binary and waits until it is ready.
+    /// Starts a child from the worker's own binary and waits until it is ready. The binary is the
+    /// one the worker runs, through /proc, so a deploy that replaces the file on disk does not stop
+    /// the worker's runs; the child is named after the file, as the worker is.
     pub(crate) async fn start(spawner: &Spawner, ready_within: Duration) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new("/proc/self/exe");
+        command.arg0(std::env::current_exe()?);
         // Task code has no use for the engine's database URL, API keys, console secrets, or other
-        // engine settings, so the child inherits only the `DOWNBEAT_` variables it needs. It can
-        // still read the worker's environment through /proc; the docs say to keep the console
-        // apart.
+        // engine settings, so the child inherits only the `DOWNBEAT_` variables it needs. Nor can it
+        // read the worker's own environment through /proc, because the worker forbids that
+        // (`process::forbid_inspection`).
         for key in stripped_downbeat_vars(std::env::vars_os().map(|(key, _)| key)) {
             command.env_remove(key);
         }
@@ -57,6 +64,8 @@ impl ChildHandle {
         ours.set_nonblocking(true)?;
         let (mut reader, writer) = UnixStream::from_std(ours)?.into_split();
         let (sender, messages) = mpsc::channel(CHILD_MESSAGE_BUFFER);
+        let broken = Arc::new(OnceLock::new());
+        let noted = Arc::clone(&broken);
         tokio::spawn(async move {
             loop {
                 match protocol::read::<_, FromChild>(&mut reader).await {
@@ -68,14 +77,18 @@ impl ChildHandle {
                     Ok(None) => break,
                     Err(error) => {
                         tracing::warn!(%error, "a message from the child could not be read; the child will be killed");
+                        let _ = noted.set(error.to_string());
                         break;
                     }
                 }
             }
         });
-        let mut child = ChildHandle { process, writer, messages };
+        let mut child = ChildHandle { process, writer, messages, broken };
         match tokio::time::timeout(ready_within, child.next()).await {
             Ok(Some(FromChild::Ready)) => Ok(child),
+            Ok(_) if let Some(error) = child.broken_message() => {
+                Err(io::Error::other(format!("the child process sent a message that could not be read ({error})")))
+            }
             Ok(_) => Err(io::Error::other("the child process stopped before it was ready; see its output above")),
             Err(_) => Err(io::Error::other(format!("the child process did not become ready within {ready_within:?}"))),
         }
@@ -85,9 +98,15 @@ impl ChildHandle {
         protocol::write(&mut self.writer, message).await
     }
 
-    /// The next message, or `None` once the child has closed its end (it exited or crashed).
+    /// The next message, or `None` once the child has closed its end (it exited or crashed) or sent
+    /// a message that could not be read ([`ChildHandle::broken_message`]).
     pub(crate) async fn next(&mut self) -> Option<FromChild> {
         self.messages.recv().await
+    }
+
+    /// Why a message from the child could not be read, if one could not.
+    pub(crate) fn broken_message(&self) -> Option<&str> {
+        self.broken.get().map(String::as_str)
     }
 }
 

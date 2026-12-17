@@ -1,6 +1,6 @@
 //! The engine's own migrations: SQL files shipped in the crate, applied in order at start.
 //!
-//! Every migration is additive, so an engine one version older keeps working against a newer
+//! Every migration after the first is additive, so an engine one version older keeps working against a newer
 //! schema during a rolling deploy. An engine refuses to start against a schema that has a
 //! migration it does not know and that is marked as breaking.
 
@@ -15,17 +15,28 @@ struct Migration {
 }
 
 const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial",
-    sql: include_str!("../../migrations/0001_initial.sql"),
-    breaking: false,
+    version: 2,
+    name: "one_run_table",
+    sql: include_str!("../../migrations/0002_one_run_table.sql"),
+    // 0.1 and 0.2 know only version 1, which this replaces, so they must stop at this one.
+    breaking: true,
 }];
 
 /// Arbitrary, fixed: the advisory lock that serialises migrations across processes.
 const MIGRATION_LOCK: i64 = 0x646f_776e_6265_6174; // "downbeat"
 
+/// Brings the schema up to date. An up-to-date schema is only read, so a role that may not create
+/// anything can start every process once a privileged one has migrated.
 pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
+    match check(pool).await {
+        Err(crate::Error::OlderSchema { .. }) => {}
+        up_to_date_or_refused => return up_to_date_or_refused,
+    }
     let mut connection = pool.acquire().await.map_err(crate::Error::database)?;
+    // Another process may hold the lock for as long as its migration takes. The setting would
+    // outlive this function on the connection, so it is closed rather than returned to the pool.
+    connection.close_on_drop();
+    sqlx::query("SET statement_timeout = 0").execute(&mut *connection).await.map_err(crate::Error::database)?;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(MIGRATION_LOCK)
         .execute(&mut *connection)
@@ -33,13 +44,10 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
         .map_err(crate::Error::database)?;
     let applied = apply(&mut connection).await;
     let unlocked = sqlx::query("SELECT pg_advisory_unlock($1)").bind(MIGRATION_LOCK).execute(&mut *connection).await;
-    if let Err(error) = &unlocked {
-        // Closing the session releases its lock, so a connection still holding it never returns
-        // to the pool.
-        connection.close_on_drop();
-        if applied.is_err() {
-            tracing::warn!(%error, "the migration lock could not be released after a migration failed");
-        }
+    if let Err(error) = &unlocked
+        && applied.is_err()
+    {
+        tracing::warn!(%error, "the migration lock could not be released after a migration failed");
     }
     applied?;
     unlocked.map_err(crate::Error::database)?;
@@ -53,10 +61,11 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
         .map_err(crate::Error::database)?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS downbeat.migration (
-            version integer PRIMARY KEY,
+            version integer NOT NULL,
             name text NOT NULL,
             breaking boolean NOT NULL,
-            applied_at timestamptz NOT NULL DEFAULT now()
+            applied_at timestamptz NOT NULL DEFAULT now(),
+            CONSTRAINT migration_pk PRIMARY KEY (version)
         )",
     )
     .execute(&mut *connection)
@@ -65,15 +74,12 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
 
     let applied = applied(&mut *connection).await?;
     refuse_newer_breaking(&applied)?;
+    refuse_replaced(&applied)?;
 
     for migration in
         MIGRATIONS.iter().filter(|migration| !applied.iter().any(|(version, _)| *version == migration.version))
     {
         let mut transaction = sqlx::Connection::begin(&mut *connection).await.map_err(crate::Error::database)?;
-        sqlx::query("SET LOCAL statement_timeout = 0")
-            .execute(&mut *transaction)
-            .await
-            .map_err(crate::Error::database)?;
         sqlx::raw_sql(migration.sql).execute(&mut *transaction).await.map_err(crate::Error::database)?;
         sqlx::query("INSERT INTO downbeat.migration (version, name, breaking) VALUES ($1, $2, $3)")
             .bind(migration.version)
@@ -97,6 +103,7 @@ pub(crate) async fn check(pool: &PgPool) -> Result<(), crate::Error> {
         .map_err(crate::Error::database)?;
     let applied = if exists { applied(pool).await? } else { Vec::new() };
     refuse_newer_breaking(&applied)?;
+    refuse_replaced(&applied)?;
     if MIGRATIONS.iter().all(|migration| applied.iter().any(|(version, _)| *version == migration.version)) {
         return Ok(());
     }
@@ -123,4 +130,13 @@ fn refuse_newer_breaking(applied: &[(i32, bool)]) -> Result<(), crate::Error> {
         Some((found, _)) => Err(crate::Error::NewerSchema { found: *found, known }),
         None => Ok(()),
     }
+}
+
+/// An engine stops at a schema that has a migration older than its first: 0.1 and 0.2 made version 1,
+/// whose tables this engine's queries do not fit.
+fn refuse_replaced(applied: &[(i32, bool)]) -> Result<(), crate::Error> {
+    if applied.iter().any(|(version, _)| *version < MIGRATIONS[0].version) {
+        return Err(crate::Error::ReplacedSchema);
+    }
+    Ok(())
 }

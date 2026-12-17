@@ -57,8 +57,9 @@ What downbeat protects against:
 - **Secrets in settings.** Settings come from `DOWNBEAT_` environment variables, never from flags or files.
   The console's client secret and cookie key are read only from the environment and never shown,
   and the child process that runs a task function does not get them. This stops
-  accidental leaks only: task code runs as the same user and can read the worker's own
-  environment, and the worker itself runs `dates` and `accepts` rules and links' `.when` and `map`
+  accidental leaks only: a server's or worker's process cannot be inspected by others of its user, so
+  task code cannot read its environment through `/proc`, but the worker itself runs `dates` and `accepts` rules
+  and links' `.when` and `map`
   (the server runs schedule rules, `dates` rules and `on_event`). To keep the
   secrets from task code, run the console in a `server` process and the tasks in separate `worker`
   processes started without the console's variables.
@@ -66,8 +67,9 @@ What downbeat protects against:
   silently ignored. The value of every secret variable passed to a program is replaced with
   `[redacted]` in its standard output and standard error before they are logged or stored.
 - **The local try-out mode used for real.** `DOWNBEAT_LOCAL=true` trusts a published development key and signs
-  in no one, so it listens on a loopback address only, and its console answers only requests
-  addressed to this machine.
+  in no one, so it listens on a loopback address only, and it answers only requests
+  addressed to this machine, and none whose headers (`Forwarded`, `Via`, `X-Forwarded-*`) say they came
+  through a proxy. A proxy that adds none of these is not noticed, so never put one in front of it.
 
 What downbeat does not protect against, and leaves to you:
 
@@ -82,5 +84,6 @@ What downbeat does not protect against, and leaves to you:
 - Who may sign in: the allowed domains and groups, and the identity provider's own security.
 - Secrets in data: never put secrets in inputs, outputs, progress, checkpoints or error messages.
   Only the values of secret variables passed to a program are hidden from its output.
-- Database roles: the engine needs its own schema only; what tasks can reach is the product's
+- Database roles: the engine needs its own schema only, and `CREATE` on the database to make it the
+  first time; what tasks can reach is the product's
   choice.

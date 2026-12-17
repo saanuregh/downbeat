@@ -69,14 +69,52 @@ pub(crate) async fn latest_statuses(
     chain_ids: &[Uuid],
 ) -> sqlx::Result<Vec<(Uuid, String, RunStatus)>> {
     sqlx::query_as(
-        "SELECT DISTINCT ON (chain_id, task_name) chain_id, task_name, status FROM (
-            SELECT chain_id, task_name, status, created_at AS at FROM downbeat.run WHERE chain_id = ANY($1)
-            UNION ALL
-            SELECT chain_id, task_name, status, finished_at FROM downbeat.run_history
-             WHERE chain_id = ANY($1)) runs
-         ORDER BY chain_id, task_name, at DESC",
+        "SELECT DISTINCT ON (chain_id, task_name) chain_id, task_name, status FROM downbeat.run
+          WHERE chain_id = ANY($1)
+          ORDER BY chain_id, task_name, COALESCE(finished_at, created_at) DESC",
     )
     .bind(chain_ids)
+    .fetch_all(executor)
+    .await
+}
+
+/// A run in a chain, as the chain's view shows it.
+#[derive(sqlx::FromRow)]
+pub(crate) struct RunInChain {
+    pub(crate) run_id: Uuid,
+    pub(crate) task_name: String,
+    /// A state for an unfinished run.
+    pub(crate) status: RunStatus,
+    pub(crate) unfinished: bool,
+    /// Why an unfinished run waits, if that was stored, or how a finished one ended.
+    pub(crate) reason: String,
+    /// When a finished run finished, or when an unfinished one was created.
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) at: Timestamp,
+    pub(crate) dry_run: bool,
+    pub(crate) warnings: Option<Vec<String>>,
+    pub(crate) marked_by: Option<String>,
+    pub(crate) expired_quietly: bool,
+}
+
+/// The newest `per_task` runs of each task in a chain, unfinished ones first, then newest first.
+pub(crate) async fn runs_in(
+    executor: impl sqlx::PgExecutor<'_>,
+    chain_id: Uuid,
+    per_task: i64,
+) -> sqlx::Result<Vec<RunInChain>> {
+    sqlx::query_as(
+        "SELECT run_id, task_name, status, unfinished, reason, at, dry_run, warnings, marked_by, expired_quietly
+           FROM (SELECT runs.*, row_number() OVER (PARTITION BY task_name ORDER BY unfinished DESC, at DESC) AS nth
+                   FROM (SELECT run_id, task_name, status, finished_at IS NULL AS unfinished,
+                                COALESCE(reason, '') AS reason, COALESCE(finished_at, created_at) AS at, dry_run,
+                                warnings, marked_by, expired_quietly
+                           FROM downbeat.run WHERE chain_id = $1) runs) numbered
+          WHERE nth <= $2
+          ORDER BY unfinished DESC, at DESC, run_id DESC",
+    )
+    .bind(chain_id)
+    .bind(per_task)
     .fetch_all(executor)
     .await
 }
@@ -97,12 +135,9 @@ pub(crate) async fn children_of(
     run_id: Uuid,
     chain_id: Uuid,
 ) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE chain_id = $2 AND $1 = ANY(parents)
-         UNION ALL SELECT run_id FROM downbeat.run_history WHERE chain_id = $2 AND $1 = ANY(parents)",
-    )
-    .bind(run_id)
-    .bind(chain_id)
-    .fetch_all(executor)
-    .await
+    sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE chain_id = $2 AND $1 = ANY(parents)")
+        .bind(run_id)
+        .bind(chain_id)
+        .fetch_all(executor)
+        .await
 }

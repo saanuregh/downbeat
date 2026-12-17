@@ -33,8 +33,8 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
     let queued: Vec<RunRow> = sample.into_iter().map(|row| row.run).collect();
     let run_queues: Vec<String> = queued.iter().map(|run| run.queue.clone()).collect();
     let mut because: HashMap<String, BTreeMap<QueuedBecause, i64>> = HashMap::new();
-    // Every row is queued, so every view has a reason.
-    for (queue, view) in run_queues.into_iter().zip(views::unfinished(&ops.pool, &ops.registry, queued).await?) {
+    // Every row is queued, so every view has a reason, and none needs to know how long it has run.
+    for (queue, view) in run_queues.into_iter().zip(views::unfinished(&ops.pool, &ops.registry, queued, None).await?) {
         if let Some(reason) = view.queued_because {
             *because.entry(queue).or_default().entry(reason).or_default() += 1;
         }

@@ -24,19 +24,16 @@ async fn dry_parent(database: &Database, rpc: &Rpc, text: &str) -> Finished {
 
 /// How many runs of `task`, finished or not, are in the chain.
 async fn runs_in_chain(pool: &PgPool, task: &str, chain: Uuid) -> i64 {
-    sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM downbeat.run WHERE task_name = $1 AND chain_id = $2)
-              + (SELECT count(*) FROM downbeat.run_history WHERE task_name = $1 AND chain_id = $2)",
-    )
-    .bind(task)
-    .bind(chain)
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = $1 AND chain_id = $2")
+        .bind(task)
+        .bind(chain)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn is_dry(pool: &PgPool, run: Uuid) -> bool {
-    sqlx::query_scalar("SELECT dry_run FROM downbeat.run_history WHERE run_id = $1")
+    sqlx::query_scalar("SELECT dry_run FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
         .bind(run)
         .fetch_one(pool)
         .await
@@ -44,7 +41,7 @@ async fn is_dry(pool: &PgPool, run: Uuid) -> bool {
 }
 
 #[tokio::test]
-async fn a_dry_run_leaves_out_a_child_without_dry_run() {
+async fn a_dry_run_creates_only_children_that_take_dry_run_and_the_chain_says_why() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
 
@@ -53,32 +50,11 @@ async fn a_dry_run_leaves_out_a_child_without_dry_run() {
     // The parent's ending creates its children in the same transaction, so none can come later.
     assert_eq!(runs_in_chain(&database.pool, "rehearsed_child", parent.chain_id).await, 1);
     assert_eq!(runs_in_chain(&database.pool, "not_rehearsed_child", parent.chain_id).await, 0);
-
-    let real = rpc.start("rehearsal_parent", &json!({ "text": "real" })).send().await.unwrap().run_id();
-    let real = finished(&database.pool, real, SOON).await;
-    assert_eq!(runs_in_chain(&database.pool, "rehearsed_child", real.chain_id).await, 1);
-    assert_eq!(runs_in_chain(&database.pool, "not_rehearsed_child", real.chain_id).await, 1, "a real chain has both");
-}
-
-#[tokio::test]
-async fn a_dry_run_child_with_dry_run_is_created() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let parent = dry_parent(&database, &rpc, "rehearsal").await;
     let child = finished_task(&database.pool, "rehearsed_child", SOON).await;
     assert_eq!(child.chain_id, parent.chain_id);
     assert_eq!((child.status.as_str(), child.started_by.as_str()), ("succeeded", "link"), "{}", child.reason);
     assert!(is_dry(&database.pool, child.run_id).await, "the child is a dry run too");
-}
 
-#[tokio::test]
-async fn the_chain_view_says_why_a_child_and_its_descendants_were_left_out() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-
-    let parent = dry_parent(&database, &rpc, "rehearsal").await;
-    finished_task(&database.pool, "rehearsed_child", SOON).await;
     let chain: ChainView = rpc.call(Request::ChainsGet { id: parent.chain_id }).await;
     let reason = |task: &str| {
         let node = chain.nodes.iter().find(|node| node.task == task).unwrap_or_else(|| panic!("no node {task}"));
@@ -87,6 +63,11 @@ async fn the_chain_view_says_why_a_child_and_its_descendants_were_left_out() {
     assert_eq!(reason("rehearsed_child"), None, "it ran");
     assert_eq!(reason("not_rehearsed_child").as_deref(), Some(LEFT_OUT));
     assert_eq!(reason("below_not_rehearsed").as_deref(), Some(LEFT_OUT), "it names the left-out child above it");
+
+    let real = rpc.start("rehearsal_parent", &json!({ "text": "real" })).send().await.unwrap().run_id();
+    let real = finished(&database.pool, real, SOON).await;
+    assert_eq!(runs_in_chain(&database.pool, "rehearsed_child", real.chain_id).await, 1);
+    assert_eq!(runs_in_chain(&database.pool, "not_rehearsed_child", real.chain_id).await, 1, "a real chain has both");
 }
 
 #[tokio::test]

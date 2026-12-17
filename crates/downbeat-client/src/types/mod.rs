@@ -17,14 +17,15 @@ mod runs;
 mod schedules;
 mod tasks;
 
+pub(crate) use codes::strict;
 pub use codes::{
-    AuditAction, BackfillState, CallEnded, DateState, ErrorCode, FailedBecause, LinkKind, QueuedBecause, RunStatus,
-    SkippedBecause, StartedBy, TaskKind, UnknownWord,
+    AuditAction, BackfillState, CallEnded, DateState, ErrorCode, FailedBecause, PauseKind, QueuedBecause, RunStatus,
+    SkippedBecause, StartedBy, UnknownWord,
 };
 pub use operations::{ActivePause, AuditEntry, BackfillView, PauseView, QueueView, WorkerView};
 pub use queries::{PageRequest, RunsQuery};
-pub use report::{DayReport, ExpiredRun, FailedRun, Report, TaskReport, WarnedRun};
-pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, StartRequest};
+pub use report::{DayReport, Report, ReportedRun, TaskReport};
+pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, StartRequest};
 pub use runs::{CallView, RunDetail, RunSummary, RunView, Started};
 pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFailing, ScheduleView};
 pub use tasks::{ChainNode, ChainSummary, ChainView, LinkView, PipelineNode, PipelineView, RecentDate, TaskView};

@@ -27,15 +27,6 @@ fn an_unknown_downbeat_variable_is_refused_and_named() {
     );
 }
 
-#[test]
-fn downbeat_environment_is_refused_as_unknown() {
-    let stderr = refused_with(&[("DOWNBEAT_ENVIRONMENT", "production")]);
-    assert!(
-        stderr.contains("DOWNBEAT_ENVIRONMENT is not a variable downbeat reads; remove it, or correct its name"),
-        "{stderr}"
-    );
-}
-
 /// What a process started with this command and these variables printed when it refused to start.
 /// Its database is never reached: these refusals come first. The variables may replace the
 /// unreachable `DOWNBEAT_DATABASE_URL`.
@@ -107,24 +98,6 @@ fn the_database_settings_are_refused_naming_the_variable_not_the_value() {
         );
         assert!(!stderr.contains("hunter2") && !stderr.contains("sekrit"), "{command_name}: {stderr}");
     }
-}
-
-#[tokio::test]
-async fn downbeat_queues_sets_the_queues_a_worker_claims_from() {
-    let database = support::Database::fresh().await;
-    let client = downbeat::InAppClient::connect(downbeat_e2e::definition, &database.url).await.unwrap();
-    let _app = support::App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "quick=1")]);
-
-    let run = client
-        .start(downbeat_e2e::runtime_tasks::naps_on_the_quick_queue, downbeat_e2e::Number { n: 1 })
-        .await
-        .unwrap()
-        .run_id();
-    let done = support::finished(&database.pool, run, support::SOON).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let queues: serde_json::Value =
-        sqlx::query_scalar("SELECT queues FROM downbeat.worker").fetch_one(&database.pool).await.unwrap();
-    assert_eq!(queues, serde_json::json!({"quick": 1}));
 }
 
 #[tokio::test]

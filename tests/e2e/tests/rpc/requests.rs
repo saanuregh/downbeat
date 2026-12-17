@@ -57,30 +57,31 @@ async fn a_request_with_a_field_it_does_not_have_is_refused_and_names_it() {
             json!({ "kind": "all", "request": { "note": "n", "until_resumed": true, "scope": "all" } }),
             "scope",
         ),
+        // It must not pause for real.
+        (
+            "pauses.add",
+            json!({ "kind": "task", "name": "echo", "preveiw": true,
+                    "request": { "note": "n", "until_resumed": true } }),
+            "preveiw",
+        ),
+        // An override only turns a date off.
+        (
+            "overrides.add",
+            json!({ "request": { "schedules": ["report"], "date": "2030-01-07", "change": "times", "note": "n" } }),
+            "change",
+        ),
     ] {
         let message = invalid_params(&rpc, method, &params).await;
         assert!(message.contains(&format!("unknown field `{field}`")), "{method}: {message}");
     }
-    let changed: i64 =
-        sqlx::query_scalar("SELECT (SELECT count(*) FROM downbeat.run) + (SELECT count(*) FROM downbeat.pause)")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let changed: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM downbeat.run) + (SELECT count(*) FROM downbeat.pause)
+              + (SELECT count(*) FROM downbeat.schedule_override)",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(changed, 0, "a refused request changes nothing");
-}
-
-// An override only turns a date off, so a request naming a change is refused and nothing is saved.
-#[tokio::test]
-async fn an_override_naming_a_change_is_refused() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let body =
-        json!({ "schedules": ["report"], "date": "2030-01-07", "change": "times", "times": ["10:00"], "note": "n" });
-    let message = invalid_params(&rpc, "overrides.add", &json!({ "request": body })).await;
-    assert!(message.contains("unknown field `change`"), "{message}");
-    let saved: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
-    assert_eq!(saved, 0, "a refused override is not saved");
 }
 
 #[tokio::test]

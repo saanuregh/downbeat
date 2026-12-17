@@ -24,7 +24,7 @@ async fn a_body_over_256_kib_is_too_large() {
     assert_eq!(answer["error"]["data"]["code"], "too_large", "{answer}");
 }
 
-// Rule 14.16: an idempotency key belongs to one caller and task.
+// An idempotency key belongs to one caller and task.
 #[tokio::test]
 async fn an_idempotency_key_is_scoped_to_its_caller_and_task() {
     let database = Database::fresh().await;

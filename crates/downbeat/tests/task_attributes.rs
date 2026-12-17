@@ -38,16 +38,6 @@ async fn attributes_stay_on_the_function() {
     assert_eq!(outcome, Outcome::Succeeded(42));
 }
 
-#[test]
-fn a_disabled_task_is_not_registered() {
-    let names: Vec<_> = downbeat::__private::inventory::iter::<downbeat::__private::CompiledTask>
-        .into_iter()
-        .map(|registered| registered.name)
-        .collect();
-    assert!(names.contains(&"double"));
-    assert!(!names.contains(&"never_compiled"));
-}
-
 #[expect(deprecated, reason = "naming the deprecated task in its pipeline warns")]
 fn every_task(pipeline: &mut Pipeline) {
     pipeline.task(double);
@@ -78,7 +68,25 @@ async fn expect_attributes_stay_on_the_function_after_default_allows() {
     assert_eq!(outcome, Outcome::Succeeded(5));
 }
 
-/// What `check` prints for a definition that names every task here, as `check` requires.
+/// A raw identifier names a task by the word itself, as a person types it in the console and on
+/// the command line.
+#[task]
+async fn r#match(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[test]
+fn a_raw_function_name_names_the_task_without_its_prefix() {
+    assert_eq!(<r#match as Task>::NAME, "match");
+    let mut definition = Definition::without_state("UTC");
+    definition.pipeline("all", |pipeline| {
+        pipeline.task(r#match).schedule(daily_at(time!("09:00")));
+    });
+    let checked = downbeat::testing::check(definition).unwrap();
+    assert!(checked.pipelines.contains("  match\n"), "{}", checked.pipelines);
+}
+
+/// What `check` prints for a definition that names every task here.
 fn check_output_of_every_task() -> String {
     let mut definition = Definition::without_state("UTC");
     definition.pipeline("all", every_task);

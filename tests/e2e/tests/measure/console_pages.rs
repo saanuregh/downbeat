@@ -49,7 +49,8 @@ async fn console_pages_over_a_month_of_history() {
     }
     // `DOWNBEAT_LOCAL` needs no session, so a plain client stands in for `live.js`.
     let client = reqwest::Client::new();
-    for path in ["/", "/queues", "/runs"] {
+    let run_page = format!("/runs/{}", run.run_id);
+    for path in ["/", "/tasks/noop", "/queues", "/runs", run_page.as_str()] {
         measure_calls(&database, &format!("GET {path} as a live refresh, {history}"), 50, async || {
             let response =
                 client.get(format!("{}{path}", rpc.base)).header("X-Downbeat-Partial", "1").send().await.unwrap();

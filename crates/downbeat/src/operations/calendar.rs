@@ -11,7 +11,7 @@ use crate::reasons;
 use crate::registry::Registry;
 use crate::schedule::plan::{self, PlanSource, ScheduleOverride};
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
-use crate::store::ending::HistoryRow;
+use crate::store::runs::RunRow;
 use crate::store::schedules::{NoRun, NoRunBecause};
 use crate::store::{history, overrides, schedules};
 use crate::views;
@@ -28,13 +28,12 @@ pub(crate) async fn calendar(ops: &Operations, date: Option<Date>) -> Result<Cal
     let registry = &ops.registry;
     let date = date.unwrap_or_else(|| registry.zone.date(Timestamp::now()));
     let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
-    let overrides =
-        overrides::on_date(&ops.pool, &names, date).await?.into_iter().map(ScheduleOverride::from).collect::<Vec<_>>();
+    let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
     let paused_schedules = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names.iter().copied()).await?;
     let mut days_off = Vec::new();
     let mut planned = Vec::new();
     for schedule in registry.schedules.values() {
-        // A rule that fails costs only its own schedule (spec 10.1): it is listed as having no
+        // A rule that fails costs only its own schedule: it is listed as having no
         // occurrences, with why, and every other schedule is shown as usual.
         match day_of(registry, schedule, &overrides, date) {
             Ok(Day::Runs(occurrences)) => planned.push((schedule, occurrences)),
@@ -120,7 +119,7 @@ type OccurrenceKey = (String, Timestamp);
 async fn what_occurrences_became(
     ops: &Operations,
     planned: &[(&CompiledSchedule, Vec<Occurrence>)],
-) -> Result<(HashMap<OccurrenceKey, HistoryRow>, HashMap<OccurrenceKey, NoRun>), Error> {
+) -> Result<(HashMap<OccurrenceKey, RunRow>, HashMap<OccurrenceKey, NoRun>), Error> {
     let schedules: Vec<&str> = planned.iter().map(|(schedule, ..)| schedule.name.as_str()).collect();
     let firsts: Vec<Timestamp> =
         planned.iter().filter_map(|(.., occurrences)| occurrences.first()).map(|o| o.at).collect();
@@ -135,7 +134,7 @@ async fn what_occurrences_became(
 
 /// What an occurrence became: its latest run, or the request that made no run, whichever came
 /// later.
-fn became(run: Option<&HistoryRow>, no_run: Option<&NoRun>, zone: &IanaZone) -> Option<RunSummary> {
+fn became(run: Option<&RunRow>, no_run: Option<&NoRun>, zone: &IanaZone) -> Option<RunSummary> {
     let run = run.map(views::summary);
     let no_run = no_run.map(|no_run| RunSummary {
         run_id: no_run.run_id,

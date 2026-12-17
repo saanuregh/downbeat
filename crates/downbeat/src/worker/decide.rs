@@ -10,8 +10,9 @@ use super::call::CallEnding;
 use super::lease::StopReason;
 use super::{Decision, WorkerContext};
 use crate::child_process::protocol::ChildEnding;
+use crate::conditions::Fate;
 use crate::reasons;
-use crate::registry::RegisteredTask;
+use crate::registry::{RegisteredTask, Registry};
 use crate::store::audit::{self, StoredEvent};
 use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
@@ -45,45 +46,36 @@ pub(crate) struct DecisionEnv<'a> {
     pub(crate) now: Timestamp,
 }
 
-pub(crate) fn decide_date_rule_failed(
+#[cfg(feature = "testing")]
+/// What to record for a run of `task` that the conditions stopped at `env.now`, for a caller with no
+/// database.
+pub(crate) fn decide_fate(
     env: DecisionEnv<'_>,
-    limits: &Limits,
-    failures: i16,
-    started_at: Timestamp,
-    error: &str,
+    registry: &Registry,
+    task: &RegisteredTask,
+    schedule: Option<&str>,
+    failures: i32,
+    fate: Fate,
 ) -> Decision {
-    CallFacts::from_parts(env, limits, failures, started_at).date_rule_failed(error)
+    CallFacts::from_parts(env, &task.spec.limits, failures, env.now).decide_fate(
+        registry,
+        task.spec.name,
+        schedule,
+        fate,
+    )
 }
 
 pub(crate) fn decide_pure(
     env: DecisionEnv<'_>,
     limits: &Limits,
-    failures: i16,
+    failures: i32,
     timeout_override: Option<runs::Timeout>,
     ending: CallEnding,
     warnings: Vec<String>,
     started_at: Timestamp,
 ) -> Decision {
-    let mut decision = decide_call(env, limits, failures, timeout_override, ending, &warnings, started_at);
-    if let Decision::End(ending) = &mut decision
-        && !warnings.is_empty()
-    {
-        ending.warnings = Some(warnings);
-    }
-    decision
-}
-
-fn decide_call(
-    env: DecisionEnv<'_>,
-    limits: &Limits,
-    failures: i16,
-    timeout_override: Option<runs::Timeout>,
-    ending: CallEnding,
-    warnings: &[String],
-    started_at: Timestamp,
-) -> Decision {
     let facts = CallFacts::from_parts(env, limits, failures, started_at);
-    match ending {
+    let mut decision = match ending {
         CallEnding::Ended(ChildEnding::Output(output)) => {
             let reason = match warnings.first() {
                 None => reasons::succeeded(),
@@ -109,30 +101,36 @@ fn decide_call(
                 call: Some(facts.call(CallEnded::NotReady)),
             })
         }
-        // An error after the worker asked the run to stop never gets here: the stop decides (spec
-        // 11.2), so this is an error the function returned on its own.
+        // An error after the worker asked the run to stop never gets here: the stop
+        // decides, so this is an error the function returned on its own.
         CallEnding::Ended(ChildEnding::Error(error)) => {
             let reason = reasons::failed(&error, facts.attempt, limits.tries());
-            facts.fail_or_retry(Failure::Error, CallFailure::Error, reason, error)
+            facts.fail_or_retry(Failure::Error, FailedBecause::Error, reason, error)
         }
         CallEnding::Ended(ChildEnding::Fail(reason)) => {
-            facts.fail(CallFailure::TaskFailed, reasons::task_failed(&reason), Some(reason))
+            facts.fail(FailedBecause::TaskFailed, reasons::task_failed(&reason), Some(reason))
         }
         CallEnding::Ended(ChildEnding::Panic(message)) => {
-            facts.fail(CallFailure::Panic, reasons::panicked(&message), Some(message))
+            facts.fail(FailedBecause::Panic, reasons::panicked(&message), Some(message))
         }
         CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)) => {
-            facts.fail(CallFailure::OutputTooLarge, reasons::output_too_large(bytes), None)
+            facts.fail(FailedBecause::OutputTooLarge, reasons::output_too_large(bytes), None)
         }
         CallEnding::Ended(ChildEnding::BadInput(error)) => {
-            facts.fail(CallFailure::BadInput, reasons::bad_input(&error), Some(error))
+            facts.fail(FailedBecause::BadInput, reasons::bad_input(&error), Some(error))
         }
         CallEnding::Ended(ChildEnding::ProgramFailed { code, signal, stderr_tail }) => {
             facts.program_failed(code, signal, &stderr_tail)
         }
         CallEnding::Crashed { code, signal } => {
             let reason = reasons::crashed(code, signal, facts.ran_for());
-            facts.fail_or_retry(Failure::Crash, CallFailure::Crash, reason.clone(), reason)
+            facts.fail_or_retry(Failure::Crash, FailedBecause::Crash, reason.clone(), reason)
+        }
+        CallEnding::BrokenMessage(error) => {
+            let detail =
+                format!("the child process sent a message the worker could not read ({error}), so it was killed");
+            let reason = reasons::failed(&detail, facts.attempt, limits.tries());
+            facts.fail_or_retry(Failure::Crash, FailedBecause::Crash, reason, detail)
         }
         CallEnding::TimedOut => {
             let timeout = match timeout_override {
@@ -142,7 +140,7 @@ fn decide_call(
             let reason = reasons::timed_out(timeout, facts.attempt, limits.tries());
             facts.fail_or_retry(
                 Failure::Timeout,
-                CallFailure::Timeout,
+                FailedBecause::Timeout,
                 reason,
                 format!("timed out after {}", crate::units::format_duration(timeout)),
             )
@@ -160,51 +158,27 @@ fn decide_call(
             counts: Counts::Interruption,
             call: Some(facts.call(CallEnded::Interrupted)),
         }),
+    };
+    if let Decision::End(ending) = &mut decision
+        && !warnings.is_empty()
+    {
+        ending.warnings = Some(warnings);
     }
+    decision
 }
 
-/// How a call failed: the run's `failed_because` when it fails for good, and the call log's word
-/// either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CallFailure {
-    Error,
-    Panic,
-    Crash,
-    Timeout,
-    ExitCode,
-    Signal,
-    BadInput,
-    OutputTooLarge,
-    TaskFailed,
-}
-
-impl CallFailure {
-    fn failed_because(self) -> FailedBecause {
-        match self {
-            CallFailure::Error => FailedBecause::Error,
-            CallFailure::Panic => FailedBecause::Panic,
-            CallFailure::Crash => FailedBecause::Crash,
-            CallFailure::Timeout => FailedBecause::Timeout,
-            CallFailure::ExitCode => FailedBecause::ExitCode,
-            CallFailure::Signal => FailedBecause::Signal,
-            CallFailure::BadInput => FailedBecause::BadInput,
-            CallFailure::OutputTooLarge => FailedBecause::OutputTooLarge,
-            CallFailure::TaskFailed => FailedBecause::TaskFailed,
-        }
-    }
-
-    fn call_ended(self) -> CallEnded {
-        match self {
-            CallFailure::Error => CallEnded::Error,
-            CallFailure::Panic => CallEnded::Panic,
-            CallFailure::Crash => CallEnded::Crash,
-            CallFailure::Timeout => CallEnded::Timeout,
-            CallFailure::ExitCode => CallEnded::ExitCode,
-            CallFailure::Signal => CallEnded::Signal,
-            CallFailure::BadInput => CallEnded::BadInput,
-            CallFailure::OutputTooLarge => CallEnded::OutputTooLarge,
-            CallFailure::TaskFailed => CallEnded::TaskFailed,
-        }
+/// The call log's word for a call that failed so.
+fn call_ended(failure: FailedBecause) -> CallEnded {
+    match failure {
+        FailedBecause::Error | FailedBecause::Unknown => CallEnded::Error,
+        FailedBecause::Panic => CallEnded::Panic,
+        FailedBecause::Crash => CallEnded::Crash,
+        FailedBecause::Timeout => CallEnded::Timeout,
+        FailedBecause::ExitCode => CallEnded::ExitCode,
+        FailedBecause::Signal => CallEnded::Signal,
+        FailedBecause::BadInput => CallEnded::BadInput,
+        FailedBecause::OutputTooLarge => CallEnded::OutputTooLarge,
+        FailedBecause::TaskFailed => CallEnded::TaskFailed,
     }
 }
 
@@ -230,7 +204,7 @@ impl<'a> CallFacts<'a> {
         CallFacts::from_parts(env, &task.spec.limits, run.failures, started_at)
     }
 
-    fn from_parts(env: DecisionEnv<'a>, limits: &'a Limits, failures: i16, started_at: Timestamp) -> CallFacts<'a> {
+    fn from_parts(env: DecisionEnv<'a>, limits: &'a Limits, failures: i32, started_at: Timestamp) -> CallFacts<'a> {
         CallFacts { env, limits, attempt: u32::try_from(failures).unwrap_or(0) + 1, started_at }
     }
 
@@ -249,9 +223,8 @@ impl<'a> CallFacts<'a> {
     }
 
     /// A failed call that never gets another attempt.
-    pub(super) fn fail(&self, failure: CallFailure, reason: String, detail: Option<String>) -> Decision {
-        let mut ending =
-            Ending::failed(failure.failed_because(), reason).with_call(Some(self.call(failure.call_ended())));
+    pub(super) fn fail(&self, failure: FailedBecause, reason: String, detail: Option<String>) -> Decision {
+        let mut ending = Ending::failed(failure, reason).with_call(Some(self.call(call_ended(failure))));
         ending.failed_call = true;
         ending.error_chain = detail.map(|detail| vec![detail]);
         Decision::End(ending)
@@ -261,7 +234,7 @@ impl<'a> CallFacts<'a> {
     pub(super) fn fail_or_retry(
         &self,
         kind: Failure,
-        failure: CallFailure,
+        failure: FailedBecause,
         final_reason: String,
         detail: String,
     ) -> Decision {
@@ -276,8 +249,30 @@ impl<'a> CallFacts<'a> {
             because: QueuedBecause::BackingOff,
             reason: reasons::another_attempt(self.attempt, limits.tries(), &detail, next, self.env.zone),
             counts: Counts::Failure,
-            call: Some(self.call(failure.call_ended())),
+            call: Some(self.call(call_ended(failure))),
         })
+    }
+
+    /// What to record for a run the conditions, or its preparation's product code, stopped.
+    pub(super) fn decide_fate(&self, registry: &Registry, task: &str, schedule: Option<&str>, fate: Fate) -> Decision {
+        match fate {
+            Fate::Go => Decision::Nothing,
+            Fate::Skipped { because, reason } => Decision::End(Ending::skipped(because, reason)),
+            Fate::Expired { reason } => {
+                Decision::End(Ending::expired(reason, registry.expires_quietly(task, schedule)))
+            }
+            Fate::WaitsUntil { at, reason } => Decision::Requeue(Requeue {
+                delay: Duration::ZERO,
+                until: Some(at),
+                because: QueuedBecause::ScheduledLater,
+                reason,
+                counts: Counts::Neither,
+                call: None,
+            }),
+            Fate::BadInput(error) => Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))),
+            Fate::Panicked(message) => self.fail(FailedBecause::Panic, reasons::code_panicked(&message), Some(message)),
+            Fate::DateRuleFailed(error) => self.date_rule_failed(&error),
+        }
     }
 
     /// A task's date rule that failed, such as one that panicked: a failed call,
@@ -285,7 +280,7 @@ impl<'a> CallFacts<'a> {
     pub(super) fn date_rule_failed(&self, error: &str) -> Decision {
         self.fail_or_retry(
             Failure::Error,
-            CallFailure::Error,
+            FailedBecause::Error,
             reasons::date_rule_failed(error),
             reasons::date_rule_failed_detail(error),
         )
@@ -293,7 +288,7 @@ impl<'a> CallFacts<'a> {
 
     /// `stderr_tail` is already redacted, a line at a time, as it was read.
     fn program_failed(&self, code: Option<i32>, signal: Option<i32>, stderr_tail: &str) -> Decision {
-        let failure = if signal.is_some() { CallFailure::Signal } else { CallFailure::ExitCode };
+        let failure = if signal.is_some() { FailedBecause::Signal } else { FailedBecause::ExitCode };
         let reason = reasons::command_failed(code, signal);
         match self.fail_or_retry(Failure::Error, failure, reason.clone(), reason) {
             Decision::End(mut ending) => {
