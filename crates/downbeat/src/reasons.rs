@@ -13,6 +13,9 @@ use crate::task::Turn;
 use crate::units::format_duration;
 use crate::zone::IanaZone;
 
+mod task_waits;
+pub(crate) use task_waits::*;
+
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
 /// their start is shared by everything made in the same moment and only their end tells them apart.
 pub(crate) fn short(id: Uuid) -> String {
@@ -153,57 +156,6 @@ pub(crate) fn local_time(at: Timestamp, zone: &IanaZone) -> String {
     zone.local(at).strftime("%Y-%m-%d %H:%M").to_string()
 }
 
-/// A run that waits for `tasks` to succeed for `date` (`.waits_for`), and expires past `latest`, its
-/// latest start, when it has one.
-pub(crate) fn waiting_for_tasks(tasks: &[&str], date: Date, latest: Option<&LatestStart>, zone: &IanaZone) -> String {
-    let names = task_names(tasks);
-    let have = if tasks.len() == 1 { "it has" } else { "they have" };
-    let expires = latest.map_or_else(String::new, |latest| format!(", and expires at {}", expiry(latest, date, zone)));
-    format!("Waiting for {names} to succeed for {date}; it starts when {have}{expires}.")
-}
-
-/// A run a link started through `.when_changed()` that waits while a newer hand-over from `parents`
-/// has not been looked at.
-pub(crate) fn waiting_for_newer_hand_over(parents: &[&str]) -> String {
-    let parents = task_names(parents);
-    format!(
-        "Waiting: a newer hand-over from {parents} has not been looked at yet. This run goes only if that one is not taken."
-    )
-}
-
-/// A run a link started through `.when_changed()` that run `by`, a newer hand-over from `parents`,
-/// replaced.
-pub(crate) fn replaced(by: Uuid, parents: &[&str]) -> String {
-    format!("Skipped: replaced by run {}, a newer hand-over from {}.", short(by), task_names(parents))
-}
-
-/// What a start's preview says of a run that would wait for `tasks`, as [`waiting_for_tasks`] says
-/// it once the run waits.
-pub(crate) fn would_wait_for_tasks(
-    tasks: &[&str],
-    date: Date,
-    latest: Option<&LatestStart>,
-    zone: &IanaZone,
-) -> String {
-    let names = task_names(tasks);
-    let expires = latest.map_or_else(String::new, |latest| {
-        let not = if tasks.len() == 1 { "has not" } else { "have not" };
-        format!("; it expires at {} if {names} {not}", expiry(latest, date, zone))
-    });
-    format!("Would wait for {names} to succeed for {date}{expires}.")
-}
-
-/// What "mark as succeeded"'s preview says of the runs it would wake, each with its task, and
-/// whether there are `more`; `None` when there are none.
-pub(crate) fn would_wake(woken: &[(Uuid, String)], more: bool) -> Option<String> {
-    if woken.is_empty() {
-        return None;
-    }
-    let names: Vec<String> = woken.iter().map(|(id, task)| format!("{task} ({})", short(*id))).collect();
-    let more = if more { ", and more" } else { "" };
-    Some(format!("Would wake the runs that wait for it: {}{more}.", names.join(", ")))
-}
-
 /// Tasks' names for a sentence: `a`, `a and b`, `a, b and c`.
 pub(crate) fn task_names(tasks: &[&str]) -> String {
     match tasks.split_last() {
@@ -211,11 +163,6 @@ pub(crate) fn task_names(tasks: &[&str]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     }
-}
-
-/// When a waiting run for `date` expires: its latest start, and what set it.
-fn expiry(latest: &LatestStart, date: Date, zone: &IanaZone) -> String {
-    format!("{} ({})", crate::task_on_date::time_on(latest.at, date, zone), latest_start_basis(latest, zone))
 }
 
 pub(crate) fn need_unmet(task: &str, what: &str) -> String {
@@ -369,14 +316,6 @@ pub(crate) fn preparing_timed_out_detail() -> String {
 /// What a need not met does to the run: `unmet` is [`need_unmet`].
 pub(crate) fn skipped_need(unmet: &str) -> String {
     format!("Skipped: {unmet}.")
-}
-
-/// A backfill's waiting run skipped because nothing left in it will run `task` for `date`.
-pub(crate) fn skipped_wait_in_backfill(task: &str, date: Date) -> String {
-    skipped_need(&format!(
-        "{}, and nothing left in this backfill will run it",
-        need_unmet(task, &format!("for {date}"))
-    ))
 }
 
 /// A running run: on its worker for `running_for` once its function has started, or being prepared.

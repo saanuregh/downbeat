@@ -13,7 +13,7 @@ Rust API, run `cargo doc --open` or read the [market example](../crates/downbeat
 
 ```toml
 [dependencies]
-downbeat = "0.3"
+downbeat = "0.4"
 serde = { version = "1", features = ["derive"] }
 ```
 

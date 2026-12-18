@@ -59,7 +59,10 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     sim.run_day(thursday).await;
     assert_eq!(sim.runs_of(daily_report).len(), 1);
     assert_eq!(sim.runs_of(daily_report)[0].status, RunStatus::Succeeded);
-    assert_eq!(sim.runs_of(daily_report)[0].output_as::<String>().as_deref(), Some("report for 2026-12-24 written"));
+    assert_eq!(
+        sim.runs_of(daily_report)[0].output_as::<String>().unwrap().as_deref(),
+        Some("report for 2026-12-24 written")
+    );
     assert!(sim.runs_of(export_csv).iter().all(|r| r.status == RunStatus::Succeeded));
     assert!(!sim.is_overdue(daily_report));
 

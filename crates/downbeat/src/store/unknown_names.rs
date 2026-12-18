@@ -18,7 +18,8 @@ pub(crate) async fn warn_about(pool: PgPool, tasks: Vec<String>, schedules: Vec<
             tracing::warn!(
                 "the database holds {}, which name tasks or schedules this build does not have. A newer build \
                  running beside this one may have them; otherwise they were renamed or removed and these no longer \
-                 apply. A task's name is its function's name unless #[task(name = \"…\")] keeps the old one",
+                 apply. A task's name is its function's name unless #[task(name = \"…\")] keeps the old one; a \
+                 schedule's is its task's name, then `_` and its label when it has one",
                 listed.join(", ")
             );
         }

@@ -163,7 +163,7 @@ async fn with_state_runs_real_tasks_special_times_off_tasks_and_programs() {
     let fetched = sim.record(sim.runs_of(fetch_feed)[0].run_id).unwrap();
     assert_eq!(fetched.progress_lines, vec!["fetch_feed #1 for 2026-11-23"]);
     assert_eq!(sim.runs_of(process_feed).len(), 6, "output increments each fetch so when_changed always runs");
-    assert_eq!(sim.runs_of(process_feed)[0].output_as::<u32>(), Some(10));
+    assert_eq!(sim.runs_of(process_feed)[0].output_as::<u32>().unwrap(), Some(10));
     assert_eq!(sim.runs_of(process_feed)[0].warnings, vec!["processed 1"]);
     let processed = sim.record(sim.runs_of(process_feed)[0].run_id).unwrap();
     assert_eq!(processed.checkpoints, vec![serde_json::json!(1)]);
@@ -269,7 +269,7 @@ async fn rule_2_turns_queue_slots_priority_retries_timeouts_crashes_and_latest_s
     assert_eq!(finished.status, RunStatus::Succeeded);
     assert_eq!(finished.calls, 3);
     assert_eq!(finished.attempt, 3);
-    assert_eq!(finished.output_as::<String>().as_deref(), Some("attempt-3"));
+    assert_eq!(finished.output_as::<String>().unwrap().as_deref(), Some("attempt-3"));
 
     // Retry expiring past `start_by(10:00)` via `conditions::check_latest_start`:
     sim.advance_to(monday.to_datetime(time!("09:57"))).await;
@@ -347,7 +347,7 @@ async fn outage_catchup_dropped_occurrences_overrides_pauses_backfills_and_overd
     let dry = sim.start(daily_task, ()).for_date(monday).dry_run().await.unwrap();
     assert!(matches!(dry, Started::New(_)));
     sim.run_until_idle().await;
-    assert_eq!(sim.run(dry.run_id()).unwrap().output_as::<String>().as_deref(), Some("dry"));
+    assert_eq!(sim.run(dry.run_id()).unwrap().output_as::<String>().unwrap().as_deref(), Some("dry"));
 
     // Verify `run_now` works too.
     let manual = sim.run_now("daily_task_usual").for_date(monday).ignore_conditions().await.unwrap();

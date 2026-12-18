@@ -118,9 +118,13 @@ impl RunView {
         (self.status == RunStatus::Failed || missed || warned) && !self.dry_run
     }
 
-    /// The output read as `T`; `None` when there is none or it does not read as `T`.
-    pub fn output_as<T: DeserializeOwned>(&self) -> Option<T> {
-        self.output.as_ref().and_then(|value| T::deserialize(value).ok())
+    /// The output read as `T`; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the output does not read as `T`.
+    pub fn output_as<T: DeserializeOwned>(&self) -> Result<Option<T>, serde_json::Error> {
+        self.output.as_ref().map(T::deserialize).transpose()
     }
 }
 

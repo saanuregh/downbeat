@@ -243,7 +243,7 @@ async fn a_stub_by_name_returns_json() {
     sim.stub("process_feed", |context| Ok(serde_json::json!(context.input.as_u64().unwrap() * 2)));
     sim.start("process_feed", serde_json::json!(21)).even_if_queued().await.unwrap();
     sim.advance_by(1.minutes()).await;
-    assert_eq!(sim.runs_of("process_feed")[0].output_as::<u32>(), Some(42));
+    assert_eq!(sim.runs_of("process_feed")[0].output_as::<u32>().unwrap(), Some(42));
 
     let mut other = Simulator::stubbed(morning_and_evening(), monday.to_datetime(time!("08:00"))).unwrap();
     let text = panic_text(|| other.stub(run_cli, |_| Ok(())));
