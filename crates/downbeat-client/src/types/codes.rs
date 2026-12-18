@@ -240,13 +240,17 @@ words! {
         BackingOff => "backing_off",
         /// Its `wait_until` time, or its date's `not_before` by its task, has not come yet.
         ScheduledLater => "scheduled_later",
+        /// It waits for another task to succeed for its date (`.waits_for`); its function has not
+        /// been called. A version before 0.4.0 reads it as `Unknown`.
+        WaitingForTask => "waiting_for_task",
     }
 }
 
 impl QueuedBecause {
     /// The reasons whose run waits on a check that "check now" can bring forward: it was not
-    /// ready, or its next attempt.
-    pub const WAITING_ON_A_CHECK: &'static [QueuedBecause] = &[QueuedBecause::NotReady, QueuedBecause::BackingOff];
+    /// ready, its next attempt, or its next look at the tasks it waits for.
+    pub const WAITING_ON_A_CHECK: &'static [QueuedBecause] =
+        &[QueuedBecause::NotReady, QueuedBecause::BackingOff, QueuedBecause::WaitingForTask];
 
     /// Whether "check now" applies to a queued run waiting for this reason.
     pub fn waits_on_a_check(self) -> bool {
@@ -261,7 +265,8 @@ words! {
         TaskSkipped => "task_skipped",
         /// The task's `accepts` rule did not accept the run's input.
         NotAccepted => "not_accepted",
-        /// A need was not met.
+        /// A need was not met; or, in a backfill, a run waited for a task that nothing left in the
+        /// backfill will run for its date.
         NeedNotMet => "need_not_met",
         /// A link's `.when_changed()`: the parents handed over what they handed over behind the
         /// task's last success through that link for the date.
@@ -274,6 +279,9 @@ words! {
         LinkNotTaken => "link_not_taken",
         /// A run of a schedule with `.unless_already_done()` whose work had already succeeded for its date.
         AlreadyDone => "already_done",
+        /// A run that waited for another task, which a newer hand-over through the same link's
+        /// `.when_changed()` replaced. A version before 0.4.0 reads it as `Unknown`.
+        Replaced => "replaced",
     }
 }
 
@@ -484,7 +492,7 @@ mod tests {
     #[test]
     fn check_now_applies_to_a_condition_or_a_backoff() {
         let waiting: Vec<&str> = QueuedBecause::WAITING_ON_A_CHECK.iter().map(|because| because.as_str()).collect();
-        assert_eq!(waiting, ["not_ready", "backing_off"]);
+        assert_eq!(waiting, ["not_ready", "backing_off", "waiting_for_task"]);
         assert!(!QueuedBecause::Paused.waits_on_a_check());
     }
 
@@ -493,5 +501,62 @@ mod tests {
         assert_eq!(serde_json::from_value::<RunStatus>(json!("paused_forever")).unwrap(), RunStatus::Unknown);
         assert_eq!(serde_json::from_value::<SkippedBecause>(json!("a new reason")).unwrap(), SkippedBecause::Unknown);
         assert_eq!(serde_json::from_value::<ErrorCode>(json!("unknown")).unwrap(), ErrorCode::Unknown);
+    }
+
+    /// The sets as 0.3.1 knew them, before the words a task wait added.
+    #[allow(dead_code, unreachable_pub, reason = "only reading 0.3.1's words is used")]
+    mod older {
+        use super::super::{Deserialize, Serialize, UnknownWord, Word};
+
+        words! {
+            /// `QueuedBecause` in 0.3.1.
+            QueuedBecause {
+                /// Due.
+                NoFreeWorker => "no_free_worker",
+                /// Its turn.
+                WaitingTurn => "waiting_turn",
+                /// Paused.
+                Paused => "paused",
+                /// Not ready.
+                NotReady => "not_ready",
+                /// Backing off.
+                BackingOff => "backing_off",
+                /// Later.
+                ScheduledLater => "scheduled_later",
+            }
+        }
+
+        words! {
+            /// `SkippedBecause` in 0.3.1.
+            SkippedBecause {
+                /// Skipped by the task.
+                TaskSkipped => "task_skipped",
+                /// Not accepted.
+                NotAccepted => "not_accepted",
+                /// A need.
+                NeedNotMet => "need_not_met",
+                /// Unchanged.
+                ParentOutputUnchanged => "parent_output_unchanged",
+                /// Not the latest.
+                NotLatestDate => "not_latest_date",
+                /// Off.
+                DateOff => "date_off",
+                /// Not taken.
+                LinkNotTaken => "link_not_taken",
+                /// Done.
+                AlreadyDone => "already_done",
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_client_reads_the_new_words_as_unknown() {
+        let waiting = serde_json::to_value(QueuedBecause::WaitingForTask).unwrap();
+        let replaced = serde_json::to_value(SkippedBecause::Replaced).unwrap();
+        assert_eq!((&waiting, &replaced), (&json!("waiting_for_task"), &json!("replaced")));
+        assert_eq!(serde_json::from_value::<older::QueuedBecause>(waiting).unwrap(), older::QueuedBecause::Unknown);
+        assert_eq!(serde_json::from_value::<older::SkippedBecause>(replaced).unwrap(), older::SkippedBecause::Unknown);
+        assert_eq!("waiting_for_task".parse(), Ok(QueuedBecause::WaitingForTask));
+        assert_eq!("replaced".parse(), Ok(SkippedBecause::Replaced));
     }
 }

@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use support::{Console, Database, local_console, seed_queued};
+use support::{Console, Database, fresh_local_console, local_console, seed_queued};
 
 #[tokio::test]
 async fn every_screen_renders_in_the_frame_with_its_section_marked() {
@@ -59,8 +59,7 @@ fn section_path(section: &str) -> &'static str {
 
 #[tokio::test]
 async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
     for path in ["/nowhere", "/tasks/echo/nowhere/deeper", "/runs/not-a-run-id", "/api/me"] {
         let page = console.get(path).await;
         assert_eq!(page.status, 404, "{path}");
@@ -71,8 +70,7 @@ async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
 
 #[tokio::test]
 async fn every_answer_carries_a_strict_content_policy() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
     for path in ["/", "/runs", "/nowhere", "/assets/style.css", "/auth/sign-in"] {
         let answer = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -102,8 +100,7 @@ async fn every_answer_carries_a_strict_content_policy() {
 
 #[tokio::test]
 async fn a_form_without_the_sessions_csrf_token_is_refused() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
 
     let without = console.post("/nowhere", &[("task", "echo")]).await;
     assert_eq!(without.status(), 403, "a post without the token");
@@ -116,8 +113,7 @@ async fn a_form_without_the_sessions_csrf_token_is_refused() {
 
 #[tokio::test]
 async fn in_local_mode_only_this_machines_own_names_on_its_port_are_answered() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
     let port = console.base.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let status = |path: &'static str, host: String| {

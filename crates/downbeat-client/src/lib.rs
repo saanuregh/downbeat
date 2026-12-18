@@ -1,10 +1,12 @@
 //! A client of a downbeat server's RPC, for services that start and watch tasks without running
 //! the engine: JSON-RPC 2.0 on `POST /rpc`, authenticated by a bearer key.
 //!
-//! A call is one [`Request`], written as the JSON-RPC `method` and `params`; its result is the
+//! A call is one method, written as the JSON-RPC `method` and `params`; its result is the
 //! operation's answer, or a [`Preview`](types::Preview) when a changing method is sent with
-//! `preview: true`. [`Client`] calls a server from Rust; [`types`] holds what the methods take
-//! and answer. Declare the tasks a service starts with [`declare_task!`].
+//! `preview: true`. [`Client`] calls a server from Rust: [`Client::call`] with a struct in
+//! [`methods`] answers the method's type, [`Client::preview`] asks a [`Previewable`] method what
+//! it would do, and a [`Request`] carries a method chosen at run time. [`types`] holds what the
+//! methods take and answer. Declare the tasks a service starts with [`declare_task!`].
 //!
 //! The `downbeat` crate re-exports this crate at `downbeat::rpc`, and [`declare_task!`] as
 //! `downbeat::declare_task!`.
@@ -36,7 +38,7 @@ pub use client::{Client, ClientStart, Error};
 /// The `jiff` this client's RPC types are written in. Name dates and timestamps through it, as
 /// `downbeat_client::jiff::Timestamp`, so their version always matches the client's.
 pub use jiff;
-pub use request::Request;
+pub use request::{Method, Previewable, Request, methods};
 pub use task_declaration::TaskDeclaration;
 
 /// What a JSON-RPC error answer's `code` says went wrong. Every error answer also has a sentence in

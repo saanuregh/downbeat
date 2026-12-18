@@ -1,7 +1,9 @@
 //! Ending a run: the one routine every ending goes through. In one transaction it records how the run
-//! ended and creates the children that its ending starts.
+//! ended, wakes the runs that wait for its success, and creates the children that its ending starts.
 
 use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -99,14 +101,16 @@ pub(crate) async fn end(
     ending: Ending,
 ) -> sqlx::Result<Option<RunRow>> {
     if ending.status != RunStatus::Succeeded || registry.children_created(task_name, false).next().is_none() {
-        return finish(pool, run_id, fence, &ending, registry.on_event.is_some()).await;
+        let waiters = woken_by(registry, task_name, &ending);
+        return finish(pool, run_id, fence, &ending, registry.on_event.is_some(), waiters).await;
     }
-    end_with_chain_lock(pool, registry, run_id, chain_id, fence, ending).await
+    end_with_chain_lock(pool, registry, task_name, run_id, chain_id, fence, ending).await
 }
 
 async fn end_with_chain_lock(
     pool: &PgPool,
     registry: &Registry,
+    task_name: &str,
     run_id: Uuid,
     chain_id: Uuid,
     fence: i64,
@@ -115,7 +119,7 @@ async fn end_with_chain_lock(
     let mut transaction = pool.begin().await?;
     // A run keeps its chain, so a chain that is gone means the run is gone too.
     let Some(chain) = lock_chain(&mut transaction, chain_id).await? else { return Ok(None) };
-    let ended = end_locked(&mut transaction, registry, run_id, fence, &ending, chain).await?;
+    let ended = end_locked(&mut transaction, registry, task_name, run_id, fence, &ending, chain).await?;
     transaction.commit().await?;
     Ok(ended)
 }
@@ -124,12 +128,14 @@ async fn end_with_chain_lock(
 pub(crate) async fn end_locked(
     connection: &mut PgConnection,
     registry: &Registry,
+    task_name: &str,
     run_id: Uuid,
     fence: i64,
     ending: &Ending,
     chain: LockedChain,
 ) -> sqlx::Result<Option<RunRow>> {
-    let Some(row) = finish(&mut *connection, run_id, fence, ending, registry.on_event.is_some()).await? else {
+    let waiters = woken_by(registry, task_name, ending);
+    let Some(row) = finish(&mut *connection, run_id, fence, ending, registry.on_event.is_some(), waiters).await? else {
         return Ok(None);
     };
     if !row.without_children {
@@ -138,17 +144,48 @@ pub(crate) async fn end_locked(
     Ok(Some(row))
 }
 
-/// Records the ending, or nothing when the fence has moved on. The raised fence makes every later
-/// write of the run's last holder, such as a heartbeat in flight, change nothing. With `delivered`,
-/// the product has an `on_event`, and the run waits for it in `run_delivery`.
-async fn finish(
-    executor: impl sqlx::PgExecutor<'_>,
-    run_id: Uuid,
-    fence: i64,
-    ending: &Ending,
-    delivered: bool,
-) -> sqlx::Result<Option<RunRow>> {
-    sqlx::query_as(
+/// The tasks whose runs an ending of `task_name` wakes: those that wait for it, when it succeeded.
+fn woken_by<'a>(registry: &'a Registry, task_name: &str, ending: &Ending) -> &'a [&'static str] {
+    if ending.status == RunStatus::Succeeded { registry.waiters_of(task_name) } else { &[] }
+}
+
+/// The wake ([`crate::task_waits`]): one more part of a statement that records a success.
+/// `$ended` names the CTE that returns the succeeded run, and `$waiters` the parameter that lists
+/// the tasks that wait for its task. Unless the success is a dry run's, which meets no wait, it
+/// locks every run of those tasks for the run's date that has not begun, queued for any reason or
+/// being looked at. It locks them in `run_id` order, so two successes at once take them in one
+/// order, and it waits for a locked row rather than skip it. The list has one condition, so a row
+/// it waited for is tested again as it is then. Holding the rows keeps a claim, which passes over a
+/// locked row, from beginning a look that would read the history from before the success while
+/// the success is not committed. Of the runs it holds it rewrites two kinds: a run queued as
+/// `waiting_for_task` and not yet due is made due now, and a run being looked at has its `run_at`
+/// moved, which tells its requeue to look again at once ([`super::claim::requeue`]). The
+/// statement reads the list to its end, so every row is locked.
+macro_rules! wake {
+    ($ended:literal, $waiters:literal) => {
+        concat!(
+            ",
+              held AS (
+                SELECT w.run_id, w.status, w.queued_because, w.run_at FROM downbeat.run w, ",
+            $ended,
+            " e
+                 WHERE NOT e.dry_run AND w.task_name = ANY(",
+            $waiters,
+            ") AND w.for_date = e.for_date
+                   AND w.finished_at IS NULL AND w.calls = 0
+                 ORDER BY w.run_id FOR UPDATE OF w),
+              woken AS (
+                UPDATE downbeat.run r SET run_at = now() FROM held h
+                 WHERE r.run_id = h.run_id
+                   AND ((h.status = 'queued' AND h.queued_because = 'waiting_for_task' AND h.run_at > now())
+                        OR h.status = 'running'))"
+        )
+    };
+}
+
+/// [`finish`]'s statement up to its last part.
+macro_rules! finish_parts {
+    () => {
         "WITH ended AS (
                 UPDATE downbeat.run
                    SET finished_at = now(), fence = fence + 1, failures = failures + $3,
@@ -160,31 +197,70 @@ async fn finish(
                        progress = NULL, checkpoint = NULL, cancel_requested_by = NULL
                  WHERE run_id = $1 AND fence = $2
                 RETURNING *),
-              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)
-         SELECT * FROM ended",
-    )
-    .bind(run_id)
-    .bind(fence)
-    .bind(i32::from(ending.failed_call))
-    .bind(ending.call.as_ref().map(Json))
-    .bind(ending.status)
-    .bind(ending.skipped_because)
-    .bind(ending.failed_because)
-    .bind(&ending.reason)
-    .bind(&ending.error_chain)
-    .bind(&ending.output)
-    .bind(&ending.stderr_tail)
-    .bind(&ending.warnings)
-    .bind(delivered)
-    .bind(ending.expired_quietly)
-    .fetch_optional(executor)
-    .await
+              waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)"
+    };
+}
+
+/// Records the ending, or nothing when the fence has moved on. The raised fence makes every later
+/// write of the run's last holder, such as a heartbeat in flight, change nothing. With `delivered`,
+/// the product has an `on_event`, and the run waits for it in `run_delivery`. It wakes the runs of
+/// `waiters`, the tasks that wait for the run's task (`wake!`); with none, the statement is
+/// without that part, so an ending that wakes nothing costs nothing more.
+async fn finish(
+    executor: impl sqlx::PgExecutor<'_>,
+    run_id: Uuid,
+    fence: i64,
+    ending: &Ending,
+    delivered: bool,
+    waiters: &[&str],
+) -> sqlx::Result<Option<RunRow>> {
+    let statement = if waiters.is_empty() {
+        concat!(finish_parts!(), "\n         SELECT * FROM ended")
+    } else {
+        concat!(
+            finish_parts!(),
+            wake!("ended", "$15"),
+            "\n         SELECT ended.* FROM ended, (SELECT count(*) FROM held) AS read_to_the_end"
+        )
+    };
+    let query = sqlx::query_as(statement)
+        .bind(run_id)
+        .bind(fence)
+        .bind(i32::from(ending.failed_call))
+        .bind(ending.call.as_ref().map(Json))
+        .bind(ending.status)
+        .bind(ending.skipped_because)
+        .bind(ending.failed_because)
+        .bind(&ending.reason)
+        .bind(&ending.error_chain)
+        .bind(&ending.output)
+        .bind(&ending.stderr_tail)
+        .bind(&ending.warnings)
+        .bind(delivered)
+        .bind(ending.expired_quietly);
+    let query = if waiters.is_empty() { query } else { query.bind(waiters) };
+    query.fetch_optional(executor).await
+}
+
+/// [`mark_succeeded`]'s statement up to its last part.
+macro_rules! mark_parts {
+    () => {
+        "WITH marked AS (
+             UPDATE downbeat.run SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3,
+                    marked_by = $4, note = $5, marked_at = now()
+              WHERE run_id = $1 AND status = 'failed' RETURNING *),
+              waiting AS (
+                INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM marked WHERE $6
+                    ON CONFLICT (run_id) DO UPDATE SET deliver_after = now())"
+    };
 }
 
 /// Records a failed run as succeeded, marked by a person after fixing its data by hand, with the
-/// output they gave; with `delivered` (the product has an `on_event`), it is delivered again. `None`
-/// when the run is no longer failed.
+/// output they gave; with `delivered` (the product has an `on_event`), it is delivered again. It
+/// wakes the runs of `waiters`, the tasks that wait for the run's task, as a worker's success does
+/// (`wake!`). `None` when the run is no longer failed.
 /// The caller holds the run's chain lock, and creates the children its new ending starts.
+#[expect(clippy::too_many_arguments, reason = "the mark's facts, each a column it writes, and the waiters")]
 pub(crate) async fn mark_succeeded(
     connection: &mut PgConnection,
     run_id: Uuid,
@@ -193,25 +269,47 @@ pub(crate) async fn mark_succeeded(
     by: &str,
     note: &str,
     delivered: bool,
+    waiters: &[&str],
 ) -> sqlx::Result<Option<RunRow>> {
-    sqlx::query_as(
-        "WITH marked AS (
-             UPDATE downbeat.run SET status = 'succeeded', failed_because = NULL, output = $2, reason = $3,
-                    marked_by = $4, note = $5, marked_at = now()
-              WHERE run_id = $1 AND status = 'failed' RETURNING *),
-              waiting AS (
-                INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM marked WHERE $6
-                    ON CONFLICT (run_id) DO UPDATE SET deliver_after = now())
-         SELECT * FROM marked",
+    let statement = if waiters.is_empty() {
+        concat!(mark_parts!(), "\n         SELECT * FROM marked")
+    } else {
+        concat!(
+            mark_parts!(),
+            wake!("marked", "$7"),
+            "\n         SELECT marked.* FROM marked, (SELECT count(*) FROM held) AS read_to_the_end"
+        )
+    };
+    let query = sqlx::query_as(statement).bind(run_id).bind(output).bind(reason).bind(by).bind(note).bind(delivered);
+    let query = if waiters.is_empty() { query } else { query.bind(waiters) };
+    query.fetch_optional(connection).await
+}
+
+/// How many of the runs a success would wake a preview names.
+const WAKES_LISTED: usize = 10;
+
+/// The runs a success of a task, for `for_date`, would wake now, with their tasks: those of
+/// `waiters` queued as `waiting_for_task` or being looked at, the first [`WAKES_LISTED`] of them,
+/// and whether there are more. For a preview.
+pub(crate) async fn woken_runs(
+    executor: impl sqlx::PgExecutor<'_>,
+    waiters: &[&str],
+    for_date: Date,
+) -> sqlx::Result<(Vec<(Uuid, String)>, bool)> {
+    let mut runs: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT run_id, task_name FROM downbeat.run
+          WHERE task_name = ANY($1) AND for_date = $2 AND finished_at IS NULL AND calls = 0
+            AND (queued_because = 'waiting_for_task' OR status = 'running')
+          ORDER BY run_id LIMIT $3",
     )
-    .bind(run_id)
-    .bind(output)
-    .bind(reason)
-    .bind(by)
-    .bind(note)
-    .bind(delivered)
-    .fetch_optional(connection)
-    .await
+    .bind(waiters)
+    .bind(for_date.to_sqlx())
+    .bind(i64::try_from(WAKES_LISTED + 1).unwrap_or(i64::MAX))
+    .fetch_all(executor)
+    .await?;
+    let more = runs.len() > WAKES_LISTED;
+    runs.truncate(WAKES_LISTED);
+    Ok((runs, more))
 }
 
 /// Creates each child one of whose links now has all its parents succeeded in this chain, unless

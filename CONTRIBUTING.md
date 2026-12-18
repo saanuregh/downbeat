@@ -39,12 +39,20 @@ mise run test-rust -p downbeat-e2e --test e2e rpc::   # one e2e module
 mise run test-rust -p downbeat schedule              # matching unit tests
 ```
 
-- **Prefer end-to-end tests** in [`tests/e2e/tests/`](tests/e2e/tests) driving the real server,
-  worker, RPC, `InAppClient`, and console (`scraper` + `data-test` attributes). Each test gets its
-  own database (`Database::fresh()`).
-- **Unit and compile tests** live beside the code (`#[cfg(test)]`), in
-  [`crates/downbeat/tests/`](crates/downbeat/tests) (authoring, `check`, `trybuild` compile-fail),
-  and in [`tests/guide`](tests/guide) (compiles every `rust` block in the READMEs and `docs/`).
+Test each behaviour in the cheapest layer that shows it, through the public API where that layer
+has one:
+
+- **End-to-end tests** in [`tests/e2e/tests/`](tests/e2e/tests) cover what only the real stack
+  shows: SQL, locks and races, processes, the RPC wire, `InAppClient`, and the console's HTML
+  (`scraper` + `data-test` attributes). Each test gets its own database (`Database::fresh()`). Use
+  the helpers in [`tests/e2e/tests/support`](tests/e2e/tests/support), and wait for a state, not a
+  fixed sleep.
+- **Simulator and crate tests** in [`crates/downbeat/tests/`](crates/downbeat/tests) cover rules
+  decided in plain code (schedules, dates, conditions, hand-overs, `check`), without Postgres or a
+  wall clock. Compile-fail cases use `trybuild`.
+- **Unit tests** beside the code (`#[cfg(test)]`) cover pure calculations and parsing with many
+  edge cases.
+- [`tests/guide`](tests/guide) compiles every `rust` block in the READMEs and `docs/`.
 - `DEV_PG_IMAGE=docker.io/library/postgres:17.12` runs the tests on the oldest supported Postgres, as
   CI also does. `E2E_CHAOS_SEED` replays a failed chaos test.
 - Worktrees share one Cargo build directory, so run e2e suites one worktree at a time.

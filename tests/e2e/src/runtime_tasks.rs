@@ -104,7 +104,7 @@ pub async fn bad_input_with_attempts(_run: Run, input: Number) -> TaskResult<Num
 /// Always fails, and waits a minute before its retry.
 #[task]
 pub async fn fails_then_waits_a_minute(_run: Run) -> TaskResult<()> {
-    Err(TaskError::msg("fails on purpose"))
+    fail("fails on purpose")
 }
 
 /// A queue no worker in the tests serves.
@@ -210,7 +210,7 @@ pub async fn takes_turns_slowly(_run: Run, input: InLane) -> TaskResult<()> {
 pub async fn fails_once_per_file(_run: Run, input: Text) -> TaskResult<()> {
     if !std::path::Path::new(&input.text).exists() {
         std::fs::write(&input.text, "failed once")?;
-        return Err(TaskError::msg("fails on purpose the first time"));
+        return fail("fails on purpose the first time");
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
     Ok(())
@@ -219,7 +219,7 @@ pub async fn fails_once_per_file(_run: Run, input: Text) -> TaskResult<()> {
 /// Always fails; its `retry_after` wait doubles from one second.
 #[task]
 pub async fn doubles_its_wait(_run: Run) -> TaskResult<()> {
-    Err(TaskError::msg("fails on purpose"))
+    fail("fails on purpose")
 }
 
 /// Reports its text as progress, then takes four seconds.
@@ -298,7 +298,7 @@ pub async fn checkpoints_then_fails(run: Run) -> TaskResult<Text> {
         return Ok(Text { text });
     }
     run.checkpoint(&"saved before failing").await?;
-    Err(TaskError::msg("fails on purpose after saving a checkpoint"))
+    fail("fails on purpose after saving a checkpoint")
 }
 
 /// Fails with `fail_without_retry`, though retries remain and `retry_on` lists every retryable kind.
@@ -323,7 +323,7 @@ pub async fn records_its_span(_run: Run, input: Text) -> TaskResult<()> {
 #[task]
 pub async fn ends_as_told(_run: Run, input: Text) -> TaskResult<Text> {
     if input.text.starts_with("fail") {
-        return Err(TaskError::msg("fails on purpose"));
+        return fail("fails on purpose");
     }
     if input.text.starts_with("skip") {
         return skip("skipped on purpose");
@@ -360,7 +360,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     // Fires at 03:00 only, which no test waits for; its input shows in the console's start form.
     pipeline.task(reads_a_market).schedule(schedules.when_in(
         RULES,
-        daily_at(time!("03:00")).named("reads_bse").with_input(MarketDay {
+        daily_at(time!("03:00")).label("reads_bse").with_input(MarketDay {
             market: Market::Bse,
             compare_with: None,
             holidays_of: vec![Market::Nse],
@@ -396,8 +396,7 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(needs_a_rehearsed_task).needs(rehearsed_need.done_within(1.minutes()));
     // Its input is zero, which `positive` does not accept, so every run it starts is skipped.
     pipeline.task(may_skip).accepts(positive).schedule(
-        schedules
-            .when_in(&[ScheduleGroup::Firing], every(10.minutes()).named("may_skip_zero").with_input(Number { n: 0 })),
+        schedules.when_in(&[ScheduleGroup::Firing], every(10.minutes()).label("zero").with_input(Number { n: 0 })),
     );
     pipeline.task(after_may_skip).after(may_skip);
     pipeline.task(relays);

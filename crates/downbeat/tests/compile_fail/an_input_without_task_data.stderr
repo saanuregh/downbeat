@@ -1,0 +1,58 @@
+error[E0277]: `Order` cannot be a task's input
+  --> tests/compile_fail/an_input_without_task_data.rs:10:35
+   |
+10 | async fn places(_run: Run, order: Order) -> TaskResult<u32> {
+   |                                   ^^^^^ not a task input
+   |
+help: the trait `TaskData` is not implemented for `Order`
+  --> tests/compile_fail/an_input_without_task_data.rs:5:1
+   |
+ 5 | struct Order {
+   | ^^^^^^^^^^^^
+   = note: add `#[derive(Serialize, Deserialize, TaskData)]` to `Order`, or wrap a type from another crate as `Json<…>`
+   = help: the following other types implement trait `TaskData`:
+             ()
+             (A, B)
+             (A, B, C)
+             (A, B, C, D)
+             Json<T>
+             String
+             Vec<T>
+             bool
+           and $N others
+note: required by a bound in `downbeat::Task::Input`
+  --> src/task/mod.rs
+   |
+   | pub trait Task: Copy + Send + Sync + 'static {
+...
+   |     type Input: TaskData;
+   |                 ^^^^^^^^ required by this bound in `Task::Input`
+
+error[E0277]: `Order` cannot be a task's input
+ --> tests/compile_fail/an_input_without_task_data.rs:9:1
+  |
+9 | #[task]
+  | ^^^^^^^ not a task input
+  |
+help: the trait `TaskData` is not implemented for `Order`
+ --> tests/compile_fail/an_input_without_task_data.rs:5:1
+  |
+5 | struct Order {
+  | ^^^^^^^^^^^^
+  = note: add `#[derive(Serialize, Deserialize, TaskData)]` to `Order`, or wrap a type from another crate as `Json<…>`
+  = help: the following other types implement trait `TaskData`:
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            Json<T>
+            String
+            Vec<T>
+            bool
+          and $N others
+note: required by a bound in `downbeat::__private::decode_input`
+ --> src/task/mod.rs
+  |
+  | pub fn decode_input<T: TaskData>(input: Value) -> TaskResult<T> {
+  |                        ^^^^^^^^ required by this bound in `decode_input`
+  = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

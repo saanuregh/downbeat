@@ -8,15 +8,14 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::Done;
+use downbeat::rpc::methods;
 use downbeat_e2e::process_tasks::{
     TickFiles, cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly,
     ticks_and_checkpoints,
 };
 use downbeat_e2e::*;
-use support::rpc::{Rpc, input, local_rpc, local_rpc_with};
-use support::{App, Database, SOON, eventually, finished, until_run};
+use support::rpc::{Rpc, fresh_local_rpc, input, local_rpc_with};
+use support::{App, Database, LEASE, SOON, eventually, finished, lost_an_hour_ago, until_run};
 use uuid::Uuid;
 
 fn running_function(run: Uuid) -> String {
@@ -25,16 +24,21 @@ fn running_function(run: Uuid) -> String {
     )
 }
 
-/// Sets the run's lease to have expired `seconds` ago, then waits a second, the reaper's chance to
-/// look. Says whether the run was taken back as a failed attempt.
-async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: i32) -> bool {
+/// Sets the run's lease to have expired `seconds` ago, then sweeps once. Says whether the run was
+/// taken back as a failed attempt.
+async fn taken_back_with_lease_expired(
+    database: &Database,
+    engine: &downbeat::measure::Engine,
+    run: Uuid,
+    seconds: i32,
+) -> bool {
     sqlx::query("UPDATE downbeat.run SET lease_expires_at = now() - make_interval(secs => $2) WHERE run_id = $1")
         .bind(run)
         .bind(f64::from(seconds))
         .execute(&database.pool)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
     let (state, failures): (String, i32) =
         sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
             .bind(run)
@@ -50,26 +54,15 @@ async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: 
 async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let first = App::start(&database);
-
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
     let run = client.start(counts, Seconds { seconds: 60 }).await.unwrap().run_id();
-    eventually(&database.pool, &running_function(run), SOON).await;
-    first.kill();
-    let _second = App::start(&database);
-    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    lost_an_hour_ago(&database, run).await;
 
-    // Held for longer than one reaper period (five seconds) on each side of the margin.
-    for _ in 0..7 {
-        assert!(!taken_back_with_lease_expired(&database, run, 5).await, "taken back inside the margin");
-    }
-    let mut taken_back = false;
-    for _ in 0..7 {
-        if taken_back_with_lease_expired(&database, run, 12).await {
-            taken_back = true;
-            break;
-        }
-    }
-    assert!(taken_back, "not taken back twelve seconds past its lease");
+    assert!(!taken_back_with_lease_expired(&database, &engine, run, 5).await, "taken back inside the margin");
+    assert!(
+        taken_back_with_lease_expired(&database, &engine, run, 11).await,
+        "not taken back eleven seconds past its lease"
+    );
     let failures: i32 =
         sqlx::query_scalar("SELECT failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
             .bind(run)
@@ -86,12 +79,7 @@ async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_g
 async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -118,7 +106,8 @@ async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
         .await
         .unwrap();
     let blocker = hold_row(&database, program).await;
-    tokio::time::sleep(Duration::from_secs(8)).await;
+    // A whole lease unanswered, the two seconds a cleanup takes, and a lease to spare.
+    tokio::time::sleep(LEASE * 2 + Duration::from_secs(2)).await;
     blocker.commit().await.unwrap();
 
     for (what, file) in [("the lost function", &function_file), ("the unreachable program", &program_file)] {
@@ -145,12 +134,7 @@ async fn hold_row(database: &Database, run: Uuid) -> sqlx::Transaction<'static, 
 async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at_once() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -188,12 +172,7 @@ async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at
 async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unreachable() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let count_file = app.finished_dir.join("count");
     let row_held = app.finished_dir.join("row held");
 
@@ -202,7 +181,8 @@ async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unre
     eventually(&database.pool, &running_function(run), SOON).await;
     let blocker = hold_row(&database, run).await;
     std::fs::write(&row_held, "").unwrap();
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    // A whole lease unanswered, then a lease to spare and the second the function counts by.
+    tokio::time::sleep(LEASE * 2 + Duration::from_secs(1)).await;
     let before = std::fs::read_to_string(&count_file).unwrap_or_default();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let after = std::fs::read_to_string(&count_file).unwrap_or_default();
@@ -264,12 +244,7 @@ async fn a_step_that_ends_by_itself_during_a_shutdown_keeps_its_ending_unless_it
 async fn a_tasks_own_time_to_stop_lets_a_timed_out_function_and_program_finish_cleaning_up() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -294,14 +269,15 @@ async fn a_tasks_own_time_to_stop_lets_a_timed_out_function_and_program_finish_c
 }
 
 #[test]
-fn check_warns_about_a_time_to_stop_longer_than_stop_within() {
+fn check_warns_about_a_time_to_stop_longer_than_shutdown_within() {
     let (ok, printed) = support::e2e_app(&["check"]);
     assert!(ok, "{printed}");
     assert!(
-        printed.contains("warning: program_cleans_up_slowly: its time_to_stop (8s) is longer than stop_within (7s)"),
+        printed
+            .contains("warning: program_cleans_up_slowly: its time_to_stop (8s) is longer than shutdown_within (7s)"),
         "{printed}"
     );
-    assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside stop_within is fine: {printed}");
+    assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside shutdown_within is fine: {printed}");
 }
 
 /// Starts `stops_as_told` with this text and waits until it has stored its checkpoint, so its
@@ -394,14 +370,13 @@ async fn ok_after_a_shutdown_asked_the_function_to_stop_is_an_interruption_when_
 // same error before any stop fails the run as an error.
 #[tokio::test]
 async fn an_error_is_a_timeout_or_a_cancel_once_one_asked_the_function_to_stop() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let timed_out = running_stops_as_told(&rpc, &database, "error", Some(1)).await;
     let done = finished(&database.pool, timed_out, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
 
     let cancelled = running_stops_as_told(&rpc, &database, "error", None).await;
-    rpc.call::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await;
+    rpc.call(methods::RunsCancel { id: cancelled }).await;
     let done = finished(&database.pool, cancelled, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
 

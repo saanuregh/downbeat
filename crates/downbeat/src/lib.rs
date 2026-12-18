@@ -24,6 +24,7 @@ mod input_fields;
 #[cfg(feature = "measure")]
 #[doc(hidden)]
 pub mod measure;
+mod not_ready_warnings;
 mod operations;
 mod overdue;
 mod periodic;
@@ -45,6 +46,7 @@ mod store;
 mod task;
 mod task_on_date;
 mod task_usage;
+mod task_waits;
 pub mod testing;
 pub mod time;
 mod units;
@@ -57,16 +59,16 @@ pub use definition::{CallbackResult, Definition, Migrations, OkAfterStop, Settin
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
 pub use in_app_client::{InAppClient, InAppStart};
-pub use pipeline::{
-    HandsOver, HasParents, MapExt, Mapped, Need, NeedOn, NoParents, Parents, Pipeline, TaskBuilder, When, WhenChanged,
-    WhenExt, WithInput,
-};
+pub use pipeline::{Entry, HandsOver, MapExt, Parents, Pipeline, TaskFact, TaskFacts, WhenExt};
+// The builder's type states and link wrappers: named in compiler messages, never by a product.
+#[doc(hidden)]
+pub use pipeline::{HasParents, Mapped, NoParents, When, WhenChanged, WithInput};
 pub use postgres::Postgres;
-pub use schedule::{DateRule, IntoTimes, Occurrence, Schedule, TimeFunction, WindowTime, daily_at, every};
+pub use schedule::{DateRule, IntoTimes, Schedule, TimeFunction, WindowTime, daily_at, every, times_every};
 pub use task::{
-    Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, Json, MAX_VALUE_BYTES, NotReadyWait,
-    Outcome, Program, ProgramSpec, Queue, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData, TaskError,
-    TaskResult, fail_without_retry, not_ready, skip,
+    Backoff, DryRun, EXIT_NOT_READY, EXIT_SKIP, Failure, FieldShape, ForDate, Json, MAX_VALUE_BYTES, Outcome, Program,
+    ProgramSpec, Queue, Run, RunsWith, Shape, Started, SupportsDryRun, Task, TaskData, TaskError, TaskResult, fail,
+    fail_without_retry, not_ready, skip,
 };
 pub use units::DurationExt;
 
@@ -142,9 +144,9 @@ pub async fn migrate(database: impl Into<Postgres>) -> std::result::Result<(), E
 pub mod prelude {
     pub use crate::{
         Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver, Json,
-        MapExt, Migrations, NeedOn, Occurrence, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus,
-        RunsWith, Schedule, Settings, Started, Task, TaskData, TaskError, TaskResult, WhenExt, daily_at, date, every,
-        fail_without_retry, not_ready, skip, task,
+        MapExt, Migrations, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith, Schedule,
+        Settings, Started, Task, TaskData, TaskError, TaskFacts, TaskResult, WhenExt, daily_at, date, every, fail,
+        fail_without_retry, not_ready, skip, task, times_every,
     };
     // Only the macro: the `time` module stays out of the prelude, so it cannot clash with a `time`
     // crate.
@@ -161,8 +163,9 @@ pub mod __private {
     pub use crate::pipeline::{LinkSpec, one_parent, one_parent_ignored};
     pub use crate::state::LazyState;
     pub use crate::task::{
-        Choices, FieldIdentity, NestedIdentity, PlainIdentity, choices, compared_identity, decode_input, encode_output,
-        field_type_name, run_date, run_dry_run, test_date, test_dry_run,
+        Choices, DerivedOutput, FieldIdentity, NestedIdentity, OutputType, PlainIdentity, SerdeOutput, choices,
+        compared_identity, decode_input, encode_output, field_type_name, run_date, run_dry_run, test_date,
+        test_dry_run, whole_identity, whole_shape,
     };
     pub use crate::task::{FunctionBody, TaskSpec};
     pub use crate::time::parse_time;

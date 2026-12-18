@@ -146,7 +146,16 @@ impl Simulator {
         let chain_ignores = self.chains.get(&run.chain_id).is_some_and(|chain| chain.ignore_conditions);
         let input = run.input.as_ref().unwrap_or(&Value::Null);
         let ignores_conditions = run.ignore_conditions || chain_ignores;
-        conditions::not_ready_rule(&self.registry, task, run.for_date, input, run.started_by, ignores_conditions)
+        conditions::not_ready_rule(
+            &self.registry,
+            task,
+            run.for_date,
+            input,
+            run.input_hash.as_deref(),
+            run.joins_queued_work,
+            run.dry_run,
+            ignores_conditions,
+        )
     }
 
     pub(super) async fn claim_and_run_one(&mut self) -> bool {
@@ -240,6 +249,7 @@ impl Simulator {
         self.runs[idx].turn_key = Some(turn.clone());
 
         let facts = RunFacts {
+            run_id: self.runs[idx].run_id,
             for_date: self.runs[idx].for_date,
             started_by: self.runs[idx].started_by,
             schedule: self.runs[idx].schedule.as_deref(),
@@ -249,8 +259,10 @@ impl Simulator {
             timeout: self.runs[idx].timeout_override,
             turn_key: &turn,
         };
-        let Ok(fate) =
-            conditions::decide(&self.registry, task, &facts, &prepared, self.now, &self.successes.at(self.now)).await;
+        let asks = linked && !task.waits.is_empty();
+        let hand_overs = self.hand_overs_of(task_name, self.runs[idx].for_date, asks);
+        let history = self.successes.at(self.now).with_hand_overs(&hand_overs);
+        let Ok(fate) = conditions::decide(&self.registry, task, &facts, &prepared, self.now, &history).await;
         if !matches!(fate, Fate::Go) {
             self.apply_fate(idx, fate);
             return None;
@@ -323,7 +335,7 @@ impl Simulator {
         let run = Run {
             id: run.run_id,
             task: task_name,
-            retries_so_far: run.failures,
+            attempt: run.failures + 1,
             due_at: run.due_at,
             for_date: run.for_date,
             dry_run: run.dry_run,

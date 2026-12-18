@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use support::{Database, local_console, seed_queued};
+use support::{Database, fresh_local_console, local_console, seed_queued};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
@@ -35,8 +35,7 @@ async fn written(database: &Database) -> (i64, i64, i64) {
 
 #[tokio::test]
 async fn the_pipelines_show_their_tasks_and_links() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
 
     let list = console.page("/pipelines").await;
     assert!(
@@ -64,8 +63,7 @@ async fn the_pipelines_show_their_tasks_and_links() {
 
 #[tokio::test]
 async fn the_calendar_report_and_audit_render() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
 
     let day = console.page("/calendar?date=2030-01-07").await;
     let schedules = day.texts("schedule");
@@ -125,8 +123,7 @@ async fn the_audit_pages_by_cursor_newest_first() {
 
 #[tokio::test]
 async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fragment() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let list = console.page("/queues").await;
     assert!(list.texts("name").contains(&"default".to_owned()));
     assert!(console.page("/pauses/all/all").await.text("pause-form").is_some());
@@ -155,15 +152,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
 
     // Held by the pause, the run stays queued, so the section keeps refreshing itself.
     seed_queued(&database, "echo", 1).await;
-    let fragment = reqwest::Client::new()
-        .get(format!("{}/queues", console.base))
-        .header("X-Downbeat-Partial", "1")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    let fragment = console.refresh("/queues").await.text().await.unwrap();
     assert!(!fragment.contains("<header"), "a partial refresh gets the page without its frame");
     let fragment = scraper::Html::parse_fragment(&fragment);
     let section = scraper::Selector::parse("section[data-test=queues][data-live-url=\"/queues\"]").unwrap();
@@ -179,8 +168,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
 
 #[tokio::test]
 async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
 
     let form = console.page("/pauses/queue/default").await;
     let unpaused_queues = console.page("/queues").await;
@@ -228,8 +216,7 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
 
 #[tokio::test]
 async fn a_refused_action_shows_why_and_writes_nothing() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let before = written(&database).await;
 
     let no_note = console.preview("/pauses/all/all", &[("note", " "), ("until_resumed", "true")]).await;
@@ -250,8 +237,7 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
 
 #[tokio::test]
 async fn an_override_turns_a_date_off_and_is_removed() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let fields = [("date", "2030-01-07"), ("schedule", "report"), ("note", "exchange holiday")];
 
     let before = written(&database).await;

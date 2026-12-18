@@ -9,7 +9,7 @@ use jiff::Span;
 use jiff::civil::{Date, Weekday};
 use sqlx::PgPool;
 use support::console::Page;
-use support::{Console, Database, Ended, ended_yesterday, local_console, utc_today};
+use support::{Console, Database, Ended, ended_yesterday, fresh_local_console, utc_today};
 use uuid::Uuid;
 
 /// Every run of `task`, queued, running or finished: its id, how it was started, and by whom.
@@ -42,12 +42,7 @@ fn effects(page: &Page) -> String {
 
 /// A page as `live.js` asks for it to refresh a live section.
 async fn refresh(console: &Console, path: &str) -> String {
-    let response = reqwest::Client::new()
-        .get(format!("{}{path}", console.base))
-        .header("X-Downbeat-Partial", "1")
-        .send()
-        .await
-        .unwrap();
+    let response = console.refresh(path).await;
     assert_eq!(response.status(), 200, "{path}");
     response.text().await.unwrap()
 }
@@ -63,8 +58,7 @@ fn a_recent_weekday() -> Date {
 
 #[tokio::test]
 async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_alone() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
     // No worker serves the `quick` queue, so this run stays queued and the screens stay live.
     console.act("/tasks/on_its_own_queue/start", &[("input.text", "waits")]).await;
 
@@ -211,8 +205,7 @@ async fn the_overview_shows_counts_attention_failing_schedules_running_overdue_a
 
 #[tokio::test]
 async fn a_person_starts_a_task_from_its_input_form_and_the_run_names_them() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
 
     let form = console.page("/tasks/echo/start").await;
     assert_eq!(form.attribute("[data-test=\"input-text\"]", "name").as_deref(), Some("input.text"));
@@ -248,8 +241,7 @@ async fn a_person_starts_a_task_from_its_input_form_and_the_run_names_them() {
 
 #[tokio::test]
 async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let form = console.page("/tasks/dated/start").await;
     assert!(form.attribute("[data-test=\"for-date\"]", "value").is_some_and(|date| !date.is_empty()), "prefilled");
 
@@ -266,8 +258,7 @@ async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error()
 
 #[tokio::test]
 async fn a_schedule_runs_now_from_the_tasks_page() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let task = console.page("/tasks/report").await;
     let schedule = task.text("schedule-name").expect("report has a schedule");
     let path = format!("/tasks/report/schedules/{schedule}/run-now");
@@ -287,8 +278,7 @@ async fn a_schedule_runs_now_from_the_tasks_page() {
 
 #[tokio::test]
 async fn a_task_and_a_schedule_are_paused_and_resumed_after_a_preview() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let pause = [("note", "disk maintenance"), ("until_resumed", "true")];
 
     assert_eq!(
@@ -348,8 +338,7 @@ async fn a_task_and_a_schedule_are_paused_and_resumed_after_a_preview() {
 
 #[tokio::test]
 async fn a_backfill_is_previewed_then_started_by_the_person() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
     let last = a_recent_weekday();
     let first = last.checked_sub(Span::new().days(6)).unwrap();
     let (from, to) = (first.to_string(), last.to_string());
@@ -392,8 +381,7 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
 
 #[tokio::test]
 async fn a_task_that_is_off_says_why_and_offers_no_start() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
 
     let task = console.page("/tasks/switched_off").await;
     assert_eq!(task.text("off").as_deref(), Some("Off in this deployment: the tests switch it off."));
@@ -410,8 +398,7 @@ async fn a_task_that_is_off_says_why_and_offers_no_start() {
 
 #[tokio::test]
 async fn a_start_or_backfill_confirmed_twice_makes_one() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
 
     let form = console.page("/tasks/echo/start").await;
     let key = form.attribute("input[name=\"start_key\"]", "value").expect("the start form carries a key");
@@ -435,8 +422,7 @@ async fn a_start_or_backfill_confirmed_twice_makes_one() {
 
 #[tokio::test]
 async fn a_refused_start_or_pause_keeps_what_the_person_typed() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (database, _app, console) = fresh_local_console().await;
 
     let refused = console.preview("/tasks/echo/start", &[("input.text", "typed by hand"), ("dry_run", "true")]).await;
     assert_eq!(refused.status, 422, "{}", refused.html.html());

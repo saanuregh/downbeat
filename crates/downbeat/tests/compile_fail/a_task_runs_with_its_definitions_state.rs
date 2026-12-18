@@ -9,8 +9,8 @@ async fn reads_other(_run: Run, _other: &Other) -> TaskResult<()> {
 }
 
 fn definition() -> Definition<AppState> {
-    let mut definition = Definition::new("UTC", || async { Ok::<_, std::convert::Infallible>(AppState) });
-    definition.pipeline("reports", |pipeline| {
+    let mut definition = Definition::with_state("UTC", || async { AppState });
+    definition = definition.pipeline("reports", |pipeline| {
         pipeline.task(reads_other);
     });
     definition

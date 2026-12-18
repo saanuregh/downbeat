@@ -1,9 +1,10 @@
-//! Questions about finished runs: what conditions and expectations ask, and what the views read.
+//! Questions about runs: what conditions, waits, backfills and expectations ask, and what the views
+//! read.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::conditions::SameInput;
+use crate::conditions::{HandOverStream, SameInput};
 use crate::rpc::types::DateState;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -87,6 +88,63 @@ pub(crate) struct LastSuccess {
     pub(crate) outputs: Option<Vec<serde_json::Value>>,
 }
 
+/// What the newer runs of a hand-over's stream ([`HandOverStream`]) say about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewerHandOver {
+    /// This newer run counts, the newest that does: it has passed its first look, so it waits for
+    /// a task, has begun, ended succeeded or failed, or ended skipped as `parent_output_unchanged`.
+    Counts(Uuid),
+    /// None counts, but a newer one is not judged yet: unfinished, neither waiting for a task nor
+    /// begun.
+    NotJudgedYet,
+    /// No newer run counts or is still to be judged: the others ended skipped for another reason,
+    /// expired, or were cancelled.
+    Neither,
+}
+
+/// The one question about newer hand-overs, in one statement: the stream's runs created after this
+/// one, by `created_at` and then `run_id`. Its finished runs that count are read through
+/// `run_by_date`, its unfinished ones through `run_unfinished`; a run with no turn key yet, not
+/// prepared, may be of any value, so it is a newer one not judged yet.
+pub(crate) async fn newer_hand_over(pool: &PgPool, stream: &HandOverStream<'_>) -> sqlx::Result<NewerHandOver> {
+    let (counts, not_judged): (Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT (array_agg(n.run_id ORDER BY n.created_at DESC, n.run_id DESC) FILTER (WHERE n.counts))[1],
+                COALESCE(bool_or(NOT n.counts), false)
+           FROM downbeat.run me
+          CROSS JOIN LATERAL (
+                SELECT c.run_id, c.created_at, c.parents, c.turn_key, c.dry_run, c.started_by, c.actor, true AS counts
+                  FROM downbeat.run c
+                 WHERE c.task_name = $2 AND c.for_date = $3 AND c.finished_at IS NOT NULL
+                   AND (c.status IN ('succeeded', 'failed') OR c.skipped_because = 'parent_output_unchanged')
+                   AND (c.created_at, c.run_id) > (me.created_at, me.run_id)
+                UNION ALL
+                SELECT c.run_id, c.created_at, c.parents, c.turn_key, c.dry_run, c.started_by, c.actor,
+                       c.calls > 0 OR (c.status = 'queued' AND c.queued_because = 'waiting_for_task')
+                  FROM downbeat.run c
+                 WHERE c.finished_at IS NULL AND (c.created_at, c.run_id) > (me.created_at, me.run_id)
+                   AND c.task_name = $2 AND c.for_date = $3) n
+          WHERE me.run_id = $1 AND n.dry_run = me.dry_run AND n.started_by = 'link' AND n.actor IS NULL
+            AND ($4::text IS NULL OR n.turn_key = $4 OR (n.turn_key IS NULL AND NOT n.counts))
+            AND NOT EXISTS (
+                SELECT 1 FROM unnest(n.parents, $5::text[], $6::text[]) AS p(run_id, task, input_hash)
+                  LEFT JOIN downbeat.run parent ON parent.run_id = p.run_id
+                 WHERE parent.task_name IS DISTINCT FROM p.task OR parent.input_hash IS DISTINCT FROM p.input_hash)",
+    )
+    .bind(stream.run_id)
+    .bind(stream.task)
+    .bind(stream.date.to_sqlx())
+    .bind(stream.turn_key)
+    .bind(stream.parents)
+    .bind(stream.parent_input_hashes)
+    .fetch_one(pool)
+    .await?;
+    Ok(match (counts, not_judged) {
+        (Some(run_id), _) => NewerHandOver::Counts(run_id),
+        (None, true) => NewerHandOver::NotJudgedYet,
+        (None, false) => NewerHandOver::Neither,
+    })
+}
+
 /// Whether the task has succeeded for this date, not as a dry run.
 pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Date) -> sqlx::Result<bool> {
     sqlx::query_scalar(
@@ -97,6 +155,26 @@ pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Date)
     .bind(task)
     .bind(for_date.to_sqlx())
     .fetch_one(pool)
+    .await
+}
+
+/// Of `tasks`, those with an unfinished run for `for_date` other than the runs `excluding`, for a
+/// backfill's waiting runs ([`crate::task_waits::stuck_in_backfill`]). It reads only unfinished
+/// runs of these tasks and that date.
+pub(crate) async fn unfinished_on_date(
+    pool: &PgPool,
+    tasks: &[&str],
+    for_date: Date,
+    excluding: &[Uuid],
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT task_name FROM downbeat.run
+          WHERE task_name = ANY($1) AND for_date = $2 AND finished_at IS NULL AND run_id <> ALL($3)",
+    )
+    .bind(tasks)
+    .bind(for_date.to_sqlx())
+    .bind(excluding)
+    .fetch_all(pool)
     .await
 }
 
@@ -231,9 +309,11 @@ pub(crate) struct Watched<'a> {
 ///
 /// A dry run does no work, so it is not a success here, and a backfill redoes past dates, so its
 /// runs say nothing about the task's work now and count neither as a success nor as a first run.
-/// A run a person marked as succeeded counts from when it was marked. A run still waiting to start counts from when it may first start, so a
-/// run started with `wait_until` is not overdue before it was due, and one still queued or running
-/// counts at all, so a task whose runs never finish is overdue too.
+/// A run a person marked as succeeded counts from when it was marked. A run still waiting to start
+/// counts from when it may first start, so a run started with `wait_until` is not overdue before it
+/// was due; a run waiting for another task counts from when it was made, because each look moves its
+/// start ahead. One still queued or running counts at all, so a task whose runs never finish is
+/// overdue too.
 pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) -> sqlx::Result<HashMap<String, Wait>> {
     if watched.is_empty() {
         return Ok(HashMap::new());
@@ -266,7 +346,8 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
                                                 WHERE c.chain_id = h.chain_id AND c.backfill_id IS NOT NULL)
                              ORDER BY h.finished_at LIMIT 1)
                            UNION ALL
-                           SELECT CASE WHEN r.calls = 0 THEN r.run_at ELSE r.created_at END FROM downbeat.run r
+                           SELECT CASE WHEN r.calls = 0 AND r.queued_because IS DISTINCT FROM 'waiting_for_task'
+                                       THEN r.run_at ELSE r.created_at END FROM downbeat.run r
                             WHERE r.task_name = w.task AND r.task_name = ANY($1) AND r.finished_at IS NULL
                               AND NOT EXISTS (SELECT 1 FROM downbeat.chain c
                                                WHERE c.chain_id = r.chain_id AND c.backfill_id IS NOT NULL)

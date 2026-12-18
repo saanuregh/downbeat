@@ -6,10 +6,10 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use downbeat::rpc::types::{ErrorCode, StartRequest, TaskView};
-use downbeat::rpc::{Client, Code, LOCAL_DEVELOPMENT_KEY, Request};
+use downbeat::rpc::types::{ErrorCode, StartRequest};
+use downbeat::rpc::{Client, Code, LOCAL_DEVELOPMENT_KEY, methods};
 use serde_json::json;
-use support::rpc::{local_rpc, refusal};
+use support::rpc::{fresh_local_rpc, refusal};
 use support::{App, Database, SOON};
 
 /// The address `DOWNBEAT_LOCAL` listens on when given none.
@@ -41,12 +41,8 @@ async fn the_api_is_off_without_listen_or_local_and_local_defaults_to_port_7400(
     let database = Database::fresh().await;
     let _local = App::with_env(&database, &["server"], ScheduleGroup::Base, &[("DOWNBEAT_LOCAL", "true")]);
     let base = format!("http://{LOCAL_DEFAULT}");
-    let deadline = tokio::time::Instant::now() + SOON;
-    while reqwest::get(format!("{base}/healthz")).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "DOWNBEAT_LOCAL did not listen on {LOCAL_DEFAULT}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let tasks = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call_as::<Vec<TaskView>>(Request::TasksList {}).await;
+    support::wait_until_up(&base).await;
+    let tasks = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call(methods::TasksList {}).await;
     assert!(tasks.is_ok_and(|tasks| !tasks.is_empty()), "the development key is trusted there");
 }
 
@@ -75,8 +71,7 @@ async fn status_before_the_body(listen: &str, length: usize) -> u16 {
 
 #[tokio::test]
 async fn a_call_with_no_key_is_unauthorized_whatever_the_size_of_its_body() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let listen = rpc.base.trim_start_matches("http://");
     let (status, answer) = rpc.post(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#, None).await;
     assert_eq!(status, 401, "{answer}");
@@ -89,14 +84,12 @@ async fn a_call_with_no_key_is_unauthorized_whatever_the_size_of_its_body() {
 /// A call that fails on the database (here a missing table) answers `internal`.
 #[tokio::test]
 async fn a_database_error_is_answered_as_internal() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     sqlx::query("ALTER TABLE downbeat.run RENAME TO run_gone").execute(&database.pool).await.unwrap();
-    let start = Request::TasksStart {
+    let start = methods::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "text": "x" })),
         idempotency_key: None,
-        preview: false,
     };
     let refused = rpc.refused(start).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Internal)), "{refused}");

@@ -11,9 +11,10 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::task::{Task, TaskData, decode};
+use crate::task::{Task, TaskData, decode, identity_hash};
 
 /// Builds the child's input from what its parents handed over, in the order they are listed.
 pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send + Sync>;
@@ -22,8 +23,8 @@ pub(crate) type Adapter = Arc<dyn Fn(Vec<Value>) -> Result<Value, String> + Send
 pub(crate) type WhenTest = Arc<dyn Fn(&[Value]) -> Result<bool, String> + Send + Sync>;
 
 /// For `.when_changed()`: the hash of what the parents handed over, in the order they are listed,
-/// as the input hash is made, so a field marked `#[task_data(not_compared)]` in a parent's output
-/// changes nothing.
+/// each through its task's `output_identity`, so a field marked `#[task_data(not_compared)]` in a
+/// parent's output changes nothing.
 pub(crate) type HandedOverKey = fn(&[Value]) -> Result<String, String>;
 
 /// A link with its types erased. Public only so [`Parents`] can return it; nothing outside the
@@ -200,7 +201,7 @@ pub struct Mapped<P, F, From> {
 impl<P, F, From, To> Parents<To> for Mapped<P, F, From>
 where
     P: Parents<From>,
-    From: TaskData,
+    From: DeserializeOwned,
     To: TaskData,
     F: Fn(From) -> To + Send + Sync + 'static,
 {
@@ -251,10 +252,10 @@ where
     }
 }
 
-/// The key `.when_changed()` compares: the hash of what `L`'s parents handed over, read as their
-/// output types, so it honours `#[task_data(not_compared)]` as the input hash does.
+/// The key `.when_changed()` compares: the hash of what `L`'s parents handed over, each read as its
+/// task's output, so it honours `#[task_data(not_compared)]` as the input hash does.
 fn handed_over_key<L: HandsOver>(values: &[Value]) -> Result<String, String> {
-    crate::task::hash::<L::Data>(&L::combine(values.to_vec()))
+    Ok(identity_hash(&L::identity(values)?))
 }
 
 /// Parents whose link is taken only when a rule about what they handed over holds. Made by
@@ -272,7 +273,7 @@ pub struct When<P, R, Data> {
 impl<P, R, Data, In> Parents<In> for When<P, R, Data>
 where
     P: Parents<Data> + Parents<In> + Copy,
-    Data: TaskData,
+    Data: DeserializeOwned,
     R: Fn(&Data) -> bool + Send + Sync + 'static,
 {
     fn into_link(self) -> LinkSpec {
@@ -292,16 +293,21 @@ where
 /// other words.
 pub trait HandsOver: Sized {
     /// What the parents hand over: a task's output, or a tuple of its tasks' outputs.
-    type Data: TaskData;
+    type Data;
 
-    /// `Data` as JSON, from each parent's output in the order they are listed.
+    /// The part of what the parents handed over, in the order they are listed, that
+    /// `.when_changed()` compares: each parent's output through its task's `output_identity`, as
+    /// an array for several parents.
     #[doc(hidden)]
-    fn combine(values: Vec<Value>) -> Value;
+    fn identity(values: &[Value]) -> Result<Value, String>;
 
     /// Start the child through this link only when the parents handed over something else than
     /// behind its last success through this link for the run's date; otherwise the child is
     /// skipped as `parent_output_unchanged`. Fields marked `#[task_data(not_compared)]` in a
-    /// parent's output are left out. A run started any other way always goes ahead.
+    /// parent's output are left out; an output whose type does not derive `TaskData` is compared
+    /// whole. A run started any other way always goes ahead. When the child also waits for a task
+    /// (`.waits_for`), only the newest hand-over runs once the wait is over; older ones end
+    /// `skipped` (`replaced`).
     fn when_changed(self) -> WhenChanged<Self> {
         WhenChanged { link: self }
     }
@@ -310,32 +316,38 @@ pub trait HandsOver: Sized {
 impl<J: Task> HandsOver for J {
     type Data = J::Output;
 
-    fn combine(values: Vec<Value>) -> Value {
-        first(values)
+    fn identity(values: &[Value]) -> Result<Value, String> {
+        output_identity::<J>(values.first())
     }
 }
 
-impl<P: HandsOver<Data = Data>, R, Data: TaskData> HandsOver for When<P, R, Data> {
+/// The identity of one parent's output, read as `J`'s output; `null` when it handed over nothing.
+fn output_identity<J: Task>(value: Option<&Value>) -> Result<Value, String> {
+    let output: J::Output = decode(value.cloned().unwrap_or(Value::Null))?;
+    Ok(J::output_identity(&output))
+}
+
+impl<P: HandsOver<Data = Data>, R, Data> HandsOver for When<P, R, Data> {
     type Data = Data;
 
-    fn combine(values: Vec<Value>) -> Value {
-        P::combine(values)
+    fn identity(values: &[Value]) -> Result<Value, String> {
+        P::identity(values)
     }
 }
 
-impl<P: HandsOver<Data = From>, F, From: TaskData> HandsOver for Mapped<P, F, From> {
+impl<P: HandsOver<Data = From>, F, From> HandsOver for Mapped<P, F, From> {
     type Data = From;
 
-    fn combine(values: Vec<Value>) -> Value {
-        P::combine(values)
+    fn identity(values: &[Value]) -> Result<Value, String> {
+        P::identity(values)
     }
 }
 
 impl<P: HandsOver, To> HandsOver for WithInput<P, To> {
     type Data = P::Data;
 
-    fn combine(values: Vec<Value>) -> Value {
-        P::combine(values)
+    fn identity(values: &[Value]) -> Result<Value, String> {
+        P::identity(values)
     }
 }
 
@@ -359,15 +371,16 @@ pub trait MapExt: HandsOver {
 
 impl<J: Task> MapExt for J {}
 
-impl<P: HandsOver<Data = Data>, R, Data: TaskData> MapExt for When<P, R, Data> {}
+impl<P: HandsOver<Data = Data>, R, Data> MapExt for When<P, R, Data> {}
 
 macro_rules! tuple_map {
     ($($name:ident),+) => {
         impl<$($name: Task),+> HandsOver for ($($name,)+) {
             type Data = ($($name::Output,)+);
 
-            fn combine(values: Vec<Value>) -> Value {
-                Value::Array(values)
+            fn identity(values: &[Value]) -> Result<Value, String> {
+                let mut values = values.iter();
+                Ok(Value::Array(vec![$(output_identity::<$name>(values.next())?),+]))
             }
         }
         impl<$($name: Task),+> MapExt for ($($name,)+) {}

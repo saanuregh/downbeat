@@ -284,8 +284,8 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     Ok(Acted::done("Retrying this step in the same chain.", Some(created.run_id()), None))
 }
 
-/// After fixing data by hand, records a failed run as succeeded with `request.output`, and starts
-/// what follows it.
+/// After fixing data by hand, records a failed run as succeeded with `request.output`, wakes the
+/// runs that wait for it, and starts what follows it.
 pub(crate) async fn mark_succeeded(
     ops: &Operations,
     actor: &Actor,
@@ -315,9 +315,11 @@ pub(crate) async fn mark_succeeded(
     } else {
         ops.registry.children_created(&row.task_name, row.dry_run).map(|child| child.spec.name).collect()
     };
+    // A dry run's success meets no wait, so it wakes nothing.
+    let waiters = if row.dry_run { &[][..] } else { ops.registry.waiters_of(&row.task_name) };
     if mode == Mode::Preview {
         let short = reasons::short(id);
-        let effects = if children.is_empty() {
+        let mut effects = if children.is_empty() {
             vec![
                 format!("Would record run {short} as succeeded, marked by you."),
                 "Nothing would follow it.".to_owned(),
@@ -328,6 +330,10 @@ pub(crate) async fn mark_succeeded(
                 children.join(", ")
             )]
         };
+        if !waiters.is_empty() {
+            let (woken, more_woken) = ending::woken_runs(&ops.pool, waiters, row.for_date).await?;
+            effects.extend(reasons::would_wake(&woken, more_woken));
+        }
         return Ok(Acted::preview(effects, Vec::new()));
     }
     let by = actor.audit_name();
@@ -343,6 +349,7 @@ pub(crate) async fn mark_succeeded(
         by,
         &request.note,
         ops.registry.on_event.is_some(),
+        waiters,
     )
     .await?;
     let updated = updated.ok_or_else(|| Error::Conflict("the run is no longer failed".to_owned()))?;

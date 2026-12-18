@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use downbeat::prelude::*;
 
+#[path = "registry_problems/task_waits.rs"]
+mod task_waits;
+
 #[task]
 async fn plain(_run: Run) -> TaskResult<u32> {
     Ok(1)
@@ -34,9 +37,9 @@ async fn never_named(_run: Run) -> TaskResult<u32> {
 type NamedPipeline<'a> = (&'a str, fn(&mut Pipeline));
 
 fn problems_of(pipelines: &[NamedPipeline<'_>]) -> Vec<String> {
-    let mut definition = Definition::without_state("UTC");
+    let mut definition = Definition::new("UTC");
     for (name, pipeline) in pipelines {
-        definition.pipeline(name, *pipeline);
+        definition = definition.pipeline(name, *pipeline);
     }
     downbeat::testing::check(definition).map_or_else(|problems| problems.lines().to_vec(), |_| Vec::new())
 }
@@ -82,8 +85,8 @@ async fn spaced_name(_run: Run) -> TaskResult<u32> {
 
 fn names_with_spaces(pipeline: &mut Pipeline) {
     pipeline.task(spaced_name);
-    pipeline.task(plain).schedule(every(Duration::from_secs(60)).named("every minute"));
-    pipeline.task(other).schedule(every(Duration::from_secs(60)).named("Every_minute-2"));
+    pipeline.task(plain).schedule(every(Duration::from_secs(60)).label("every minute"));
+    pipeline.task(other).schedule(every(Duration::from_secs(60)).label("Every_minute-2"));
 }
 
 #[test]
@@ -95,9 +98,9 @@ fn a_task_or_schedule_name_with_other_characters_is_reported() {
     );
     assert_reported(
         &problems,
-        "every minute: a schedule's name has only ASCII letters, digits, `_` and `-`; give it another with .named(\"…\")",
+        "plain_every minute: a schedule's name has only ASCII letters, digits, `_` and `-`; give it another .label(\"…\")",
     );
-    assert!(!problems.iter().any(|problem| problem.starts_with("Every_minute-2")), "{problems:#?}");
+    assert!(!problems.iter().any(|problem| problem.starts_with("other_Every_minute-2")), "{problems:#?}");
 }
 
 #[test]
@@ -107,14 +110,16 @@ fn two_tasks_with_one_name_are_reported() {
 }
 
 fn shared_schedule_name(pipeline: &mut Pipeline) {
-    pipeline.task(plain).schedule(every(Duration::from_secs(60)).named("hourly"));
-    pipeline.task(other).schedule(every(Duration::from_secs(60)).named("hourly"));
+    pipeline
+        .task(plain)
+        .schedule(every(Duration::from_secs(60)).label("hourly"))
+        .schedule(every(Duration::from_secs(60)).label("hourly"));
 }
 
 #[test]
 fn two_schedules_with_one_name_are_reported() {
     let problems = problems_of(&[("p", shared_schedule_name)]);
-    assert_reported(&problems, "hourly: two schedules have this name");
+    assert_reported(&problems, "plain_hourly: two schedules have this name; give one of them another label");
 }
 
 fn link_to_unknown(pipeline: &mut Pipeline) {
@@ -266,7 +271,7 @@ fn second_schedule_unnamed(pipeline: &mut Pipeline) {
 #[test]
 fn a_second_schedule_without_a_name_is_reported() {
     let problems = problems_of(&[("p", second_schedule_unnamed)]);
-    assert_reported(&problems, "plain: a task's second schedule needs a name");
+    assert_reported(&problems, "plain: a task's second schedule needs a label");
 }
 
 fn empty_daily_at(pipeline: &mut Pipeline) {
@@ -550,4 +555,44 @@ fn accepts_without_input(pipeline: &mut Pipeline) {
 fn accepts_without_an_input_is_reported() {
     let problems = problems_of(&[("p", accepts_without_input)]);
     assert_reported(&problems, "plain: accepts needs a task that takes an input; it tests the input");
+}
+
+fn at_eight_pm(date: Date) -> civil::DateTime {
+    date.to_datetime(time!("20:00"))
+}
+
+fn setters_given_twice(pipeline: &mut Pipeline) {
+    pipeline.task(dated_report).timeout(1.minutes()).start_by(at_six_pm).timeout(2.minutes()).start_by(at_eight_pm);
+}
+
+#[test]
+fn an_entry_setter_given_twice_is_refused() {
+    let problems = problems_of(&[("p", setters_given_twice)]);
+    assert_reported(
+        &problems,
+        "dated_report: .timeout is given twice, and the second would replace the first; keep one",
+    );
+    assert_reported(
+        &problems,
+        "dated_report: .start_by is given twice, and the second would replace the first; keep one",
+    );
+}
+
+fn setters_that_add(pipeline: &mut Pipeline) {
+    pipeline
+        .task(plain)
+        .schedule(daily_at(time!("07:00")).label("morning"))
+        .schedule(daily_at(time!("19:00")).label("evening"))
+        .needs(other.done_within(1.hours()))
+        .needs(never_named.done_within(1.hours()))
+        .off_if(false, "not here")
+        .off_if(false, "not there");
+    pipeline.task(other);
+    pipeline.task(never_named);
+}
+
+#[test]
+fn setters_that_add_may_repeat() {
+    let problems = problems_of(&[("p", setters_that_add)]);
+    assert!(problems.is_empty(), "adding setters may repeat: {problems:#?}");
 }

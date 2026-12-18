@@ -293,6 +293,7 @@ mod tests {
             input_hash: None,
             for_date: Date::MIN,
             turn_key: None,
+            joins_queued_work: false,
             dry_run,
             ignore_conditions: false,
             without_children: false,
@@ -329,7 +330,7 @@ mod tests {
 
     #[test]
     fn a_summary_needs_attention_exactly_when_its_finished_event_does() {
-        let registry = Registry::build(crate::Definition::without_state("UTC")).unwrap();
+        let registry = Registry::build(crate::Definition::new("UTC")).unwrap();
         let mut answers = Vec::new();
         for status in
             [RunStatus::Succeeded, RunStatus::Failed, RunStatus::Skipped, RunStatus::Cancelled, RunStatus::Expired]

@@ -77,34 +77,23 @@ fn a_day_lists_every_occurrence_in_time_order() {
 }
 
 #[test]
-fn a_task_on_a_late_close_day_says_which_of_its_schedules_runs() {
+fn a_task_on_a_late_close_day_says_when_its_schedule_fires() {
     let late = task_on("clear_intraday_quotes", date(2026, 11, 9), None);
     assert!(
-        late.contains(
-            "\n    2026-11-09 is one of late_close_days: clear_intraday_quotes_on_late_close_days runs instead\n"
-        ),
-        "the normal schedule is replaced: {late}"
+        late.contains("\n    2026-11-09 is one of late_close_days: at 19:45 instead of 16:00\n"),
+        "the special time: {late}"
     );
-    assert!(late.contains("\n    2026-11-09 is one of late_close_days\n"), "the replacement runs: {late}");
     let usual = task_on("clear_intraday_quotes", date(2026, 11, 10), None);
-    assert!(usual.contains("\n    2026-11-10 is not one of late_close_days\n"), "only the normal one runs: {usual}");
-    assert!(!usual.contains("runs instead"), "{usual}");
+    assert!(!usual.contains("instead of"), "only the normal time: {usual}");
 }
 
 #[test]
-fn a_late_close_day_lists_the_replaced_time_with_the_replacement_that_runs_instead() {
+fn a_late_close_day_lists_only_the_special_time() {
     let printed = testing::day(definition_for(Deployment::Production), date(2026, 11, 9)).unwrap();
+    assert!(!printed.contains("16:00  clear_intraday_quotes:"), "{printed}");
     assert!(
         printed.contains(
-            "16:00  clear_intraday_quotes: clear_intraday_quotes makes no run: 2026-11-09 is one of late_close_days: \
-             clear_intraday_quotes_on_late_close_days runs instead\n"
-        ),
-        "{printed}"
-    );
-    assert!(
-        printed.contains(
-            "19:45  clear_intraday_quotes_on_late_close_days: clear_intraday_quotes for 2026-11-09, may start 19:45 until \
-             2026-11-10 19:45\n"
+            "19:45  clear_intraday_quotes: clear_intraday_quotes for 2026-11-09, may start 19:45 until 2026-11-10 19:45\n"
         ),
         "{printed}"
     );

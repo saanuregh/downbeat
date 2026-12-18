@@ -12,12 +12,6 @@ use support::rpc::{Rpc, local_rpc_in};
 use support::{Database, SOON, eventually, finished_task};
 use uuid::Uuid;
 
-/// Whether a process has exited (gone, or a zombie its parent has not reaped).
-fn exited(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map_or(true, |stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
-}
-
 async fn wait_started(pool: &PgPool, run: Uuid, interruptions: i32) {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{run}' AND status = 'running'
@@ -41,7 +35,7 @@ async fn sigint_stops_the_worker_server_and_api_as_sigterm_does() {
 
     Command::new("kill").args(["-INT", &app.pid().to_string()]).status().unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !exited(app.pid()) {
+    while support::running(app.pid()) {
         assert!(tokio::time::Instant::now() < deadline, "the process did not stop on SIGINT");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

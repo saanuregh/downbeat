@@ -19,8 +19,8 @@ async fn local_window(_run: Run) -> TaskResult<()> {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state("Asia/Kolkata");
-    definition.pipeline("local", |pipeline| {
+    let mut definition = Definition::new("Asia/Kolkata");
+    definition = definition.pipeline("local", |pipeline| {
         pipeline
             .task(local_window)
             .not_before(opens_at_six_pm)

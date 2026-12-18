@@ -47,7 +47,9 @@ pub(super) fn decide(
             task,
             run.for_date,
             input,
-            run.started_by,
+            run.input_hash.as_deref(),
+            run.joins_queued_work,
+            run.dry_run,
             ignores_conditions,
         ) {
             Ok(rule) => rule,
@@ -187,6 +189,7 @@ pub(crate) fn decide_pure(
             reason: reasons::interrupted(facts.ran_for(), has_checkpoint, stopped_with.as_deref()),
             counts: Counts::Interruption,
             call: Some(facts.call(CallEnded::Interrupted)),
+            claimed_run_at: None,
         }),
     };
     if let Decision::End(ending) = &mut decision
@@ -270,9 +273,10 @@ impl<'a> CallFacts<'a> {
                 reason: reasons::waiting_for_next_time(&reason, fails_from, zone),
                 counts: Counts::Neither,
                 call: Some(self.call(CallEnded::NotReady)),
+                claimed_run_at: None,
             }),
             _ => {
-                let delay = self.limits.not_ready_delay();
+                let delay = self.limits.if_not_ready_wait();
                 Decision::Requeue(Requeue {
                     delay,
                     until: None,
@@ -281,6 +285,7 @@ impl<'a> CallFacts<'a> {
                     reason: reasons::not_ready(&reason, crate::time::plus(self.env.now, delay), zone),
                     counts: Counts::Neither,
                     call: Some(self.call(CallEnded::NotReady)),
+                    claimed_run_at: None,
                 })
             }
         }
@@ -315,6 +320,7 @@ impl<'a> CallFacts<'a> {
             reason: reasons::another_attempt(self.attempt, limits.tries(), &detail, next, self.env.zone),
             counts: Counts::Failure,
             call: Some(self.call(call_ended(failure))),
+            claimed_run_at: None,
         })
     }
 
@@ -334,6 +340,17 @@ impl<'a> CallFacts<'a> {
                 reason,
                 counts: Counts::Neither,
                 call: None,
+                claimed_run_at: None,
+            }),
+            Fate::WaitsForTasks { look_again_at, reason } => Decision::Requeue(Requeue {
+                delay: Duration::ZERO,
+                until: Some(look_again_at),
+                park: false,
+                because: QueuedBecause::WaitingForTask,
+                reason,
+                counts: Counts::Neither,
+                call: None,
+                claimed_run_at: None,
             }),
             Fate::BadInput(error) => Decision::End(Ending::failed(FailedBecause::BadInput, reasons::bad_input(&error))),
             Fate::Panicked(message) => self.fail(FailedBecause::Panic, reasons::code_panicked(&message), Some(message)),

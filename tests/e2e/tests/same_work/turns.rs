@@ -41,7 +41,13 @@ async fn a_run_keeps_its_turn_while_it_waits_as_not_ready() {
     let first = client.start(waits_its_turn_for_file, in_lane(&missing)).await.unwrap();
     until_run(&database.pool, first.run_id(), "calls > 0 AND queued_because = 'not_ready'").await;
     let second = client.start(waits_its_turn_for_file, in_lane(&present)).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    let first_calls: i32 = sqlx::query_scalar("SELECT calls FROM downbeat.run WHERE run_id = $1")
+        .bind(first.run_id())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    // The claimer passes over the second run while it claims the first again, twice over.
+    until_run(&database.pool, first.run_id(), &format!("calls >= {}", first_calls + 2)).await;
     let calls: i32 = sqlx::query_scalar("SELECT calls FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
         .bind(second.run_id())
         .fetch_one(&database.pool)
@@ -438,7 +444,7 @@ async fn seeded_chaos_operations_preserve_engine_invariants() {
                 // Best-effort cancel of a previously started run (may already have ended).
                 if !all_ids.is_empty() {
                     let target = all_ids[rng.range(all_ids.len())];
-                    let _ = rpc.client.call(downbeat::rpc::Request::RunsCancel { id: target, preview: false }).await;
+                    let _ = rpc.client.call(downbeat::rpc::methods::RunsCancel { id: target }).await;
                 }
             }
             5 => {

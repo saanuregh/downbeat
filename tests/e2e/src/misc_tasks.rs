@@ -47,7 +47,7 @@ pub(crate) fn counts_conditions(input: &Text) -> bool {
 #[task]
 pub async fn frequent_flop(_run: Run, input: Number) -> TaskResult<Number> {
     if input.n < 0 {
-        return Err(TaskError::msg("a negative number fails on purpose"));
+        return fail("a negative number fails on purpose");
     }
     Ok(input)
 }
@@ -65,14 +65,14 @@ pub async fn naps(_run: Run, input: Number) -> TaskResult<()> {
 #[task]
 pub async fn stops_as_told(run: Run, input: Text) -> TaskResult<Text> {
     if input.text == "error now" {
-        return Err(TaskError::msg("stopped at row 500"));
+        return fail("stopped at row 500");
     }
     run.checkpoint(&"half done").await?;
     run.until_asked_to_stop().await;
     match input.text.as_str() {
         "ok" => Ok(input),
         "fail" => fail_without_retry("the account closed"),
-        _ => Err(TaskError::msg("stopped at row 500")),
+        _ => fail("stopped at row 500"),
     }
 }
 
@@ -106,14 +106,14 @@ pub async fn warns_then_recovers(run: Run, input: Text) -> TaskResult<()> {
     }
     std::fs::write(&input.text, "")?;
     run.warn("fell back on the first call");
-    Err(TaskError::msg("the first call fails on purpose"))
+    fail("the first call fails on purpose")
 }
 
 /// Warns, then fails.
 #[task]
 pub async fn warns_then_fails(run: Run) -> TaskResult<()> {
     run.warn("fell back to the last good copy");
-    Err(TaskError::msg("fails after warning"))
+    fail("fails after warning")
 }
 
 /// Warns, then outlasts its one-second timeout and returns once asked to stop, inside its grace.
@@ -121,7 +121,7 @@ pub async fn warns_then_fails(run: Run) -> TaskResult<()> {
 pub async fn warns_then_times_out(run: Run) -> TaskResult<()> {
     run.warn("fell back before timing out");
     run.until_asked_to_stop().await;
-    Err(TaskError::msg("stopped on request"))
+    fail("stopped on request")
 }
 
 /// Warns with text holding a NUL character, which Postgres text cannot store.
@@ -134,5 +134,17 @@ pub async fn warns_with_a_nul(run: Run) -> TaskResult<()> {
 /// Fails with an error message holding a NUL character, which Postgres text cannot store.
 #[task]
 pub async fn fails_with_a_nul(_run: Run) -> TaskResult<()> {
-    Err(TaskError::msg("bad row a\0b"))
+    fail("bad row a\0b")
+}
+
+/// Serde only, with no `TaskData` derive, as a type from another crate is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsertSummary {
+    pub inserted: u32,
+}
+
+/// Always fails; its output is serde only, for a test that marks a failed run as succeeded.
+#[task]
+pub async fn fails_with_a_serde_only_output(_run: Run) -> TaskResult<InsertSummary> {
+    fail("told to fail")
 }

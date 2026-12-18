@@ -34,6 +34,7 @@ use decide::{CallFacts, decide, unreachable};
 #[cfg(feature = "testing")]
 pub(crate) use decide::{DecisionEnv, decide_fate, decide_pure, decide_ready_by_failed};
 use lease::Lease;
+pub(crate) use prepare::StoreHistory;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
 #[derive(Debug, Clone, Default)]
@@ -78,6 +79,7 @@ impl Decision {
             reason: reasons::requeued(reason),
             counts: Counts::Neither,
             call: None,
+            claimed_run_at: None,
         })
     }
 
@@ -91,6 +93,7 @@ impl Decision {
             reason: reasons::requeued(reason),
             counts: Counts::Neither,
             call: None,
+            claimed_run_at: None,
         })
     }
 
@@ -147,7 +150,7 @@ pub(crate) async fn serve(
         })
         .await;
     }
-    // A slot still trying to write a decision stops here, so the worker keeps to `stop_within`: its
+    // A slot still trying to write a decision stops here, so the worker keeps to `shutdown_within`: its
     // lease lapses, and the reaper takes its run back.
     slots.shutdown().await;
     refresher.abort();
@@ -364,6 +367,7 @@ fn waiting_turn(task: &RegisteredTask) -> Decision {
         reason: reasons::waiting_turn(None, task.spec.limits.turn),
         counts: Counts::Neither,
         call: None,
+        claimed_run_at: None,
     })
 }
 

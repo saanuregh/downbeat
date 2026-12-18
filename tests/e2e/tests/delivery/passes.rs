@@ -70,15 +70,12 @@ async fn a_stale_delivery_is_dropped_with_an_error_in_the_log() {
 
 /// Records a pending event; returns its id.
 async fn pending_event(executor: impl sqlx::PgExecutor<'_>) -> i64 {
-    sqlx::query_scalar(
-        "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
-         VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}') RETURNING audit_id),
-         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
-         SELECT audit_id FROM a",
+    support::pending_event(
+        executor,
+        serde_json::json!({ "event": "database_unreachable", "worker": "w-1" }),
+        "0 seconds",
     )
-    .fetch_one(executor)
     .await
-    .unwrap()
 }
 
 // An alert is not held up behind a backlog of finished runs whose callbacks are slow: each pass

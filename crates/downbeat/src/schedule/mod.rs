@@ -1,6 +1,7 @@
 //! Schedules: values that say when a task starts, built from [`daily_at`] or [`every`] and passed
 //! to `.schedule(…)` in a pipeline.
 
+mod catch_up;
 pub(crate) mod compile;
 pub(crate) mod firing;
 mod on;
@@ -10,6 +11,7 @@ pub(crate) mod times;
 mod window;
 
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -19,12 +21,12 @@ use serde_json::Value;
 use crate::task::TaskData;
 use crate::zone::IanaZone;
 
-pub(crate) use on::{OnRule, Replacement, ReplacementSpec};
+pub(crate) use on::{OnRule, SpecialTimes};
 #[cfg(feature = "testing")]
 pub(crate) use rule::instant_of;
 pub use rule::{DateRule, TimeFunction, WindowTime};
 pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time};
-pub(crate) use times::{CompiledSchedule, DayPlan, ScheduleRole, Times};
+pub(crate) use times::{CompiledSchedule, DayPlan, Times};
 pub(crate) use window::ScheduleWindow;
 
 /// Fire every day at one wall-clock time, `daily_at(time!("07:33"))`, or at each of a list,
@@ -95,6 +97,22 @@ pub fn every(interval: Duration) -> Schedule<()> {
     Schedule::new(ScheduleForm::Every(interval))
 }
 
+/// Every wall-clock time from `start` through `end`, stepping by `step`. Pass the result straight
+/// to [`daily_at`], such as `daily_at(times_every(15.minutes(), time!("17:00")..=time!("23:45")))`.
+///
+/// Returns an empty list when the start is after the end.
+///
+/// # Panics
+///
+/// When `step` is zero or has sub-second nanoseconds.
+pub fn times_every(step: Duration, range: RangeInclusive<Time>) -> Vec<Time> {
+    assert!(!step.is_zero(), "times_every needs a step longer than zero");
+    assert!(step.subsec_nanos() == 0, "times_every steps in whole seconds");
+    let whole_seconds = |t: Time| Time::new(t.hour(), t.minute(), t.second(), 0).expect("valid time");
+    let (start, end) = (whole_seconds(*range.start()), whole_seconds(*range.end()));
+    std::iter::successors(Some(start), |t| t.checked_add(step).ok()).take_while(|t| *t <= end).collect()
+}
+
 /// A schedule whose runs take an input of type `I`. `I` is `()` until `.with_input(…)` is given.
 pub struct Schedule<I> {
     pub(crate) spec: ScheduleSpec,
@@ -103,7 +121,10 @@ pub struct Schedule<I> {
 
 impl<I> std::fmt::Debug for Schedule<I> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Schedule").field("form", &self.spec.form).field("name", &self.spec.name).finish_non_exhaustive()
+        f.debug_struct("Schedule")
+            .field("form", &self.spec.form)
+            .field("label", &self.spec.label)
+            .finish_non_exhaustive()
     }
 }
 
@@ -152,13 +173,16 @@ pub(crate) enum ScheduleForm {
 /// A schedule with its types erased, as written; checked when the definition is built.
 #[derive(Clone)]
 pub(crate) struct ScheduleSpec {
-    pub(crate) name: Option<String>,
+    /// What tells it apart from its task's other schedules; see `compile::name_of`.
+    pub(crate) label: Option<String>,
     pub(crate) form: ScheduleForm,
     /// The input of every run, as JSON; null without one. An input that cannot be written as JSON
     /// is a `check` problem.
     pub(crate) input: Result<Value, String>,
     /// From `.on(…)`; without one, the schedule runs on every date.
     pub(crate) on: Option<OnRule>,
+    /// Each `.instead_on(rule, times)`, in the order written.
+    pub(crate) special_times: Vec<SpecialTimes>,
     /// From `.unless_already_done()`.
     pub(crate) unless_already_done: bool,
     /// Each `.for_previous_date()` and `.for_latest_date()`, in the order given; `check` refuses
@@ -218,10 +242,11 @@ impl Schedule<()> {
     fn new(form: ScheduleForm) -> Self {
         Schedule {
             spec: ScheduleSpec {
-                name: None,
+                label: None,
                 form,
                 input: Ok(Value::Null),
                 on: None,
+                special_times: Vec::new(),
                 unless_already_done: false,
                 date_pickers: Vec::new(),
                 window: ScheduleWindow::default(),
@@ -232,7 +257,7 @@ impl Schedule<()> {
     }
 
     /// The input of every run the schedule creates. Required when the task takes an input. For one
-    /// schedule per input, add one per value in a loop, each `.named(…)`.
+    /// schedule per input, add one per value in a loop, each with its own `.label(…)`.
     #[allow(clippy::needless_pass_by_value)] // By value, as a task's input is given everywhere.
     pub fn with_input<T: TaskData>(self, value: T) -> Schedule<T> {
         let mut spec = self.spec;
@@ -242,10 +267,12 @@ impl Schedule<()> {
 }
 
 impl<I> Schedule<I> {
-    /// The schedule's name, needed from a task's second schedule on. Default: the task's name.
+    /// Tells a task's schedules apart. The schedule is named `<task>_<label>`. A task's only
+    /// schedule needs none and is named like the task. Pauses and overrides name a schedule by
+    /// that name, so changing the label renames the schedule.
     #[must_use]
-    pub fn named(mut self, name: impl Into<String>) -> Self {
-        self.spec.name = Some(name.into());
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        set_once(&mut self.spec.label, label.into(), ".label", &mut self.spec.given_twice);
         self
     }
 
@@ -263,6 +290,23 @@ impl<I> Schedule<I> {
     {
         let rule = OnRule::new(rule);
         set_once(&mut self.spec.on, rule, ".on", &mut self.spec.given_twice);
+        self
+    }
+
+    /// On the local dates `rule` is true for, fire at these times instead of the schedule's own.
+    /// `rule` is a named function of the date the schedule fires on, as `.on` takes, and `times`
+    /// is what [`daily_at`] takes. Everything else about the schedule holds on both kinds of day:
+    /// its name, input, `.on` rule, date picker, `.unless_already_done()` and window. For a
+    /// `daily_at` schedule. Each call adds a rule and its times; it does not replace an earlier
+    /// call. Where two rules are true on one date the first written wins, and `check` refuses
+    /// it, as it refuses a rule that is not a named function, an `every` schedule and no time.
+    #[must_use]
+    pub fn instead_on<R>(mut self, rule: R, times: impl IntoTimes) -> Self
+    where
+        R: Fn(Date) -> bool + Copy + Send + Sync + 'static,
+    {
+        let times = sealed::Times::into_times(times);
+        self.spec.special_times.push(SpecialTimes { rule: OnRule::new(rule), times });
         self
     }
 
@@ -297,7 +341,7 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// No try of a run this schedule makes for a date starts after the time this named function
+    /// No call of a run this schedule makes for a date starts after the time this named function
     /// gives for the date: the run ends `expired`. It binds only this schedule's runs, beside the
     /// entry's window; the earlier latest start holds. Default: none.
     #[must_use]
@@ -307,8 +351,8 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// Every try of a run this schedule makes for a date must be able to end by the time this
-    /// named function gives for the date: no try starts later than that time less the task's
+    /// Every call of a run this schedule makes for a date must be able to end by the time this
+    /// named function gives for the date: no call starts later than that time less the task's
     /// timeout and time to stop, and a run that would ends `expired`. It binds only this
     /// schedule's runs. Default: none.
     #[must_use]
@@ -318,7 +362,7 @@ impl<I> Schedule<I> {
         self
     }
 
-    /// No try of a run this schedule makes starts later than this after the occurrence was due:
+    /// No call of a run this schedule makes starts later than this after the occurrence was due:
     /// the run ends `expired`. It binds only this schedule's runs, beside the entry's own
     /// `start_within`. Default: none for `daily_at`; one interval for `every`.
     #[must_use]
@@ -344,5 +388,22 @@ impl<I> Schedule<I> {
 fn set_once<T>(slot: &mut Option<T>, value: T, method: &'static str, given_twice: &mut Vec<&'static str>) {
     if slot.replace(value).is_some() {
         given_twice.push(method);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::times_every;
+    use crate::DurationExt;
+
+    #[test]
+    fn times_every_steps_across_an_inclusive_range() {
+        let times = times_every(15.minutes(), crate::time!("17:00")..=crate::time!("17:45"));
+        assert_eq!(
+            times,
+            vec![crate::time!("17:00"), crate::time!("17:15"), crate::time!("17:30"), crate::time!("17:45")]
+        );
+        assert!(times_every(15.minutes(), crate::time!("18:00")..=crate::time!("17:00")).is_empty());
+        assert_eq!(times_every(1.hours(), crate::time!("23:30")..=crate::time!("23:59")), vec![crate::time!("23:30")]);
     }
 }

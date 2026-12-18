@@ -28,9 +28,9 @@ async fn loose(_run: Run, date: ForDate) -> TaskResult<()> {
 
 fn picks(pipeline: &mut Pipeline) {
     pipeline.task(report).dates(weekdays).schedule([
-        daily_at(time!("07:00")).named("before").for_previous_date(),
-        daily_at(time!("21:00")).named("up_to").for_latest_date(),
-        daily_at(time!("06:00")).named("day_before").on(after_a_weekday).for_previous_date(),
+        daily_at(time!("07:00")).label("before").for_previous_date(),
+        daily_at(time!("21:00")).label("up_to").for_latest_date(),
+        daily_at(time!("06:00")).label("day_before").on(after_a_weekday).for_previous_date(),
     ]);
     pipeline.task(loose).schedule(daily_at(time!("05:00")).for_previous_date());
 }
@@ -41,8 +41,8 @@ fn without_dates(pipeline: &mut Pipeline) {
 }
 
 fn definition(pipeline: fn(&mut Pipeline)) -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("p", pipeline);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("p", pipeline);
     definition
 }
 
@@ -61,13 +61,20 @@ fn a_picker_picks_the_run_s_date_from_the_task_s_dates_rule() {
     let schedules = Schedules::of(definition(picks)).unwrap();
     let (friday, saturday, sunday, monday, tuesday) =
         (date!("2030-01-04"), date!("2030-01-05"), date!("2030-01-06"), date!("2030-01-07"), date!("2030-01-08"));
-    assert_eq!(firing(&schedules, "before", monday), Ok(friday), "the latest date before Monday");
-    assert_eq!(firing(&schedules, "before", tuesday), Ok(monday));
-    assert_eq!(firing(&schedules, "up_to", saturday), Ok(friday), "a day off runs for the last date");
-    assert_eq!(firing(&schedules, "up_to", monday), Ok(monday), "its own date when it is one");
-    assert_eq!(firing(&schedules, "day_before", saturday), Ok(friday), "a day off still fires for the day before");
-    assert_eq!(firing(&schedules, "day_before", sunday), Err("2030-01-06 is not one of after_a_weekday".to_owned()));
-    assert!(firing(&schedules, "day_before", monday).is_err(), "Sunday was not one of its dates");
+    assert_eq!(firing(&schedules, "report_before", monday), Ok(friday), "the latest date before Monday");
+    assert_eq!(firing(&schedules, "report_before", tuesday), Ok(monday));
+    assert_eq!(firing(&schedules, "report_up_to", saturday), Ok(friday), "a day off runs for the last date");
+    assert_eq!(firing(&schedules, "report_up_to", monday), Ok(monday), "its own date when it is one");
+    assert_eq!(
+        firing(&schedules, "report_day_before", saturday),
+        Ok(friday),
+        "a day off still fires for the day before"
+    );
+    assert_eq!(
+        firing(&schedules, "report_day_before", sunday),
+        Err("2030-01-06 is not one of after_a_weekday".to_owned())
+    );
+    assert!(firing(&schedules, "report_day_before", monday).is_err(), "Sunday was not one of its dates");
     assert_eq!(firing(&schedules, "loose", monday), Ok(sunday), "without .dates, .for_previous_date() picks yesterday");
 }
 

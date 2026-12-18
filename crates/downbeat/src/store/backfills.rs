@@ -119,6 +119,37 @@ pub(crate) async fn failure_in_chain(connection: &mut PgConnection, chain_id: Uu
     .await
 }
 
+/// An unfinished run of a backfill's chain, as its driver reads it.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct UnfinishedRun {
+    pub(crate) run_id: Uuid,
+    pub(crate) task_name: String,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) for_date: Date,
+    pub(crate) fence: i64,
+    /// Queued as `waiting_for_task`.
+    pub(crate) waits_for_a_task: bool,
+}
+
+/// The unfinished runs of the chain, when this backfill made it; none when the backfill's run
+/// joined a chain it did not make. One chain's runs, through `run_chain`.
+pub(crate) async fn unfinished_in_own_chain(
+    executor: impl sqlx::PgExecutor<'_>,
+    backfill_id: i64,
+    chain_id: Uuid,
+) -> sqlx::Result<Vec<UnfinishedRun>> {
+    sqlx::query_as(
+        "SELECT r.run_id, r.task_name, r.for_date, r.fence,
+                (r.status = 'queued' AND r.queued_because = 'waiting_for_task') IS TRUE AS waits_for_a_task
+           FROM downbeat.run r JOIN downbeat.chain c ON c.chain_id = r.chain_id
+          WHERE r.chain_id = $1 AND c.backfill_id = $2 AND r.finished_at IS NULL",
+    )
+    .bind(chain_id)
+    .bind(backfill_id)
+    .fetch_all(executor)
+    .await
+}
+
 /// Records the chain of the date a backfill has just started, and the date after it.
 pub(crate) async fn started_date(
     connection: &mut PgConnection,

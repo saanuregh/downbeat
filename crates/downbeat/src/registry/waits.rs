@@ -1,16 +1,17 @@
-//! Tasks that wait on each other: a circle of needs and links in which each task waits for the
-//! next to succeed, so none of them can succeed first.
+//! Tasks that wait on each other: a circle of needs, task waits and links in which each task waits
+//! for the next to succeed, so none of them can succeed first. Also the warning about a task wait
+//! that its links already keep, and which tasks wait for each task.
 //!
-//! A step counts only when the other task's success is the one way on: a need on a task that is
-//! off is met, and so is a same-date need on a date the needed task does not have; a linked task
-//! that also has a schedule, or another link without the parent, can run without it.
+//! A step counts only when the other task's success is the one way on: a need or a task wait on a
+//! task that is off is met, and so is a same-date one on a date the other task does not have; a
+//! linked task that also has a schedule, or another link without the parent, can run without it.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use super::RegisteredTask;
 use super::checks::components;
-use crate::pipeline::NeedTest;
+use crate::pipeline::{FactSpec, FactTest};
 use crate::units::format_duration;
 
 /// Why a task waits for another.
@@ -23,12 +24,15 @@ enum Wait {
     SameDate { dated: bool },
     /// It needs the other done within this long, which a success on any date meets.
     Within(Duration),
+    /// Its runs wait for the other to succeed for their date (`.waits_for`); `dated` as for
+    /// `SameDate`.
+    Awaits { dated: bool },
 }
 
 impl Wait {
     /// Whether nothing but the other task's success for the date lets the task go on.
     fn always(self) -> bool {
-        matches!(self, Wait::After | Wait::SameDate { dated: false })
+        matches!(self, Wait::After | Wait::SameDate { dated: false } | Wait::Awaits { dated: false })
     }
 }
 
@@ -47,6 +51,7 @@ impl Step {
             Wait::After => format!("{task} runs only after {waits_for}"),
             Wait::SameDate { .. } => format!("{task} needs {waits_for} done on the same date"),
             Wait::Within(within) => format!("{task} needs {waits_for} done within {}", format_duration(within)),
+            Wait::Awaits { .. } => format!("{task} waits for {waits_for} to succeed for the same date"),
         }
     }
 }
@@ -58,7 +63,7 @@ pub(crate) struct WaitCycle {
 }
 
 impl WaitCycle {
-    /// The task whose need starts the circle, which `check` names.
+    /// The task whose need or task wait starts the circle, which `check` names.
     pub(crate) fn subject(&self) -> &'static str {
         self.steps[0].task
     }
@@ -73,19 +78,26 @@ impl WaitCycle {
     /// What `check` says about the circle: the problem when it is never met, the warning otherwise.
     pub(crate) fn explain(&self) -> String {
         let steps: Vec<String> = self.steps.iter().map(|step| step.describe()).collect();
-        let steps = match steps.split_last() {
-            Some((last, [])) => last.clone(),
-            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-            None => String::new(),
-        };
+        let steps = crate::reasons::task_names(&steps.iter().map(String::as_str).collect::<Vec<_>>());
         if self.never_met() {
+            // A run that waits for a task expires; only a circle with such a wait says so.
+            if self.steps.iter().any(|step| matches!(step.wait, Wait::Awaits { .. })) {
+                return format!(
+                    "{steps}, so none of them can succeed first: each of their runs is skipped, expires or is never \
+                     created. Remove one of these needs, waits or links"
+                );
+            }
             return format!(
                 "{steps}, so none of them can succeed first: each of their runs is skipped or never created. Remove one \
                  of these needs or links"
             );
         }
         let mut text = format!("{steps}, so none of them can succeed first");
-        if self.steps.iter().any(|step| step.wait == Wait::SameDate { dated: true }) {
+        if self
+            .steps
+            .iter()
+            .any(|step| matches!(step.wait, Wait::SameDate { dated: true } | Wait::Awaits { dated: true }))
+        {
             text.push_str(" on a date every one of them has");
         }
         if self.steps.iter().any(|step| matches!(step.wait, Wait::Within(_))) {
@@ -97,9 +109,9 @@ impl WaitCycle {
     }
 }
 
-/// Every circle of tasks waiting on each other through needs, or through needs and links; a circle
-/// of links alone is a link cycle, which `check` reports on its own. One circle per group of tasks
-/// that wait on each other, those that can never be met first.
+/// Every circle of tasks waiting on each other through needs and task waits, or through those and
+/// links; a circle of links alone is a link cycle, which `check` reports on its own. One circle per
+/// group of tasks that wait on each other, those that can never be met first.
 pub(crate) fn wait_cycles(tasks: &BTreeMap<&'static str, RegisteredTask>) -> Vec<WaitCycle> {
     let steps = steps(tasks);
     let mut cycles = Vec::new();
@@ -125,7 +137,8 @@ pub(crate) fn wait_cycles(tasks: &BTreeMap<&'static str, RegisteredTask>) -> Vec
 }
 
 /// Each task's waits on other tasks, leaving out what does not hold it back: any wait of or on a
-/// task that is off, and a link when the task can start without that parent.
+/// task that is off, and a link when the task can start without that parent. A need comes before a
+/// task wait, so a circle starts with a need when it has one.
 fn steps(tasks: &BTreeMap<&'static str, RegisteredTask>) -> Vec<Step> {
     let mut steps = Vec::new();
     for (&name, task) in tasks.iter().filter(|(_, task)| task.off().is_none()) {
@@ -133,10 +146,20 @@ fn steps(tasks: &BTreeMap<&'static str, RegisteredTask>) -> Vec<Step> {
         for need in task.needs.iter().filter(|need| need.task != name) {
             let Some((&needed, needed_task)) = on(need.task) else { continue };
             let wait = match need.test {
-                NeedTest::DoneOnSameDate => Wait::SameDate { dated: needed_task.spec.dates.is_some() },
-                NeedTest::DoneWithin(within) => Wait::Within(within),
+                FactTest::DoneOnSameDate => Wait::SameDate { dated: needed_task.spec.dates.is_some() },
+                FactTest::DoneWithin(within) => Wait::Within(within),
             };
             steps.push(Step { task: name, waits_for: needed, wait });
+        }
+        // A `done_within` wait is refused on its own, so it is no step.
+        let same_date = |wait: &&FactSpec| wait.task != name && wait.test == FactTest::DoneOnSameDate;
+        for wait in task.waits.iter().filter(same_date) {
+            let Some((&awaited, awaited_task)) = on(wait.task) else { continue };
+            steps.push(Step {
+                task: name,
+                waits_for: awaited,
+                wait: Wait::Awaits { dated: awaited_task.spec.dates.is_some() },
+            });
         }
         let Some((first, others)) = task.links.split_first() else { continue };
         if !task.schedules.is_empty() {
@@ -178,4 +201,37 @@ fn cycle_in(component: &BTreeSet<&'static str>, steps: &[Step]) -> Option<WaitCy
     }
     back.reverse();
     Some(WaitCycle { steps: std::iter::once(*first).chain(back).collect() })
+}
+
+/// The tasks that wait for each task (`.waits_for`), by name, each once.
+pub(super) fn waiters(tasks: &BTreeMap<&'static str, RegisteredTask>) -> HashMap<&'static str, Vec<&'static str>> {
+    let mut waiters: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
+    for (&name, task) in tasks {
+        for wait in &task.waits {
+            let list = waiters.entry(wait.task).or_default();
+            if !list.contains(&name) {
+                list.push(name);
+            }
+        }
+    }
+    waiters
+}
+
+/// The warning for each task wait that every one of its task's links follows directly: a run a
+/// link starts comes after the awaited task's success in its own chain, for the same date, so the
+/// wait always holds for it.
+pub(super) fn kept_by_every_link(tasks: &BTreeMap<&'static str, RegisteredTask>) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (name, task) in tasks.iter().filter(|(_, task)| !task.links.is_empty()) {
+        for wait in &task.waits {
+            if task.links.iter().all(|link| link.parents.contains(&wait.task)) {
+                warnings.push(format!(
+                    "{name}: it waits for {}, which every one of its links follows, so the wait always holds for a \
+                     run a link starts",
+                    wait.task
+                ));
+            }
+        }
+    }
+    warnings
 }

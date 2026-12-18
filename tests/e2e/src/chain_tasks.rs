@@ -16,7 +16,7 @@ pub async fn after_may_fail(_run: Run, input: Text) -> TaskResult<Text> {
 #[task]
 pub async fn may_fail(_run: Run, input: Text) -> TaskResult<Text> {
     if input.text.starts_with("fail") {
-        return Err(TaskError::msg(format!("{} on purpose", input.text)));
+        return fail(format!("{} on purpose", input.text));
     }
     Ok(input)
 }
@@ -123,7 +123,7 @@ fn rolled(written: Text) -> Text {
 #[task]
 pub async fn rehearsal_parent(_run: Run, _dry_run: DryRun, input: Text) -> TaskResult<Text> {
     if input.text.starts_with("fail") {
-        return Err(TaskError::msg(format!("{} on purpose", input.text)));
+        return fail(format!("{} on purpose", input.text));
     }
     Ok(input)
 }
@@ -163,17 +163,17 @@ pub(crate) fn chain_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
         .after(before_switched_off)
         .dates(never_asked_for_dates)
         .expect_success_every(1.days())
-        .schedule(daily_at(time!("00:00")).named("switched_off_daily").on(never_asked_to_fire))
+        .schedule(daily_at(time!("00:00")).label("daily").on(never_asked_to_fire))
         .off_if(true, SWITCHED_OFF);
     pipeline.task(needs_switched_off).needs(switched_off.done_on_same_date());
     pipeline
         .task(backfilled_day)
         .dates(only_the_31st)
-        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).named("backfilled_on_the_31st")));
+        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).label("backfilled_on_the_31st")));
     pipeline.task(after_may_fail).after(may_fail);
     pipeline.task(keeps_three).keep_chains_at_most(3);
     pipeline
         .task(backfilled_early_day)
         .dates(the_first_and_the_third)
-        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).named("early_days_but_the_second").on(early_days)));
+        .schedule(schedules.when_in(RULES, daily_at(time!("00:00")).label("early_days_but_the_second").on(early_days)));
 }

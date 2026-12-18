@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::Text;
 use downbeat_e2e::condition_tasks::*;
@@ -13,8 +13,7 @@ use downbeat_e2e::runtime_tasks::*;
 use serde_json::json;
 use sqlx::PgPool;
 use support::rpc::{Rpc, input, local_rpc};
-use support::{Database, SOON, date, eventually, finished, started_app};
-use uuid::Uuid;
+use support::{Database, SOON, date, eventually, finished, finished_in_chain, started_app};
 
 const FIRST_DAY: &str = "2030-01-03";
 const SECOND_DAY: &str = "2030-01-04";
@@ -25,20 +24,6 @@ fn ran() -> (String, Option<String>) {
 
 fn unchanged() -> (String, Option<String>) {
     ("skipped".to_owned(), Some("parent_output_unchanged".to_owned()))
-}
-
-/// The run of `task` in this chain, once it has finished.
-async fn finished_in_chain(pool: &PgPool, task: &str, chain: Uuid) -> support::Finished {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = '{task}' AND chain_id = '{chain}')"
-    );
-    eventually(pool, &sql, SOON).await;
-    sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 AND chain_id = $2")
-        .bind(task)
-        .bind(chain)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 /// Starts `parent` for `day` with a reading of `value` taken at `read_at`, and answers how the
@@ -120,7 +105,7 @@ async fn a_start_a_retry_and_a_backfill_run_whatever_the_parents_handed_over() {
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("client", "succeeded"), "{}", done.reason);
 
     let request = BackfillRequest::new("rebuilds_when_changed", date(FIRST_DAY), date(FIRST_DAY)).input(json!(fixed()));
-    let backfill: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let backfill: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = backfill.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
     let backfilled: (String,) = sqlx::query_as(

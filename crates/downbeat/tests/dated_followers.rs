@@ -38,35 +38,35 @@ async fn close_note(_run: Run, date: ForDate) -> TaskResult<()> {
 
 fn closes(pipeline: &mut Pipeline) {
     pipeline.task(session_close).dates(weekdays_only);
-    pipeline.task(close_publish).after(session_close).schedule(daily_at(time!("19:00")).named("publish_evening"));
-    pipeline.task(close_archive).after(close_publish).schedule(daily_at(time!("07:30")).named("archive_morning"));
+    pipeline.task(close_publish).after(session_close).schedule(daily_at(time!("19:00")).label("publish_evening"));
+    pipeline.task(close_archive).after(close_publish).schedule(daily_at(time!("07:30")).label("archive_morning"));
     pipeline
         .task(close_note)
         .dates(weekdays_only)
         .after(session_close)
-        .schedule(daily_at(time!("20:00")).named("note_evening"));
+        .schedule(daily_at(time!("20:00")).label("note_evening"));
 }
 
 #[test]
 fn a_follower_without_dates_runs_on_a_date_its_parent_s_rule_turns_off() {
-    let mut definition = Definition::without_state("Asia/Kolkata");
-    definition.pipeline("closes", closes);
+    let mut definition = Definition::new("Asia/Kolkata");
+    definition = definition.pipeline("closes", closes);
     let schedules = Schedules::of(definition).unwrap();
     let friday = downbeat::date!("2026-11-27");
     let saturday = friday.tomorrow().unwrap();
     let sunday = saturday.tomorrow().unwrap();
 
     assert_eq!(
-        schedules.on("publish_evening", saturday).unwrap().len(),
+        schedules.on("close_publish_publish_evening", saturday).unwrap().len(),
         1,
         "the parent's rule turns Saturday off, but the follower has every date"
     );
-    let morning = schedules.on("archive_morning", sunday).unwrap();
+    let morning = schedules.on("close_archive_archive_morning", sunday).unwrap();
     assert_eq!(
-        schedules.date_for("archive_morning", &morning[0]).unwrap(),
+        schedules.date_for("close_archive_archive_morning", &morning[0]).unwrap(),
         Some(sunday),
         "a follower of a follower has every date too"
     );
-    assert!(schedules.on("note_evening", saturday).unwrap().is_empty(), "its own rule turns Saturday off");
-    assert_eq!(schedules.on("note_evening", friday).unwrap().len(), 1);
+    assert!(schedules.on("close_note_note_evening", saturday).unwrap().is_empty(), "its own rule turns Saturday off");
+    assert_eq!(schedules.on("close_note_note_evening", friday).unwrap().len(), 1);
 }

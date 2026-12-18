@@ -4,15 +4,14 @@
 use crate::support;
 
 use downbeat::rpc::types::Started;
-use downbeat::rpc::{Client, Request};
+use downbeat::rpc::{Client, methods};
 use serde_json::json;
 use support::Database;
-use support::rpc::{input, keyed_rpc, keyed_rpc_with_api_keys, new_key};
+use support::rpc::{fresh_keyed_rpc, input, keyed_rpc_with_api_keys, new_key};
 
 #[tokio::test]
 async fn a_body_over_256_kib_is_too_large() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (_database, rpc) = fresh_keyed_rpc().await;
     let call = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tasks.start",
         "params": { "name": "echo", "request": { "input": { "text": "x".repeat(300 * 1024) } } },
@@ -36,13 +35,12 @@ async fn an_idempotency_key_is_scoped_to_its_caller_and_task() {
     let start = |client: &Client, task: &'static str| {
         let client = client.clone();
         async move {
-            let request = Request::TasksStart {
+            let start = methods::TasksStart {
                 name: task.into(),
                 request: input(json!({ "text": "x" })).even_if_queued(),
                 idempotency_key: Some("shared".into()),
-                preview: false,
             };
-            client.call_as::<Started>(request).await.unwrap()
+            client.call(start).await.unwrap()
         }
     };
 
@@ -94,7 +92,7 @@ async fn the_client_does_not_follow_redirects() {
     });
 
     let client = Client::new(&format!("http://{redirect_addr}"), "secret-key");
-    let error = client.call(Request::TasksList {}).await.expect_err("a 307 redirect must not be followed");
+    let error = client.call(methods::TasksList {}).await.expect_err("a 307 redirect must not be followed");
     assert!(
         matches!(error, downbeat::rpc::Error::NotAnAnswer { status: 307, .. }),
         "expected NotAnAnswer(307), got {error:?}"
@@ -166,7 +164,7 @@ async fn the_client_refuses_a_response_over_16_mib() {
         });
 
         let client = Client::new(&format!("http://{addr}"), "secret-key");
-        let error = client.call(Request::TasksList {}).await.expect_err("a >16 MiB response must be refused");
+        let error = client.call(methods::TasksList {}).await.expect_err("a >16 MiB response must be refused");
         assert!(
             matches!(error, downbeat::rpc::Error::NotAnAnswer { status: 200, source: None }),
             "chunked={chunked}: expected NotAnAnswer(200, None), got {error:?}"

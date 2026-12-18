@@ -1,5 +1,6 @@
 //! What `#[derive(TaskData)]` publishes about each field (values to pick from, descriptions, names
-//! and the JSON Schema) and what it compares.
+//! and the JSON Schema) and what it compares, and the shape and identity of an output with or
+//! without it.
 
 use downbeat::prelude::*;
 use downbeat::{FieldShape, Shape};
@@ -383,4 +384,83 @@ fn a_field_with_a_default_is_not_required() {
         serde_json::to_value(Defaults::shape()).unwrap()["fields"][1],
         json!({ "name": "limit", "type_name": "u32", "compared": true, "has_default": true })
     );
+}
+
+// ---- An output is any serde type: one that derives `TaskData` keeps its form, any other is JSON.
+
+/// Serde only, as a type from another crate is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct InsertSummary {
+    inserted: u32,
+}
+
+#[task]
+async fn inserts(_run: Run) -> TaskResult<InsertSummary> {
+    Ok(InsertSummary { inserted: 1 })
+}
+
+#[task]
+async fn inserts_many(_run: Run) -> TaskResult<Vec<InsertSummary>> {
+    Ok(Vec::new())
+}
+
+#[task]
+async fn inserts_wrapped(_run: Run) -> TaskResult<Json<Vec<InsertSummary>>> {
+    Ok(Json(Vec::new()))
+}
+
+#[task]
+async fn reads_lines(_run: Run) -> TaskResult<Batch> {
+    Ok(Batch { order: order("monday"), sent_by: "ana".into() })
+}
+
+#[task]
+async fn reads_line_lists(_run: Run) -> TaskResult<Vec<Line>> {
+    Ok(vec![line(1, "monday")])
+}
+
+#[task]
+async fn does_its_work(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+/// A handle written by hand, which gets `Task`'s defaults.
+#[derive(Debug, Clone, Copy)]
+struct HandWritten;
+
+impl Task for HandWritten {
+    type Input = ();
+    type Output = ();
+    const NAME: &'static str = "hand_written";
+}
+
+#[test]
+fn a_serde_only_output_has_a_name_and_no_field() {
+    let shape = inserts::output_shape();
+    assert_eq!((shape.type_name.as_str(), shape.fields.len()), ("InsertSummary", 0));
+    assert_eq!(inserts_many::output_shape().type_name, "Vec<InsertSummary>", "every path inside is shortened");
+    assert_eq!(inserts_wrapped::output_shape().type_name, "Vec<InsertSummary>", "as `Json` names it");
+    assert_eq!(Json::<Vec<InsertSummary>>::shape().type_name, "Vec<InsertSummary>");
+    let summary = InsertSummary { inserted: 5 };
+    assert_eq!(inserts::output_identity(&summary), json!({ "inserted": 5 }), "compared whole");
+}
+
+#[test]
+fn a_derived_output_keeps_its_fields() {
+    assert_eq!(reads_lines::output_shape(), Batch::shape());
+    assert_eq!(reads_line_lists::output_shape(), Vec::<Line>::shape(), "the lookup follows the type inside");
+    let (monday, tuesday) = (order("monday"), order("tuesday"));
+    let batch = Batch { order: monday, sent_by: "ana".into() };
+    assert_eq!(reads_lines::output_identity(&batch), batch.identity(), "without its `not_compared` fields");
+    assert_eq!(
+        reads_lines::output_identity(&batch),
+        reads_lines::output_identity(&Batch { order: tuesday, sent_by: "ben".into() })
+    );
+}
+
+#[test]
+fn the_default_shape_of_unit_is_named_unit() {
+    assert_eq!(HandWritten::output_shape().type_name, "()");
+    assert_eq!(HandWritten::output_shape(), <()>::shape());
+    assert_eq!(does_its_work::output_shape(), <()>::shape());
 }

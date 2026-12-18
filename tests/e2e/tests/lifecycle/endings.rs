@@ -97,7 +97,7 @@ async fn a_failing_task_is_retried_until_it_succeeds_and_counts_its_retries() {
 
     let run = client.start(flaky, Flaky { counter: counter.display().to_string(), fail_times: 2 }).await.unwrap();
     let done = finished(&database.pool, run.run_id(), SOON).await;
-    // `flaky` checks `retries_so_far` against its calls: 0 on the first try, then 1 and 2.
+    // `flaky` checks `attempt` against its calls: 1 on the first call, then 2 and 3.
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.failures, 2);
     assert_eq!(done.output, Some(serde_json::json!(3)));
@@ -138,12 +138,7 @@ async fn a_crash_is_recorded_and_harms_nothing_else() {
     // It once failed under the full suite with a run still running after 20 s, while the crashed
     // child's core dump was being written; `aborts` now leaves none. The app's log is printed if it
     // fails again.
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let log = || format!("the app logged:\n{}", app.log());
 
     let crash = client.start(aborts, ()).await.unwrap();

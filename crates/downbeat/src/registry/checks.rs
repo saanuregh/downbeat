@@ -1,13 +1,14 @@
-//! The checks of a whole definition once every pipeline is read: links, needs, cycles and joins.
+//! The checks of a whole definition once every pipeline is read: links, needs, task waits, cycles
+//! and joins.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::waits::wait_cycles;
 use super::{Problems, RegisteredTask};
-use crate::pipeline::NeedTest;
+use crate::pipeline::FactTest;
 use crate::units::format_duration;
 
-/// Checks links and needs, and returns each task's children.
+/// Checks links, needs and task waits, and returns each task's children.
 pub(super) fn check_graph(
     tasks: &BTreeMap<&'static str, RegisteredTask>,
     problems: &mut Problems,
@@ -37,7 +38,7 @@ pub(super) fn check_graph(
                 // off date; one within a time could never be met.
                 Some(needed)
                     if task.off().is_none()
-                        && let NeedTest::DoneWithin(within) = need.test
+                        && let FactTest::DoneWithin(within) = need.test
                         && let Some(reason) = needed.off() =>
                 {
                     problems.add(
@@ -52,6 +53,9 @@ pub(super) fn check_graph(
                 }
                 Some(_) => {}
             }
+        }
+        for wait in task.waits.iter().filter(|wait| !tasks.contains_key(wait.task)) {
+            problems.add(*name, format!("it waits for '{}', which is named in no pipeline", wait.task));
         }
     }
     for list in children.values_mut() {

@@ -8,14 +8,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 use sqlx::PgPool;
-use support::rpc::local_rpc;
-use support::{App, Database, SOON, free_port};
+use support::rpc::fresh_local_rpc;
+use support::{App, Database, SOON, free_port, until_answers};
 
 /// `/healthz` needs no key.
 #[tokio::test]
 async fn health_answers_without_a_key() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
     assert_eq!(health.status(), 200);
     let health: Value = health.json().await.unwrap();
@@ -34,11 +33,7 @@ async fn ready_only_while_the_database_answers() {
         &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)],
     );
     let ready = format!("http://{listen}/readyz");
-    let deadline = tokio::time::Instant::now() + SOON;
-    while reqwest::get(&ready).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "the API did not come up");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    until_answers(&ready).await;
     let answer: Value = reqwest::get(&ready).await.unwrap().json().await.unwrap();
     assert_eq!(answer["ok"], true);
 

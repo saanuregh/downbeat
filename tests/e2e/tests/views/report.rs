@@ -4,10 +4,10 @@
 use crate::support;
 
 use downbeat::Event;
-use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest, Report};
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::Text;
-use support::rpc::{input, local_rpc, refusal};
+use support::rpc::{fresh_local_rpc, input, refusal};
 use support::{Database, Ended, SOON, ended_yesterday, eventually, finished, seed_history};
 use uuid::Uuid;
 
@@ -27,8 +27,7 @@ async fn move_back(database: &Database, runs: &[Uuid], days: i32) {
 
 #[tokio::test]
 async fn report_counts_each_day_and_lists_yesterdays_failures() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let mut echoes = Vec::new();
     for text in ["a", "b", "c"] {
         let started = rpc.start_task_with("echo", input(&Text { text: text.into() })).await;
@@ -40,7 +39,7 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
     }
     move_back(&database, &[echoes[0], panicked], 1).await;
 
-    let summary = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
+    let summary = rpc.call(methods::ReportGet { days: Some(7) }).await;
     assert_eq!(summary.zone, "UTC");
     assert_eq!(summary.days.len(), 7);
     let today = *summary.days.last().unwrap();
@@ -69,8 +68,7 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
 
 #[tokio::test]
 async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let warned = rpc.start_task_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
     let today = rpc.start_task_with("warns", input(&Text { text: "c".into() })).await.run_id();
     let marked = rpc.start_task_with("warns_then_fails", input(())).await.run_id();
@@ -78,10 +76,10 @@ async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
         finished(&database.pool, run, SOON).await;
     }
     let mark = MarkSucceededRequest::new("fixed by hand");
-    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: marked, request: mark, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: marked, request: mark }).await;
     move_back(&database, &[warned, marked], 1).await;
 
-    let summary = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
+    let summary = rpc.call(methods::ReportGet { days: Some(7) }).await;
     let warns = &summary.tasks.iter().find(|task| task.task == "warns").unwrap().days;
     assert_eq!((warns[5].succeeded, warns[5].warned), (1, 1));
     assert_eq!((warns[6].succeeded, warns[6].warned), (1, 1));
@@ -96,8 +94,7 @@ async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
 
 #[tokio::test]
 async fn every_run_of_yesterday_that_needs_attention_is_listed_once_and_no_other_run_is() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let cases = [
         Ended::new("single", "failed"),
         Ended { dry_run: true, ..Ended::new("single", "failed") },
@@ -115,7 +112,7 @@ async fn every_run_of_yesterday_that_needs_attention_is_listed_once_and_no_other
         runs.push((ended, ended_yesterday(&database.pool, ended).await));
     }
 
-    let report = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
+    let report = rpc.call(methods::ReportGet { days: Some(7) }).await;
     let listed: Vec<uuid::Uuid> = report
         .failed_yesterday
         .iter()
@@ -170,19 +167,17 @@ async fn the_reports_lists_of_yesterday_read_the_attention_index() {
 
 #[tokio::test]
 async fn report_refuses_days_outside_one_to_thirty() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     for days in [0, 31] {
-        let refused = rpc.refused(Request::ReportGet { days: Some(days) }).await;
+        let refused = rpc.refused(methods::ReportGet { days: Some(days) }).await;
         assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{days}: {refused}");
     }
-    assert_eq!(rpc.call::<Report>(Request::ReportGet { days: Some(30) }).await.days.len(), 30);
+    assert_eq!(rpc.call(methods::ReportGet { days: Some(30) }).await.days.len(), 30);
 }
 
 #[tokio::test]
 async fn the_report_counts_only_kept_history() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let mut runs = Vec::new();
     for text in ["a", "b", "c", "d"] {
         runs.push(rpc.start_task_with("echo", input(&Text { text: text.into() })).await.run_id());
@@ -235,7 +230,7 @@ async fn the_report_counts_only_kept_history() {
     // A chain holding a task's latest success stays.
     assert!(echo_kept < 4 && panics_kept < 2, "some runs were pruned: {echo_kept} echo, {panics_kept} panics");
 
-    let report = rpc.call::<Report>(Request::ReportGet { days: Some(7) }).await;
+    let report = rpc.call(methods::ReportGet { days: Some(7) }).await;
     let yesterday = |task: &str| {
         let day = &report.tasks.iter().find(|row| row.task == task).unwrap().days[5];
         (day.succeeded, day.failed)

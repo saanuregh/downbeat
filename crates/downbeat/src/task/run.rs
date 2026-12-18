@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Program, ProgramSpec, TaskData, TaskEnding, TaskError, TaskResult};
+use super::{Program, ProgramSpec, TaskEnding, TaskError, TaskResult};
 use crate::task::ProgramEnv;
 use crate::zone::IanaZone;
 
@@ -24,7 +24,8 @@ use crate::zone::IanaZone;
 pub struct Run {
     pub(crate) id: Uuid,
     pub(crate) task: &'static str,
-    pub(crate) retries_so_far: u32,
+    /// Counts from 1, as [`Run::attempt`] does.
+    pub(crate) attempt: u32,
     pub(crate) due_at: Timestamp,
     /// The date the run is for.
     pub(crate) for_date: Date,
@@ -43,7 +44,7 @@ impl fmt::Debug for Run {
         f.debug_struct("Run")
             .field("id", &self.id)
             .field("task", &self.task)
-            .field("retries_so_far", &self.retries_so_far)
+            .field("attempt", &self.attempt)
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
             .field("dry_run", &self.dry_run)
@@ -200,11 +201,11 @@ impl Run {
         self.zone.date(self.now())
     }
 
-    /// How many retries came before this try, counting failed tries: 0 on the first try, 1 on
-    /// the first retry. A try that was not ready or was interrupted by a shutdown spends no retry,
-    /// so it does not count.
-    pub fn retries_so_far(&self) -> u32 {
-        self.retries_so_far
+    /// Which attempt this call is, counting from 1: 1 on the first attempt, 2 on the first retry.
+    /// A call that was not ready or was interrupted by a shutdown spends no retry, so it does not
+    /// count.
+    pub fn attempt(&self) -> u32 {
+        self.attempt
     }
 
     /// The run's id.
@@ -229,7 +230,7 @@ impl Run {
         Run {
             id: Uuid::nil(),
             task,
-            retries_so_far: 0,
+            attempt: 1,
             due_at: Timestamp::now(),
             for_date,
             dry_run,
@@ -244,13 +245,13 @@ impl Run {
 
 fn encode_small<T: Serialize + ?Sized>(value: &T, what: &str) -> TaskResult<Value> {
     let value = serde_json::to_value(value)
-        .map_err(|error| TaskError::msg(format!("the {what} could not be encoded: {error}")))?;
-    refuse_unstorable(&value, what).map_err(TaskError::msg)?;
+        .map_err(|error| TaskError::from(format!("the {what} could not be encoded: {error}")))?;
+    refuse_unstorable(&value, what).map_err(TaskError::from)?;
     Ok(value)
 }
 
 /// Decodes a value a task receives into its type.
-pub(crate) fn decode<T: TaskData>(value: Value) -> std::result::Result<T, String> {
+pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> std::result::Result<T, String> {
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 

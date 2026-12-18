@@ -50,20 +50,25 @@ External Rust services depend on `downbeat-client` alone (no engine or Postgres 
 `downbeat` also re-exports it as `downbeat::rpc`.
 
 ```rust
-use downbeat_client::types::{StartRequest, Started};
-use downbeat_client::{Client, Request};
+use downbeat_client::Client;
+use downbeat_client::methods::TasksStart;
+use downbeat_client::types::StartRequest;
 
 let client = Client::new("https://downbeat.internal", std::env::var("SCHEDULER_API_KEY")?);
-let started: Started = client
-    .call_as(Request::TasksStart {
+let started = client
+    .call(TasksStart {
         name: "daily_report".into(),
         request: StartRequest::default().for_date(date).priority(10),
         idempotency_key: Some(format!("report-{date}")),
-        preview: false,
     })
     .await?;
 println!("{}", started.run_id());
 ```
+
+Each RPC method is a struct in `downbeat_client::methods`, and `client.call(method)` answers that
+method's own type (`TasksStart` answers `Started`). `client.preview(method)` asks what a call would do,
+and compiles only for a method that has a preview. When the method is chosen at run time, send a
+`downbeat_client::Request` instead: `client.call(request)` answers its JSON.
 
 For compile-time checked task inputs across services, declare tasks in a shared crate with
 `downbeat_client::declare_task!(pub send_report: ReportRequest)` and call

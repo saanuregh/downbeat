@@ -8,7 +8,7 @@ use jiff::tz::AmbiguousOffset;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
-use super::{DatePicker, Occurrence, OnRule, Replacement, ScheduleWindow};
+use super::{DatePicker, Occurrence, OnRule, ScheduleWindow, SpecialTimes};
 use crate::zone::IanaZone;
 
 /// A schedule's times, checked.
@@ -16,17 +16,6 @@ use crate::zone::IanaZone;
 pub(crate) enum Times {
     DailyAt(Vec<Time>),
     Every { interval: Duration },
-}
-
-/// How a schedule came onto its entry: with `.schedule(…)`, or as a replacement with
-/// `.instead_on(rule, …)`. A replacement never replaces another replacement.
-#[derive(Clone)]
-pub(crate) enum ScheduleRole {
-    /// Added with `.schedule(…)`: it makes no run on a date one of its entry's `.instead_on` rules
-    /// is true for. Each rule is listed with the schedules it adds, in the order written.
-    Usual { replaced_by: Vec<Replacement> },
-    /// Added with `.instead_on(rule, …)`: it runs only on the dates `rule` is true for.
-    Replacement { instead_on: OnRule },
 }
 
 /// A schedule ready to fire.
@@ -40,8 +29,9 @@ pub(crate) struct CompiledSchedule {
     pub(crate) input: Value,
     /// Its `.on(…)` rule; without one, it runs on every date.
     pub(crate) on: Option<OnRule>,
-    /// Whether it is a replacement schedule, or one its entry's replacements may replace.
-    pub(crate) role: ScheduleRole,
+    /// Its `.instead_on` rules, each with its times sorted, in the order written; only a
+    /// `daily_at` schedule has any. Read through [`super::plan::fires_on`], which plans a date.
+    pub(crate) special_times: Vec<SpecialTimes>,
     /// `.unless_already_done()`: an occurrence whose work already succeeded for its date makes no run.
     pub(crate) unless_already_done: bool,
     /// `.for_previous_date()` or `.for_latest_date()`: the run's date comes from the task's `dates`
@@ -51,21 +41,22 @@ pub(crate) struct CompiledSchedule {
     pub(crate) window: ScheduleWindow,
 }
 
-/// What happens on one date, after dated overrides, the schedule's `.on` rule, its replacements,
-/// and for a schedule that picks no date its task's dates rule.
+/// What happens on one date, after dated overrides, the schedule's `.on` rule, and for a schedule
+/// that picks no date its task's dates rule: no occurrence, for a reason, or the times the date
+/// fires at, its special times on a date one of its `.instead_on` rules is true for, else its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DayPlan {
-    Normal,
+    Fires(Times),
     Off(String),
 }
 
 impl CompiledSchedule {
-    /// The schedule's times on one local date, in order.
+    /// The occurrences of one local date planned as `plan`, in order.
     pub(crate) fn occurrences_on(&self, date: Date, plan: &DayPlan) -> Vec<Occurrence> {
         self.occurrences_after(date, plan, None).collect()
     }
 
-    /// The schedule's times on one local date after `after` (all of them with `None`), in order,
+    /// The occurrences of one local date planned as `plan` after `after` (all of them with `None`), in order,
     /// made as they are read. An `every` schedule's first one after `after` is found by division,
     /// not by stepping through the day, so finding the next of every(1s) costs no more than of a
     /// daily time.
@@ -75,10 +66,9 @@ impl CompiledSchedule {
         plan: &DayPlan,
         after: Option<Timestamp>,
     ) -> impl Iterator<Item = Occurrence> + '_ {
-        let fires = *plan == DayPlan::Normal;
-        let instants: Box<dyn Iterator<Item = Timestamp>> = match &self.times {
-            _ if !fires => Box::new(std::iter::empty()),
-            Times::DailyAt(times) => {
+        let instants: Box<dyn Iterator<Item = Timestamp>> = match plan {
+            DayPlan::Off(_) => Box::new(std::iter::empty()),
+            DayPlan::Fires(Times::DailyAt(times)) => {
                 let mut instants: Vec<Timestamp> =
                     times.iter().map(|time| resolve(&self.zone, date.to_datetime(*time))).collect();
                 instants.sort();
@@ -86,7 +76,7 @@ impl CompiledSchedule {
                 instants.retain(|at| after.is_none_or(|after| *at > after));
                 Box::new(instants.into_iter())
             }
-            Times::Every { interval } => self.all_day(date, *interval, after),
+            DayPlan::Fires(Times::Every { interval }) => self.all_day(date, *interval, after),
         };
         instants.map(move |at| Occurrence { at, local: self.zone.local(at), date })
     }
@@ -97,7 +87,7 @@ impl CompiledSchedule {
         Box::new(steps(midnight, interval, after).take_while(move |at| *at < next))
     }
 
-    /// The schedule's times on one local date strictly after `after` and at or before `until`,
+    /// The occurrences of one local date planned as `plan` strictly after `after` and at or before `until`,
     /// newest first. An `every` schedule starts from the last step at or before `until` by
     /// division, so walking backwards over a long outage never materialises the day's ticks.
     pub(crate) fn occurrences_between_desc(
@@ -107,10 +97,10 @@ impl CompiledSchedule {
         after: Timestamp,
         until: Timestamp,
     ) -> impl Iterator<Item = Occurrence> + '_ {
-        let fires = *plan == DayPlan::Normal && until > after;
-        let instants: Box<dyn Iterator<Item = Timestamp>> = match &self.times {
-            _ if !fires => Box::new(std::iter::empty()),
-            Times::DailyAt(times) => {
+        let instants: Box<dyn Iterator<Item = Timestamp>> = match plan {
+            _ if until <= after => Box::new(std::iter::empty()),
+            DayPlan::Off(_) => Box::new(std::iter::empty()),
+            DayPlan::Fires(Times::DailyAt(times)) => {
                 let mut instants: Vec<Timestamp> =
                     times.iter().map(|time| resolve(&self.zone, date.to_datetime(*time))).collect();
                 instants.sort();
@@ -119,7 +109,7 @@ impl CompiledSchedule {
                 instants.reverse();
                 Box::new(instants.into_iter())
             }
-            Times::Every { interval } => self.all_day_desc(date, *interval, after, until),
+            DayPlan::Fires(Times::Every { interval }) => self.all_day_desc(date, *interval, after, until),
         };
         instants.map(move |at| Occurrence { at, local: self.zone.local(at), date })
     }
@@ -218,7 +208,7 @@ mod tests {
             zone,
             input: Value::Null,
             on: None,
-            role: ScheduleRole::Usual { replaced_by: Vec::new() },
+            special_times: Vec::new(),
             unless_already_done: false,
             date_picker: None,
             window: ScheduleWindow::default(),
@@ -227,6 +217,11 @@ mod tests {
 
     fn date(text: &str) -> Date {
         text.parse().unwrap()
+    }
+
+    /// The plan of a date that fires at the schedule's own times.
+    fn own_times(s: &CompiledSchedule) -> DayPlan {
+        DayPlan::Fires(s.times.clone())
     }
 
     fn local_times(occurrences: &[Occurrence]) -> Vec<String> {
@@ -263,7 +258,7 @@ mod tests {
     /// The occurrences of `every(interval)` in New York on a date.
     fn new_york_every(on: &str, interval: Duration) -> Vec<Occurrence> {
         let s = schedule(Times::Every { interval }, zone("America/New_York"));
-        s.occurrences_on(date(on), &DayPlan::Normal)
+        s.occurrences_on(date(on), &own_times(&s))
     }
 
     // Clocks in New York moved from 02:00 EST to 03:00 EDT on 2026-03-08, a 23-hour day, and from
@@ -292,7 +287,7 @@ mod tests {
     #[test]
     fn daily_times_are_wall_clock_in_the_zone() {
         let s = schedule(Times::DailyAt(vec![crate::time!("07:33")]), zone("Asia/Kolkata"));
-        let occurrences = s.occurrences_on(date("2026-11-20"), &DayPlan::Normal);
+        let occurrences = s.occurrences_on(date("2026-11-20"), &own_times(&s));
         assert_eq!(occurrences[0].at.to_string(), "2026-11-20T02:03:00Z");
     }
 
@@ -306,14 +301,14 @@ mod tests {
     fn a_time_skipped_by_a_clock_change_fires_at_the_next_valid_instant() {
         // Clocks in New York moved from 02:00 to 03:00 on 2026-03-08.
         let s = schedule(Times::DailyAt(vec![crate::time!("02:30")]), zone("America/New_York"));
-        let occurrences = s.occurrences_on(date("2026-03-08"), &DayPlan::Normal);
+        let occurrences = s.occurrences_on(date("2026-03-08"), &own_times(&s));
         assert_eq!(local_times(&occurrences), ["03-08 03:00"]);
     }
 
     #[test]
     fn every_counts_from_local_midnight() {
         let s = schedule(Times::Every { interval: 6.hours() }, zone("Asia/Kolkata"));
-        let occurrences = s.occurrences_on(date("2026-11-20"), &DayPlan::Normal);
+        let occurrences = s.occurrences_on(date("2026-11-20"), &own_times(&s));
         assert_eq!(local_times(&occurrences), ["11-20 00:00", "11-20 06:00", "11-20 12:00", "11-20 18:00"]);
     }
 
@@ -322,7 +317,7 @@ mod tests {
         // Clocks in New York moved back from 02:00 EDT to 01:00 EST on 2026-11-01, so 01:30 happened
         // at 05:30 UTC and again at 06:30 UTC.
         let s = schedule(Times::DailyAt(vec![crate::time!("01:30")]), zone("America/New_York"));
-        let occurrences = s.occurrences_on(date("2026-11-01"), &DayPlan::Normal);
+        let occurrences = s.occurrences_on(date("2026-11-01"), &own_times(&s));
         assert_eq!(occurrences.len(), 1);
         assert_eq!(occurrences[0].at.to_string(), "2026-11-01T05:30:00Z");
     }
@@ -334,10 +329,8 @@ mod tests {
             let step = SignedDuration::try_from(interval.max(Duration::from_secs(1))).unwrap_or(SignedDuration::MAX);
             std::iter::successors(Some(first), move |at| at.checked_add(step).ok())
         };
-        if *plan != DayPlan::Normal {
-            return Vec::new();
-        }
-        let instants: Vec<Timestamp> = match &s.times {
+        let DayPlan::Fires(times) = plan else { return Vec::new() };
+        let instants: Vec<Timestamp> = match times {
             Times::DailyAt(times) => times.iter().map(|time| resolve(&s.zone, date.to_datetime(*time))).collect(),
             Times::Every { interval } => {
                 let midnight = resolve(&s.zone, date.to_datetime(Time::MIN));
@@ -378,10 +371,10 @@ mod tests {
             schedule(Times::DailyAt(vec![crate::time!("07:33"), crate::time!("23:10")]), kolkata),
             every(45.minutes(), IanaZone::UTC),
         ];
-        let plans = [DayPlan::Normal, DayPlan::Off("holiday".into())];
         // New York's clock changes, a Monday, the first of a month.
         let dates = ["2026-03-08", "2026-11-01", "2026-11-02", "2026-12-01"].map(date);
         for s in &schedules {
+            let plans = [own_times(s), DayPlan::Off("holiday".into())];
             for on in dates {
                 for plan in &plans {
                     let whole_day = stepped_through_the_day(s, on, plan);

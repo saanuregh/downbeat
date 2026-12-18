@@ -1,6 +1,6 @@
 //! What [`ChainTest`](super::ChainTest) and [`Simulator`](super::Simulator) share: the record of
-//! successes that answers the conditions' questions in memory, as the queries in
-//! `store/history.rs` answer them, and the rule that says which followers a success creates.
+//! successes, and of hand-overs, that answers the conditions' questions in memory, as the queries
+//! in `store/history.rs` answer them, and the rule that says which followers a success creates.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -12,9 +12,10 @@ use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::conditions::{History, SameInput};
+use crate::conditions::{HandOverStream, History, SameInput};
 use crate::registry::Registry;
-use crate::store::history::LastSuccess;
+use crate::rpc::types::{QueuedBecause, RunStatus, SkippedBecause};
+use crate::store::history::{LastSuccess, NewerHandOver};
 
 /// A success, not a dry run's, with what the history queries read about it.
 #[derive(Debug, Clone)]
@@ -49,21 +50,77 @@ impl Successes {
         self.0.get(task)?.iter().rev().find(|success| !success.in_backfill).map(|success| success.succeeded_at)
     }
 
-    /// The record as the conditions ask it at `now`.
+    /// The record as the conditions ask it at `now`, with no hand-overs.
     pub(super) fn at(&self, now: Timestamp) -> Record<'_> {
-        Record { successes: self, now }
+        Record { successes: self, now, hand_overs: &[] }
+    }
+}
+
+/// A run a link started with no person behind it, as the question about newer hand-overs reads it.
+#[derive(Debug, Clone)]
+pub(super) struct HandOver {
+    pub(super) id: Uuid,
+    pub(super) created_at: Timestamp,
+    pub(super) task: String,
+    pub(super) date: Date,
+    pub(super) dry_run: bool,
+    /// `None` until it is prepared.
+    pub(super) turn_key: Option<String>,
+    /// Its parent runs' tasks and input hashes, in its link's order.
+    pub(super) parents: Vec<(String, Option<String>)>,
+    pub(super) judged: Judged,
+}
+
+/// How far a hand-over has been judged, as [`NewerHandOver`] counts a newer one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Judged {
+    /// It has passed its first look: it waits for a task, has begun, ended succeeded or failed, or
+    /// ended skipped as `parent_output_unchanged`.
+    Counts,
+    /// Unfinished, neither waiting for a task nor begun.
+    NotYet,
+    /// It ended skipped for another reason, expired, or was cancelled.
+    DoesNotCount,
+}
+
+impl Judged {
+    /// How far a run with these stored facts has been judged.
+    pub(super) fn of(
+        status: RunStatus,
+        queued_because: Option<QueuedBecause>,
+        skipped_because: Option<SkippedBecause>,
+        begun: bool,
+    ) -> Judged {
+        match status {
+            RunStatus::Queued | RunStatus::Running => {
+                let waits_for_a_task =
+                    status == RunStatus::Queued && queued_because == Some(QueuedBecause::WaitingForTask);
+                if begun || waits_for_a_task { Judged::Counts } else { Judged::NotYet }
+            }
+            RunStatus::Succeeded | RunStatus::Failed => Judged::Counts,
+            RunStatus::Skipped if skipped_because == Some(SkippedBecause::ParentOutputUnchanged) => Judged::Counts,
+            RunStatus::Skipped | RunStatus::Expired | RunStatus::Cancelled | RunStatus::Unknown => Judged::DoesNotCount,
+        }
     }
 }
 
 /// The successes recorded by `now`. A run decided at the end of its wait, a time the clock has
-/// passed, must not see a success recorded after that time.
+/// passed, must not see a success recorded after that time. The hand-overs are those the caller
+/// gave, as they are now.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Record<'a> {
     successes: &'a Successes,
     now: Timestamp,
+    hand_overs: &'a [HandOver],
 }
 
 impl<'a> Record<'a> {
+    /// The record with these hand-overs, which must hold every one of the asking run's stream and
+    /// the run itself.
+    pub(super) fn with_hand_overs(self, hand_overs: &'a [HandOver]) -> Self {
+        Record { hand_overs, ..self }
+    }
+
     fn of_task(&self, task: &str) -> impl DoubleEndedIterator<Item = &'a Success> + use<'a> {
         let now = self.now;
         let all = self.successes.0.get(task).map_or(&[][..], Vec::as_slice);
@@ -121,6 +178,55 @@ impl History for Record<'_> {
             outputs: Some(success.handed_over.clone()),
         });
         ready(Ok(last))
+    }
+
+    fn newer_hand_over(
+        &self,
+        stream: &HandOverStream<'_>,
+    ) -> impl Future<Output = Result<NewerHandOver, Infallible>> + Send {
+        ready(Ok(newer_hand_over(stream, self.hand_overs)))
+    }
+}
+
+/// [`History::newer_hand_over`] for a list of hand-overs, as `store::history::newer_hand_over`
+/// answers it.
+fn newer_hand_over(stream: &HandOverStream<'_>, hand_overs: &[HandOver]) -> NewerHandOver {
+    let Some(me) = hand_overs.iter().find(|run| run.id == stream.run_id) else { return NewerHandOver::Neither };
+    let same_parents = |run: &HandOver| {
+        let named = stream.parents.iter().zip(stream.parent_input_hashes);
+        run.parents.len() == stream.parents.len()
+            && run
+                .parents
+                .iter()
+                .zip(named)
+                .all(|((task, hash), (named, named_hash))| task == named && hash == named_hash)
+    };
+    let newer = hand_overs.iter().filter(|run| {
+        (run.created_at, run.id) > (me.created_at, me.id)
+            && run.judged != Judged::DoesNotCount
+            && run.task == stream.task
+            && run.date == stream.date
+            && run.dry_run == me.dry_run
+            && stream.turn_key.is_none_or(|key| match &run.turn_key {
+                Some(turn_key) => turn_key == key,
+                None => run.judged == Judged::NotYet,
+            })
+            && same_parents(run)
+    });
+    let (mut counts, mut not_judged) = (None::<&HandOver>, false);
+    for run in newer {
+        match run.judged {
+            Judged::Counts if counts.is_none_or(|newest| (run.created_at, run.id) > (newest.created_at, newest.id)) => {
+                counts = Some(run);
+            }
+            Judged::NotYet => not_judged = true,
+            Judged::Counts | Judged::DoesNotCount => {}
+        }
+    }
+    match (counts, not_judged) {
+        (Some(run), _) => NewerHandOver::Counts(run.id),
+        (None, true) => NewerHandOver::NotJudgedYet,
+        (None, false) => NewerHandOver::Neither,
     }
 }
 

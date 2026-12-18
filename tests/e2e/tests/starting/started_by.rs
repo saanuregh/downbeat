@@ -2,11 +2,9 @@
 
 use crate::support;
 
-use std::time::Duration;
-
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::rpc::local_rpc;
+use support::rpc::fresh_local_rpc;
 use support::{Database, SOON, finished};
 
 #[tokio::test]
@@ -28,7 +26,10 @@ async fn a_schedule_starts_runs_as_schedule() {
     let database = Database::fresh().await;
     database.hold("ticker").await;
     downbeat::measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 hour'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     downbeat::measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
 
     let started_by: Vec<String> =
@@ -41,8 +42,7 @@ async fn a_schedule_starts_runs_as_schedule() {
 
 #[tokio::test]
 async fn a_caller_starts_runs_as_a_client() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let own = rpc.start_task("echo", Text { text: "itself".into() }).await;
 
     assert_eq!(finished(&database.pool, own.run_id(), SOON).await.started_by, "client");

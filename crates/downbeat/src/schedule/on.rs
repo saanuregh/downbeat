@@ -1,14 +1,13 @@
-//! A schedule's `.on(…)` rule, and an entry's `.instead_on(…)` rules: named functions of an
-//! occurrence's local date that say whether a schedule runs on it.
+//! A schedule's rules of the date: its `.on(…)` rule, which says whether it runs on a date, and
+//! its `.instead_on(…)` rules, which give a date other times. Each is a named function of an
+//! occurrence's local date.
 
 use std::sync::Arc;
 
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 
-use super::ScheduleSpec;
-
-/// A rule of the date with its type erased: a schedule's `.on` rule or an entry's `.instead_on`
-/// rule.
+/// A rule of the date with its type erased: a schedule's `.on` rule or one of its `.instead_on`
+/// rules.
 #[derive(Clone)]
 pub(crate) struct OnRule {
     /// The function's name; `check` refuses a rule whose name is not a function's.
@@ -39,18 +38,18 @@ impl OnRule {
     }
 }
 
-/// One `.instead_on(rule, schedules)` as written on an entry.
+/// One `.instead_on(rule, times)`: on a date `rule` is true for, the schedule fires at `times`
+/// instead of its own. Sorted once the schedule is compiled.
 #[derive(Clone)]
-pub(crate) struct ReplacementSpec {
+pub(crate) struct SpecialTimes {
     pub(crate) rule: OnRule,
-    pub(crate) schedules: Vec<ScheduleSpec>,
+    pub(crate) times: Vec<Time>,
 }
 
-/// One of an entry's `.instead_on` rules, as each schedule the entry adds with `.schedule` holds
-/// it: on a date the rule is true for, these replacement schedules run instead.
-#[derive(Clone)]
-pub(crate) struct Replacement {
-    pub(crate) rule: OnRule,
-    /// The names of the schedules it adds, in the order written.
-    pub(crate) schedules: Vec<String>,
+impl SpecialTimes {
+    /// Whether `date` is one of the rule's dates. A rule that panics is an error that names the rule
+    /// and schedule `schedule`.
+    pub(crate) fn applies(&self, schedule: &str, date: Date) -> Result<bool, String> {
+        self.rule.is_true(&format!("the .instead_on rule {} of schedule {schedule}", self.rule.name), date)
+    }
 }

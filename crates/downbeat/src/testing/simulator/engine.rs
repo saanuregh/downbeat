@@ -113,8 +113,8 @@ impl Simulator {
         self.told_of_ending(idx);
     }
 
-    /// Sends the event for a run that has ended and, when it succeeded, records the success and
-    /// creates what follows it.
+    /// Sends the event for a run that has ended and, when it succeeded, records the success, wakes
+    /// the runs that wait for it, and creates what follows it.
     pub(super) fn told_of_ending(&mut self, idx: usize) {
         let run = &self.runs[idx];
         self.events.push(SimEvent { at: self.now, event: Event::Finished(run.to_view(&self.registry)) });
@@ -135,17 +135,23 @@ impl Simulator {
                 in_backfill: self.in_backfill(run),
             };
             self.successes.add(&run.task, success);
+            self.wake_waiters(idx);
         }
-        if !run.without_children {
+        if !self.runs[idx].without_children {
             self.create_followers(idx);
         }
     }
 
     /// The run's parent runs' tasks and outputs, in its link's order.
     pub(super) fn parents_of(&self, run: &SimRun) -> HandedOver {
-        let parents = run.parents.iter().filter_map(|id| self.run(*id));
-        let (tasks, outputs) = parents.map(|run| (run.task.clone(), run.output.clone().unwrap_or(Value::Null))).unzip();
-        HandedOver { tasks, outputs }
+        let parents = run.parents.iter().filter_map(|id| self.run_index_by_id.get(id).map(|&idx| &self.runs[idx]));
+        let mut handed = HandedOver { tasks: Vec::new(), outputs: Vec::new(), input_hashes: Vec::new() };
+        for parent in parents {
+            handed.tasks.push(parent.task.clone());
+            handed.outputs.push(parent.output.clone().unwrap_or(Value::Null));
+            handed.input_hashes.push(parent.input_hash.clone());
+        }
+        handed
     }
 
     /// Whether the run is in a backfill's chain.
@@ -290,7 +296,7 @@ impl Simulator {
             acted = true;
             created_runs = true;
         }
-        if self.server_online && self.drive_backfills() {
+        if self.server_online && self.drive_backfills().await {
             acted = true;
             created_runs = true;
         }
@@ -477,8 +483,11 @@ impl Simulator {
         existing.expires_at = existing.expires_at.max(expires_at);
         if existing.queued_because != Some(QueuedBecause::ScheduledLater) && run_at < existing.run_at {
             existing.run_at = run_at;
-            existing.queued_because = queued_because;
-            existing.reason = new.reason;
+            // A run that waits for a task keeps saying so.
+            if existing.queued_because != Some(QueuedBecause::WaitingForTask) {
+                existing.queued_because = queued_because;
+                existing.reason = new.reason;
+            }
         }
         let Some(earlier) = existing.schedule.clone() else {
             existing.due_at = existing.due_at.max(due_at);

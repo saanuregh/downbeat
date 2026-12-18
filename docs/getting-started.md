@@ -13,7 +13,7 @@ Rust API, run `cargo doc --open` or read the [market example](../crates/downbeat
 
 ```toml
 [dependencies]
-downbeat = "0.3"
+downbeat = "0.4"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -21,8 +21,10 @@ Use `downbeat::jiff` for dates and times so its version always matches downbeat.
 
 ## Write a task
 
-A task is an `async fn` marked with `#[task]`. Inputs and outputs derive `TaskData` alongside
-`Serialize` and `Deserialize`.
+A task is an `async fn` marked with `#[task]`. Inputs derive `TaskData` alongside `Serialize` and
+`Deserialize`. An output is any serde type; deriving `TaskData` on it too gives it form fields in
+the console and `#[task_data(not_compared)]`, and any other output is edited as JSON and compared
+whole.
 
 ```rust
 use downbeat::prelude::*;
@@ -59,7 +61,7 @@ async fn nightly_report(run: Run, date: ForDate) -> TaskResult<Report> {
 - Mark non-semantic fields (like timestamps) with `#[task_data(not_compared)]` so `.when_changed()`
   ignores them.
 - Return `Ok(value)`, `skip("reason")`, `not_ready("reason")`, `fail_without_retry("reason")`, or
-  `Err(TaskError::msg("..."))` (retried per the task's pipeline settings).
+  `fail("reason")` (retried per the task's pipeline settings).
 
 ## Define a pipeline and entrypoint
 
@@ -75,9 +77,7 @@ fn reports(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state("Europe/London");
-    definition.pipeline("reports", reports);
-    definition
+    Definition::new("Europe/London").pipeline("reports", reports)
 }
 
 fn main() -> std::process::ExitCode {
@@ -85,7 +85,7 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-- Use `Definition::new(zone, build_state)` when tasks share state (`&S`, such as a database pool).
+- Use `Definition::with_state(zone, build_state)` when tasks share state (`&S`, such as a database pool).
 - Keep `definition()` free of side effects: downbeat calls it in every process, including child
   processes that run task functions.
 - If your binary has its own CLI, call `downbeat::child_process(definition)` first, then dispatch
@@ -98,11 +98,24 @@ fn main() -> std::process::ExitCode {
   a run is already queued joins it (`Started::Joined`) instead of creating a duplicate.
 - A task that waits for an outside file: return `not_ready("…")` while it is missing. By default
   the run is called again every `if_not_ready_wait` (1 minute).
-  `.if_not_ready_wait(NotReadyWait::NextScheduledTime)` instead keeps a scheduled run waiting until
-  the task's next scheduled time; it needs a `daily_at` schedule. `.ready_by(fn)` gives each date a
-  time from which a not-ready call fails the run (`failed_because = not_ready`), so it alerts. The
-  first scheduled call at or after that time fails; nothing happens at the time itself, so keep a
-  scheduled time at or after it.
+  `.if_not_ready_wait_for_next_scheduled_time()` instead keeps a run that a scheduled time can join
+  (a scheduled run, or a start with no option but `priority`) waiting until the task's next
+  scheduled time; it needs a `daily_at` schedule. `.ready_by(fn)` gives each date a time from which a
+  not-ready call fails the run (`failed_because = not_ready`), so it alerts. The first call at or after
+  that time fails; nothing happens at the time itself, so keep a scheduled time at or after it.
+  `check` warns about a `ready_by` no call can reach.
+- A task that needs another task's work for the same date: `.waits_for(other.done_on_same_date())`
+  holds each run until `other` succeeds for that date, then starts it at once.
+
+Which way to wait:
+
+| The task | Use | How the wait ends |
+| --- | --- | --- |
+| Must not start before a known time of the date | `.not_before(fn)` | At that time |
+| Has nothing to do unless another task has done its part | `.needs(other.done_on_same_date())` | It does not wait: the run is skipped |
+| Must run after another task has done its part | `.waits_for(other.done_on_same_date())` | When `other` succeeds; `expired` just after the entry's `start_by` or at the run's expiry |
+| Only its function can tell whether the input is there | `not_ready("…")` | When a call finds it ready; failed from `ready_by`; `expired` at the run's expiry, not at `start_by` |
+| Has nothing to do this time | `skip("…")` | It does not wait: the run is skipped |
 
 ## Check and run locally
 
@@ -138,13 +151,15 @@ which a product turns on for its tests only:
 
 ```toml
 [dev-dependencies]
-downbeat = { version = "0.3", features = ["testing"] }
+downbeat = { version = "0.4", features = ["testing"] }
 ```
 
 - `TestRun::new(my_task)` to call a task function in-process and assert on its result, progress,
   checkpoints, and warnings.
 - `testing::check(definition)` and `testing::check_from(definition, today)` to run the same checks
-  as `<binary> check` inside `cargo test` (pinned to `today` for deterministic tests).
+  as `<binary> check` inside `cargo test` (pinned to `today` for deterministic tests). The result
+  holds the printed text, the warnings, and `tasks`: each task's pipeline, schedules and settings as
+  values.
 - `testing::Schedules` and `testing::ChainTest` to test schedule dates, windows, links, and
   conditions without Postgres.
 - `testing::Simulator` to run full clock-driven simulations across days, holidays, DST changes,

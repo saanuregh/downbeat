@@ -11,6 +11,7 @@
 mod engine;
 mod ops;
 mod server;
+mod task_waits;
 mod types;
 mod worker;
 
@@ -26,13 +27,14 @@ use uuid::Uuid;
 use crate::definition::Definition;
 use crate::events::Event;
 use crate::registry::Registry;
-use crate::rpc::types::{BackfillState, PauseKind};
+use crate::rpc::types::{BackfillState, PauseKind, RunView};
 use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::times::resolve;
 use crate::schedule::{WindowTime, instant_of};
 use crate::state::LazyState;
-use crate::task::{Outcome, ProgramSpec, Queue, Task, TaskEnding, TaskError, TaskResult};
+use crate::task::{Outcome, ProgramSpec, Queue, TaskEnding, TaskError, TaskResult};
 use crate::testing::Problems;
+use crate::testing::handles::{TaskRef, task_name, task_name_in, task_named};
 use crate::testing::record::Successes;
 use crate::testing::test_run::{ProgramHandler, Records};
 
@@ -40,7 +42,7 @@ use engine::{
     ActiveBackfill, ActivePause, ChainState, ErasedDuration, ErasedStub, InFlightCall, ScheduleState, StubCallOutput,
 };
 pub use ops::{SimBackfill, SimRunNow, SimStart};
-pub use types::{Pause, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, StubContext};
+pub use types::{Pause, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRecord, StubContext};
 
 /// A deterministic, database-free, discrete-event simulator for a [`Definition`].
 ///
@@ -54,7 +56,7 @@ pub struct Simulator {
     registry: Registry,
     now: Timestamp,
     schedules: HashMap<String, ScheduleState>,
-    runs: Vec<SimRun>,
+    runs: Vec<types::SimRun>,
     /// Indices into `runs` for every queued or running run, in creation order.
     active_run_indices: Vec<usize>,
     /// O(1) lookup from `run_id` to its index in `runs`.
@@ -202,84 +204,136 @@ impl Simulator {
         })
     }
 
-    /// Replaces `task`'s execution with a typed closure returning standard [`TaskResult`].
+    /// Replaces `task`'s execution with a typed closure returning standard [`TaskResult`]. A task
+    /// named by its name gets its input and returns its output as JSON.
     ///
     /// Reuses [`crate::skip`], [`crate::not_ready`], [`crate::fail_without_retry`], `Ok(...)`,
     /// and `Err(...)`, and passes `&mut StubContext` for warnings, progress, and checkpoints.
-    pub fn stub<J: Task>(
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names the task, listing the tasks that exist; with a name, a call whose
+    /// JSON output does not read as the task's output type panics.
+    pub fn stub<T: TaskRef>(
         &mut self,
-        _task: J,
-        mut handler: impl FnMut(&mut StubContext<'_, J::Input>) -> TaskResult<J::Output> + 'static,
-    ) {
-        self.real_tasks.remove(J::NAME);
-        self.stubs.insert(
-            J::NAME,
-            Box::new(move |run, now, raw_input| {
-                let decoded: Result<J::Input, _> = serde_json::from_value(raw_input.clone());
-                let input = match decoded {
-                    Ok(v) => v,
-                    Err(error) => {
-                        let result = Err(TaskError(TaskEnding::BadInput(error.to_string())));
-                        return StubCallOutput { result, records: Records::default() };
-                    }
-                };
-                let mut ctx = StubContext::new(run, now, &input);
-                let result = handler(&mut ctx).and_then(|output| {
-                    serde_json::to_value(output).map_err(|e| TaskError::msg(format!("encoding output failed: {e}")))
-                });
-                StubCallOutput { result, records: ctx.records }
-            }),
-        );
+        task: T,
+        handler: impl FnMut(&mut StubContext<'_, T::Input>) -> TaskResult<T::Output> + 'static,
+    ) where
+        T::Input: 'static,
+        T::Output: 'static,
+    {
+        let check_output = task.is_name();
+        let registered = task_named(&self.registry, &task_name(task));
+        let name = registered.spec.name;
+        let output_check = check_output.then_some(registered.spec.normalize_output);
+        self.real_tasks.remove(name);
+        self.stubs.insert(name, erased_stub(name, output_check, handler));
     }
 
     /// Convenience stub that always succeeds with `output`.
-    pub fn stub_ok<J: Task>(&mut self, task: J, output: J::Output)
+    ///
+    /// # Panics
+    ///
+    /// As [`Simulator::stub`].
+    pub fn stub_ok<T: TaskRef>(&mut self, task: T, output: T::Output)
     where
-        J::Output: Clone + 'static,
+        T::Input: 'static,
+        T::Output: Clone + 'static,
     {
         self.stub(task, move |_| Ok(output.clone()));
     }
 
     /// Restores real `#[task]` function execution for `task` (removing any stub, even in
     /// [`Simulator::stubbed`] mode).
-    pub fn use_real<J: Task>(&mut self, _task: J) {
-        self.stubs.remove(J::NAME);
-        self.real_tasks.insert(J::NAME);
+    pub fn use_real(&mut self, task: impl TaskRef) {
+        if let Some(name) = self.registered_name(task) {
+            self.stubs.remove(name);
+            self.real_tasks.insert(name);
+        }
     }
 
     /// Injects a simulated process crash (exit code 137, driving `retry_on([Failure::Crash])`) on
     /// the next call of `task`.
-    pub fn crash_next<J: Task>(&mut self, _task: J) {
-        self.queue_crash(J::NAME, 137);
+    pub fn crash_next(&mut self, task: impl TaskRef) {
+        if let Some(name) = self.registered_name(task) {
+            self.queue_crash(name, 137);
+        }
     }
 
     /// Registers a handler for `run.run_program(...)` calls made by `task`'s real function body.
-    pub fn on_program<J: Task>(&mut self, _task: J, handler: impl FnMut(&ProgramSpec) -> Outcome<()> + Send + 'static) {
-        self.program_handlers.insert(J::NAME, Arc::new(Mutex::new(handler)));
+    pub fn on_program(
+        &mut self,
+        task: impl TaskRef,
+        handler: impl FnMut(&ProgramSpec) -> Outcome<()> + Send + 'static,
+    ) {
+        if let Some(name) = self.registered_name(task) {
+            self.program_handlers.insert(name, Arc::new(Mutex::new(handler)));
+        }
     }
 
     /// Sets a fixed virtual execution duration for `task`. If `duration` exceeds the run's
     /// effective timeout, the call ends with `FailedBecause::Timeout` at `started_at + timeout`.
-    pub fn set_duration<J: Task>(&mut self, _task: J, duration: Duration) {
-        self.durations.insert(J::NAME, Box::new(move |_, _, _| duration));
+    pub fn set_duration(&mut self, task: impl TaskRef, duration: Duration) {
+        if let Some(name) = self.registered_name(task) {
+            self.durations.insert(name, Box::new(move |_, _, _| duration));
+        }
     }
 
     /// Sets a dynamic virtual execution duration callback for `task`.
-    pub fn set_duration_fn<J: Task>(
+    pub fn set_duration_fn<T: TaskRef>(
         &mut self,
-        _task: J,
-        mut handler: impl FnMut(&StubContext<'_, J::Input>) -> Duration + 'static,
-    ) {
-        self.durations.insert(
-            J::NAME,
-            Box::new(move |run, now, raw_input| {
-                let Ok(input) = serde_json::from_value::<J::Input>(raw_input.clone()) else {
-                    return Duration::ZERO;
-                };
-                let ctx = StubContext::new(run, now, &input);
-                handler(&ctx)
-            }),
-        );
+        task: T,
+        handler: impl FnMut(&StubContext<'_, T::Input>) -> Duration + 'static,
+    ) where
+        T::Input: 'static,
+    {
+        if let Some(name) = self.registered_name(task) {
+            self.durations.insert(name, erased_duration(handler));
+        }
+    }
+
+    /// The registered name of `task`: `None` for a handle the definition does not have, which no
+    /// run can be of.
+    ///
+    /// # Panics
+    ///
+    /// When `task` is a name no pipeline has, listing the tasks that exist.
+    fn registered_name(&self, task: impl TaskRef) -> Option<&'static str> {
+        let name = task_name_in(&self.registry, task);
+        self.registry.task(&name).map(|task| task.spec.name)
+    }
+
+    /// Keeps only these pipelines' schedules firing: every schedule of a task in another pipeline
+    /// is paused, as `pause(Pause::schedule(…))` does.
+    ///
+    /// # Panics
+    ///
+    /// On a name no pipeline has, listing the pipelines' names.
+    #[must_use]
+    pub fn only_pipelines<I, N>(mut self, pipelines: I) -> Self
+    where
+        I: IntoIterator<Item = N>,
+        N: AsRef<str>,
+    {
+        let kept: Vec<N> = pipelines.into_iter().collect();
+        for name in &kept {
+            let name = name.as_ref();
+            if !self.registry.pipelines.contains_key(name) {
+                let names: Vec<&str> = self.registry.pipelines.keys().map(String::as_str).collect();
+                panic!("no pipeline is named {name}; the pipelines are {}", names.join(", "));
+            }
+        }
+        let paused: Vec<String> = self
+            .registry
+            .tasks
+            .values()
+            .filter(|task| !kept.iter().any(|name| name.as_ref() == task.pipeline))
+            .flat_map(|task| task.schedules.iter().cloned())
+            .collect();
+        for schedule in paused {
+            self.pauses.insert(Pause::Schedule(schedule).into_key(), ActivePause { until: None });
+        }
+        self
     }
 
     /// Caps the number of concurrent running calls on `queue` (unlimited by default).
@@ -393,28 +447,36 @@ impl Simulator {
         self.outage_until(target).await;
     }
 
-    /// Every run recorded so far, in creation order.
+    /// Every run recorded so far, in creation order, as the API shows it; [`Self::record`] has its times.
+    /// A paused queued run keeps its stored reason; `slow`, `expected_seconds`, `interruptions`, `note` are empty.
     #[must_use]
-    pub fn runs(&self) -> &[SimRun] {
-        &self.runs
+    pub fn runs(&self) -> Vec<RunView> {
+        self.runs.iter().map(|run| run.to_view(&self.registry)).collect()
     }
 
     /// Every run of `task` recorded so far, in creation order.
     #[must_use]
-    pub fn runs_of<J: Task>(&self, _task: J) -> Vec<&SimRun> {
-        self.runs_by_task.get(J::NAME).map_or_default(|indices| indices.iter().map(|&idx| &self.runs[idx]).collect())
+    pub fn runs_of(&self, task: impl TaskRef) -> Vec<RunView> {
+        let indices = self.runs_by_task.get(&task_name_in(&self.registry, task));
+        indices.map_or_default(|indices| indices.iter().map(|&idx| self.runs[idx].to_view(&self.registry)).collect())
     }
 
     /// Looks up one run by id.
     #[must_use]
-    pub fn run(&self, run_id: Uuid) -> Option<&SimRun> {
-        self.run_index_by_id.get(&run_id).map(|&idx| &self.runs[idx])
+    pub fn run(&self, run_id: Uuid) -> Option<RunView> {
+        self.run_index_by_id.get(&run_id).map(|&idx| self.runs[idx].to_view(&self.registry))
+    }
+
+    /// What only the simulation sees of one run: when it may be claimed and expire, and what its calls did.
+    #[must_use]
+    pub fn record(&self, run_id: Uuid) -> Option<SimRecord> {
+        self.run_index_by_id.get(&run_id).map(|&idx| self.runs[idx].to_record())
     }
 
     /// Every queued or running run right now.
     #[must_use]
-    pub fn active_runs(&self) -> Vec<&SimRun> {
-        self.active_run_indices.iter().map(|&idx| &self.runs[idx]).collect()
+    pub fn active_runs(&self) -> Vec<RunView> {
+        self.active_run_indices.iter().map(|&idx| self.runs[idx].to_view(&self.registry)).collect()
     }
 
     /// Every scheduled occurrence that produced no run of its own (`Joined`, `TakenOver`, or
@@ -438,8 +500,8 @@ impl Simulator {
     /// Whether `task` is currently overdue at [`Self::now`] under the shared calendar/schedule
     /// overdue rule.
     #[must_use]
-    pub fn is_overdue<J: Task>(&self, _task: J) -> bool {
-        self.registry.task(J::NAME).is_some_and(|task| self.is_task_overdue(task))
+    pub fn is_overdue(&self, task: impl TaskRef) -> bool {
+        self.registry.task(&task_name_in(&self.registry, task)).is_some_and(|task| self.is_task_overdue(task))
     }
 
     /// Current state of a simulated backfill created by [`Self::backfill`]: `Failed` once it stops at
@@ -492,4 +554,48 @@ impl Simulator {
         lines.sort_by_key(|(at, kind, _)| (*at, *kind));
         lines.into_iter().map(|(_, _, line)| line).collect::<Vec<_>>().join("\n")
     }
+}
+
+/// How a task's output JSON is read as its output type.
+type NormalizeOutput = fn(serde_json::Value, bool) -> Result<serde_json::Value, String>;
+
+/// A stub as the simulator calls it: its input decoded from JSON and its output encoded, and,
+/// for a task named by its name, the output read as the task's output type with `output_check`.
+fn erased_stub<I: serde::de::DeserializeOwned + 'static, O: serde::Serialize + 'static>(
+    name: &'static str,
+    output_check: Option<NormalizeOutput>,
+    mut handler: impl FnMut(&mut StubContext<'_, I>) -> TaskResult<O> + 'static,
+) -> ErasedStub {
+    Box::new(move |run, now, raw_input| {
+        let input: I = match serde_json::from_value(raw_input.clone()) {
+            Ok(input) => input,
+            Err(error) => {
+                let result = Err(TaskError(TaskEnding::BadInput(error.to_string())));
+                return StubCallOutput { result, records: Records::default() };
+            }
+        };
+        let mut ctx = StubContext::new(run, now, &input);
+        let result = handler(&mut ctx).and_then(|output| {
+            serde_json::to_value(output).map_err(|e| TaskError::from(format!("encoding output failed: {e}")))
+        });
+        let result = result.map(|value| match output_check {
+            None => value,
+            Some(normalize) => normalize(value, true)
+                .unwrap_or_else(|error| panic!("the stub's output does not match {name}'s output type: {error}")),
+        });
+        StubCallOutput { result, records: ctx.records }
+    })
+}
+
+/// A duration callback as the simulator calls it, its input decoded from JSON: zero when it does
+/// not decode.
+fn erased_duration<I: serde::de::DeserializeOwned + 'static>(
+    mut handler: impl FnMut(&StubContext<'_, I>) -> Duration + 'static,
+) -> ErasedDuration {
+    Box::new(move |run, now, raw_input| {
+        let Ok(input) = serde_json::from_value::<I>(raw_input.clone()) else {
+            return Duration::ZERO;
+        };
+        handler(&StubContext::new(run, now, &input))
+    })
 }

@@ -5,20 +5,20 @@ use crate::support;
 
 use std::time::Duration;
 
+use downbeat::InAppClient;
 use downbeat::rpc::types::{Preview, StartRequest};
-use downbeat::{InAppClient, measure};
 use downbeat_e2e::condition_tasks::*;
-use downbeat_e2e::{ScheduleGroup, definition, definition_for};
+use downbeat_e2e::{ScheduleGroup, definition};
 use serde_json::json;
 use support::console::local_console;
-use support::rpc::local_rpc;
-use support::{Database, SOON, finished, finished_task, started_app};
+use support::rpc::fresh_local_rpc;
+use support::schedules::{ago, due_only, fire, register};
+use support::{Database, SOON, finished, finished_in_chain, finished_task, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let plain: Preview = rpc.start("guarded", &json!({ "n": 0 })).preview().await.unwrap();
     assert!(plain.false_conditions.is_empty(), "{:?}", plain.false_conditions);
     let ignoring: Preview = rpc.start("guarded", &json!({ "n": 0 })).ignore_conditions().preview().await.unwrap();
@@ -35,8 +35,7 @@ fn unique(prefix: &str) -> String {
 
 #[tokio::test]
 async fn with_ignore_conditions_accepts_is_not_called() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let start_from = async |body: serde_json::Value| {
         let request: StartRequest = serde_json::from_value(body).unwrap();
         rpc.start_task_with("counts_its_tests", request).await.run_id()
@@ -62,20 +61,8 @@ async fn checked(client: &InAppClient, database: &Database, passes: bool) -> (St
     let parent = client.start(order_parent, OrderCase { tag: "same".into(), passes }).await.unwrap().run_id();
     let parent = finished(&database.pool, parent, SOON).await;
     assert_eq!(parent.status, "succeeded");
-    let deadline = tokio::time::Instant::now() + SOON;
-    loop {
-        let child: Option<support::Finished> =
-            sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'checked_in_order' AND chain_id = $1")
-                .bind(parent.chain_id)
-                .fetch_optional(&database.pool)
-                .await
-                .unwrap();
-        if let Some(child) = child {
-            return (child.status, child.skipped_because, child.failed_because);
-        }
-        assert!(tokio::time::Instant::now() < deadline, "the child of {} did not finish", parent.run_id);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    let child = finished_in_chain(&database.pool, "checked_in_order", parent.chain_id).await;
+    (child.status, child.skipped_because, child.failed_because)
 }
 
 #[tokio::test]
@@ -123,19 +110,9 @@ async fn a_false_accepts_skips_a_person_s_a_linked_and_a_scheduled_start() {
         ("skipped".to_owned(), Some("not_accepted".to_owned()), format!("Skipped: {name} does not accept this input."))
     };
 
-    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'may_skip_zero'")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '11 minutes'
-          WHERE schedule = 'may_skip_zero'",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
+    register(pool, ScheduleGroup::Firing).await;
+    due_only(pool, &["may_skip_zero"], ago(11)).await;
+    fire(pool, ScheduleGroup::Firing).await;
     let scheduled: Uuid =
         sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'may_skip_zero'")
             .fetch_one(pool)

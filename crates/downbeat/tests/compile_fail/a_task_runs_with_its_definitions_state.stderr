@@ -20,6 +20,6 @@ note: required by a bound in `Pipeline::<S>::task`
    |
    | impl<S> Pipeline<S> {
 ...
-   |     pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> TaskBuilder<'_, J, NoParents> {
+   |     pub fn task<J: RunsWith<S>>(&mut self, _task: J) -> Entry<'_, J, NoParents> {
    |                    ^^^^^^^^^^^ required by this bound in `Pipeline::<S>::task`
    = note: this error originates in the attribute macro `task` (in Nightly builds, run with -Z macro-backtrace for more info)

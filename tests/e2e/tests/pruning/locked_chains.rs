@@ -3,7 +3,7 @@
 use crate::support;
 
 use downbeat_e2e::*;
-use support::{ALL_DELIVERED, Database, SOON, eventually, finished, started_app};
+use support::{ALL_DELIVERED, Database, SOON, age_every_chain, eventually, finished, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -17,10 +17,7 @@ async fn pruning_checks_a_locked_chain_again_as_the_data_is_then() {
     eventually(&database.pool, ALL_DELIVERED, SOON).await;
     app.stop();
     let old = chains[0];
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    age_every_chain(&database).await;
 
     // As a retry would: take the chain's lock, and queue a new run in it, in one transaction.
     let mut retry = database.pool.begin().await.unwrap();
@@ -66,10 +63,7 @@ async fn a_change_committed_between_pruning_s_two_steps_keeps_the_chain() {
     }
     eventually(&database.pool, ALL_DELIVERED, SOON).await;
     app.stop();
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    age_every_chain(&database).await;
     let old: Uuid =
         sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
             .bind(runs[0])

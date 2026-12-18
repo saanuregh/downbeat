@@ -1,20 +1,25 @@
-//! `TaskData`: the values that flow into and out of tasks.
+//! `TaskData`: the values a task takes, and the form and comparison an output can have.
 //!
-//! A task's input and output are stored as JSON, published to callers as a shape, and compared to
-//! decide whether two requests are the same work. `#[derive(TaskData)]` implements this trait for a
-//! struct; fields marked `#[task_data(not_compared)]` are left out of the comparison.
+//! A task's input is stored as JSON, published to callers as a shape, and compared to decide
+//! whether two requests are the same work, so it implements `TaskData`. An output is any serde
+//! type; one that implements `TaskData` gets its form fields in the console, and `.when_changed()`
+//! leaves out its `not_compared` fields. `#[derive(TaskData)]` implements this trait for a struct;
+//! fields marked `#[task_data(not_compared)]` are left out of the comparison.
+
+use std::marker::PhantomData;
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::Task;
 use super::shape::Shape;
 
-/// A value a task takes as input or returns as output.
+/// A value a task takes as input, or returns as an output with a form and fields to compare.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be a task's input or output",
-    label = "not a task input or output",
-    note = "add `#[derive(Serialize, Deserialize, TaskData)]` to `{Self}`"
+    message = "`{Self}` cannot be a task's input",
+    label = "not a task input",
+    note = "add `#[derive(Serialize, Deserialize, TaskData)]` to `{Self}`, or wrap a type from another crate as `Json<…>`"
 )]
 pub trait TaskData: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// The part of the value that decides "the same work" and "unchanged". By default, all of it.
@@ -39,7 +44,8 @@ macro_rules! plain_task_data {
 }
 
 /// Wrapper that implements [`TaskData`] for any `Serialize + DeserializeOwned` type, such as a
-/// type from another crate that cannot derive `TaskData` due to Rust's orphan rule.
+/// type from another crate that cannot derive `TaskData` due to Rust's orphan rule. A task's input
+/// needs it for such a type; an output does not, though it may still use it.
 ///
 /// The wrapped value serializes transparently (identical JSON to `T`), and its [`Shape`] names
 /// `T` without listing fields (so the console edits it as JSON).
@@ -48,7 +54,7 @@ macro_rules! plain_task_data {
 pub struct Json<T>(pub T);
 
 impl<T> Json<T> {
-    /// Wraps `value` so it can be used as a task's input or output.
+    /// Wraps `value` so it can be used as a task's input.
     pub fn new(value: T) -> Self {
         Self(value)
     }
@@ -93,9 +99,7 @@ impl<T> AsMut<T> for Json<T> {
 
 impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> TaskData for Json<T> {
     fn shape() -> Shape {
-        let full = std::any::type_name::<T>();
-        let short = full.split('<').next().and_then(|head| head.rsplit("::").next()).unwrap_or(full);
-        Shape::named(short)
+        Shape::named(&serde_type_name::<T>())
     }
 }
 
@@ -254,6 +258,106 @@ impl<T: ?Sized> PlainIdentity for &FieldIdentity<'_, T> {
     }
 }
 
+/// The name of `T` with every path inside it shortened to its last segment, as an author writes
+/// it: `Vec<InsertSummary>` for `alloc::vec::Vec<market::InsertSummary>`, and `()` for `()`.
+pub(crate) fn serde_type_name<T: ?Sized>() -> String {
+    let full = std::any::type_name::<T>();
+    let mut name = String::with_capacity(full.len());
+    let mut segment_start = 0;
+    for (index, character) in full.char_indices() {
+        if character.is_alphanumeric() || character == '_' || character == ':' {
+            continue;
+        }
+        name.push_str(last_path_segment(&full[segment_start..index]));
+        name.push(character);
+        segment_start = index + character.len_utf8();
+    }
+    name.push_str(last_path_segment(&full[segment_start..]));
+    name
+}
+
+fn last_path_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// The shape of `J`'s output when its type does not implement [`TaskData`]: its name and no
+/// field, so the console edits it as JSON. `Task::output_shape`'s default, and what `#[task]` falls
+/// back to. Keyed by the task, so an output that is not serde fails once, at its `impl Task`.
+#[doc(hidden)]
+pub fn whole_shape<J: Task>() -> Shape {
+    Shape::named(&serde_type_name::<J::Output>())
+}
+
+/// The identity of `J`'s output when its type does not implement [`TaskData`]: all of it.
+/// `Task::output_identity`'s default, and what `#[task]` falls back to.
+#[doc(hidden)]
+pub fn whole_identity<J: Task>(output: &J::Output) -> Value {
+    serde_json::to_value(output).unwrap_or(Value::Null)
+}
+
+/// An output type as `#[task]` sees it, which cannot tell whether the type implements
+/// [`TaskData`]: [`DerivedOutput`] answers its shape and identity when it does, and
+/// [`SerdeOutput`] answers nothing otherwise, so the generated code takes [`whole_shape`] and
+/// [`whole_identity`]. Called as `(&OutputType::<T>::new()).output_shape()`, method lookup tries
+/// the first before it borrows again for the second. Generic code cannot make the choice: behind a
+/// type parameter only the second is seen.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct OutputType<T>(PhantomData<fn() -> T>);
+
+impl<T> OutputType<T> {
+    /// The probe for `T`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T> Default for OutputType<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The shape and identity of an output whose type implements [`TaskData`].
+#[doc(hidden)]
+pub trait DerivedOutput<T> {
+    /// The type's own shape.
+    fn output_shape(&self) -> Option<Shape>;
+    /// The value's identity, without its `not_compared` fields.
+    fn output_identity(&self, output: &T) -> Option<Value>;
+}
+
+impl<T: TaskData> DerivedOutput<T> for OutputType<T> {
+    fn output_shape(&self) -> Option<Shape> {
+        Some(T::shape())
+    }
+
+    fn output_identity(&self, output: &T) -> Option<Value> {
+        Some(output.identity())
+    }
+}
+
+/// Nothing for an output of any other type. It has no bound, so an output that is not serde fails
+/// with serde's own message rather than one about this trait.
+#[doc(hidden)]
+pub trait SerdeOutput<T> {
+    /// Nothing.
+    fn output_shape(&self) -> Option<Shape>;
+    /// Nothing.
+    fn output_identity(&self, output: &T) -> Option<Value>;
+}
+
+impl<T> SerdeOutput<T> for &OutputType<T> {
+    fn output_shape(&self) -> Option<Shape> {
+        None
+    }
+
+    fn output_identity(&self, _output: &T) -> Option<Value> {
+        None
+    }
+}
+
 /// Decodes a value sent by a caller into `T`, refusing any field the type does not know, at any
 /// depth, named by its dotted path such as `orders.0.typo`.
 ///
@@ -347,5 +451,15 @@ mod tests {
         assert_eq!(Json::<Summary>::shape().type_name, "Summary");
         assert!(Json::<Summary>::shape().fields.is_empty());
         assert_eq!(wrapped.into_inner(), Summary { rows: 42 });
+    }
+
+    #[test]
+    fn a_type_name_shortens_every_path_inside_it() {
+        assert_eq!(serde_type_name::<()>(), "()");
+        assert_eq!(serde_type_name::<Vec<Option<String>>>(), "Vec<Option<String>>");
+        assert_eq!(serde_type_name::<(u32, jiff::civil::Date)>(), "(u32, Date)");
+        assert_eq!(serde_type_name::<std::collections::HashMap<String, [u8; 4]>>(), "HashMap<String, [u8; 4]>");
+        assert_eq!(serde_type_name::<Json<Vec<Json<u8>>>>(), "Json<Vec<Json<u8>>>");
+        assert_eq!(serde_type_name::<&'static str>(), "&str");
     }
 }

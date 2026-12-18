@@ -15,6 +15,7 @@
 
 #[cfg(feature = "testing")]
 mod chain_test;
+pub(crate) mod handles;
 #[cfg(feature = "testing")]
 mod record;
 pub(crate) mod schedules;
@@ -25,17 +26,22 @@ pub(crate) mod test_call;
 mod test_chain;
 mod test_run;
 
+pub use crate::schedule::Occurrence;
+pub use crate::task::Limits;
 #[cfg(feature = "testing")]
 pub use chain_test::ChainTest;
+pub use handles::{ScheduleRef, TaskRef};
 pub use schedules::{Firing, ScheduleLookup, Schedules, TaskSchedules};
 #[cfg(feature = "testing")]
 pub use simulator::{
-    Pause, SimBackfill, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRun, SimRunNow, SimStart, Simulator,
+    Pause, SimBackfill, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRecord, SimRunNow, SimStart, Simulator,
     StubContext,
 };
 #[cfg(feature = "testing")]
-pub use test_chain::{TestChain, Waiting};
+pub use test_chain::{TestChain, Waiting, WaitingFor};
 pub use test_run::{TestRun, TestState};
+
+use std::time::Duration;
 
 use jiff::civil::Date;
 
@@ -72,6 +78,57 @@ pub struct Checked {
     pub pipelines: String,
     /// The warnings `check` prints, without `warning: `.
     pub warnings: Vec<String>,
+    /// Every task, in the order `check` prints them.
+    pub tasks: Vec<CheckedTask>,
+}
+
+impl Checked {
+    fn of(registry: &Registry, warnings: Vec<String>) -> Self {
+        let tasks = registry
+            .tasks_as_written()
+            .map(|task| CheckedTask {
+                name: task.spec.name,
+                pipeline: task.pipeline.clone(),
+                schedules: task.schedules.clone(),
+                time_to_stop: task.spec.limits.time_to_stop.unwrap_or(registry.settings.time_to_stop),
+                limits: task.spec.limits.clone(),
+            })
+            .collect();
+        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks }
+    }
+
+    /// One task, by handle or name.
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names it, listing the tasks that exist.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the test kit takes a handle or name by value, as a test writes it"
+    )]
+    pub fn task(&self, task: impl TaskRef) -> &CheckedTask {
+        let name = task.task_name();
+        self.tasks
+            .iter()
+            .find(|checked| checked.name == name)
+            .unwrap_or_else(|| handles::unknown_task(name, self.tasks.iter().map(|checked| checked.name)))
+    }
+}
+
+/// One task's entry as `check` read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CheckedTask {
+    /// The task's name.
+    pub name: &'static str,
+    /// The pipeline it is in.
+    pub pipeline: String,
+    /// Its schedules' stored names, in the order written.
+    pub schedules: Vec<String>,
+    /// How long a call has to stop once asked: the entry's, or the definition's when the entry sets none.
+    pub time_to_stop: Duration,
+    /// Its other settings, each the value in force.
+    pub limits: Limits,
 }
 
 /// What `check` reports for a definition, with its year-ahead pass from today: every schedule's
@@ -85,7 +142,7 @@ pub struct Checked {
 pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
     let warnings = crate::check::look_ahead(&registry).map_err(|problems| Problems::of_build(&problems))?;
-    Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
+    Ok(Checked::of(&registry, warnings))
 }
 
 /// What `check` reports for a definition, with its year-ahead pass starting from `today` instead
@@ -99,7 +156,7 @@ pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
 pub fn check_from<S>(definition: Definition<S>, today: Date) -> Result<Checked, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
     let warnings = crate::check::look_ahead_from(&registry, today).map_err(|problems| Problems::of_build(&problems))?;
-    Ok(Checked { pipelines: crate::describe::pipelines(&registry), warnings })
+    Ok(Checked::of(&registry, warnings))
 }
 
 /// What `tasks <task> --date <date>` prints for a definition: whether the date is one of the
@@ -115,12 +172,13 @@ pub fn check_from<S>(definition: Definition<S>, today: Date) -> Result<Checked, 
 /// When no pipeline names `task`, or `input` does not fit its input type.
 pub fn task_on_date<S>(
     definition: Definition<S>,
-    task: &str,
+    task: impl TaskRef,
     date: Date,
     input: Option<serde_json::Value>,
 ) -> Result<String, Problems> {
     let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
-    let found = registry.task(task).unwrap_or_else(|| panic!("{task} is named in no pipeline of this definition"));
+    let task = handles::task_name(task);
+    let found = handles::task_named(&registry, &task);
     let input = input.map(|input| {
         (found.spec.input_ops.normalize)(input, true)
             .unwrap_or_else(|error| panic!("the input does not fit {task}: {error}"))

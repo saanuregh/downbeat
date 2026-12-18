@@ -1,4 +1,4 @@
-//! How a task function ends: `Ok(output)`, `skip(…)`, `not_ready(…)`, `fail_without_retry(…)` or an error.
+//! How a task function ends: `Ok(output)`, `skip(…)`, `not_ready(…)`, `fail(…)`, `fail_without_retry(…)` or an error.
 
 /// The result a task function returns. `?` works on any standard error, an `anyhow::Error`, a
 /// `String` and a `&str`.
@@ -47,22 +47,26 @@ pub(crate) enum TaskEnding {
     },
 }
 
-impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for TaskError {
-    /// The error and each of its `source()` causes, joined with `: `. A cause the text already
-    /// ends with is not repeated, as when an error's message includes its source's.
-    fn from(error: E) -> Self {
-        let error: Box<dyn std::error::Error + Send + Sync> = error.into();
-        let mut text = error.to_string();
-        let mut cause = error.source();
-        while let Some(source) = cause {
-            let said = source.to_string();
-            if !text.ends_with(&said) {
-                text.push_str(": ");
-                text.push_str(&said);
-            }
-            cause = source.source();
+/// The error and each of its `source()` causes, joined with `: `. A cause the text already ends
+/// with is not repeated, as when an error's message includes its source's.
+fn reason_text(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> String {
+    let error: Box<dyn std::error::Error + Send + Sync> = reason.into();
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        let said = source.to_string();
+        if !text.ends_with(&said) {
+            text.push_str(": ");
+            text.push_str(&said);
         }
-        TaskError(TaskEnding::Error(text))
+        cause = source.source();
+    }
+    text
+}
+
+impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for TaskError {
+    fn from(error: E) -> Self {
+        TaskError(TaskEnding::Error(reason_text(error)))
     }
 }
 
@@ -89,30 +93,33 @@ impl TaskError {
             TaskEnding::Skip(_) | TaskEnding::NotReady(_) | TaskEnding::Fail(_) | TaskEnding::BadInput(_) => false,
         }
     }
-
-    /// An error with this message, for when there is no error value to convert.
-    pub fn msg(message: impl Into<String>) -> Self {
-        TaskError(TaskEnding::Error(message.into()))
-    }
 }
 
 /// End the run as skipped: there is nothing to do. Nothing that follows success runs.
-pub fn skip<T>(reason: impl Into<String>) -> TaskResult<T> {
-    Err(TaskError(TaskEnding::Skip(reason.into())))
+pub fn skip<T>(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> TaskResult<T> {
+    Err(TaskError(TaskEnding::Skip(reason_text(reason))))
 }
 
 /// Send the run back to the queue: what it needs is not there yet. It is called again after the
-/// task's `if_not_ready_wait`, or at the task's next scheduled time with
-/// `NotReadyWait::NextScheduledTime`, without spending an attempt. From the task's `ready_by` time
-/// for the run's date, a call that says so fails the run instead.
-pub fn not_ready<T>(reason: impl Into<String>) -> TaskResult<T> {
-    Err(TaskError(TaskEnding::NotReady(reason.into())))
+/// task's `if_not_ready_wait`, or, for a run a scheduled time can join, at the task's next scheduled
+/// time with `if_not_ready_wait_for_next_scheduled_time`, without spending an attempt. From the task's
+/// `ready_by` time for the run's date, a call that says so fails the run instead. A run that
+/// still waits when it expires (the task's `start_within`, or its schedule's window) ends
+/// `expired`.
+pub fn not_ready<T>(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> TaskResult<T> {
+    Err(TaskError(TaskEnding::NotReady(reason_text(reason))))
+}
+
+/// End the run as failed, the same as returning the error with `?`: it is tried again as the
+/// task's `retries` and `retry_on` say, and after the run was asked to stop, the stop decides.
+pub fn fail<T>(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> TaskResult<T> {
+    Err(TaskError::from(reason))
 }
 
 /// End the run as failed, without another attempt, whatever the task's `retries` and `retry_on`
 /// say: retrying cannot help. Children linked with `.after` do not start.
-pub fn fail_without_retry<T>(reason: impl Into<String>) -> TaskResult<T> {
-    Err(TaskError(TaskEnding::Fail(reason.into())))
+pub fn fail_without_retry<T>(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> TaskResult<T> {
+    Err(TaskError(TaskEnding::Fail(reason_text(reason))))
 }
 
 /// What a call of a task function produced, as seen by a test.
@@ -217,7 +224,30 @@ mod tests {
         assert_eq!(fail_without_retry::<()>("closed").unwrap_err().outcome(), Outcome::Failed("closed".into()));
         assert_eq!(not_ready::<()>("later").unwrap_err().outcome(), Outcome::NotReady("later".into()));
         assert_eq!(skip::<()>("nothing").unwrap_err().outcome(), Outcome::Skipped("nothing".into()));
-        assert_eq!(TaskError::msg("broke").outcome(), Outcome::Failed("broke".into()));
+        assert_eq!(TaskError::from("broke").outcome(), Outcome::Failed("broke".into()));
+    }
+
+    #[test]
+    fn an_ending_keeps_an_errors_causes() {
+        let error = || Wrapping(std::io::Error::other("disk full"));
+        let said = "the ledger could not be read: disk full";
+        assert_eq!(Outcome::from(not_ready::<()>(error())), Outcome::NotReady(said.into()));
+        assert_eq!(Outcome::from(skip::<()>(error())), Outcome::Skipped(said.into()));
+    }
+
+    #[test]
+    fn an_ending_with_a_message_reads_as_today() {
+        assert_eq!(Outcome::from(skip::<()>(String::from("nothing"))), Outcome::Skipped("nothing".into()));
+        assert_eq!(Outcome::from(not_ready::<()>("later")), Outcome::NotReady("later".into()));
+        assert_eq!(Outcome::from(fail_without_retry::<()>("closed")), Outcome::Failed("closed".into()));
+        assert_eq!(Outcome::from(fail::<()>("broke")), Outcome::Failed("broke".into()));
+    }
+
+    #[test]
+    fn fail_is_an_ordinary_failure() {
+        let error = fail::<()>("broke").unwrap_err();
+        assert_eq!(error.outcome(), Outcome::Failed("broke".into()));
+        assert!(error.may_be_the_stop());
     }
 
     #[test]

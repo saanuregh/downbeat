@@ -4,7 +4,7 @@
 //! test's record, as a run decided at a past time reads it.
 
 use downbeat::prelude::*;
-use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun, check_from};
+use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun, Waiting, WaitingFor, check_from};
 use serde_json::json;
 
 #[task]
@@ -80,24 +80,24 @@ fn weekdays(date: Date) -> bool {
 }
 
 fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
-    pipeline.task(statement).schedule(daily_at(time!("07:00")).named("statement_morning").with_input(7));
+    pipeline.task(statement).schedule(daily_at(time!("07:00")).label("morning").with_input(7));
     let production = deployment == Deployment::Production;
     let fetches = pipeline.task(fetch);
     if production {
-        fetches.schedule(daily_at(time!("07:00")).named("fetch_morning").with_input(3));
+        fetches.schedule(daily_at(time!("07:00")).label("morning").with_input(3));
     }
     let back_ups = pipeline.task(back_up);
     if production {
-        back_ups.schedule(daily_at(time!("23:00")).named("nightly_backup"));
+        back_ups.schedule(daily_at(time!("23:00")).label("nightly_backup"));
     }
     let seeds = pipeline.task(seed);
     if !production {
-        seeds.schedule(daily_at(time!("06:00")).named("seed_dev"));
+        seeds.schedule(daily_at(time!("06:00")).label("dev"));
     }
     pipeline
         .task(ping)
-        .schedule(every(1.hours()).named("hourly_ping"))
-        .schedule(daily_at(time!("12:00")).named("weekday_ping").on(weekdays));
+        .schedule(every(1.hours()).label("hourly_ping"))
+        .schedule(daily_at(time!("12:00")).label("weekday_ping").on(weekdays));
     pipeline.task(read_clock);
     pipeline.task(tells_its_name);
     pipeline.task(reads_its_date);
@@ -107,9 +107,9 @@ fn brokers(pipeline: &mut Pipeline, deployment: Deployment) {
 }
 
 fn definition_for(deployment: Deployment) -> Definition {
-    let mut definition = Definition::without_state("Asia/Kolkata");
-    definition.pipeline("brokers", move |pipeline| brokers(pipeline, deployment));
-    definition.pipeline("late_day", late_day);
+    let mut definition = Definition::new("Asia/Kolkata");
+    definition = definition.pipeline("brokers", move |pipeline| brokers(pipeline, deployment));
+    definition = definition.pipeline("late_day", late_day);
     definition
 }
 
@@ -154,10 +154,10 @@ fn names_lists_the_schedules_of_each_deployment_s_definition() {
     let production = Schedules::of(definition_for(Deployment::Production)).unwrap();
     assert_eq!(
         production.names(),
-        ["fetch_morning", "hourly_ping", "nightly_backup", "statement_morning", "weekday_ping"]
+        ["back_up_nightly_backup", "fetch_morning", "ping_hourly_ping", "ping_weekday_ping", "statement_morning"]
     );
     let dev = Schedules::of(definition_for(Deployment::Dev)).unwrap();
-    assert_eq!(dev.names(), ["hourly_ping", "seed_dev", "statement_morning", "weekday_ping"]);
+    assert_eq!(dev.names(), ["ping_hourly_ping", "ping_weekday_ping", "seed_dev", "statement_morning"]);
 }
 
 #[test]
@@ -186,8 +186,8 @@ fn a_day_lists_every_firing_by_time_then_name() {
     assert_eq!((statement_firing.task.as_str(), statement_firing.for_date), ("statement", Some(monday())));
 
     let pings: Vec<_> = day.iter().filter(|firing| firing.repeats).map(|firing| firing.occurrence.clone()).collect();
-    assert_eq!(pings, schedules.on("hourly_ping", monday()).unwrap());
-    assert!(day.iter().filter(|firing| firing.repeats).all(|firing| firing.schedule == "hourly_ping"));
+    assert_eq!(pings, schedules.on("ping_hourly_ping", monday()).unwrap());
+    assert!(day.iter().filter(|firing| firing.repeats).all(|firing| firing.schedule == "ping_hourly_ping"));
 }
 
 #[test]
@@ -198,15 +198,16 @@ fn a_day_says_why_a_rule_skips_an_occurrence_and_on_lists_only_those_that_run() 
         .day(saturday)
         .unwrap()
         .into_iter()
-        .filter(|firing| firing.schedule == "weekday_ping")
+        .filter(|firing| firing.schedule == "ping_weekday_ping")
         .map(|firing| firing.skipped)
         .collect();
     assert_eq!(skipped, [Some("2026-11-28 is not one of weekdays".to_owned())]);
-    assert!(schedules.on("weekday_ping", saturday).unwrap().is_empty());
+    assert!(schedules.on("ping_weekday_ping", saturday).unwrap().is_empty());
 
-    let monday_ping = schedules.day(monday()).unwrap().into_iter().find(|firing| firing.schedule == "weekday_ping");
+    let monday_ping =
+        schedules.day(monday()).unwrap().into_iter().find(|firing| firing.schedule == "ping_weekday_ping");
     assert_eq!(monday_ping.map(|firing| firing.skipped), Some(None));
-    assert_eq!(schedules.on("weekday_ping", monday()).unwrap().len(), 1);
+    assert_eq!(schedules.on("ping_weekday_ping", monday()).unwrap().len(), 1);
 }
 
 #[test]
@@ -225,7 +226,7 @@ async fn a_test_run_reads_the_time_and_date_it_is_given() {
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata.
     let instant = downbeat::time::at(monday(), time!("20:00"), "UTC");
     let due = downbeat::time::at(monday(), time!("03:45"), "UTC");
-    let run = TestRun::new(read_clock).due(due).clock_at(instant).in_zone("Asia/Kolkata");
+    let run = TestRun::new(read_clock).due_at(due).clock_at(instant).in_zone("Asia/Kolkata");
     let Outcome::Succeeded((now, today, due_at)) = read_clock.test(&run).await else { panic!("the clock reads") };
     assert_eq!((now, today), (instant, downbeat::date!("2026-11-24")));
     assert_eq!(due_at, due, "the clock does not move the due time");
@@ -250,14 +251,14 @@ async fn reads_its_date(_run: Run, date: ForDate) -> TaskResult<Date> {
 #[tokio::test]
 async fn a_test_run_hands_its_date_to_a_function_that_reads_it_and_one_that_does_not_runs_the_same() {
     let friday = downbeat::date!("2026-11-27");
-    let run = TestRun::new(reads_its_date).date(friday);
+    let run = TestRun::new(reads_its_date).for_date(friday);
     assert_eq!(reads_its_date.test(&run).await, Outcome::Succeeded(friday));
     // 20:00 UTC on Monday is 01:30 on Tuesday in Kolkata: without a date, the run is for its today.
     let instant = downbeat::time::at(monday(), time!("20:00"), "UTC");
     let run = TestRun::new(reads_its_date).clock_at(instant).in_zone("Asia/Kolkata");
     assert_eq!(reads_its_date.test(&run).await, Outcome::Succeeded(downbeat::date!("2026-11-24")));
 
-    let run = TestRun::new(read_clock).date(friday).clock_at(instant);
+    let run = TestRun::new(read_clock).for_date(friday).clock_at(instant);
     let Outcome::Succeeded((now, today, _)) = read_clock.test(&run).await else { panic!("the clock reads") };
     assert_eq!((now, today), (instant, monday()), "a function that takes no date runs as without one");
 }
@@ -290,10 +291,10 @@ async fn a_cancelled_test_run_is_asked_to_stop() {
 #[task]
 async fn stops_as_told(run: Run, how: u32) -> TaskResult<u32> {
     if !run.asked_to_stop() {
-        return Err(TaskError::msg("broke"));
+        return fail("broke");
     }
     match how {
-        0 => Err(TaskError::msg("stopped at row 500")),
+        0 => fail("stopped at row 500"),
         1 => fail_without_retry("the account closed"),
         _ => Ok(how),
     }
@@ -333,9 +334,9 @@ fn panics_on_mid_2030(date: Date) -> bool {
 }
 
 fn custom_definition(zone: &str, configure: impl Fn(&mut Pipeline) + Send + Sync + 'static) -> Definition {
-    let mut def = Definition::without_state(zone);
-    def.pipeline("brokers", |pipeline| brokers(pipeline, Deployment::Production));
-    def.pipeline("custom", configure);
+    let mut def = Definition::new(zone);
+    def = def.pipeline("brokers", |pipeline| brokers(pipeline, Deployment::Production));
+    def = def.pipeline("custom", configure);
     def
 }
 
@@ -344,13 +345,13 @@ fn chain_test_expires_ready_run_past_expiry() {
     let def = custom_definition("Asia/Kolkata", |p| {
         p.task(upstream)
             .start_by(ten_am)
-            .schedule(daily_at(time!("09:00")).named("short_morning").start_within(30.minutes()));
+            .schedule(daily_at(time!("09:00")).label("short_morning").start_within(30.minutes()));
         p.task(after_four);
     });
     let test = ChainTest::of(def).unwrap();
 
     // Schedule run with expires_at (09:30): ready at 09:00, expired once clock reaches 09:30.
-    let scheduled = test.fire("short_morning", monday().to_datetime(time!("09:00")));
+    let scheduled = test.fire("upstream_short_morning", monday().to_datetime(time!("09:00")));
     assert_eq!(scheduled.ready(), ["upstream"]);
     test.clock_at(monday().to_datetime(time!("09:30")));
     assert_eq!(scheduled.ready(), Vec::<&str>::new());
@@ -374,12 +375,12 @@ fn chain_test_expires_waiting_run_before_not_before_passes() {
         p.task(after_four)
             .not_before(four_pm)
             .start_within(1.hours())
-            .schedule(daily_at(time!("09:00")).named("early_schedule").start_within(30.minutes()));
+            .schedule(daily_at(time!("09:00")).label("early_schedule").start_within(30.minutes()));
     });
     let test = ChainTest::of(def).unwrap();
 
     // Scheduled run expires at 09:30 (expires_at) while waiting for 16:00 not_before.
-    let scheduled = test.fire("early_schedule", monday().to_datetime(time!("09:00")));
+    let scheduled = test.fire("after_four_early_schedule", monday().to_datetime(time!("09:00")));
     assert_eq!(scheduled.waiting().len(), 1);
     test.clock_at(monday().to_datetime(time!("09:30")));
     assert!(scheduled.waiting().is_empty(), "expired before not_before");
@@ -413,7 +414,7 @@ fn chain_test_tries_a_failing_dates_rule_again_while_retries_are_left() {
     let waiting = chain.waiting();
     assert_eq!(waiting.len(), 1, "{:?}", chain.why_not(upstream));
     let five_past = downbeat::jiff::tz::TimeZone::UTC.to_timestamp(day.to_datetime(time!("09:05"))).unwrap();
-    assert_eq!(waiting[0].until, five_past, "{waiting:?}");
+    assert_eq!(waiting[0].for_what, WaitingFor::Time(five_past), "{waiting:?}");
 
     test.clock_at(day.to_datetime(time!("09:05")));
     assert!(chain.waiting().is_empty());
@@ -422,10 +423,32 @@ fn chain_test_tries_a_failing_dates_rule_again_while_retries_are_left() {
 }
 
 #[test]
+fn a_chain_test_shows_what_a_run_waits_for() {
+    let def = custom_definition("UTC", |p| {
+        p.task(upstream);
+        p.task(after_four).waits_for(upstream.done_on_same_date());
+    });
+    let test = ChainTest::of(def).unwrap();
+    test.clock_at(monday().to_datetime(time!("09:00")));
+    let waits = test.start(after_four, monday());
+    let reason = "Waiting for upstream to succeed for 2026-11-23; it starts when it has.";
+    assert_eq!(
+        waits.waiting(),
+        [Waiting { task: "after_four", for_what: WaitingFor::Tasks(vec!["upstream"]), reason: reason.into() }]
+    );
+    assert_eq!(waits.why_not(after_four).as_deref(), Some(reason));
+
+    test.clock_at(monday().to_datetime(time!("09:01")));
+    test.start(upstream, monday()).succeeds(upstream, &());
+    assert_eq!(waits.ready(), ["after_four"], "a success in another chain ends the wait at once");
+    assert!(waits.waiting().is_empty());
+}
+
+#[test]
 fn check_from_uses_given_date_deterministically() {
     let make_def = || {
         custom_definition("UTC", |p| {
-            p.task(upstream).schedule(daily_at(time!("09:00")).named("mid_2030").on(panics_on_mid_2030));
+            p.task(upstream).schedule(daily_at(time!("09:00")).label("mid_2030").on(panics_on_mid_2030));
             p.task(after_four);
         })
     };
@@ -435,4 +458,90 @@ fn check_from_uses_given_date_deterministically() {
 
     assert!(check_from(make_def(), downbeat::date!("2030-06-16")).is_ok());
     assert!(check_from(make_def(), downbeat::date!("2028-01-01")).is_ok());
+}
+
+/// Counts the day's trades.
+#[task]
+async fn count_trades(_run: Run) -> TaskResult<u32> {
+    Ok(0)
+}
+
+/// Reports the trades `count_trades` counted.
+#[task]
+async fn report_trades(_run: Run, trades: u32) -> TaskResult<()> {
+    let _ = trades;
+    Ok(())
+}
+
+fn trades(pipeline: &mut Pipeline) {
+    pipeline.task(count_trades).schedule(daily_at(time!("09:00"))).schedule(daily_at(time!("18:00")).label("evening"));
+    pipeline.task(report_trades).after(count_trades);
+}
+
+/// The text `act` panics with.
+fn panic_text(act: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act)).expect_err("it panics");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_chain_is_played_by_names_alone() {
+    let test = ChainTest::of(custom_definition("Asia/Kolkata", trades)).unwrap();
+    assert_eq!(test.followers_of("count_trades"), ["report_trades"]);
+    assert_eq!(test.leads_to("count_trades"), ["report_trades"]);
+
+    let mut chain = test.fire("count_trades", monday().to_datetime(time!("09:00")));
+    assert_eq!(chain.ready(), ["count_trades"]);
+    let wrong = panic_text(|| {
+        chain.succeeds("count_trades", &json!("twelve"));
+    });
+    assert!(wrong.contains("count_trades's output type"), "{wrong}");
+    chain.succeeds("count_trades", &json!(12));
+    assert_eq!(chain.input_of("report_trades"), Some(json!(12)));
+    chain.fails("report_trades");
+    assert_eq!(chain.why_not("report_trades"), None);
+
+    let started = test.start_with("report_trades", monday(), &json!(3));
+    assert_eq!(started.ready(), ["report_trades"]);
+}
+
+#[test]
+fn an_unknown_name_panics_and_lists_the_names() {
+    let test = ChainTest::of(custom_definition("Asia/Kolkata", trades)).unwrap();
+    let message = panic_text(|| {
+        test.followers_of("count_trade");
+    });
+    assert!(message.starts_with("count_trade is named in no pipeline of this definition; the tasks are "), "{message}");
+    assert!(message.contains("count_trades, ") && message.contains("report_trades"), "{message}");
+
+    let schedules = Schedules::of(custom_definition("Asia/Kolkata", trades)).unwrap();
+    let message = panic_text(|| {
+        schedules.of_task("count_trade");
+    });
+    assert!(message.contains("the tasks are "), "{message}");
+}
+
+#[test]
+fn fire_takes_a_handle_and_a_label() {
+    let test = ChainTest::of(custom_definition("Asia/Kolkata", trades)).unwrap();
+    let morning = test.fire(count_trades, monday().to_datetime(time!("09:00")));
+    assert_eq!(morning.ready(), ["count_trades"]);
+    let evening = test.fire((count_trades, "evening"), monday().to_datetime(time!("18:00")));
+    assert_eq!(evening.ready(), ["count_trades"]);
+
+    let schedules = Schedules::of(custom_definition("Asia/Kolkata", trades)).unwrap();
+    assert_eq!(schedules.on((count_trades, "evening"), monday()).unwrap().len(), 1);
+    let names = schedules.names();
+    let stored = names.iter().find(|name| name.ends_with("_evening")).unwrap();
+    assert_eq!(schedules.input_of(stored), Ok(serde_json::Value::Null));
+
+    let message = panic_text(|| {
+        test.fire(ping, monday().to_datetime(time!("12:00")));
+    });
+    assert!(message.contains("ping has no schedule without a label"), "{message}");
+    assert!(message.contains("ping_hourly_ping, ping_weekday_ping"), "{message}");
 }

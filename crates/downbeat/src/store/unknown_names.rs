@@ -4,7 +4,7 @@
 
 use sqlx::PgPool;
 
-/// At most this many names of each kind are read and listed.
+/// At most this many of each kind are read and listed: names, or overrides.
 const MOST_OF_EACH: i64 = 20;
 
 /// Logs one warning listing what [`read`] finds, if anything. A newer build running beside this
@@ -18,7 +18,8 @@ pub(crate) async fn warn_about(pool: PgPool, tasks: Vec<String>, schedules: Vec<
             tracing::warn!(
                 "the database holds {}, which name tasks or schedules this build does not have. A newer build \
                  running beside this one may have them; otherwise they were renamed or removed and these no longer \
-                 apply. A task's name is its function's name unless #[task(name = \"…\")] keeps the old one",
+                 apply. A task's name is its function's name unless #[task(name = \"…\")] keeps the old one; a \
+                 schedule's is its task's name, then `_` and its label when it has one",
                 listed.join(", ")
             );
         }
@@ -29,8 +30,8 @@ pub(crate) async fn warn_about(pool: PgPool, tasks: Vec<String>, schedules: Vec<
 }
 
 /// What names a task outside `tasks` or a schedule outside `schedules`, each as what it is and the
-/// name: a pause in effect, an override for a date not yet past in any zone, and a queued run, at
-/// most [`MOST_OF_EACH`] names of each.
+/// name: a pause in effect, an override for a date not yet past in any zone, with its id so it can
+/// be removed, and a queued run, at most [`MOST_OF_EACH`] of each.
 async fn read(pool: &PgPool, tasks: &[String], schedules: &[String]) -> sqlx::Result<Vec<(String, String)>> {
     sqlx::query_as(
         "(SELECT 'a pause of task'::text, name FROM downbeat.pause
@@ -39,8 +40,8 @@ async fn read(pool: &PgPool, tasks: &[String], schedules: &[String]) -> sqlx::Re
          (SELECT 'a pause of schedule', name FROM downbeat.pause
            WHERE kind = 'schedule' AND name <> ALL($2) AND (until IS NULL OR until > now()) ORDER BY name LIMIT $3)
          UNION ALL
-         (SELECT DISTINCT 'an override of schedule', schedule FROM downbeat.schedule_override
-           WHERE schedule <> ALL($2) AND date >= current_date - 1 ORDER BY 2 LIMIT $3)
+         (SELECT 'an override of schedule', format('%s (id %s)', schedule, override_id) FROM downbeat.schedule_override
+           WHERE schedule <> ALL($2) AND date >= current_date - 1 ORDER BY schedule, date LIMIT $3)
          UNION ALL
          (SELECT DISTINCT 'a queued run of task', task_name FROM downbeat.run
            WHERE status = 'queued' AND task_name <> ALL($1) ORDER BY 2 LIMIT $3)

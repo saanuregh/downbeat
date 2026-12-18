@@ -4,12 +4,11 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::CalendarDay;
+use downbeat::rpc::methods;
 use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::rpc::{Rpc, local_rpc_in};
-use support::{Database, SOON, eventually, finished, until_run, utc_today};
+use support::{Database, SOON, eventually, finished, finished_in_chain, until_run, utc_today};
 use uuid::Uuid;
 
 const READS_NO_DATE: &str = "tries_unless_already_done";
@@ -158,7 +157,7 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
         assert_eq!(made, 0, "{schedule}: the work was done, so the occurrence made no run");
     }
 
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_today()) }).await;
+    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
     for schedule in [READS_NO_DATE, READS_DATE] {
         let entry = calendar
             .entries
@@ -208,18 +207,9 @@ async fn a_run_its_link_started_counts_as_the_work_done() {
     let rpc = product(&database).await;
     let parent = rpc.start("hands_over_same", &json!(null)).send().await.unwrap().run_id();
     let chain = finished(&database.pool, parent, SOON).await.chain_id;
-    let linked = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run
-                         WHERE finished_at IS NOT NULL AND task_name = 'linked_unless_already_done' AND chain_id = '{chain}' AND status = 'succeeded')"
-    );
-    eventually(&database.pool, &linked, SOON).await;
-    let by: Uuid = sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'linked_unless_already_done' AND chain_id = $1",
-    )
-    .bind(chain)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let linked = finished_in_chain(&database.pool, "linked_unless_already_done", chain).await;
+    assert_eq!(linked.status, "succeeded", "{}", linked.reason);
+    let by = linked.run_id;
 
     fire(&database, "linked_unless_already_done").await;
     let recorded = format!(

@@ -5,13 +5,13 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::{Number, Text};
-use support::rpc::local_rpc;
-use support::{Database, SOON, eventually, finished, started_app};
+use support::rpc::fresh_local_rpc;
+use support::{SOON, eventually, finished, started_app};
 
 #[tokio::test]
 async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
@@ -58,12 +58,11 @@ async fn a_done_within_need_is_met_only_by_a_success_inside_the_window() {
 
 #[tokio::test]
 async fn a_backfill_run_does_not_meet_a_done_within_need() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let day = downbeat::date!("2030-01-07");
     // The need names a linked child in the backfill's chain, which takes no date and no input.
     let request = BackfillRequest::new("dated", day, day);
-    let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let _: Done = rpc.call(methods::BackfillsStart { request }).await;
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",

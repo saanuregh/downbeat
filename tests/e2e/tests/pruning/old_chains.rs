@@ -8,7 +8,9 @@ use super::chains;
 use downbeat::{InAppClient, measure};
 use downbeat_e2e::{definition, *};
 use sqlx::PgPool;
-use support::{App, Database, SOON, eventually, finished, finished_chain, started_app, until_run};
+use support::{
+    App, Database, SOON, age_every_chain, chain_of, eventually, finished, finished_chain, started_app, until_run,
+};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -34,10 +36,7 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
     ];
 
     // Everything is far past its retention; the second echo's callback has not been delivered.
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    age_every_chain(&database).await;
     sqlx::query(
         "INSERT INTO downbeat.run_delivery (run_id, deliver_after) VALUES ($1, now() + interval '1 day')
          ON CONFLICT (run_id) DO UPDATE SET deliver_after = excluded.deliver_after",
@@ -77,10 +76,7 @@ async fn the_latest_success_kept_is_the_one_overdue_checks_read() {
     .execute(&database.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    age_every_chain(&database).await;
 
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
 
@@ -100,10 +96,7 @@ async fn a_dry_run_that_ended_last_does_not_replace_the_latest_success() {
         .execute(&database.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    age_every_chain(&database).await;
 
     downbeat::measure::prune(&database.pool, definition()).await.unwrap();
 
@@ -132,14 +125,6 @@ async fn successes_in_their_own_chains(database: &Database, count: i64) -> Vec<U
     .await;
     app.stop();
     runs
-}
-
-async fn chain_of(database: &Database, run: Uuid) -> Uuid {
-    sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
-        .bind(run)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap()
 }
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {

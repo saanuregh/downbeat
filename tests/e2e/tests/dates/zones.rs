@@ -5,7 +5,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{CalendarDay, Report, StartRequest};
 use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::{definition, tells_today};
@@ -69,7 +69,7 @@ async fn the_report_counts_runs_by_local_day() {
         finished_at_local(&database, zone, yesterday, "23:50").await;
         finished_at_local(&database, zone, today, "00:10").await;
 
-        let report: Report = rpc.call(Request::ReportGet { days: Some(2) }).await;
+        let report: Report = rpc.call(methods::ReportGet { days: Some(2) }).await;
         if local_today(&database, zone).await != today {
             continue;
         }
@@ -89,7 +89,7 @@ async fn the_calendar_defaults_to_today_in_the_definitions_zone() {
     let rpc = in_zone(&database, ScheduleGroup::Base, zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
-        let day: CalendarDay = rpc.call(Request::CalendarGet { date: None }).await;
+        let day: CalendarDay = rpc.call(methods::CalendarGet { date: None }).await;
         if local_today(&database, zone).await != today {
             continue;
         }

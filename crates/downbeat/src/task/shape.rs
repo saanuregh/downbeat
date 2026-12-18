@@ -1,10 +1,11 @@
-//! [`Shape`]: how a [`TaskData`](super::TaskData) type is published, so a caller in another
+//! [`Shape`]: how a task's input or output type is published, so a caller in another
 //! language or a form knows what to send, and how its type names read as plain types.
 
 use serde::Serialize;
 use serde_json::Value;
 
-/// The published description of a [`TaskData`](super::TaskData) type.
+/// The published description of a task's input or output type: its fields when the type derives
+/// [`TaskData`](super::TaskData), its name alone otherwise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct Shape {

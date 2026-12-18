@@ -11,6 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Problems;
+use super::handles::{ScheduleRef, TaskRef, schedule_name_in, task_name, task_named};
 use super::record::{Successes, answered};
 use super::test_chain::{NewRun, TestChain};
 use crate::conditions::History;
@@ -19,8 +20,8 @@ use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::StartedBy;
 use crate::schedule::plan::{self, Decision};
-use crate::schedule::{CompiledSchedule, DayPlan, WindowTime, instant_of};
-use crate::task::{KeyedInput, Task};
+use crate::schedule::{CompiledSchedule, WindowTime, instant_of};
+use crate::task::KeyedInput;
 
 /// A definition's chains, played out by a test: start a chain with [`ChainTest::start`] or
 /// [`ChainTest::fire`], say how each run ends on the [`TestChain`] it returns, and ask what starts
@@ -28,7 +29,7 @@ use crate::task::{KeyedInput, Task};
 ///
 /// It keeps a clock, which every chain it started reads, and a record of every success a test
 /// gave, which every later run's conditions ask about: `latest_date_only`,
-/// `.unless_already_done()`, needs and a link's `.when_changed()`. A run is decided with the
+/// `.unless_already_done()`, needs, task waits and a link's `.when_changed()`. A run is decided with the
 /// successes recorded by the time it is decided at, so one decided at the end of its wait does not
 /// see a success the test gave after that time.
 #[derive(Debug, Clone)]
@@ -62,12 +63,13 @@ impl ChainTest {
         self
     }
 
-    /// A chain a person starts for `date`, with a task that takes no input, at the clock's time.
+    /// A chain a person starts for `date`, with a task that takes no input, at the clock's time. A
+    /// task named by its name takes `start_with(name, date, &Value::Null)`.
     ///
     /// # Panics
     ///
     /// As [`ChainTest::start_with`].
-    pub fn start<J: Task<Input = ()>>(&self, task: J, date: Date) -> TestChain {
+    pub fn start(&self, task: impl TaskRef<Input = ()>, date: Date) -> TestChain {
         self.start_with(task, date, &())
     }
 
@@ -78,18 +80,18 @@ impl ChainTest {
     ///
     /// When no pipeline names the task, the task is off in this deployment, or a start with this
     /// input would be refused: the engine refuses such a start, so no chain could begin.
-    pub fn start_with<J: Task>(&self, task: J, date: Date, input: &J::Input) -> TestChain {
-        let _ = task;
+    pub fn start_with<T: TaskRef>(&self, task: T, date: Date, input: &T::Input) -> TestChain {
         let mut shared = lock(&self.shared);
-        let registered = shared.task(J::NAME);
+        let registered = shared.task(&task_name(task));
+        let name = registered.spec.name;
         if let Some(reason) = registered.off() {
-            panic!("{}", reasons::off(J::NAME, reason));
+            panic!("{}", reasons::off(name, reason));
         }
         let value = serde_json::to_value(input).unwrap_or_else(|error| panic!("the input does not encode: {error}"));
         let KeyedInput { input, .. } = keyed(registered, value);
         let now = shared.clock;
         let run = NewRun {
-            task: J::NAME,
+            task: name,
             started_by: StartedBy::Person,
             schedule: None,
             input: Some(input),
@@ -100,10 +102,10 @@ impl ChainTest {
         TestChain::begin(Arc::clone(&self.shared), &mut shared, date, run)
     }
 
-    /// The chain the occurrence of `schedule` at `at` starts, as firing starts it: the schedule's
-    /// `.on` rule, its entry's `.instead_on` rules (a replaced occurrence makes no run, and a
-    /// replacement schedule makes one only on its rule's dates), its date picker and its task's
-    /// `dates` rule decide whether it makes a run and for which date, `.unless_already_done()`
+    /// The chain the occurrence of `schedule` at `at` starts, as firing starts it: its date's times
+    /// are its `.instead_on` times on a date one of those rules is true for, else its own; the
+    /// schedule's `.on` rule, its date picker and its task's `dates` rule decide whether it makes
+    /// a run and for which date, `.unless_already_done()`
     /// asks the record, and the schedule's window is stored on the run. `at` is a local time in
     /// the definition's zone or an instant, as [`ChainTest::clock_at`] takes it, and the clock
     /// moves to it, as the server fires the occurrence then.
@@ -112,51 +114,39 @@ impl ChainTest {
     ///
     /// # Panics
     ///
-    /// When there is no schedule by that name, it has no occurrence at `at`, or its rules, its
-    /// time functions or its task's input type fail.
-    pub fn fire(&self, schedule: &str, at: impl WindowTime) -> TestChain {
+    /// When there is no schedule by that name, it has no occurrence at `at` (such as its own time
+    /// on one of its special days), or its rules, its time functions or its task's input type fail.
+    pub fn fire(&self, schedule: impl ScheduleRef, at: impl WindowTime) -> TestChain {
         let mut shared = lock(&self.shared);
+        let schedule = schedule_name_in(&shared.registry, schedule);
         let at = instant_of(at, &shared.registry.zone).expect("fire needs a time, not None");
         shared.clock = at;
-        match firing(&shared, schedule, at) {
+        match firing(&shared, &schedule, at) {
             Fired::NoRun { date, task, reason } => TestChain::no_run(Arc::clone(&self.shared), date, task, reason),
             Fired::Run { date, run } => TestChain::begin(Arc::clone(&self.shared), &mut shared, date, run),
         }
     }
 
     /// The tasks linked after `task`, its direct followers, sorted by name.
-    pub fn followers_of<J: Task>(&self, task: J) -> Vec<&'static str> {
-        let _ = task;
-        self.followers_of_name(J::NAME)
-    }
-
-    /// The tasks linked after the task named `task`, its direct followers, sorted by name.
     ///
     /// # Panics
     ///
     /// When no pipeline names `task`.
-    pub fn followers_of_name(&self, task: &str) -> Vec<&'static str> {
+    pub fn followers_of(&self, task: impl TaskRef) -> Vec<&'static str> {
         let shared = lock(&self.shared);
-        let registered = shared.task(task);
+        let registered = shared.task(&task_name(task));
         shared.registry.children.get(registered.spec.name).cloned().unwrap_or_default()
     }
 
     /// Every task a run of `task` can lead to through links, nearest first, as the console's chain
     /// lists them, each once.
-    pub fn leads_to<J: Task>(&self, task: J) -> Vec<&'static str> {
-        let _ = task;
-        self.leads_to_name(J::NAME)
-    }
-
-    /// Every task a run of the task named `task` can lead to through links, nearest first, as the
-    /// console's chain lists them, each once.
     ///
     /// # Panics
     ///
     /// When no pipeline names `task`.
-    pub fn leads_to_name(&self, task: &str) -> Vec<&'static str> {
+    pub fn leads_to(&self, task: impl TaskRef) -> Vec<&'static str> {
         let shared = lock(&self.shared);
-        let registered = shared.task(task);
+        let registered = shared.task(&task_name(task));
         let mut reached = shared.registry.reachable_from(registered.spec.name);
         reached.remove(0);
         reached
@@ -178,9 +168,9 @@ impl Shared {
     ///
     /// # Panics
     ///
-    /// When no pipeline names it.
+    /// When no pipeline names it, listing the tasks that exist.
     pub(super) fn task(&self, name: &str) -> &RegisteredTask {
-        self.registry.task(name).unwrap_or_else(|| panic!("{name} is named in no pipeline of this definition"))
+        task_named(&self.registry, name)
     }
 
     /// A new run's id: counted from 1, so a reason that names a run reads the same in every test.
@@ -211,8 +201,8 @@ fn firing(shared: &Shared, schedule: &str, at: Timestamp) -> Fired {
         let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
         panic!("there is no schedule named {schedule}; the schedules are {}", names.join(", "));
     };
-    let occurrence = occurrence_at(compiled, at);
     let failed = |error: String| -> ! { panic!("{schedule} at {at}: {error}") };
+    let occurrence = occurrence_at(compiled, at).unwrap_or_else(|error| failed(error));
     let task = compiled.task;
     let decision = plan::decide(registry, compiled, &occurrence).unwrap_or_else(|error| failed(error));
     let Decision::Run { for_date } = decision else {
@@ -239,16 +229,24 @@ fn firing(shared: &Shared, schedule: &str, at: Timestamp) -> Fired {
 }
 
 /// The occurrence of `schedule` at `at`, on its local date or the day before, since a time a clock
-/// change skips falls on the next date.
-fn occurrence_at(schedule: &CompiledSchedule, at: Timestamp) -> crate::schedule::Occurrence {
+/// change skips falls on the next date. Each date fires at its own times ([`plan::fires_on`]),
+/// whatever its `.on` rule says, which deciding the occurrence asks next. An error is an
+/// `.instead_on` rule that panicked.
+///
+/// # Panics
+///
+/// When neither date has an occurrence at `at`.
+fn occurrence_at(schedule: &CompiledSchedule, at: Timestamp) -> Result<crate::schedule::Occurrence, String> {
     let date = schedule.zone.date(at);
-    let days = [date.yesterday().unwrap_or(date), date];
-    let mut found = days.iter().flat_map(|day| schedule.occurrences_on(*day, &DayPlan::Normal));
-    found.find(|occurrence| occurrence.at == at).unwrap_or_else(|| {
-        let times: Vec<String> =
-            schedule.occurrences_on(date, &DayPlan::Normal).iter().map(|o| o.local().time().to_string()).collect();
-        panic!("{} has no occurrence at {at}; its times on {date} are {}", schedule.name, times.join(", "))
-    })
+    let mut times_on_date = Vec::new();
+    for day in [date.yesterday().unwrap_or(date), date] {
+        let occurrences = schedule.occurrences_on(day, &plan::fires_on(schedule, day)?);
+        if let Some(found) = occurrences.iter().find(|occurrence| occurrence.at == at) {
+            return Ok(found.clone());
+        }
+        times_on_date = occurrences.iter().map(|o| o.local().time().to_string()).collect();
+    }
+    panic!("{} has no occurrence at {at}; its times on {date} are {}", schedule.name, times_on_date.join(", "))
 }
 
 /// A start's or a schedule's input, as the start stores it.

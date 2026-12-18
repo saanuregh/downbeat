@@ -65,7 +65,7 @@ async fn wake_runs_no_schedule_will_wake(pool: &PgPool, registry: &Registry) -> 
     let waiting: Vec<&str> = registry
         .tasks
         .values()
-        .filter(|task| task.spec.limits.waits_for_next_scheduled_time())
+        .filter(|task| task.spec.limits.if_not_ready_wait_for_next_scheduled_time())
         .map(|task| task.spec.name)
         .collect();
     let woken = runs::wake_parked_except(pool, &waiting).await?;

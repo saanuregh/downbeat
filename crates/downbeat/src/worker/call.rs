@@ -142,7 +142,7 @@ impl Limits {
     }
 
     /// The grace a stopped call gets: the task's, but at a shutdown no longer than the
-    /// definition's, which has to fit inside `stop_within`.
+    /// definition's, which has to fit inside `shutdown_within`.
     fn grace(&self, stop: &CallEnding, registry: &Registry) -> Duration {
         if matches!(stop, CallEnding::Interrupted { .. }) {
             self.time_to_stop.min(registry.settings.time_to_stop)
@@ -325,7 +325,7 @@ fn run_info(run: &RunRow) -> RunInfo {
     RunInfo {
         run_id: run.run_id,
         task: run.task_name.clone(),
-        retries_so_far: u32::try_from(run.failures).unwrap_or(0),
+        attempt: u32::try_from(run.failures).unwrap_or(0) + 1,
         due_at: run.due_at,
         for_date: run.for_date,
         dry_run: run.dry_run,

@@ -2,7 +2,7 @@
 //! does not start. No database, and no task function is called: each test says how each run ends.
 
 use downbeat::jiff::civil::Date;
-use downbeat::testing::{ChainTest, Waiting};
+use downbeat::testing::{ChainTest, Waiting, WaitingFor};
 use downbeat::time;
 
 use super::{date, utc};
@@ -98,7 +98,7 @@ fn the_day_report_waits_for_the_close_and_is_pointless_the_next_morning() {
         chain.waiting(),
         [Waiting {
             task: "day_report",
-            until: close,
+            for_what: WaitingFor::Time(close),
             reason: "Waiting until 2026-11-23 15:30, the earliest 2026-11-23's run may start (market_close).".into(),
         }]
     );

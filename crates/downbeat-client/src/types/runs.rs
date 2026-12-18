@@ -1,6 +1,7 @@
 //! Runs: a run's view and detail, its calls, a run in a few fields, and what a start did.
 
 use jiff::{Timestamp, civil::Date};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -115,6 +116,15 @@ impl RunView {
         let warned = self.status == RunStatus::Succeeded && !self.warnings.is_empty() && self.marked_by.is_none();
         let missed = self.status == RunStatus::Expired && !self.expired_quietly;
         (self.status == RunStatus::Failed || missed || warned) && !self.dry_run
+    }
+
+    /// The output read as `T`; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the output does not read as `T`.
+    pub fn output_as<T: DeserializeOwned>(&self) -> Result<Option<T>, serde_json::Error> {
+        self.output.as_ref().map(T::deserialize).transpose()
     }
 }
 

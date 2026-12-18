@@ -2,8 +2,8 @@
 //!
 //! It shows joins and `.map` on links, a `dates` rule with `not_before` and `start_by` times, a
 //! follower with a `dates` rule of its own, a task that only cares about the newest date, a task
-//! run twice for one date, and the other forms a schedule can take: in another zone, on days of
-//! the month, at another time on special days, in production only, slower in dev.
+//! run twice for one date, and the other forms a schedule can take: on days of the month, at other
+//! times on special days, in production only, slower in dev.
 
 use downbeat::jiff::tz::TimeZone;
 use downbeat::prelude::*;
@@ -138,7 +138,7 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
         .task(summarise_day)
         .dates(trading_days)
         .schedule(daily_at(time!("18:00")))
-        .schedule(daily_at(time!("07:30")).named("summarise_day_next_morning").for_previous_date());
+        .schedule(daily_at(time!("07:30")).label("next_morning").for_previous_date());
     pipeline.task(publish_summary).dates(trading_days).after(summarise_day);
     pipeline.task(close_ledger).schedule(daily_at(time!("23:30")));
     // A follower checks its own dates rule: the ledger closes every day, and only a trading day's
@@ -155,12 +155,11 @@ pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
     let polls = pipeline.task(poll_feed).keep_runs_for(2.days());
     match deployment {
         Deployment::Production => polls.schedule(every(1.minutes())),
-        Deployment::Dev => polls.schedule(every(15.minutes()).named("poll_feed_dev")),
+        Deployment::Dev => polls.schedule(every(15.minutes()).label("dev")),
     };
     // On a late-close day the quotes are still coming in at 16:00, so they are cleared later.
     pipeline
         .task(clear_intraday_quotes)
         .dates(trading_days)
-        .schedule(daily_at(time!("16:00")))
-        .instead_on(late_close_days, daily_at(time!("19:45")));
+        .schedule(daily_at(time!("16:00")).instead_on(late_close_days, time!("19:45")));
 }

@@ -6,44 +6,50 @@ use std::time::Duration;
 use super::Queue;
 use crate::units::format_duration;
 
-/// Every limit a task can set, with its default. A task starts from
-/// [`Limits::DEFAULT`], and its pipeline entry's setters change it.
+/// Every limit a task can set, with its default. A task starts from the defaults, and its pipeline
+/// entry's setters change it. A test reads each through the getter named as its setter, from
+/// [`CheckedTask::limits`](crate::testing::CheckedTask::limits).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Limits {
+#[non_exhaustive]
+pub struct Limits {
     /// The lane the run waits in. A worker serves chosen queues.
-    pub queue: Queue,
+    pub(crate) queue: Queue,
     /// Higher is picked first within a queue.
-    pub priority: i16,
+    pub(crate) priority: i16,
     /// The function is cancelled, then killed, after this long.
-    pub timeout: Duration,
+    pub(crate) timeout: Duration,
     /// How long the function and the programs it runs have to stop once asked (a timeout, a
     /// cancel), before they are killed. `None` takes the definition's `Settings::time_to_stop`. A
-    /// worker's shutdown never waits longer than the definition's, which `stop_within` bounds. A
+    /// worker's shutdown never waits longer than the definition's, which `shutdown_within` bounds. A
     /// lost lease kills at once.
-    pub time_to_stop: Option<Duration>,
-    /// How many more tries a run gets after a failed one, before it fails for good.
-    pub retries: u16,
+    pub(crate) time_to_stop: Option<Duration>,
+    /// How many more attempts a run gets after a failed one, before it fails for good.
+    pub(crate) retries: u16,
     /// The delay before a retry; `None` until the entry sets it, so `check` can tell a setting
-    /// from the default. Read it through [`Limits::retry_after`].
-    pub retry_after: Option<Backoff>,
+    /// from the default. Read it through `Limits::retry_after`.
+    pub(crate) retry_after: Option<Backoff>,
     /// Which failures deserve a retry; `None` until the entry sets it, as for `retry_after`. Read
-    /// it through [`Limits::retry_on`].
-    pub retry_on: Option<FailureSet>,
-    /// How a run whose function said `not_ready` waits before it is called again.
-    pub if_not_ready_wait: NotReadyWait,
+    /// it through `Limits::retry_on_kinds`.
+    pub(crate) retry_on: Option<FailureSet>,
+    /// How long a run whose function said `not_ready` waits before it is called again, unless it is
+    /// parked for the next scheduled time.
+    pub(crate) if_not_ready_wait: Duration,
+    /// A not-ready run that a scheduled time of the task can join waits for the next one instead
+    /// (`conditions::waits_for_next_scheduled_time`).
+    pub(crate) if_not_ready_wait_for_next_scheduled_time: bool,
     /// A run not started this long after it was due, or after it was created when that is later,
     /// ends `expired`.
-    pub start_within: Duration,
+    pub(crate) start_within: Duration,
     /// A run that ends `expired` needs no attention.
-    pub expire_quietly: bool,
+    pub(crate) expire_quietly: bool,
     /// What a run takes turns on: the same work, or with `one_at_a_time_per = field` that field's value.
-    pub turn: Turn,
+    pub(crate) turn: Turn,
     /// How long finished runs stay in the history.
-    pub keep_runs_for: Duration,
+    pub(crate) keep_runs_for: Duration,
     /// Also keep only this many of the newest chains the task started whose first run did not fail.
-    pub keep_chains_at_most: Option<u32>,
+    pub(crate) keep_chains_at_most: Option<u32>,
     /// Tell the product, once, when the task has not succeeded for this long.
-    pub expect_success_every: Option<Duration>,
+    pub(crate) expect_success_every: Option<Duration>,
 }
 
 impl Limits {
@@ -56,7 +62,8 @@ impl Limits {
         retries: 0,
         retry_after: None,
         retry_on: None,
-        if_not_ready_wait: NotReadyWait::After(Limits::DEFAULT_NOT_READY_WAIT),
+        if_not_ready_wait: Duration::from_mins(1),
+        if_not_ready_wait_for_next_scheduled_time: false,
         start_within: Duration::from_hours(24),
         expire_quietly: false,
         turn: Turn::SameWork,
@@ -65,34 +72,86 @@ impl Limits {
         expect_success_every: None,
     };
 
-    /// How long a run that is not ready waits when nothing else says: the default, and the wait of a
-    /// run that `NotReadyWait::NextScheduledTime` does not park.
-    pub(crate) const DEFAULT_NOT_READY_WAIT: Duration = Duration::from_mins(1);
+    /// The lane the run waits in.
+    pub fn queue(&self) -> Queue {
+        self.queue
+    }
 
-    /// Whether a not-ready run a schedule started waits, parked, for the task's next scheduled time.
-    pub(crate) fn waits_for_next_scheduled_time(&self) -> bool {
-        self.if_not_ready_wait == NotReadyWait::NextScheduledTime
+    /// Higher is picked first within a queue.
+    pub fn priority(&self) -> i16 {
+        self.priority
+    }
+
+    /// The function is cancelled, then killed, after this long.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// How many more attempts a run gets after a failed one.
+    pub fn retries(&self) -> u16 {
+        self.retries
+    }
+
+    /// Which failures are retried, the entry's or the default: every kind.
+    pub fn retry_on(&self) -> Vec<Failure> {
+        let kinds = self.retry_on_kinds();
+        [Failure::Error, Failure::Timeout, Failure::Crash].into_iter().filter(|kind| kinds.contains(*kind)).collect()
     }
 
     /// How long a not-ready run waits before it is called again, unless it is parked for the next
     /// scheduled time.
-    pub(crate) fn not_ready_delay(&self) -> Duration {
-        match self.if_not_ready_wait {
-            NotReadyWait::After(delay) => delay,
-            NotReadyWait::NextScheduledTime => Limits::DEFAULT_NOT_READY_WAIT,
+    pub fn if_not_ready_wait(&self) -> Duration {
+        self.if_not_ready_wait
+    }
+
+    /// Whether a not-ready run that a scheduled time of the task can join waits for the next one.
+    pub fn if_not_ready_wait_for_next_scheduled_time(&self) -> bool {
+        self.if_not_ready_wait_for_next_scheduled_time
+    }
+
+    /// A run not started this long after it was due ends `expired`.
+    pub fn start_within(&self) -> Duration {
+        self.start_within
+    }
+
+    /// Whether a run that ends `expired` needs no attention.
+    pub fn expire_quietly(&self) -> bool {
+        self.expire_quietly
+    }
+
+    /// The input field runs take turns on, or `None` when runs for the same work take turns.
+    pub fn one_at_a_time_per(&self) -> Option<&'static str> {
+        match self.turn {
+            Turn::SameWork => None,
+            Turn::OneAtATimePer(field) => Some(field.0),
         }
+    }
+
+    /// How long finished runs stay in the history.
+    pub fn keep_runs_for(&self) -> Duration {
+        self.keep_runs_for
+    }
+
+    /// How many of the newest chains the task started are kept, when the entry limits them.
+    pub fn keep_chains_at_most(&self) -> Option<u32> {
+        self.keep_chains_at_most
+    }
+
+    /// How long the task may go without a success before the product is told.
+    pub fn expect_success_every(&self) -> Option<Duration> {
+        self.expect_success_every
     }
 
     /// The delay before a retry when the entry sets none: 30 seconds doubling up to 10 minutes.
     const DEFAULT_RETRY_AFTER: Backoff = Backoff { first: Duration::from_secs(30), max: Duration::from_mins(10) };
 
     /// The delay before a retry, the entry's or the default.
-    pub(crate) fn retry_after(&self) -> Backoff {
+    pub fn retry_after(&self) -> Backoff {
         self.retry_after.unwrap_or(Limits::DEFAULT_RETRY_AFTER)
     }
 
     /// Which failures are retried, the entry's or the default: every kind.
-    pub(crate) fn retry_on(&self) -> FailureSet {
+    pub(crate) fn retry_on_kinds(&self) -> FailureSet {
         self.retry_on.unwrap_or(FailureSet::ALL)
     }
 
@@ -110,15 +169,15 @@ impl Limits {
         retry_after.first.saturating_mul(1 << doublings).min(retry_after.max)
     }
 
-    /// Whether a failure of this kind, after `retries_so_far` retries, gets another try.
-    fn retries_after(&self, kind: Failure, retries_so_far: u32) -> bool {
-        self.retry_on().contains(kind) && retries_so_far < u32::from(self.retries)
+    /// Whether a failure of this kind, after `retries_done` retries, gets another try.
+    fn retries_after(&self, kind: Failure, retries_done: u32) -> bool {
+        self.retry_on_kinds().contains(kind) && retries_done < u32::from(self.retries)
     }
 
-    /// The wait before the next try after a failure of this kind, after `retries_so_far` retries,
+    /// The wait before the next try after a failure of this kind, after `retries_done` retries,
     /// or `None` when the run fails for good.
-    pub(crate) fn wait_before_retry(&self, kind: Failure, retries_so_far: u32) -> Option<Duration> {
-        self.retries_after(kind, retries_so_far).then(|| self.wait_before(retries_so_far + 1))
+    pub(crate) fn wait_before_retry(&self, kind: Failure, retries_done: u32) -> Option<Duration> {
+        self.retries_after(kind, retries_done).then(|| self.wait_before(retries_done + 1))
     }
 
     /// Why these limits cannot work as written, for `check`.
@@ -148,7 +207,7 @@ impl Limits {
         // success reports the task overdue all the time.
         let zero = [
             ("timeout", Some(self.timeout)),
-            ("if_not_ready_wait", Some(self.not_ready_delay())),
+            ("if_not_ready_wait", Some(self.if_not_ready_wait())),
             ("start_within", Some(self.start_within)),
             ("time_to_stop", self.time_to_stop),
             ("keep_runs_for", Some(self.keep_runs_for)),
@@ -182,12 +241,30 @@ impl Limits {
         } else {
             format!("{} to {}", format_duration(*shortest), format_duration(*longest))
         };
-        let on = self.retry_on().describe();
+        let on = self.retry_on_kinds().describe();
         format!("{each}; up to {} tries on {on}, {apart} apart; {total}", self.tries())
     }
 
     /// The limits that differ from the defaults, in words, for `check` and the API.
     pub(crate) fn describe(&self) -> Vec<String> {
+        // No `..`: a new field does not compile until `check` prints it.
+        let Limits {
+            queue: _,
+            priority: _,
+            timeout: _,
+            time_to_stop: _,
+            retries: _,
+            retry_after: _,
+            retry_on: _,
+            if_not_ready_wait: _,
+            if_not_ready_wait_for_next_scheduled_time: _,
+            start_within: _,
+            expire_quietly: _,
+            turn: _,
+            keep_runs_for: _,
+            keep_chains_at_most: _,
+            expect_success_every: _,
+        } = self;
         let default = &Limits::DEFAULT;
         let mut lines = Vec::new();
         if self.queue != default.queue {
@@ -211,13 +288,14 @@ impl Limits {
                 format_duration(retry_after.max)
             ));
         }
-        if self.retry_on() != default.retry_on() {
-            lines.push(format!("retry on {}", self.retry_on().describe()));
+        if self.retry_on_kinds() != default.retry_on_kinds() {
+            lines.push(format!("retry on {}", self.retry_on_kinds().describe()));
         }
-        match self.if_not_ready_wait {
-            wait if wait == default.if_not_ready_wait => {}
-            NotReadyWait::After(delay) => lines.push(format!("if not ready wait {}", format_duration(delay))),
-            NotReadyWait::NextScheduledTime => lines.push("if not ready wait for the next scheduled time".to_owned()),
+        let wait = format_duration(self.if_not_ready_wait);
+        if self.if_not_ready_wait_for_next_scheduled_time {
+            lines.push(format!("if not ready wait for the next scheduled time, otherwise {wait}"));
+        } else if self.if_not_ready_wait != default.if_not_ready_wait {
+            lines.push(format!("if not ready wait {wait}"));
         }
         if self.start_within != default.start_within {
             lines.push(format!("start within {}", format_duration(self.start_within)));
@@ -236,26 +314,6 @@ impl Limits {
             lines.push(format!("expect success every {}", format_duration(every)));
         }
         lines
-    }
-}
-
-/// How a run whose function said `not_ready` waits before it is called again: a duration, or until
-/// the task's next scheduled time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum NotReadyWait {
-    /// Called again this long after the call.
-    After(Duration),
-    /// A run a schedule started waits until the next request for the same work wakes it: the task's
-    /// next scheduled time, or a person's start without options ("check now" also calls it). A run
-    /// started any other way waits one minute, as by default, because no scheduled time is sure to
-    /// wake it. Needs a `daily_at` schedule.
-    NextScheduledTime,
-}
-
-impl From<Duration> for NotReadyWait {
-    fn from(delay: Duration) -> Self {
-        NotReadyWait::After(delay)
     }
 }
 

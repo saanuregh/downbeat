@@ -13,6 +13,9 @@ use crate::task::Turn;
 use crate::units::format_duration;
 use crate::zone::IanaZone;
 
+mod task_waits;
+pub(crate) use task_waits::*;
+
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
 /// their start is shared by everything made in the same moment and only their end tells them apart.
 pub(crate) fn short(id: Uuid) -> String {
@@ -78,24 +81,13 @@ pub(crate) fn not_one_of(date: Date, rule: &str) -> String {
     format!("{date} is not one of {rule}")
 }
 
-/// An occurrence on `date`, a date its entry's `.instead_on` rule `rule` is true for, so these
-/// replacement schedules run instead.
-pub(crate) fn replaced(date: Date, rule: &str, replacements: &[String]) -> String {
-    let (runs, names) = match replacements {
-        [] => ("runs", "nothing".to_owned()),
-        [one] => ("runs", one.clone()),
-        [first @ .., last] => ("run", format!("{} and {last}", first.join(", "))),
-    };
-    format!("{date} is one of {rule}: {names} {runs} instead")
-}
-
 /// A run for `date`, a date the task's `dates` rule, `rule`, is false for.
 pub(crate) fn date_off(date: Date, rule: &str) -> String {
     format!("Skipped: {}.", not_one_of(date, rule))
 }
 
-/// Why Run now on schedule `schedule` is refused: its rule, or a replacement's, skips an occurrence
-/// now, for `reason`.
+/// Why Run now on schedule `schedule` is refused: its `.on` rule skips an occurrence now, for
+/// `reason`.
 pub(crate) fn run_now_skipped(schedule: &str, reason: &str, task: &str) -> String {
     format!(
         "schedule {schedule}'s rule skips an occurrence now: {reason}. To run {task} anyway, start the task itself."
@@ -162,6 +154,15 @@ fn local_time_to_the_second(at: Timestamp, zone: &IanaZone) -> String {
 /// A date and time in `zone`, for a time that may be on another day.
 pub(crate) fn local_time(at: Timestamp, zone: &IanaZone) -> String {
     zone.local(at).strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// Tasks' names for a sentence: `a`, `a and b`, `a, b and c`.
+pub(crate) fn task_names(tasks: &[&str]) -> String {
+    match tasks.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 pub(crate) fn need_unmet(task: &str, what: &str) -> String {
@@ -441,11 +442,18 @@ pub(crate) fn expired(
     let why = match (queued_because, last_reason) {
         (Some(QueuedBecause::Paused), _) => "it was paused",
         (Some(QueuedBecause::WaitingTurn), _) => "it was waiting its turn",
-        (Some(QueuedBecause::BackingOff | QueuedBecause::NotReady | QueuedBecause::ScheduledLater), Some(reason)) => {
-            reason.trim_end_matches('.')
-        }
+        (
+            Some(
+                QueuedBecause::BackingOff
+                | QueuedBecause::NotReady
+                | QueuedBecause::ScheduledLater
+                | QueuedBecause::WaitingForTask,
+            ),
+            Some(reason),
+        ) => reason.trim_end_matches('.'),
         (Some(QueuedBecause::BackingOff), None) => "it was waiting to try again",
         (Some(QueuedBecause::NotReady), None) => "it was not ready",
+        (Some(QueuedBecause::WaitingForTask), None) => "it was waiting for another task",
         _ => "no worker started it in time",
     };
     let (due, expires) = (zone.local(due_at), zone.local(expires_at));
@@ -517,6 +525,23 @@ mod tests {
                 .ends_with("one at a time per account.")
         );
     }
+    #[test]
+    fn a_start_that_would_wait_names_what_for_and_when_it_expires() {
+        let zone = IanaZone::parse("UTC").unwrap();
+        let date = jiff::civil::date(2026, 12, 17);
+        let at = "2026-12-17T23:30:00Z".parse().unwrap();
+        let latest = LatestStart { at, set_by: crate::dates::SetBy::StartBy("end_of_day") };
+        assert_eq!(
+            would_wait_for_tasks(&["insert_north"], date, Some(&latest), &zone),
+            "Would wait for insert_north to succeed for 2026-12-17; it expires at 23:30 (end_of_day) if insert_north \
+             has not."
+        );
+        assert_eq!(
+            would_wait_for_tasks(&["insert_north", "insert_south"], date, None, &zone),
+            "Would wait for insert_north and insert_south to succeed for 2026-12-17."
+        );
+    }
+
     #[test]
     fn a_warned_run_names_its_first_warning_unless_it_is_blank() {
         assert_eq!(succeeded_with_warnings(1, "rows skipped"), "Succeeded with a warning: rows skipped.");

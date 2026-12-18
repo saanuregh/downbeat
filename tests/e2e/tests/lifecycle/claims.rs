@@ -8,7 +8,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat_e2e::*;
 use support::{
-    App, Backlog, Database, SOON, eventually, finished, seed_backlog, seed_queued, start_one_of_turn, until_run,
+    App, Backlog, Database, SOON, eventually, finished, seed_backlog, seed_queued, sql, start_one_of_turn, until_run,
 };
 use uuid::Uuid;
 
@@ -275,7 +275,7 @@ async fn a_run_due_in_the_future_is_not_claimed_until_it_is_due() {
 
     let early = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(early, None, "a run not yet due is not claimed");
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    sql(&database, "UPDATE downbeat.run SET run_at = now() WHERE run_id = $1", run).await;
     let due = downbeat::measure::claim(&database.pool, "default", &tasks).await.unwrap();
     assert_eq!(due.map(|(claimed, _)| claimed), Some(run), "once due, it is claimed");
 }

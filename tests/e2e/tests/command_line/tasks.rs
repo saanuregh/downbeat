@@ -1,8 +1,6 @@
 //! `tasks`: the list of tasks, how to run one and what it does on a date, `day`, and the refusals
 //! that point to `tasks` when `run-once` or `start` names a task the definition lacks or none at all.
 
-use std::process::{Command, Stdio};
-
 use crate::support;
 
 /// The line `tasks` prints for `task`.
@@ -15,13 +13,8 @@ fn line_of<'a>(printed: &'a str, task: &str) -> &'a str {
 
 /// The test product's exit code and standard error.
 fn exit_and_error(args: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(args)
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+    let output = support::run_app(args, &[]);
+    (output.code, output.stderr)
 }
 
 #[test]

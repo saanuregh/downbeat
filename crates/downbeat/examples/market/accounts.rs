@@ -147,7 +147,7 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
             refreshes.schedule(daily_at(time!("07:33")));
         }
         Deployment::Dev => {
-            refreshes.schedule(daily_at(time!("07:34")).named("refresh_token_dev"));
+            refreshes.schedule(daily_at(time!("07:34")).label("dev"));
         }
     }
     // An if and an else: each link is taken only when its rule holds for the refresh's report. A
@@ -160,7 +160,7 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
         .schedule(ACCOUNT_IDS.map(|id| {
             daily_at(time!("08:00"))
                 .with_input(Account { broker: if id == 3 { Broker::South } else { Broker::North }, id })
-                .named(format!("sync_account_{id}"))
+                .label(id.to_string())
                 .on(weekdays)
         }))
         .needs(refresh_token.done_within(18.hours()));
@@ -172,14 +172,11 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
     let brokers = [(Broker::North, "north"), (Broker::South, "south")];
     pipeline.task(settle_trades).dates(settlement_days).not_before(books_closed).schedule(brokers.map(
         |(broker, name)| {
-            daily_at([time!("17:00"), time!("20:00")])
-                .with_input(broker)
-                .named(format!("settle_trades_{name}"))
-                .unless_already_done()
+            daily_at([time!("17:00"), time!("20:00")]).with_input(broker).label(name).unless_already_done()
         },
     ));
-    pipeline.task(expire_tokens).dates(trading_days).schedule(
-        brokers
-            .map(|(broker, name)| daily_at(time!("15:45")).with_input(broker).named(format!("expire_tokens_{name}"))),
-    );
+    pipeline
+        .task(expire_tokens)
+        .dates(trading_days)
+        .schedule(brokers.map(|(broker, name)| daily_at(time!("15:45")).with_input(broker).label(name)));
 }

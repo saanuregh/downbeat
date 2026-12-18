@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::types::{ErrorCode, StartRequest, Started};
+use crate::types::{ErrorCode, Preview, StartRequest, Started};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::{Code, Request, TaskDeclaration};
+use crate::{Code, Method, Previewable, Request, TaskDeclaration, methods};
 
 /// How long a call may take before it fails, so a server that never answers cannot hold the
 /// caller forever.
@@ -65,7 +65,7 @@ pub enum Error {
         #[source]
         source: Option<serde_json::Error>,
     },
-    /// The result is not the type the call was decoded as.
+    /// The result does not read as the method's answer.
     #[error("the result is not the type asked for")]
     UnexpectedResult(#[source] serde_json::Error),
     /// The input of a [`Client::start`] could not be written as JSON; nothing was sent.
@@ -123,8 +123,30 @@ impl Client {
         }
     }
 
-    /// Makes one call, and answers its result as JSON.
-    pub async fn call(&self, request: Request) -> Result<Value, Error> {
+    /// Makes one call and answers its result, typed by the method: a struct in
+    /// [`methods`](crate::methods) answers its own type, such as `RunView` for
+    /// [`RunsGet`](methods::RunsGet), and a [`Request`] answers JSON.
+    ///
+    /// ```
+    /// use downbeat_client::methods::RunsGet;
+    ///
+    /// async fn status(client: &downbeat_client::Client, id: uuid::Uuid) -> Result<(), downbeat_client::Error> {
+    ///     let run = client.call(RunsGet { id }).await?;
+    ///     println!("{:?}", run.status);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn call<M: Method>(&self, method: M) -> Result<M::Answer, Error> {
+        decode(self.send(method.into()).await?)
+    }
+
+    /// Asks what a call would do, as a [`Preview`]. It changes nothing.
+    pub async fn preview<M: Previewable>(&self, method: M) -> Result<Preview, Error> {
+        decode(self.send(method.into_preview()).await?)
+    }
+
+    /// Sends one call, and answers its result as JSON.
+    async fn send(&self, request: Request) -> Result<Value, Error> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut body = serde_json::to_value(&request).expect("a request is always JSON");
         body["jsonrpc"] = "2.0".into();
@@ -150,16 +172,10 @@ impl Client {
         }
     }
 
-    /// Makes one call, and decodes its result as `T`, such as `Page<RunView>` for `runs.list` or
-    /// `Preview` for a call with `preview: true`.
-    pub async fn call_as<T: DeserializeOwned>(&self, request: Request) -> Result<T, Error> {
-        serde_json::from_value(self.call(request).await?).map_err(Error::UnexpectedResult)
-    }
-
     /// Starts a task declared with [`declare_task!`](crate::declare_task), so the compiler checks the
     /// input. Await the result, optionally after setting the start's options, such as
-    /// `.priority(…)` or `.idempotency_key(…)`. It is `tasks.start` without `preview`; call that
-    /// with [`Client::call_as`] for a preview.
+    /// `.priority(…)` or `.idempotency_key(…)`. It is `tasks.start`; for a preview, pass
+    /// [`TasksStart`](methods::TasksStart) to [`Client::preview`].
     pub fn start<J: TaskDeclaration>(&self, _task: J, input: &J::Input) -> ClientStart<'_> {
         ClientStart {
             client: self,
@@ -196,15 +212,19 @@ impl<'a> IntoFuture for ClientStart<'a> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let request = Request::TasksStart {
+            let start = methods::TasksStart {
                 name: self.task.to_owned(),
                 request: self.request.map_err(Error::Input)?,
                 idempotency_key: self.key,
-                preview: false,
             };
-            self.client.call_as(request).await
+            self.client.call(start).await
         })
     }
+}
+
+/// A call's result, read as `T`.
+fn decode<T: DeserializeOwned>(result: Value) -> Result<T, Error> {
+    serde_json::from_value(result).map_err(Error::UnexpectedResult)
 }
 
 /// Reads a response body up to `max_bytes`, failing with [`Error::NotAnAnswer`] if larger.
@@ -234,7 +254,23 @@ fn is_this_machine(base_url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_this_machine;
+    use super::{Client, Error, is_this_machine};
+    use crate::methods::TasksList;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    // Polled once, without a runtime: a call that tried to connect could not finish here.
+    #[test]
+    fn a_call_over_plain_http_to_another_host_is_refused_before_it_connects() {
+        let client = Client::new("http://server.example", "the key");
+        let mut call = pin!(client.call(TasksList {}));
+        let Poll::Ready(answer) = call.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+            panic!("the call should be refused at once, not wait on the network");
+        };
+        let Err(Error::Unreachable(source)) = answer else { panic!("{answer:?}") };
+        assert!(source.is_builder(), "refused before any connection: {source:?}");
+    }
 
     #[test]
     fn only_loopback_addresses_are_this_machine() {

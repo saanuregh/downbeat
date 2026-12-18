@@ -35,6 +35,9 @@ pub(crate) struct ComparedHandOver {
     pub(crate) key: String,
     /// Keys what they handed over to an earlier run the same way.
     pub(crate) key_of: HandedOverKey,
+    /// The input hashes of the parent runs, in the link's order, which keep one input's
+    /// hand-overs apart from another's ([`crate::task_waits`]).
+    pub(crate) parent_input_hashes: Vec<Option<String>>,
 }
 
 /// Why the task's `accepts` rule did not accept a run's input.
@@ -57,11 +60,13 @@ pub(crate) enum NotEvaluated {
     LinkNotTaken { after: Vec<&'static str>, rule: String },
 }
 
-/// What a linked run's parents handed over: their tasks and outputs, in the link's order.
+/// What a linked run's parents handed over: their tasks, outputs and input hashes, in the link's
+/// order.
 #[derive(Debug)]
 pub(crate) struct HandedOver {
     pub(crate) tasks: Vec<String>,
     pub(crate) outputs: Vec<Value>,
+    pub(crate) input_hashes: Vec<Option<String>>,
 }
 
 /// Builds the run's input (for a linked run from what each parent handed over, in the link's
@@ -78,7 +83,7 @@ pub(crate) fn evaluate(
     let name = task.spec.name;
     let mut when_changed = None;
     let input = match parents {
-        Some(HandedOver { tasks, outputs }) => {
+        Some(HandedOver { tasks, outputs, input_hashes }) => {
             let link = task.link_after(&tasks).ok_or_else(|| {
                 NotEvaluated::BadInput(format!("no link of {name} follows {} any more", tasks.join(" and ")))
             })?;
@@ -92,7 +97,8 @@ pub(crate) fn evaluate(
             if !ignore_conditions && let Some(key_of) = link.when_changed {
                 let what = format!("the output types of the parents of {name}");
                 let key = caught_as_not_evaluated(&what, || key_of(&outputs))?.map_err(link_data_unfit)?;
-                when_changed = Some(ComparedHandOver { parents: link.parents.clone(), key, key_of });
+                let parents = link.parents.clone();
+                when_changed = Some(ComparedHandOver { parents, key, key_of, parent_input_hashes: input_hashes });
             }
             caught_as_not_evaluated(&format!("the link to {name}"), || (link.adapt)(outputs))?
                 .map_err(link_data_unfit)?
@@ -171,12 +177,13 @@ mod tests {
             pipeline: "reports".to_owned(),
             links: vec![link.into_link()],
             needs: Vec::new(),
+            waits: Vec::new(),
             schedules: Vec::new(),
         }
     }
 
     fn after_prices(output: u32) -> HandedOver {
-        HandedOver { tasks: vec![Prices::NAME.to_owned()], outputs: vec![json!(output)] }
+        HandedOver { tasks: vec![Prices::NAME.to_owned()], outputs: vec![json!(output)], input_hashes: vec![None] }
     }
 
     #[test]

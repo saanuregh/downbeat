@@ -289,12 +289,12 @@ fn by_the_input(_date: Date, deadline: &Deadline) -> Option<Timestamp> {
 /// Takes no date; its first call outlasts its latest start and fails, so its second may not start.
 #[task]
 pub async fn deadline_in_input(run: Run, deadline: Deadline) -> TaskResult<()> {
-    if run.retries_so_far() == 0 {
+    if run.attempt() == 1 {
         let left = deadline.at.map_or_default(|at| {
             std::time::Duration::try_from(at.duration_since(Timestamp::now())).unwrap_or_default()
         });
         tokio::time::sleep(left + std::time::Duration::from_millis(200)).await;
-        return Err(TaskError::msg("fails on purpose after its latest start"));
+        return fail("fails on purpose after its latest start");
     }
     Ok(())
 }
@@ -346,9 +346,9 @@ fn start_by_the_input(_date: Date, finish: &FinishBy) -> Option<Timestamp> {
 /// its first call fails after that long.
 #[task]
 pub async fn finishes_by_input(run: Run, finish: FinishBy) -> TaskResult<()> {
-    if run.retries_so_far() == 0 && finish.first_call_ms > 0 {
+    if run.attempt() == 1 && finish.first_call_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(finish.first_call_ms)).await;
-        return Err(TaskError::msg("fails on purpose"));
+        return fail("fails on purpose");
     }
     Ok(())
 }
@@ -356,10 +356,7 @@ pub async fn finishes_by_input(run: Run, finish: FinishBy) -> TaskResult<()> {
 pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     const FIRING: &[ScheduleGroup] = &[ScheduleGroup::Firing];
-    pipeline
-        .task(undated_today_off)
-        .dates(today_off)
-        .schedule(schedules.when_in(RULES, daily_at(time!("03:00")).named("undated_today_off")));
+    pipeline.task(undated_today_off).dates(today_off).schedule(schedules.when_in(RULES, daily_at(time!("03:00"))));
     pipeline.task(today_off_accepts_panics).dates(today_off).accepts(panics_when_asked);
     pipeline.task(market_dated).dates(market_open);
     pipeline.task(closes_the_market).dates(market_open);
@@ -369,7 +366,7 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(starts_by_midnight)
         .start_by(by_its_midnight)
-        .schedule(schedules.when_in(FIRING, every(10.minutes()).named("starts_by_midnight_today")));
+        .schedule(schedules.when_in(FIRING, every(10.minutes()).label("today")));
     pipeline.task(starts_by_midnight_quietly).start_by(by_its_midnight).expire_quietly();
     pipeline.task(follows_by_midnight).start_by(by_its_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).start_by(by_its_own_midnight).after(starts_by_midnight);
@@ -387,8 +384,8 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline
         .task(dated_clock)
         .dates(all_but_yesterday)
-        .schedule(schedules.when_in(FIRING, every(10.minutes()).named("dated_today")))
-        .schedule(schedules.when_in(FIRING, every(10.minutes()).named("dated_previous").for_previous_date()));
+        .schedule(schedules.when_in(FIRING, every(10.minutes()).label("dated_today")))
+        .schedule(schedules.when_in(FIRING, every(10.minutes()).label("dated_previous").for_previous_date()));
     pipeline.task(dated_parent);
     pipeline.task(dated_child).dates(odd_days).after(dated_parent);
     pipeline.task(odd_root).dates(odd_days);
@@ -406,8 +403,5 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(latest_only).latest_date_only();
     pipeline.task(latest_of_each).latest_date_only();
     pipeline.task(latest_of_each_lane).latest_date_only().one_at_a_time_per("lane");
-    pipeline
-        .task(yesterday_at_most)
-        .dates(before_today)
-        .schedule(schedules.when_in(RULES, daily_at(time!("03:00")).named("yesterday_at_most")));
+    pipeline.task(yesterday_at_most).dates(before_today).schedule(schedules.when_in(RULES, daily_at(time!("03:00"))));
 }

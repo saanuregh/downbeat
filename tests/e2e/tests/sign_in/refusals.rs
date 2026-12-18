@@ -19,7 +19,7 @@ fn logged(log: &str, action: &str) -> Vec<String> {
 async fn an_identity_token_that_is_not_valid_starts_no_session() {
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
+    provider.next("asha@example.com");
 
     let spoils = [Spoil::OtherKey, Spoil::OtherIssuer, Spoil::OtherAudience, Spoil::WrongNonce, Spoil::Expired];
     for spoil in spoils {
@@ -35,7 +35,7 @@ async fn an_identity_token_that_is_not_valid_starts_no_session() {
 async fn a_refused_sign_in_is_logged_and_explained() {
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "mallory@elsewhere.org".into();
+    provider.next("mallory@elsewhere.org");
     assert_eq!(sign_in(&console.base).await, Err(403));
 
     let refused = logged(&console.log(), "sign_in_refused");
@@ -43,7 +43,7 @@ async fn a_refused_sign_in_is_logged_and_explained() {
     assert!(refused[0].contains("WARN") && refused[0].contains("actor=\"mallory@elsewhere.org\""), "{}", refused[0]);
     assert!(refused[0].contains("reason=\"not in an allowed domain or group\""), "{}", refused[0]);
 
-    *provider.next_email.lock().unwrap() = "unverified@example.com".into();
+    provider.next("unverified@example.com");
     assert_eq!(sign_in(&console.base).await, Err(403));
     let refused = logged(&console.log(), "sign_in_refused");
     assert!(
@@ -65,7 +65,7 @@ async fn an_identity_token_signed_with_an_algorithm_other_than_rs256_is_refused(
     let database = Database::fresh().await;
     // The provider lists RS512 too, and signs with the RSA key it publishes.
     let (provider, console) = setup_listing(&database, BY_DOMAIN, &["RS256", "RS512"]).await;
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
+    provider.next("asha@example.com");
 
     *provider.next_spoil.lock().unwrap() = Some(Spoil::Rs512);
     assert_eq!(sign_in(&console.base).await, Err(401));
@@ -86,7 +86,7 @@ async fn a_provider_that_does_not_list_rs256_stops_the_server_from_starting() {
 async fn an_identity_token_with_no_email_is_refused() {
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
+    provider.next("asha@example.com");
 
     *provider.next_spoil.lock().unwrap() = Some(Spoil::NoEmail);
     assert!(sign_in(&console.base).await.is_err(), "a token with no email claim signed someone in");
@@ -99,10 +99,9 @@ async fn an_error_from_the_identity_provider_is_logged_explained_and_clears_the_
     let (_provider, console) = setup(&database, BY_DOMAIN).await;
     let base = &console.base;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let to_provider = http.get(format!("{base}/auth/sign-in?return=/runs")).send().await.unwrap();
-    let [pending] = set_cookies(&to_provider, SIGN_IN).try_into().unwrap();
+    let (pending, authorize) = fake_provider::begin_sign_in(base, "/runs").await;
     let pending = pending.split(';').next().unwrap().to_owned();
-    let authorize = reqwest::Url::parse(to_provider.headers()["location"].to_str().unwrap()).unwrap();
+    let authorize = reqwest::Url::parse(&authorize).unwrap();
     let state = authorize.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
 
     // What the provider sends back when the person declines (RFC 6749 §4.1.2.1).

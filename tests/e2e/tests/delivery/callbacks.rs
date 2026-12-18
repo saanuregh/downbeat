@@ -6,11 +6,11 @@ use crate::support;
 use std::sync::{Arc, Mutex};
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{Done, MarkSucceededRequest};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::MarkSucceededRequest;
 use downbeat_e2e::*;
-use support::rpc::{input, local_rpc};
-use support::{App, Database, SOON, delivered, eventually, finished, started_app};
+use support::rpc::{fresh_local_rpc, input};
+use support::{App, Database, SOON, delivered, eventually, finished, pending_event, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -73,16 +73,9 @@ async fn a_refused_delivery_comes_round_again_after_five_minutes() {
 async fn an_event_recorded_more_than_a_day_ago_is_dropped_without_a_call() {
     let database = Database::fresh().await;
     let app = App::start(&database);
-    let event: i64 = sqlx::query_scalar(
-        "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
-         VALUES (now() - interval '2 days', 'test', 'event',
-                 '{\"event\": \"database_unreachable\", \"worker\": \"w\"}') RETURNING audit_id),
-         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
-         SELECT audit_id FROM a",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let event =
+        pending_event(&database.pool, serde_json::json!({ "event": "database_unreachable", "worker": "w" }), "2 days")
+            .await;
 
     eventually(
         &database.pool,
@@ -135,8 +128,7 @@ async fn a_dry_run_is_delivered_as_a_dry_run() {
 
 #[tokio::test]
 async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     // Each finished-run delivery waits three seconds first: time to mark the run meanwhile.
     std::fs::write(rpc.app.finished_dir.join("slow"), "").unwrap();
 
@@ -151,7 +143,7 @@ async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked
     )
     .await;
     let request = MarkSucceededRequest::new("fixed by hand");
-    rpc.client.call_as::<Done>(Request::RunsMarkSucceeded { id: run, request, preview: false }).await.unwrap();
+    rpc.client.call(methods::RunsMarkSucceeded { id: run, request }).await.unwrap();
 
     assert_eq!(delivered(&rpc.app.finished_dir.join(run.to_string()), SOON).await, "failed");
     let marked = delivered(&rpc.app.finished_dir.join(format!("{run}:marked")), SOON).await;
@@ -173,15 +165,12 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
         .execute(&database.pool)
         .await
         .unwrap();
-    let event: i64 = sqlx::query_scalar(
-        "WITH a AS (INSERT INTO downbeat.audit (actor, action, detail)
-         VALUES ('test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w-1\"}') RETURNING audit_id),
-         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
-         SELECT audit_id FROM a",
+    let event = pending_event(
+        &database.pool,
+        serde_json::json!({ "event": "database_unreachable", "worker": "w-1" }),
+        "0 seconds",
     )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    .await;
 
     downbeat::measure::deliver_callbacks(&database.pool, definition_without_callbacks()).await.unwrap();
 
@@ -244,7 +233,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let seen: Arc<Mutex<Vec<(Uuid, i64, bool)>>> = Arc::default();
     let mut definition = definition_without_callbacks();
     let (url, record) = (database.url.clone(), Arc::clone(&seen));
-    definition.on_event(move |delivery: downbeat::EventDelivery| {
+    definition = definition.on_event(move |delivery: downbeat::EventDelivery| {
         let (url, record) = (url.clone(), Arc::clone(&record));
         async move {
             use sqlx::Connection;
@@ -329,8 +318,7 @@ async fn events_reach_on_event_and_an_unknown_event_waits_until_stale() {
 
 #[tokio::test]
 async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let failed = rpc.start_task_with("panics", input(())).await;
     finished(&database.pool, failed.run_id(), SOON).await;
     let read_when = |id: String, wanted: &'static str| {
@@ -351,6 +339,6 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
         .await
         .unwrap();
     let mark = MarkSucceededRequest::new("fixed by hand");
-    rpc.call::<Done>(Request::RunsMarkSucceeded { id: failed.run_id(), request: mark.clone(), preview: false }).await;
+    rpc.call(methods::RunsMarkSucceeded { id: failed.run_id(), request: mark.clone() }).await;
     read_when(format!("{}:marked", failed.run_id()), "succeeded").await;
 }

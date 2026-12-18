@@ -4,11 +4,11 @@
 use crate::support;
 
 use downbeat::rpc::types::ErrorCode;
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
-use support::rpc::{input, local_rpc, refusal, refusal_message, start_call};
-use support::{Database, SOON, finished};
+use support::rpc::{fresh_local_rpc, input, refusal, refusal_message, start_call};
+use support::{SOON, finished};
 
 /// Posts one raw `method` call with `params`; it must be refused as invalid params. Answers its
 /// message.
@@ -22,8 +22,7 @@ async fn invalid_params(rpc: &support::rpc::Rpc, method: &str, params: &Value) -
 
 #[tokio::test]
 async fn inputs_are_checked_strictly_and_for_size() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     // A field sent as null is not an unknown field.
     let with_null = rpc.start_task_with("echo", input(json!({ "text": "x", "note": null }))).await;
@@ -42,8 +41,7 @@ async fn inputs_are_checked_strictly_and_for_size() {
 
 #[tokio::test]
 async fn a_request_with_a_field_it_does_not_have_is_refused_and_names_it() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     for (method, params, field) in [
         ("tasks.start", json!({ "name": "echo", "request": { "input": { "text": "x" }, "priorty": 5 } }), "priorty"),
         (
@@ -86,10 +84,9 @@ async fn a_request_with_a_field_it_does_not_have_is_refused_and_names_it() {
 
 #[tokio::test]
 async fn a_name_with_a_space_or_a_slash_is_looked_up_as_it_is() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     for name in ["no such task", "no/such?task"] {
-        let refused = rpc.refused(Request::TasksGet { name: name.into() }).await;
+        let refused = rpc.refused(methods::TasksGet { name: name.into() }).await;
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::NotFound)), "{name}: {refused}");
         assert!(refused.to_string().contains(name), "{refused}");
     }

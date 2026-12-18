@@ -4,13 +4,13 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    Done, ErrorCode, Page, PageRequest, PauseKind, PauseRequest, Preview, QueueView, QueuedBecause, TaskView,
+    Done, ErrorCode, PageRequest, PauseKind, PauseRequest, Preview, QueueView, QueuedBecause, TaskView,
 };
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::Database;
-use support::rpc::{LOCAL, local_rpc, local_rpc_without_worker, pause, refusal, resume};
+use support::rpc::{LOCAL, fresh_local_rpc, local_rpc_without_worker, pause, refusal, refusal_message, resume};
 
 /// Every kind of pause, and the name each test pauses.
 const TARGETS: [(PauseKind, Option<&str>); 4] = [
@@ -30,8 +30,7 @@ async fn pause_rows(database: &Database) -> i64 {
 
 #[tokio::test]
 async fn a_pause_without_a_note_an_end_or_a_name_is_refused() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let past = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5);
     let refused = [
         PauseRequest::new("").until_resumed(),
@@ -56,27 +55,25 @@ async fn a_pause_without_a_note_an_end_or_a_name_is_refused() {
 
 #[tokio::test]
 async fn pauses_are_one_resource() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let list = |limit, cursor| Request::PausesList { page: PageRequest { limit, cursor } };
+    let (_database, rpc) = fresh_local_rpc().await;
+    let list = |limit, cursor| methods::PausesList { page: PageRequest { limit, cursor } };
 
     for (kind, name) in TARGETS {
         let name = name.map(String::from);
-        let previewed: Preview =
-            rpc.call(Request::PausesAdd { kind, name, request: maintenance(), preview: true }).await;
+        let previewed: Preview = rpc.preview(methods::PausesAdd { kind, name, request: maintenance() }).await;
         assert!(!previewed.effects.is_empty(), "{kind:?}: a preview says what it would do");
     }
-    let previewed_only: Page<Value> = rpc.call(list(None, None)).await;
+    let previewed_only = rpc.call(list(None, None)).await;
     assert!(previewed_only.items.is_empty(), "a preview pauses nothing");
 
     for (kind, name) in TARGETS {
         let _: Done = rpc.call(pause(kind, name, maintenance())).await;
     }
-    let first: Page<Value> = rpc.call(list(Some(3), None)).await;
+    let first = rpc.call(list(Some(3), None)).await;
     let cursor = first.next_cursor.clone().expect("a second page");
-    let second: Page<Value> = rpc.call(list(Some(3), Some(cursor))).await;
+    let second = rpc.call(list(Some(3), Some(cursor))).await;
     assert_eq!(second.next_cursor, None);
-    let everything = &first.items[0];
+    let everything = serde_json::to_value(&first.items[0]).unwrap();
     assert_eq!(
         (&everything["kind"], &everything["pause"]["paused_by"]),
         (&json!("all"), &json!(LOCAL)),
@@ -87,6 +84,7 @@ async fn pauses_are_one_resource() {
         .iter()
         .chain(&second.items)
         .map(|item| {
+            let item = serde_json::to_value(item).unwrap();
             let text = |value: &Value| value.as_str().unwrap().to_owned();
             (text(&item["kind"]), text(&item["name"]), text(&item["pause"]["note"]))
         })
@@ -108,7 +106,7 @@ async fn pauses_are_one_resource() {
         let again = rpc.refused(resume(kind, name)).await;
         assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::Conflict)), "{kind:?} again: {again}");
     }
-    let after_resuming: Page<Value> = rpc.call(list(None, None)).await;
+    let after_resuming = rpc.call(list(None, None)).await;
     assert!(after_resuming.items.is_empty(), "every pause was lifted: {after_resuming:?}");
     let unknown_kind = r#"{"jsonrpc":"2.0","id":1,"method":"pauses.add","params":
         {"kind":"everything","name":"echo","request":{"note":"maintenance","until_resumed":true}}}"#;
@@ -118,14 +116,13 @@ async fn pauses_are_one_resource() {
 
 #[tokio::test]
 async fn the_tasks_and_queues_lists_show_their_pauses() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let held = |note: &str| PauseRequest::new(note).until_resumed();
     let _: Done = rpc.call(pause(PauseKind::Task, Some("echo"), held("task held"))).await;
     let _: Done = rpc.call(pause(PauseKind::Queue, Some("default"), held("queue held"))).await;
 
-    let tasks: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
-    let queues: Vec<QueueView> = rpc.call(Request::QueuesList {}).await;
+    let tasks: Vec<TaskView> = rpc.call(methods::TasksList {}).await;
+    let queues: Vec<QueueView> = rpc.call(methods::QueuesList {}).await;
 
     let task_note = |name: &str| {
         let task = tasks.iter().find(|task| task.name == name).unwrap();
@@ -144,17 +141,15 @@ async fn the_tasks_and_queues_lists_show_their_pauses() {
 
 #[tokio::test]
 async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let admin = &rpc.client;
     let pause = PauseRequest::new("testing").until_resumed();
 
     for (kind, name) in [(PauseKind::Queue, "default"), (PauseKind::Schedule, "report")] {
         let name = Some(name.to_owned());
         let request = pause.clone();
-        let put = Request::PausesAdd { kind, name: name.clone(), request, preview: false };
-        admin.call_as::<Done>(put).await.unwrap();
-        admin.call_as::<Done>(Request::PausesRemove { kind, name }).await.unwrap();
+        admin.call(methods::PausesAdd { kind, name: name.clone(), request }).await.unwrap();
+        admin.call(methods::PausesRemove { kind, name }).await.unwrap();
     }
 
     let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
@@ -204,8 +199,7 @@ async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_c
 
 #[tokio::test]
 async fn resuming_a_pause_that_has_ended_is_a_conflict() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
          VALUES ('task', 'echo', now() - interval '1 minute', 'someone', 'over')",
@@ -213,7 +207,7 @@ async fn resuming_a_pause_that_has_ended_is_a_conflict() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let refused = rpc.refused(Request::PausesRemove { kind: PauseKind::Task, name: Some("echo".into()) }).await;
+    let refused = rpc.refused(methods::PausesRemove { kind: PauseKind::Task, name: Some("echo".into()) }).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
 }
 
@@ -229,14 +223,51 @@ async fn a_server_warns_once_at_start_about_pauses_overrides_and_queued_runs_of_
         sqlx::query(statement).execute(&database.pool).await.unwrap();
     }
     support::seed_queued(&database, "old_report", 2).await;
+    let override_id: i64 = sqlx::query_scalar("SELECT override_id FROM downbeat.schedule_override")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
 
     let server = support::App::logging(&database, &["server"], ScheduleGroup::Base);
     server.wait_until_logged("server started").await;
-    let expected = "the database holds a pause of task renamed_away, a pause of schedule gone_daily, an override of \
-                    schedule gone_weekly, a queued run of task old_report, which name tasks or schedules this build \
-                    does not have. A newer build running beside this one may have them";
-    server.wait_until_logged(expected).await;
+    let expected = format!(
+        "the database holds a pause of task renamed_away, a pause of schedule gone_daily, an override of \
+                    schedule gone_weekly (id {override_id}), a queued run of task old_report, which name tasks or schedules this build \
+                    does not have. A newer build running beside this one may have them"
+    );
+    server.wait_until_logged(&expected).await;
     let log = server.stop_and_read_log();
     assert_eq!(log.matches("which name tasks or schedules").count(), 1, "one warning: {log}");
     assert!(!log.contains("task echo"), "a task this build has is not listed: {log}");
+}
+
+#[tokio::test]
+async fn a_pause_on_a_removed_schedule_can_be_resumed() {
+    let database = Database::fresh().await;
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'gone_daily', 'test', 'n')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    let unknown = "there is no schedule named gone_daily";
+
+    let refused = rpc.refused(pause(PauseKind::Schedule, Some("gone_daily"), maintenance())).await;
+    assert_eq!(refusal_message(&refused), unknown, "a pause is not added on a removed schedule");
+
+    let _: Done = rpc.call(resume(PauseKind::Schedule, Some("gone_daily"))).await;
+    assert_eq!(pause_rows(&database).await, 0);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.audit WHERE action = 'resume' AND schedule = 'gone_daily' AND actor = $1",
+    )
+    .bind(LOCAL)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+
+    let again = rpc.refused(resume(PauseKind::Schedule, Some("gone_daily"))).await;
+    assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::NotFound)), "{again}");
+    assert_eq!(refusal_message(&again), unknown);
 }

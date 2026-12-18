@@ -16,28 +16,28 @@ async fn rebuild_search_index(run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Exists to show a retry in the demo: the first try fails, the retry succeeds.
+/// Exists to show a retry in the demo: the first attempt fails, the retry succeeds.
 #[task]
 pub(crate) async fn fails_once(run: Run) -> TaskResult<()> {
-    if run.retries_so_far() == 0 {
-        return Err(TaskError::msg("the first try fails on purpose"));
+    if run.attempt() == 1 {
+        return fail("the first attempt fails on purpose");
     }
-    run.progress(format!("succeeded on retry {}", run.retries_so_far()));
+    run.progress(format!("succeeded on retry {}", run.attempt() - 1));
     Ok(())
 }
 
-/// Exists to show a timeout in the demo: the first try runs past its three seconds and is
-/// tried again, and the retry returns at once.
+/// Exists to show a timeout in the demo: the first attempt runs past its three seconds and is
+/// called again, and the retry returns at once.
 #[task]
 pub(crate) async fn times_out_once(run: Run) -> TaskResult<()> {
-    if run.retries_so_far() == 0 {
+    if run.attempt() == 1 {
         run.progress("sleeping for 10 seconds");
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
-            () = run.until_asked_to_stop() => return Err(TaskError::msg("stopped on request")),
+            () = run.until_asked_to_stop() => return fail("stopped on request"),
         }
     }
-    run.progress(format!("done on retry {}", run.retries_so_far()));
+    run.progress(format!("done on retry {}", run.attempt() - 1));
     Ok(())
 }
 

@@ -6,13 +6,13 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{ChainView, PipelineView};
 use downbeat_e2e::chain_tasks::{first_writer, rolls_up, second_writer};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::rpc::local_rpc;
-use support::{Database, Finished, SOON, eventually, finished, started_app};
+use support::{Database, Finished, SOON, count_in_chain, finished, finished_in_chain, started_app};
 use uuid::Uuid;
 
 /// The one run of `rolls_up` in this chain once it has finished, with its stored input and the
@@ -24,17 +24,7 @@ async fn rollup_in(database: &Database, chain: Uuid) -> (Finished, Option<Value>
 /// The one run of `task` in this chain once it has finished, with its stored input and the tasks
 /// of its parent runs.
 async fn finished_in(database: &Database, task: &str, chain: Uuid) -> (Finished, Option<Value>, Vec<String>) {
-    let one_finished = format!(
-        "SELECT count(*) = 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = '{task}' AND chain_id = '{chain}'"
-    );
-    eventually(&database.pool, &one_finished, SOON).await;
-    let run: Finished =
-        sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 AND chain_id = $2")
-            .bind(task)
-            .bind(chain)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let run = finished_in_chain(&database.pool, task, chain).await;
     let (input, parents): (Option<Value>, Vec<String>) = sqlx::query_as(
         "SELECT h.input, ARRAY(SELECT p.task_name FROM downbeat.run p WHERE p.finished_at IS NOT NULL AND p.run_id = ANY(h.parents))
            FROM downbeat.run h WHERE h.finished_at IS NOT NULL AND h.run_id = $1",
@@ -44,15 +34,6 @@ async fn finished_in(database: &Database, task: &str, chain: Uuid) -> (Finished,
     .await
     .unwrap();
     (run, input, parents)
-}
-
-/// How many runs of `rolls_up`, finished or not, the chain holds.
-async fn rollups_in(database: &Database, chain: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'rolls_up' AND chain_id = $1")
-        .bind(chain)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap()
 }
 
 /// Waits for a writer's run, which must succeed.
@@ -85,13 +66,13 @@ async fn each_writers_chain_creates_its_own_rollup_with_its_own_input() {
     assert_eq!((rollup.status.as_str(), rollup.started_by.as_str()), ("succeeded", "link"), "{rollup:?}");
     assert_eq!(input, Some(json!({ "text": "rolled bse" })), "after second_writer, mapped");
     assert_eq!(parents, ["second_writer"]);
-    assert_eq!(rollups_in(&database, first.chain_id).await, 1);
-    assert_eq!(rollups_in(&database, second.chain_id).await, 1);
+    assert_eq!(count_in_chain(&database.pool, "rolls_up", first.chain_id).await, 1);
+    assert_eq!(count_in_chain(&database.pool, "rolls_up", second.chain_id).await, 1);
 
-    let chain: ChainView = rpc.call(Request::ChainsGet { id: second.chain_id }).await;
+    let chain: ChainView = rpc.call(methods::ChainsGet { id: second.chain_id }).await;
     let node = chain.nodes.iter().find(|node| node.task == "rolls_up").unwrap();
     assert_eq!(node.parents, ["second_writer"], "the chain shows the link that created the child");
-    let pipeline: PipelineView = rpc.call(Request::PipelinesGet { name: "chain_rules".into() }).await;
+    let pipeline: PipelineView = rpc.call(methods::PipelinesGet { name: "chain_rules".into() }).await;
     let node = pipeline.tasks.iter().find(|node| node.task == "rolls_up").unwrap();
     let links: Vec<(Vec<String>, Option<String>)> =
         node.links.iter().map(|link| (link.parents.clone(), link.when.clone())).collect();

@@ -9,7 +9,7 @@ use downbeat_e2e::*;
 use super::{HISTORY_DAYS, RUNS_A_DAY, summary, worker_after_its_first_prune};
 use crate::support::rpc::local_rpc_without_worker;
 use crate::support::{Database, eventually, seed_history};
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::TaskView;
 
 /// What the database has done so far: the WAL written by the whole cluster, and the statements
@@ -53,7 +53,7 @@ async fn an_hourly_prune_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let tasks: Vec<TaskView> = rpc.client.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<TaskView> = rpc.client.call(methods::TasksList {}).await.unwrap();
     let tasks: Vec<String> = tasks.into_iter().map(|task| task.name).collect();
     drop(rpc.app);
     seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;

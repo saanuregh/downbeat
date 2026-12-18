@@ -5,23 +5,21 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::Done;
+use downbeat::rpc::methods;
 use downbeat_e2e::runtime_tasks::checkpoints_marks_then_waits;
 use downbeat_e2e::*;
-use support::rpc::{input, local_rpc};
+use support::rpc::{fresh_local_rpc, input};
 use support::{App, Database, SOON, eventually, finished, started_app, until_run};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let marker = std::env::temp_dir().join(format!("asked-{}", Uuid::new_v4()));
 
     let started = rpc.start_task_with("stops_when_asked", input(&Text { text: marker.display().to_string() })).await;
     until_run(&database.pool, started.run_id(), "calls > 0").await;
-    rpc.call::<Done>(Request::RunsCancel { id: started.run_id(), preview: false }).await;
+    rpc.call(methods::RunsCancel { id: started.run_id() }).await;
 
     let done = finished(&database.pool, started.run_id(), SOON).await;
     let asked = marker.exists();
@@ -60,12 +58,7 @@ async fn a_run_being_prepared_at_shutdown_goes_back_to_the_queue_uncounted() {
 async fn a_run_interrupted_after_storing_its_first_checkpoint_says_it_continues_from_it() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let marker = app.finished_dir.join("checkpointed");
 
     let run =

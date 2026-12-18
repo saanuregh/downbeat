@@ -6,7 +6,7 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done, Started};
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
@@ -24,11 +24,11 @@ async fn start_backfill(
 ) -> i64 {
     let request = BackfillRequest::new(task, date(from), date(to)).schedule(schedule);
     let request = if continue_on_failure { request.continue_on_failure() } else { request };
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     started.id.expect("a backfill's id")
 }
 
-const BACKFILLED_DAY: (&str, &str) = ("backfilled_day", "backfilled_on_the_31st");
+const BACKFILLED_DAY: (&str, &str) = ("backfilled_day", "backfilled_day_backfilled_on_the_31st");
 
 /// The id of the backfill's run, once it has created one.
 async fn backfill_run(pool: &PgPool) -> Uuid {
@@ -99,7 +99,7 @@ async fn a_backfill_run_is_due_now_and_never_joins_queued_work() {
     .unwrap();
     assert_eq!(queued_runs, 2, "the backfill's run did not join the same work already queued");
 
-    let _: Done = rpc.call(Request::RunsCancel { id: run, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsCancel { id: run }).await;
     assert_eq!(finished(pool, run, SOON).await.status, "cancelled");
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
@@ -126,9 +126,17 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("expired")), "{reason:?}");
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // A backfill started after the failure starts its date in a later pass of the driver.
+    start_backfill(&rpc, BACKFILLED_DAY, "2030-05-31", "2030-05-31", false).await;
+    eventually(
+        pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'backfilled_day' AND for_date = '2030-05-31')",
+        SOON,
+    )
+    .await;
     let later: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'backfilled_day'",
+        "SELECT count(*) FROM downbeat.run
+          WHERE finished_at IS NULL AND task_name = 'backfilled_day' AND for_date <> '2030-05-31'",
     )
     .fetch_one(pool)
     .await
@@ -142,7 +150,14 @@ async fn an_error_starting_a_date_fails_the_backfill() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let id = start_backfill(&rpc, ("on_a_panicking_rule", "dates_rule_panics"), "2030-01-01", "2030-12-31", true).await;
+    let id = start_backfill(
+        &rpc,
+        ("on_a_panicking_rule", "on_a_panicking_rule_dates_rule_panics"),
+        "2030-01-01",
+        "2030-12-31",
+        true,
+    )
+    .await;
 
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
@@ -297,7 +312,7 @@ async fn a_backfill_stops_at_a_past_date_still_not_ready_after_its_ready_by() {
     let pool = &database.pool;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let request = BackfillRequest::new("waits_for_the_next_time", date("2026-01-01"), date("2026-01-03"));
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
 
     wait_for_state(pool, id, "failed").await;

@@ -5,10 +5,10 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    AuditEntry, CalendarDay, Done, ErrorCode, OverrideRequest, Page, PageRequest, PauseKind, Preview, RunView,
-    RunsQuery, ScheduleView, StartRequest, Started,
+    AuditEntry, Done, ErrorCode, OverrideRequest, Page, PageRequest, PauseKind, Preview, RunsQuery, StartRequest,
+    Started,
 };
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::ScheduleGroup;
 use jiff::civil::Date;
 use serde_json::json;
@@ -18,14 +18,13 @@ use support::{Database, utc_today};
 /// What running `schedule` now would do, starting nothing.
 async fn preview_run_now(rpc: &Rpc, schedule: &str) -> Preview {
     let request = StartRequest::default();
-    rpc.call(Request::SchedulesRunNow { name: schedule.into(), request, idempotency_key: None, preview: true }).await
+    rpc.preview(methods::SchedulesRunNow { name: schedule.into(), request, idempotency_key: None }).await
 }
 
 /// Runs `schedule` now with this idempotency key.
 async fn run_now_once(rpc: &Rpc, schedule: &str, key: &str) -> Started {
     let request = StartRequest::default();
-    let call =
-        Request::SchedulesRunNow { name: schedule.into(), request, idempotency_key: Some(key.into()), preview: false };
+    let call = methods::SchedulesRunNow { name: schedule.into(), request, idempotency_key: Some(key.into()) };
     rpc.call(call).await
 }
 
@@ -50,24 +49,20 @@ async fn a_schedule_runs_now_for_today() {
     let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
     let after = utc_today();
 
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!(view.task, "fails_on_its_day");
     // Today's date, which may have changed during the call at midnight.
     let date = for_date(&database, run).await;
     assert!([Some(before), Some(after)].contains(&date), "{date:?}");
     assert_eq!(view.schedule.as_deref(), Some("fails_on_its_day"));
     assert_eq!(view.started_by.as_str(), "client");
-    let audit: Page<AuditEntry> = rpc.call(Request::AuditList { page: PageRequest::new() }).await;
+    let audit: Page<AuditEntry> = rpc.call(methods::AuditList { page: PageRequest::new() }).await;
     let entry = audit.items.iter().find(|entry| entry.run_id == Some(run)).expect("the start is audited");
     assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
 
     let other_day = downbeat::date!("2030-01-31");
     let typed = rpc.start_task_with("fails_on_its_day", input(()).for_date(other_day)).await.run_id();
-    assert_eq!(
-        rpc.call::<RunView>(Request::RunsGet { id: typed }).await.schedule,
-        None,
-        "a task start names no schedule"
-    );
+    assert_eq!(rpc.call(methods::RunsGet { id: typed }).await.schedule, None, "a task start names no schedule");
 }
 
 #[tokio::test]
@@ -103,8 +98,8 @@ async fn an_idempotency_key_is_scoped_to_the_schedule() {
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     rpc.pause_until_resumed(PauseKind::Task, "never_on_the_clock", "keep it queued").await;
 
-    let first = run_now_once(&rpc, "never_fires", "2026-12-01").await;
-    let second = run_now_once(&rpc, "all_day_every", "2026-12-01").await;
+    let first = run_now_once(&rpc, "never_on_the_clock_never_fires", "2026-12-01").await;
+    let second = run_now_once(&rpc, "never_on_the_clock_all_day_every", "2026-12-01").await;
 
     assert!(matches!(first, Started::New(_)), "{first:?}");
     assert_eq!(
@@ -160,7 +155,7 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let tomorrow = today.tomorrow().unwrap();
     for date in [today, tomorrow] {
         let off = OverrideRequest::new(["fails_on_its_day"], date, "a holiday");
-        let _: Done = rpc.call(Request::OverridesAdd { request: off, preview: false }).await;
+        let _: Done = rpc.call(methods::OverridesAdd { request: off }).await;
     }
 
     let preview = preview_run_now(&rpc, "fails_on_its_day").await;
@@ -169,7 +164,7 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let date = |date| format!("Would run fails_on_its_day for {date}.");
     assert!(effects.contains(&date(today)) || effects.contains(&date(tomorrow)), "{effects}");
     assert!(effects.contains("Today is off for this schedule: a holiday"), "{effects}");
-    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("fails_on_its_day"))).await;
+    let runs = rpc.call(methods::RunsList(RunsQuery::default().task("fails_on_its_day"))).await;
     assert!(runs.items.is_empty(), "a preview starts nothing");
 }
 
@@ -178,10 +173,10 @@ async fn a_rule_that_panics_is_refused() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Firing).await;
 
-    let refused = rpc.refused(run_now_call("rule_panics", StartRequest::default())).await;
+    let refused = rpc.refused(run_now_call("on_the_clock_rule_panics", StartRequest::default())).await;
 
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::RuleFailed)), "{refused}");
-    assert!(refusal_message(&refused).contains("rule_panics"), "{refused}");
+    assert!(refusal_message(&refused).contains("on_the_clock_rule_panics"), "{refused}");
 }
 
 #[tokio::test]
@@ -189,14 +184,13 @@ async fn a_rule_that_skips_refuses_run_now_and_its_preview_with_the_reason() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
-    let refused = rpc.refused(run_now_call("rule_always_skips", StartRequest::default())).await;
-    let call = Request::SchedulesRunNow {
-        name: "rule_always_skips".into(),
+    let refused = rpc.refused(run_now_call("never_on_the_clock_rule_always_skips", StartRequest::default())).await;
+    let call = methods::SchedulesRunNow {
+        name: "never_on_the_clock_rule_always_skips".into(),
         request: StartRequest::default(),
         idempotency_key: None,
-        preview: true,
     };
-    let previewed = rpc.refused(call).await;
+    let previewed = rpc.refused(call.into_preview()).await;
 
     for refused in [refused, previewed] {
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
@@ -204,44 +198,22 @@ async fn a_rule_that_skips_refuses_run_now_and_its_preview_with_the_reason() {
         assert!(message.contains("is not one of never_its_day"), "{refused}");
         assert!(message.contains("start the task itself"), "{refused}");
     }
-    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("never_on_the_clock"))).await;
+    let runs = rpc.call(methods::RunsList(RunsQuery::default().task("never_on_the_clock"))).await;
     assert!(runs.items.is_empty(), "nothing started");
 }
 
-// A replaced schedule refuses Run now as a false `.on` rule does, with the reason the
-// calendar shows for the day, since one helper decides both.
+// Every date is a special day of `special_on_the_31st`'s schedule, so today is one: Run now
+// starts its task, as on any other day.
 #[tokio::test]
-async fn a_replaced_schedule_refuses_run_now_with_the_calendar_s_reason() {
+async fn run_now_works_on_a_special_day() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
-    let today = utc_today();
-    let refused = rpc.refused(run_now_call("always_replaced", StartRequest::default())).await;
-    let call = Request::SchedulesRunNow {
-        name: "always_replaced".into(),
-        request: StartRequest::default(),
-        idempotency_key: None,
-        preview: true,
-    };
-    let previewed = rpc.refused(call).await;
+    let run = rpc.run_now("special_on_the_31st", StartRequest::default()).await.run_id();
 
-    // Tomorrow too, in case midnight passed during the calls.
-    let mut expected = Vec::new();
-    for date in [today, today.tomorrow().unwrap()] {
-        let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;
-        let off = calendar.days_off.into_iter().find(|off| off.schedule == "always_replaced").expect("the day is off");
-        expected.push(format!(
-            "schedule always_replaced's rule skips an occurrence now: {}. To run always_replaced anyway, start the task itself.",
-            off.reason
-        ));
-    }
-    for refused in [refused, previewed] {
-        assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
-        let message = refusal_message(&refused);
-        assert!(expected.iter().any(|reason| reason == message), "{refused} is not one of {expected:#?}");
-    }
-    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::default().task("always_replaced"))).await;
-    assert!(runs.items.is_empty(), "nothing started");
+    let view = rpc.call(methods::RunsGet { id: run }).await;
+    assert_eq!(view.task, "special_on_the_31st");
+    assert_eq!(view.schedule.as_deref(), Some("special_on_the_31st"));
 }
 
 #[tokio::test]
@@ -249,13 +221,16 @@ async fn a_schedule_shows_the_input_run_now_would_take() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let schedules = rpc.call(methods::SchedulesList { task: None }).await;
     let input_now = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().input_now.clone();
 
-    assert_eq!(input_now("on_a_date"), Some(json!("2030-01-07")));
+    assert_eq!(input_now("takes_a_day_on_a_date"), Some(json!("2030-01-07")));
     assert_eq!(input_now("fails_on_its_day"), None, "a dated task's schedule gives a date, not an input");
-    assert_eq!(input_now("reads_bse"), Some(json!({ "market": "bse", "compare_with": null, "holidays_of": ["nse"] })));
-    assert_eq!(input_now("all_day_every"), None, "a schedule without an input");
+    assert_eq!(
+        input_now("reads_a_market_reads_bse"),
+        Some(json!({ "market": "bse", "compare_with": null, "holidays_of": ["nse"] }))
+    );
+    assert_eq!(input_now("never_on_the_clock_all_day_every"), None, "a schedule without an input");
     assert_eq!(
         input_now("takes_lopsided"),
         Some(json!({ "inner": { "kept": "a", "written_only": "" } })),

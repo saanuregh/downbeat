@@ -6,7 +6,9 @@
 mod app;
 pub mod console;
 mod database;
+mod process;
 pub mod rpc;
+pub mod schedules;
 mod waiting;
 
 use std::process::{Command, ExitStatus, Stdio};
@@ -20,11 +22,16 @@ use jiff::tz::{Offset, TimeZone};
 use uuid::Uuid;
 
 pub use app::*;
-pub use console::{Console, local_console};
+pub use console::{Console, fresh_local_console, local_console};
 pub use database::*;
+pub use process::*;
 pub use waiting::*;
 
 pub const SOON: Duration = Duration::from_secs(20);
+
+/// A sleep before a check that nothing more happens, with no state to wait for, takes its length
+/// from the test product's lease.
+pub use downbeat_e2e::LEASE;
 
 /// The date `text` names, such as `"2030-01-07"`, for dates the test holds in variables;
 /// `downbeat::date!` covers literals.

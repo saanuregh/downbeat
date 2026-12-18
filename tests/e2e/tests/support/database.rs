@@ -271,6 +271,53 @@ pub async fn execute(database: &Database, statement: &'static str) {
     sqlx::query(statement).execute(&database.pool).await.unwrap();
 }
 
+/// Puts a queued run of a task straight into the table, with this stored input.
+pub async fn insert_queued(database: &Database, task: &str, input: serde_json::Value) -> Uuid {
+    let run_id = Uuid::new_v4();
+    let chain_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'runtime_rules', $2)")
+        .bind(chain_id)
+        .bind(task)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
+                                   for_date)
+         VALUES ($1, $2, 'default', 0, now(), 'client', $3, $4, md5($1::text), $2 || '@' || CURRENT_DATE || ':' || md5($1::text),
+                 CURRENT_DATE)",
+    )
+    .bind(run_id)
+    .bind(task)
+    .bind(chain_id)
+    .bind(input)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    run_id
+}
+
+/// Moves every chain's start ten years back, far past any retention.
+pub async fn age_every_chain(database: &Database) {
+    execute(database, "UPDATE downbeat.chain SET started_at = now() - interval '10 years'").await;
+}
+
+/// Records an event with this `detail`, `age` old (an interval such as `2 days`), waiting to be
+/// delivered; returns its id.
+pub async fn pending_event(executor: impl sqlx::PgExecutor<'_>, detail: serde_json::Value, age: &str) -> i64 {
+    sqlx::query_scalar(
+        "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
+         VALUES (now() - $2::interval, 'test', 'event', $1) RETURNING audit_id),
+         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
+         SELECT audit_id FROM a",
+    )
+    .bind(detail)
+    .bind(age)
+    .fetch_one(executor)
+    .await
+    .unwrap()
+}
+
 /// Puts a chain of one or more finished runs of `task` straight into the tables, started and
 /// finished this many minutes ago (one run per entry); returns the chain.
 pub async fn finished_chain(pool: &PgPool, pipeline: &str, task: &str, minutes_ago: &[i64], notify: bool) -> Uuid {
@@ -366,6 +413,18 @@ pub async fn sql(database: &Database, statement: &'static str, run: Uuid) {
     sqlx::query(statement).bind(run).execute(&database.pool).await.unwrap();
 }
 
+/// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
+pub async fn lost_an_hour_ago(database: &Database, run_id: Uuid) {
+    sql(
+        database,
+        "UPDATE downbeat.run SET status = 'running', fence = fence + 1, lease_owner = 'gone-1', calls = 1,
+                lease_expires_at = now() - interval '1 hour', function_started_at = now() - interval '1 hour'
+          WHERE run_id = $1",
+        run_id,
+    )
+    .await;
+}
+
 /// The chain of this run.
 pub async fn chain_of(database: &Database, run: Uuid) -> Uuid {
     sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
@@ -373,4 +432,42 @@ pub async fn chain_of(database: &Database, run: Uuid) -> Uuid {
         .fetch_one(&database.pool)
         .await
         .unwrap()
+}
+
+/// How many runs of `task` there are in `chain`.
+pub async fn count_in_chain(pool: &PgPool, task: &str, chain: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = $1 AND chain_id = $2")
+        .bind(task)
+        .bind(chain)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// How many runs of `task` have not finished.
+pub async fn count_unfinished(pool: &PgPool, task: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = $1 AND finished_at IS NULL")
+        .bind(task)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// What an action may change, to show a preview or a refusal wrote nothing: each table's rows, by
+/// the columns an action would change.
+pub async fn snapshot(database: &Database) -> Vec<String> {
+    let queries = [
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NULL",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NOT NULL",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(kind || name || coalesce(until::text, '') || paused_by, ',' ORDER BY kind, name)), '') FROM downbeat.pause",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || ':' || date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
+        "SELECT count(*) || ':' || coalesce(md5(string_agg(backfill_id || state || reached || coalesce(current_chain_id::text, ''), ',' ORDER BY backfill_id)), '') FROM downbeat.backfill",
+        "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
+    ];
+    let mut rows = Vec::new();
+    for query in queries {
+        rows.push(sqlx::query_scalar(query).fetch_one(&database.pool).await.unwrap());
+    }
+    rows
 }

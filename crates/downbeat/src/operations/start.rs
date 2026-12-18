@@ -7,8 +7,6 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_off, task};
-use crate::evaluate;
-use crate::pipeline::NeedTest;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::plan::PlanSource;
@@ -16,8 +14,10 @@ use crate::schedule::{DayPlan, Occurrence, plan};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart, StartKey};
 use crate::store::idempotency::{self, Earlier};
-use crate::store::{history, overrides, pauses, runs};
+use crate::store::{overrides, pauses, runs};
 use crate::task::KeyedInput;
+use crate::worker::StoreHistory;
+use crate::{conditions, evaluate, task_waits};
 
 /// An idempotency key and the scope it is unique in. A start with the key of an earlier one in the
 /// same scope answers that start's run.
@@ -63,10 +63,10 @@ pub(crate) async fn start(
 }
 
 /// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
-/// own rules are asked (its `.on` rule, then its replacements), and a date they turn off is refused
-/// with their reason, since the person can start the task itself instead. A run is for the date
-/// the schedule picks, or the occurrence's own. Dated overrides do not hold it back; the preview
-/// says when today is off.
+/// `.on` rule is asked, and a date it turns off is refused with its reason, since the person can
+/// start the task itself instead. A special day of its `.instead_on` rules is not off. A run is
+/// for the date the schedule picks, or the occurrence's own. Dated overrides do not hold it back;
+/// the preview says when today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
     actor: &Actor,
@@ -198,10 +198,32 @@ async fn start_asked(
         let due = options.wait_until.map_or(now, |at| at.max(now));
         let ignore = options.ignore_conditions;
         effects.extend(date_effects(registry, found, Some(&input), date, ignore, options.timeout, due)?);
+        if !ignore {
+            effects.extend(would_wait(ops, found, &input, date, options.timeout).await?);
+        }
         return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
     }
     let started = starting::start(&ops.pool, &ops.registry, request).await?;
     Ok(Acted::Done(started))
+}
+
+/// What a run for `date` would wait for, from the helper its look decides by
+/// ([`task_waits::unmet`]), with the latest start that ends the wait; `None` when every wait holds.
+async fn would_wait(
+    ops: &Operations,
+    found: &RegisteredTask,
+    input: &Value,
+    date: Date,
+    timeout: Option<runs::Timeout>,
+) -> Result<Option<String>, Error> {
+    let registry = &ops.registry;
+    let unmet = task_waits::unmet(registry, found, date, &StoreHistory(&ops.pool)).await?.map_err(Error::RuleFailed)?;
+    if unmet.is_empty() {
+        return Ok(None);
+    }
+    let window = found.window(date, Some(input), &registry.zone).map_err(Error::RuleFailed)?;
+    let latest = window.latest_start(registry.longest_call(found, timeout));
+    Ok(Some(reasons::would_wait_for_tasks(&unmet, date, latest.as_ref(), &registry.zone)))
 }
 
 /// What a preview says when an earlier start with the same key and request answers instead.
@@ -241,6 +263,16 @@ async fn preview_start(
         }
         _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.limits.queue)),
     }
+    let joins_queued_work = !options.deliberate();
+    if conditions::waits_for_next_scheduled_time(
+        &ops.registry,
+        found,
+        joins_queued_work,
+        options.dry_run,
+        Some(input_hash),
+    ) {
+        effects.push("If it is not ready, it waits for the task's next scheduled time.".to_owned());
+    }
     let children: Vec<&str> =
         ops.registry.children_created(name, options.dry_run).map(|child| child.spec.name).collect();
     if options.without_children || children.is_empty() {
@@ -267,18 +299,15 @@ async fn false_conditions(
     {
         false_now.push(format!("{} does not accept this input", rule.name));
     }
+    let history = StoreHistory(&ops.pool);
     for need in &found.needs {
-        let met = match need.test {
-            NeedTest::DoneWithin(within) => history::succeeded_within(&ops.pool, need.task, within).await?,
-            NeedTest::DoneOnSameDate => {
-                ops.registry.needed_date_off(need.task, for_date).map_err(Error::RuleFailed)?
-                    || history::succeeded_on_date(&ops.pool, need.task, for_date).await?
-            }
-        };
-        if !met {
+        let met = conditions::fact_holds(&ops.registry, need, for_date, &history).await?;
+        if !met.map_err(Error::RuleFailed)? {
             false_now.push(format!("needs {}", need.task));
         }
     }
+    let unmet = task_waits::unmet(&ops.registry, found, for_date, &history).await?;
+    false_now.extend(unmet.map_err(Error::RuleFailed)?.into_iter().map(|task| format!("waits for {task}")));
     // A link's `.when_changed()` is not listed: it applies only to runs that link starts.
     Ok(false_now)
 }
