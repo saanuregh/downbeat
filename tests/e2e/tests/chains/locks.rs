@@ -3,18 +3,16 @@
 
 use crate::support;
 
-use std::time::Duration;
-
 use downbeat::InAppClient;
 use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest};
 use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use support::rpc::{fresh_local_rpc, local_rpc, refusal};
-use support::{App, Database, SOON, chain_of, finished};
+use support::{App, Database, SOON, chain_of, finished, waiting_for_a_lock};
 use uuid::Uuid;
 
-/// Holds the chain's lock while `request` is sent, checks it is still waiting after two seconds,
-/// then lets the lock go and returns what the request answered.
+/// Holds the chain's lock while `request` is sent, checks it waits for that lock unanswered, then
+/// lets the lock go and returns what the request answered.
 async fn waits_for_the_chain_lock<T>(
     database: &Database,
     chain: Uuid,
@@ -27,8 +25,10 @@ async fn waits_for_the_chain_lock<T>(
         .await
         .unwrap();
     let mut request = std::pin::pin!(request);
-    let early = tokio::time::timeout(Duration::from_secs(2), &mut request).await;
-    assert!(early.is_err(), "the request was answered while the chain was locked");
+    tokio::select! {
+        _ = &mut request => panic!("the request was answered while the chain was locked"),
+        () = waiting_for_a_lock(&database.pool, 1) => {}
+    }
     transaction.rollback().await.unwrap();
     request.await.unwrap()
 }
@@ -82,7 +82,7 @@ async fn an_ending_waits_for_the_chain_lock_then_creates_its_children() {
 
     let _app = App::start(&database);
     database.release().await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    waiting_for_a_lock(&database.pool, 1).await;
     let ended: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1)")
             .bind(parent)

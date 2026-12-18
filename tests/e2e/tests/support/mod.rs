@@ -29,6 +29,10 @@ pub use waiting::*;
 
 pub const SOON: Duration = Duration::from_secs(20);
 
+/// A sleep before a check that nothing more happens, with no state to wait for, takes its length
+/// from the test product's lease.
+pub use downbeat_e2e::LEASE;
+
 /// The date `text` names, such as `"2030-01-07"`, for dates the test holds in variables;
 /// `downbeat::date!` covers literals.
 pub fn date(text: &str) -> Date {

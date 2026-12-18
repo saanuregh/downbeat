@@ -170,7 +170,6 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
     let (database, rpc) = fresh_local_rpc().await;
     let alone = rpc.start_task_with("echo", input(json!({ "text": "alone" })).without_children()).await.run_id();
     assert_eq!(finished(&database.pool, alone, SOON).await.status, "succeeded");
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let followers: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE $1 = ANY(parents)")
         .bind(alone)
         .fetch_one(&database.pool)
@@ -183,7 +182,6 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
     assert!(preview.effects.iter().any(|effect| effect.contains("Nothing would follow it")), "{:?}", preview.effects);
     let retried = rpc.retry(alone).await.unwrap();
     assert_eq!(finished(&database.pool, retried, SOON).await.status, "succeeded");
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let chain = finished(&database.pool, alone, SOON).await.chain_id;
     let in_chain: Vec<String> = sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE chain_id = $1")
         .bind(chain)

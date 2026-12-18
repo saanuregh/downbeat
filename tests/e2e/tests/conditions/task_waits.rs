@@ -13,7 +13,7 @@ use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, Preview}
 use downbeat_e2e::condition_tasks::*;
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_without_worker};
-use support::{App, Database, SOON, date, eventually, finished, started_app, until_run, utc_today};
+use support::{App, Database, SOON, date, eventually, finished, started_app, until_run, utc_today, waiting_for_a_lock};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -197,7 +197,7 @@ async fn a_waiter_claimed_while_the_wake_waits_is_looked_at_again() {
     assert_eq!(claimed, waiter);
     let (ending_pool, ending) = (pool.clone(), engine());
     let wake = tokio::spawn(async move { ending.finish(&ending_pool, awaited, awaited_fence).await });
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    waiting_for_a_lock(pool, 1).await;
     assert!(!wake.is_finished(), "the wake waits for the claimed row");
     look.commit().await.unwrap();
     assert!(wake.await.unwrap().unwrap());

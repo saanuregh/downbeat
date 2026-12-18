@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::Database;
 
-/// The test product with the schedules that fire all day, among them the four midnight schedules
+/// The test product with the schedules that fire all day, among them the three midnight schedules
 /// of `has_a_schedule_window`, which share its one kind of work for a date.
 pub fn firing() -> downbeat::Definition<AppState> {
     definition_for(ScheduleGroup::Firing)
@@ -132,10 +132,6 @@ pub async fn state(pool: &PgPool, schedule: &str) -> (Timestamp, Option<Timestam
             .await
             .unwrap();
     (watermark.to_jiff(), next_due_at.map(jiff_sqlx::Timestamp::to_jiff))
-}
-
-pub fn instant(value: &Value) -> Timestamp {
-    value.as_str().unwrap().parse().unwrap()
 }
 
 pub fn close_to(seconds: Option<f64>, expected: f64) -> bool {

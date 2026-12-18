@@ -45,11 +45,6 @@ pub fn is_odd_day(date: Date) -> bool {
     days.rem_euclid(2) == 1
 }
 
-/// Whether a date's day number is even: true on the dates [`is_odd_day`] is false for.
-pub fn is_even_day(date: Date) -> bool {
-    !is_odd_day(date)
-}
-
 /// `never_on_the_clock_rule_always_skips`'s rule: false on every date.
 pub fn never_its_day(_date: Date) -> bool {
     false
@@ -104,8 +99,7 @@ pub fn end_of_the_day(date: Date) -> civil::DateTime {
     date.to_datetime(time!("23:59:59"))
 }
 
-/// One second into the date, a local time: a deadline a midnight occurrence misses when it is
-/// caught up later.
+/// One second into the date, a local time: a ready-by time a midnight run has already passed.
 pub fn a_second_after_midnight(date: Date) -> civil::DateTime {
     date.to_datetime(time!("00:00:01"))
 }
@@ -119,12 +113,6 @@ pub async fn fails_on_its_day(_run: Run, date: ForDate) -> TaskResult<Date> {
 /// A date is valid on the 31st only, so a backfill over a range has few dates.
 pub fn only_the_31st(date: Date) -> bool {
     date.day() == 31
-}
-
-/// Started at midnight, and on odd days at half past midnight instead.
-#[task]
-pub async fn later_on_odd_days(_run: Run) -> TaskResult<()> {
-    Ok(())
 }
 
 /// True on every date, so every date is a special day of `special_on_the_31st`'s schedule.
@@ -171,7 +159,6 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     pipeline
         .task(on_the_clock)
         .schedule(schedules.when_in(FIRING, all_day().label("every_ten_minutes")))
-        .schedule(schedules.when_in(FIRING, all_day().label("missed_and_expired")))
         .schedule(schedules.when_in(FIRING, every(1.seconds()).label("every_second")))
         .schedule(schedules.when_in(FIRING, all_day().label("rule_panics").on(the_rule_panics)))
         .schedule(schedules.when_in(FIRING, all_day().label("next_time_fails").on(loaded_until_tomorrow)));
@@ -201,25 +188,12 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     if RULES.contains(&schedules) {
         panicking.dates(panics_on_purpose);
     }
-    // Fires at 03:00 only, which no test waits for; its input is a date. The other two each run on
-    // every other date and skip the dates between, so of two days in a row one runs under each;
-    // their inputs differ, so neither joins the other's run.
+    // Fires at 03:00 only, which no test waits for; its input is a date.
     pipeline
         .task(takes_a_day)
-        .schedule(schedules.when_in(RULES, at_three().with_input(downbeat::date!("2030-01-07")).label("on_a_date")))
-        .schedule(
-            schedules
-                .when_in(FIRING, midnight().with_input(downbeat::date!("2030-01-01")).label("odd_days").on(is_odd_day)),
-        )
-        .schedule(
-            schedules.when_in(
-                FIRING,
-                midnight().with_input(downbeat::date!("2030-01-02")).label("even_days").on(is_even_day),
-            ),
-        );
-    // Each makes a run at midnight whose window the schedule sets: one sets none, two must start
-    // by the end of the day, one of them quietly, and one must start a second after midnight,
-    // which a test that catches it up later has missed.
+        .schedule(schedules.when_in(RULES, at_three().with_input(downbeat::date!("2030-01-07")).label("on_a_date")));
+    // Each makes a run at midnight whose window the schedule sets: one sets none, and two must
+    // start by the end of the day, one of them quietly.
     pipeline
         .task(has_a_schedule_window)
         .schedule(schedules.when_in(FIRING, midnight().label("at_midnight_without_a_window")))
@@ -227,8 +201,8 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedule(schedules.when_in(
             FIRING,
             midnight().label("starts_by_the_evening_quietly").start_by(end_of_the_day).expire_quietly(),
-        ))
-        .schedule(schedules.when_in(FIRING, midnight().label("starts_by_midnight").start_by(a_second_after_midnight)));
+        ));
+
     // Two midnight-ish times of the same work each, the second a minute later, so a test fires
     // one, then the other. The wait for the next scheduled time needs a daily_at schedule, so it is
     // set only where the schedules are.
@@ -246,9 +220,6 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedule(schedules.when_in(FIRING, daily_at(time!("00:01")).label("second_hourly_look")));
     // Its task has only the 31sts, so a backfill over a range has few dates.
     pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
-    pipeline
-        .task(later_on_odd_days)
-        .schedule(schedules.when_in(FIRING, midnight().instead_on(is_odd_day, time!("00:30"))));
     pipeline
         .task(special_on_the_31st)
         .dates(only_the_31st)

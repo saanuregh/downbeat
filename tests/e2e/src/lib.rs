@@ -22,7 +22,7 @@ pub mod runtime_tasks;
 pub mod scheduling_tasks;
 
 pub use definition::{
-    AppState, DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, OK_AFTER_STOP_STOPPED, SCHEDULES, STATE_BUILDS,
+    AppState, DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, LEASE, OK_AFTER_STOP_STOPPED, SCHEDULES, STATE_BUILDS,
     STATE_BUILDS_DIR, STATE_FAILS, ScheduleGroup, WITHOUT_ON_EVENT, definition, definition_for,
     definition_with_manual_migrations, definition_without_callbacks,
 };

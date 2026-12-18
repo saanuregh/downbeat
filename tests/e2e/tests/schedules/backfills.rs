@@ -126,9 +126,17 @@ async fn a_backfill_stops_when_a_date_s_run_expires() {
     wait_for_state(pool, id, "failed").await;
     let (_, reason) = backfill_state(pool, id).await;
     assert!(reason.as_deref().is_some_and(|reason| reason.contains("expired")), "{reason:?}");
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // A backfill started after the failure starts its date in a later pass of the driver.
+    start_backfill(&rpc, BACKFILLED_DAY, "2030-05-31", "2030-05-31", false).await;
+    eventually(
+        pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'backfilled_day' AND for_date = '2030-05-31')",
+        SOON,
+    )
+    .await;
     let later: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'backfilled_day'",
+        "SELECT count(*) FROM downbeat.run
+          WHERE finished_at IS NULL AND task_name = 'backfilled_day' AND for_date <> '2030-05-31'",
     )
     .fetch_one(pool)
     .await

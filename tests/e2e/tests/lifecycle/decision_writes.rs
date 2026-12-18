@@ -8,7 +8,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat_e2e::*;
 use sqlx::PgPool;
-use support::{App, Database, SOON, finished, until_run};
+use support::{App, Database, LEASE, SOON, finished, until_run};
 
 /// Makes the ending of an `echo` run fail its first `failing` tries. A sequence counts the
 /// tries, because a counter row written in the failing transaction would be rolled back with it.
@@ -86,10 +86,10 @@ async fn a_worker_stops_trying_to_write_a_decision_once_it_lost_the_run() {
         .execute(&database.pool)
         .await
         .unwrap();
-    // A heartbeat (one second) notices the loss; a try already sent may still land after it.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // A heartbeat notices the loss within a lease; a try already sent may still land after it.
+    tokio::time::sleep(LEASE).await;
     let after_loss = ending_tries(&database.pool).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    tokio::time::sleep(LEASE * 2).await;
     assert_eq!(ending_tries(&database.pool).await, after_loss, "the worker kept writing a run it had lost");
 }
 

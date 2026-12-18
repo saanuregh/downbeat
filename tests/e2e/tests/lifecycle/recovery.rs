@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, eventually, finished, started_app};
+use support::{App, Database, LEASE, SOON, eventually, finished, started_app};
 
 #[tokio::test]
 async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint() {
@@ -134,7 +134,7 @@ async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
         .execute(&database.pool)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::sleep(LEASE).await;
     let checkpoint_of = || async {
         sqlx::query_scalar::<_, Option<serde_json::Value>>(
             "SELECT checkpoint FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1",
@@ -145,7 +145,7 @@ async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
         .unwrap()
     };
     let after_stop = checkpoint_of().await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::sleep(LEASE).await;
     assert_eq!(checkpoint_of().await, after_stop, "the old holder kept writing");
     let ended: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1)")

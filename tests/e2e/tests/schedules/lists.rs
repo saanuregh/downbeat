@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use downbeat::rpc::methods;
 use downbeat::rpc::types::{PauseKind, RunStatus, ScheduleView};
+use downbeat::testing::Schedules;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use serde_json::json;
@@ -38,17 +39,28 @@ async fn two_servers_fire_each_occurrence_once() {
     assert_eq!(duplicates, 0, "an occurrence fired twice");
 }
 
+/// A firing pass locks only its own definition's schedules. The Ticker definition leaves out more
+/// due rows than one batch holds, so a pass that locked them too would lock the same batch for
+/// ever; this one returns and leaves them as they were.
 #[tokio::test]
-async fn a_schedule_the_definition_leaves_out_does_not_fire() {
-    let database = Database::fresh().await;
-    let _app = App::start(&database);
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let runs: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'ticker'")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(runs, 0);
+async fn a_firing_pass_leaves_due_schedules_of_another_definition_alone() {
+    let own = Schedules::of(downbeat_e2e::definition_for(ScheduleGroup::Ticker)).unwrap().names();
+    let database = support::schedules::registered(ScheduleGroup::Firing).await;
+    let pool = &database.pool;
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() - interval '1 minute'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let others = "SELECT schedule, watermark::text, next_due_at::text FROM downbeat.schedule_state
+                   WHERE schedule <> ALL($1) ORDER BY schedule";
+    let before: Vec<(String, String, String)> = sqlx::query_as(others).bind(&own).fetch_all(pool).await.unwrap();
+    assert!(before.len() > 50, "more rows the definition leaves out than one batch: {}", before.len());
+
+    let pass = downbeat::measure::fire_due_schedules(pool, downbeat_e2e::definition_for(ScheduleGroup::Ticker));
+    tokio::time::timeout(SOON, pass).await.expect("the pass returns").unwrap();
+
+    let after: Vec<(String, String, String)> = sqlx::query_as(others).bind(&own).fetch_all(pool).await.unwrap();
+    assert_eq!(after, before);
 }
 
 #[tokio::test]

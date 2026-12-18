@@ -15,7 +15,7 @@ use downbeat_e2e::process_tasks::{
 };
 use downbeat_e2e::*;
 use support::rpc::{Rpc, fresh_local_rpc, input, local_rpc_with};
-use support::{App, Database, SOON, eventually, finished, until_run};
+use support::{App, Database, LEASE, SOON, eventually, finished, lost_an_hour_ago, until_run};
 use uuid::Uuid;
 
 fn running_function(run: Uuid) -> String {
@@ -24,16 +24,21 @@ fn running_function(run: Uuid) -> String {
     )
 }
 
-/// Sets the run's lease to have expired `seconds` ago, then waits a second, the reaper's chance to
-/// look. Says whether the run was taken back as a failed attempt.
-async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: i32) -> bool {
+/// Sets the run's lease to have expired `seconds` ago, then sweeps once. Says whether the run was
+/// taken back as a failed attempt.
+async fn taken_back_with_lease_expired(
+    database: &Database,
+    engine: &downbeat::measure::Engine,
+    run: Uuid,
+    seconds: i32,
+) -> bool {
     sqlx::query("UPDATE downbeat.run SET lease_expires_at = now() - make_interval(secs => $2) WHERE run_id = $1")
         .bind(run)
         .bind(f64::from(seconds))
         .execute(&database.pool)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
     let (state, failures): (String, i32) =
         sqlx::query_as("SELECT status, failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
             .bind(run)
@@ -49,26 +54,15 @@ async fn taken_back_with_lease_expired(database: &Database, run: Uuid, seconds: 
 async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let first = App::start(&database);
-
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
     let run = client.start(counts, Seconds { seconds: 60 }).await.unwrap().run_id();
-    eventually(&database.pool, &running_function(run), SOON).await;
-    first.kill();
-    let _second = App::start(&database);
-    eventually(&database.pool, "SELECT EXISTS (SELECT 1 FROM downbeat.worker)", SOON).await;
+    lost_an_hour_ago(&database, run).await;
 
-    // Held for longer than one reaper period (five seconds) on each side of the margin.
-    for _ in 0..7 {
-        assert!(!taken_back_with_lease_expired(&database, run, 5).await, "taken back inside the margin");
-    }
-    let mut taken_back = false;
-    for _ in 0..7 {
-        if taken_back_with_lease_expired(&database, run, 12).await {
-            taken_back = true;
-            break;
-        }
-    }
-    assert!(taken_back, "not taken back twelve seconds past its lease");
+    assert!(!taken_back_with_lease_expired(&database, &engine, run, 5).await, "taken back inside the margin");
+    assert!(
+        taken_back_with_lease_expired(&database, &engine, run, 11).await,
+        "not taken back eleven seconds past its lease"
+    );
     let failures: i32 =
         sqlx::query_scalar("SELECT failures FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
             .bind(run)
@@ -112,7 +106,8 @@ async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
         .await
         .unwrap();
     let blocker = hold_row(&database, program).await;
-    tokio::time::sleep(Duration::from_secs(8)).await;
+    // A whole lease unanswered, the two seconds a cleanup takes, and a lease to spare.
+    tokio::time::sleep(LEASE * 2 + Duration::from_secs(2)).await;
     blocker.commit().await.unwrap();
 
     for (what, file) in [("the lost function", &function_file), ("the unreachable program", &program_file)] {
@@ -186,7 +181,8 @@ async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unre
     eventually(&database.pool, &running_function(run), SOON).await;
     let blocker = hold_row(&database, run).await;
     std::fs::write(&row_held, "").unwrap();
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    // A whole lease unanswered, then a lease to spare and the second the function counts by.
+    tokio::time::sleep(LEASE * 2 + Duration::from_secs(1)).await;
     let before = std::fs::read_to_string(&count_file).unwrap_or_default();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let after = std::fs::read_to_string(&count_file).unwrap_or_default();

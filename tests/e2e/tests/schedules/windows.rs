@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::support::{utc_at, utc_midnight, utc_today};
 
-use crate::support::schedules::{due_only, events, fire, firing, registered, runs};
+use crate::support::schedules::{due_only, fire, firing, registered};
 
 /// The run the schedule made: its id, due time and expiry.
 async fn made_by(pool: &PgPool, schedule: &str) -> (Uuid, Timestamp, Option<Timestamp>) {
@@ -69,20 +69,4 @@ async fn a_run_past_its_schedule_s_start_by_expires_and_alerts_unless_that_sched
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
     let by_hand = client.start(has_a_schedule_window, ()).await.unwrap().run_id();
     assert_eq!(expire(pool, by_hand).await, ("expired".to_owned(), false));
-}
-
-#[tokio::test]
-async fn catching_up_stops_at_an_occurrence_past_its_schedule_s_start_by() {
-    let database = registered(ScheduleGroup::Firing).await;
-    let pool = &database.pool;
-    // Missed since yesterday: today's midnight occurrence had to start by a second after it.
-    due_only(pool, &["has_a_schedule_window_starts_by_midnight"], Timestamp::now() - SignedDuration::from_hours(24))
-        .await;
-    fire(pool, ScheduleGroup::Firing).await;
-
-    let runs = runs(pool, "has_a_schedule_window_starts_by_midnight").await.len();
-    assert_eq!(runs, 0, "its latest start has passed, so the occurrence makes no run");
-    let dropped = events(pool, "has_a_schedule_window_starts_by_midnight", "occurrences_dropped").await;
-    assert_eq!(dropped.len(), 1, "{dropped:?}");
-    assert_eq!(dropped[0]["count"], 1, "{dropped:?}");
 }

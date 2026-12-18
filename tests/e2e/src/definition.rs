@@ -64,6 +64,9 @@ impl ScheduleGroup {
     }
 }
 
+/// The lease of the test product's settings.
+pub const LEASE: Duration = Duration::from_secs(3);
+
 /// The environment variable naming the directory `on_event` writes to.
 pub const FINISHED_DIR: &str = "E2E_FINISHED_DIR";
 
@@ -191,7 +194,7 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
     } else {
         Settings {
             heartbeat: Duration::from_secs(1),
-            lease: Duration::from_secs(3),
+            lease: LEASE,
             time_to_stop: Duration::from_secs(1),
             // Leaves one second to drain, after the grace and five seconds to release runs.
             shutdown_within: Duration::from_secs(7),

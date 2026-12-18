@@ -413,6 +413,18 @@ pub async fn sql(database: &Database, statement: &'static str, run: Uuid) {
     sqlx::query(statement).bind(run).execute(&database.pool).await.unwrap();
 }
 
+/// As if worker `gone-1` had claimed the run and started its function an hour ago, then vanished.
+pub async fn lost_an_hour_ago(database: &Database, run_id: Uuid) {
+    sql(
+        database,
+        "UPDATE downbeat.run SET status = 'running', fence = fence + 1, lease_owner = 'gone-1', calls = 1,
+                lease_expires_at = now() - interval '1 hour', function_started_at = now() - interval '1 hour'
+          WHERE run_id = $1",
+        run_id,
+    )
+    .await;
+}
+
 /// The chain of this run.
 pub async fn chain_of(database: &Database, run: Uuid) -> Uuid {
     sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
