@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::rpc::local_rpc;
+use support::rpc::fresh_local_rpc;
 use support::{Database, SOON, finished};
 
 #[tokio::test]
@@ -41,8 +41,7 @@ async fn a_schedule_starts_runs_as_schedule() {
 
 #[tokio::test]
 async fn a_caller_starts_runs_as_a_client() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let own = rpc.start_task("echo", Text { text: "itself".into() }).await;
 
     assert_eq!(finished(&database.pool, own.run_id(), SOON).await.started_by, "client");

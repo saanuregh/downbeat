@@ -21,7 +21,7 @@ use openidconnect::{JsonWebKeyId, PrivateSigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::support::console::set_cookies;
+use crate::support::console::{seal, set_cookies};
 use crate::support::{self, Database, SOON};
 
 /// The session cookie's name: the console's own address is plain http on this machine, so it
@@ -64,6 +64,11 @@ impl Provider {
     /// Switches the provider's active signing key and published JWKS to a new key (`k2`).
     pub fn rotate_key(&self) {
         self.rotated.store(true, Ordering::SeqCst);
+    }
+
+    /// Signs in this person at the next sign-in.
+    pub fn next(&self, email: &str) {
+        *self.next_email.lock().unwrap() = email.into();
     }
 }
 
@@ -216,6 +221,15 @@ pub struct ConsoleUnderTest {
 }
 
 impl ConsoleUnderTest {
+    /// `session` with these `issued_at` and `last_used_at`, sealed with the console's key as a
+    /// session cookie (`name=value`).
+    pub fn reseal(&self, session: &Value, issued_at: i64, last_used_at: i64) -> String {
+        let mut changed = session.clone();
+        changed["issued_at"] = json!(issued_at);
+        changed["last_used_at"] = json!(last_used_at);
+        seal(&self.cookie_key, SESSION, &changed)
+    }
+
     /// Everything the server has logged so far, without the colours it writes even to a file.
     pub fn log(&self) -> String {
         let log = std::fs::read_to_string(self.app.finished_dir.join("app.log")).unwrap_or_default();
@@ -335,6 +349,16 @@ async fn start(
     }
     let console = ConsoleUnderTest { app, base, database_url: database.url.clone(), variables, cookie_key };
     (provider, console)
+}
+
+/// Starts a sign-in at the console, asking to come back to `return_to`: the one sign-in cookie the
+/// console sets, whole, and the provider's authorize URL it redirects to.
+pub async fn begin_sign_in(base: &str, return_to: &str) -> (String, String) {
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let to_provider = http.get(format!("{base}/auth/sign-in?return={return_to}")).send().await.unwrap();
+    let [pending] = set_cookies(&to_provider, SIGN_IN).try_into().unwrap();
+    let authorize = to_provider.headers()["location"].to_str().unwrap().to_owned();
+    (pending, authorize)
 }
 
 /// Follows the sign-in redirects by hand, asking to come back to `return_to`, and returns where

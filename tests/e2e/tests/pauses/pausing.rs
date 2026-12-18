@@ -10,7 +10,7 @@ use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::Database;
-use support::rpc::{LOCAL, local_rpc, local_rpc_without_worker, pause, refusal, refusal_message, resume};
+use support::rpc::{LOCAL, fresh_local_rpc, local_rpc_without_worker, pause, refusal, refusal_message, resume};
 
 /// Every kind of pause, and the name each test pauses.
 const TARGETS: [(PauseKind, Option<&str>); 4] = [
@@ -30,8 +30,7 @@ async fn pause_rows(database: &Database) -> i64 {
 
 #[tokio::test]
 async fn a_pause_without_a_note_an_end_or_a_name_is_refused() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let past = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5);
     let refused = [
         PauseRequest::new("").until_resumed(),
@@ -56,8 +55,7 @@ async fn a_pause_without_a_note_an_end_or_a_name_is_refused() {
 
 #[tokio::test]
 async fn pauses_are_one_resource() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let list = |limit, cursor| methods::PausesList { page: PageRequest { limit, cursor } };
 
     for (kind, name) in TARGETS {
@@ -118,8 +116,7 @@ async fn pauses_are_one_resource() {
 
 #[tokio::test]
 async fn the_tasks_and_queues_lists_show_their_pauses() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let held = |note: &str| PauseRequest::new(note).until_resumed();
     let _: Done = rpc.call(pause(PauseKind::Task, Some("echo"), held("task held"))).await;
     let _: Done = rpc.call(pause(PauseKind::Queue, Some("default"), held("queue held"))).await;
@@ -144,8 +141,7 @@ async fn the_tasks_and_queues_lists_show_their_pauses() {
 
 #[tokio::test]
 async fn pausing_and_resuming_a_queue_and_a_schedule_is_audited() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let admin = &rpc.client;
     let pause = PauseRequest::new("testing").until_resumed();
 
@@ -203,8 +199,7 @@ async fn a_pause_whose_until_has_passed_neither_holds_a_queued_run_nor_stops_a_c
 
 #[tokio::test]
 async fn resuming_a_pause_that_has_ended_is_a_conflict() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, until, paused_by, note)
          VALUES ('task', 'echo', now() - interval '1 minute', 'someone', 'over')",

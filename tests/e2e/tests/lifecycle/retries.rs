@@ -7,36 +7,15 @@ use downbeat::InAppClient;
 use downbeat::rpc::methods;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
-use support::rpc::local_rpc;
-use support::{App, Database, SOON, execute, finished, started_app, until_run};
-use uuid::Uuid;
+use support::rpc::fresh_local_rpc;
+use support::{App, Database, SOON, execute, finished, insert_queued, started_app, until_run};
 
 #[tokio::test]
 async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // Stored as a run would be, with an input its type cannot decode.
-    let chain = Uuid::new_v4();
-    let bad = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
-         VALUES ($1, 'runtime_rules', 'bad_input_with_attempts')",
-    )
-    .bind(chain)
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
-                                   for_date)
-         VALUES ($1, 'bad_input_with_attempts', 'default', 0, now(), 'client', $2, '{\"n\": \"not a number\"}', 'h',
-                 'bad_input_with_attempts@' || CURRENT_DATE || ':h', CURRENT_DATE)",
-    )
-    .bind(bad)
-    .bind(chain)
-    .execute(&database.pool)
-    .await
-    .unwrap();
+    let bad = insert_queued(&database, "bad_input_with_attempts", serde_json::json!({ "n": "not a number" })).await;
     let panicked = client.start(panics_with_attempts, ()).await.unwrap().run_id();
     let oversized = client.start(too_big_with_attempts, ()).await.unwrap().run_id();
     let _app = App::start(&database);
@@ -63,8 +42,7 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
 
 #[tokio::test]
 async fn check_now_makes_a_run_backing_off_due_at_once() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id();
     until_run(&database.pool, run, "queued_because = 'backing_off'").await;

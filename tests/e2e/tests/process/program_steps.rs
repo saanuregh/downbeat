@@ -11,14 +11,13 @@ use downbeat::testing::TestRun;
 use downbeat_e2e::Text;
 use downbeat_e2e::program_steps::*;
 use serde_json::json;
-use support::rpc::{input, local_rpc};
-use support::{Database, SOON, e2e_app, finished, running, started_app, until_run};
+use support::rpc::{fresh_local_rpc, input};
+use support::{SOON, e2e_app, finished, gone_within, started_app, until_run};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn a_task_runs_a_program_step_with_a_cleared_environment_and_reads_what_it_wrote() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let dir = scratch_dir();
 
     let run = rpc.start_task_with("runs_a_step", input(&Text { text: dir.display().to_string() })).await.run_id();
@@ -98,8 +97,7 @@ async fn a_step_not_found_by_name_with_no_path_says_to_give_its_full_path_or_pas
 
 #[tokio::test]
 async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let dir = scratch_dir();
 
     let run = rpc.start_task_with("step_sleeps", input(&Text { text: dir.display().to_string() })).await.run_id();
@@ -116,14 +114,7 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
     assert!(dir.join("term").exists(), "the program was asked to stop with SIGTERM first");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while pids.iter().any(|pid| running(*pid)) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let left: Vec<u32> = pids.iter().copied().filter(|pid| running(*pid)).collect();
-    for pid in &left {
-        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-    }
+    let left = gone_within(&pids, Duration::from_secs(5)).await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(left.is_empty(), "the step's processes {left:?} outlived the cancel");
 }
@@ -198,8 +189,7 @@ async fn two_steps_stopped_by_a_shutdown_leave_the_run_interrupted_not_failed() 
 
 #[tokio::test]
 async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let dir = scratch_dir();
 
     let run = rpc.start_task_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();

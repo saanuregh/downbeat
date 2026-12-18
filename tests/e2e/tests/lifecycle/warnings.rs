@@ -10,7 +10,7 @@ use downbeat::Event;
 use downbeat::rpc::methods;
 use downbeat::rpc::types::{Done, MarkSucceededRequest, RunStatus, RunView};
 use downbeat_e2e::Text;
-use support::rpc::{input, local_rpc};
+use support::rpc::{fresh_local_rpc, input};
 use support::{SOON, delivered, finished, finished_task};
 
 /// Waits until `on_event` has delivered this finished run, and returns the view it was given.
@@ -20,8 +20,7 @@ async fn delivered_view(path: &Path) -> RunView {
 
 #[tokio::test]
 async fn a_run_that_warns_succeeds_starts_its_children_and_needs_attention() {
-    let database = support::Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start_task_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
     finished(&database.pool, run, SOON).await;
@@ -54,8 +53,7 @@ async fn a_run_that_warns_succeeds_starts_its_children_and_needs_attention() {
 
 #[tokio::test]
 async fn a_retried_call_starts_without_the_failed_calls_warnings() {
-    let database = support::Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let marker = rpc.app.finished_dir.join("called once");
 
     let text = Text { text: marker.display().to_string() };
@@ -70,8 +68,7 @@ async fn a_retried_call_starts_without_the_failed_calls_warnings() {
 
 #[tokio::test]
 async fn a_failed_run_keeps_its_warnings_and_marking_it_needs_no_attention() {
-    let database = support::Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start_task_with("warns_then_fails", input(())).await.run_id();
     finished(&database.pool, run, SOON).await;
@@ -91,8 +88,7 @@ async fn a_failed_run_keeps_its_warnings_and_marking_it_needs_no_attention() {
 
 #[tokio::test]
 async fn a_call_that_times_out_keeps_no_warnings_even_when_it_returns_in_its_grace() {
-    let database = support::Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let run = rpc.start_task_with("warns_then_times_out", input(())).await.run_id();
     finished(&database.pool, run, SOON).await;
     let view = rpc.call(methods::RunsGet { id: run }).await;
@@ -103,8 +99,7 @@ async fn a_call_that_times_out_keeps_no_warnings_even_when_it_returns_in_its_gra
 
 #[tokio::test]
 async fn a_warning_with_a_nul_character_is_stored() {
-    let database = support::Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let run = rpc.start_task_with("warns_with_a_nul", input(())).await.run_id();
     finished(&database.pool, run, SOON).await;
     let view = rpc.call(methods::RunsGet { id: run }).await;

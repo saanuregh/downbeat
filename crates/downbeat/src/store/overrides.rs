@@ -25,17 +25,6 @@ impl From<OverrideRow> for ScheduleOverride {
     }
 }
 
-/// Every override of each of these schedules, by schedule and then date: one statement for all.
-pub(crate) async fn of_schedules(
-    executor: impl sqlx::PgExecutor<'_>,
-    schedules: &[&str],
-) -> sqlx::Result<Vec<OverrideRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.schedule_override WHERE schedule = ANY($1) ORDER BY schedule, date")
-        .bind(schedules)
-        .fetch_all(executor)
-        .await
-}
-
 /// The dates to read overrides between to look as far ahead from `after` as the lists do for their
 /// next runs ([`crate::schedule::plan::MOST_DAYS_AHEAD`]): a day either side more than that covers
 /// every zone's local dates.

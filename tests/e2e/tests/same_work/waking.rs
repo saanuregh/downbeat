@@ -13,10 +13,11 @@ use jiff::Timestamp;
 use jiff::civil::Time;
 use sqlx::PgPool;
 use support::rpc::local_rpc_with;
-use support::{App, Database, SOON, finished, until_run, utc_at, utc_today};
+use support::{App, Database, SOON, count_unfinished, finished, until_run, utc_at, utc_today, waiting_for_a_lock};
 use uuid::Uuid;
 
-use super::taking_over::{fire_today, firing, no_runs};
+use super::taking_over::no_runs;
+use crate::support::schedules::{calendar_run, fire_today, firing};
 
 /// A worker only, so the test fires the schedules itself, with the schedules of `firing`, where
 /// `waits_for_the_next_time` waits for its next scheduled time.
@@ -54,15 +55,6 @@ async fn is_parked(pool: &PgPool, run: Uuid) -> bool {
         .unwrap()
 }
 
-/// How many runs of the task are unfinished.
-async fn unfinished(pool: &PgPool, task: &str) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = $1")
-        .bind(task)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
 /// Today's 00:01, when `waits_for_the_next_time_second_look` and `waits_an_hour_second_hourly_look` are due.
 fn a_minute_past_midnight() -> Timestamp {
     utc_at(utc_today(), Time::new(0, 1, 0, 0).unwrap())
@@ -85,7 +77,7 @@ async fn the_next_scheduled_time_wakes_a_parked_run_which_then_succeeds() {
     fire_today(pool, "waits_for_the_next_time_second_look").await;
     let ended = finished(pool, run, SOON).await;
     assert_eq!((ended.status.as_str(), ended.calls), ("succeeded", 2), "{ended:?}");
-    assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 0, "the second time made no run");
+    assert_eq!(count_unfinished(pool, "waits_for_the_next_time").await, 0, "the second time made no run");
     let second = a_minute_past_midnight();
     assert_eq!(
         no_runs(pool).await,
@@ -94,11 +86,7 @@ async fn the_next_scheduled_time_wakes_a_parked_run_which_then_succeeds() {
 
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
     let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
-    let entry = calendar
-        .entries
-        .iter()
-        .find(|entry| entry.schedule == "waits_for_the_next_time_second_look" && entry.at == second);
-    let became = entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{calendar:?}"));
+    let became = calendar_run(&calendar, "waits_for_the_next_time_second_look", second);
     assert_eq!((became.run_id, became.status), (run, RunStatus::Succeeded), "{became:?}");
     assert_eq!(became.reason, ended.reason);
 }
@@ -122,7 +110,7 @@ async fn a_person_s_start_wakes_a_parked_run_and_a_deliberate_one_makes_its_own(
     assert_eq!(joined, Started::Joined(run));
     // Woken, called again, still not ready, and parked again, as a run a schedule started.
     until_run(pool, run, "calls = 2 AND status = 'queued' AND run_at = expires_at").await;
-    assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 2, "the parked run and the deliberate one");
+    assert_eq!(count_unfinished(pool, "waits_for_the_next_time").await, 2, "the parked run and the deliberate one");
 
     // A start's preview says it would join the begun run, as the start did.
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
@@ -146,7 +134,7 @@ async fn a_deliberate_run_that_is_not_ready_is_not_woken_by_the_next_time() {
     until_run(pool, deliberate, "calls = 1 AND status = 'queued' AND queued_because = 'not_ready'").await;
 
     fire_today(pool, "waits_for_the_next_time_second_look").await;
-    assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 2, "the next time made a run of its own");
+    assert_eq!(count_unfinished(pool, "waits_for_the_next_time").await, 2, "the next time made a run of its own");
     assert_eq!(no_runs(pool).await, Vec::new());
 }
 
@@ -172,11 +160,7 @@ async fn a_woken_call_still_not_ready_from_ready_by_fails_the_run() {
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
     let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
     let second = a_minute_past_midnight();
-    let entry = calendar
-        .entries
-        .iter()
-        .find(|entry| entry.schedule == "waits_for_the_next_time_second_look" && entry.at == second);
-    let became = entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{calendar:?}"));
+    let became = calendar_run(&calendar, "waits_for_the_next_time_second_look", second);
     assert_eq!((became.run_id, became.status, became.needs_attention), (run, RunStatus::Failed, true), "{became:?}");
 }
 
@@ -191,7 +175,7 @@ async fn a_run_waiting_for_a_duration_is_not_woken_by_the_next_time() {
     let run = not_ready_once(pool, "waits_an_hour_first_hourly_look", "waits_an_hour").await;
 
     fire_today(pool, "waits_an_hour_second_hourly_look").await;
-    assert_eq!(unfinished(pool, "waits_an_hour").await, 2, "the next time made a run of its own");
+    assert_eq!(count_unfinished(pool, "waits_an_hour").await, 2, "the next time made a run of its own");
     assert_eq!(no_runs(pool).await, Vec::new());
     until_run(pool, run, "run_at > now() + interval '50 minutes' AND run_at < expires_at").await;
 }
@@ -231,9 +215,7 @@ async fn a_start_waiting_on_a_requeue_in_flight_wakes_the_run_it_parks() {
         let client = client.clone();
         async move { client.start(waits_for_the_next_time, ()).for_date(utc_today()).await }
     });
-    let waits_on_the_row = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                                    WHERE datname = current_database() AND wait_event_type = 'Lock')";
-    support::eventually(pool, waits_on_the_row, SOON).await;
+    waiting_for_a_lock(pool, 1).await;
     requeue.commit().await.unwrap();
 
     assert_eq!(start.await.unwrap().unwrap(), Started::Joined(run));
@@ -245,5 +227,5 @@ async fn a_start_waiting_on_a_requeue_in_flight_wakes_the_run_it_parks() {
             .unwrap();
     assert_eq!((status.as_str(), because.as_deref()), ("queued", Some("not_ready")));
     assert!(woken, "the start woke the run the requeue parked");
-    assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 1, "no run of its own");
+    assert_eq!(count_unfinished(pool, "waits_for_the_next_time").await, 1, "no run of its own");
 }

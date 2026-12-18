@@ -5,17 +5,16 @@
 
 use crate::support;
 
-use std::process::{Command, ExitStatus};
-
 use downbeat::{Error, InAppClient};
 use downbeat_e2e::*;
 use support::{App, Database, SOON, finished};
 
-/// Runs the test product with these arguments until it exits; its exit status and standard error.
-fn run_product(database: &Database, args: &[&str], env: &[(&str, &str)]) -> (ExitStatus, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command.args(args).envs(env.iter().copied()).env("DOWNBEAT_DATABASE_URL", &database.url).env("RUST_LOG", "warn");
-    support::run_to_exit(command, &format!("{args:?} did not exit"))
+/// Runs the test product with these arguments until it exits; whether it succeeded, and its standard error.
+fn run_product(database: &Database, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+    let mut env = env.to_vec();
+    env.push(("DOWNBEAT_DATABASE_URL", &database.url));
+    let output = support::run_app(args, &env);
+    (output.succeeded(), output.stderr)
 }
 
 async fn has_schema(database: &Database) -> bool {
@@ -41,8 +40,8 @@ async fn a_process_set_to_manual_refuses_an_unmigrated_database() {
     assert!(matches!(error, Error::OlderSchema { found: 0, .. }), "{error}");
     assert!(error.to_string().contains("migrate"), "the error says what to run: {error}");
 
-    let (status, stderr) = run_product(&database, &["server"], &[("E2E_MIGRATIONS", "manual")]);
-    assert!(!status.success(), "the server started on an unmigrated database: {stderr}");
+    let (succeeded, stderr) = run_product(&database, &["server"], &[("E2E_MIGRATIONS", "manual")]);
+    assert!(!succeeded, "the server started on an unmigrated database: {stderr}");
     assert!(stderr.contains("migrate"), "the server says what to run: {stderr}");
     assert!(!has_schema(&database).await, "nothing was migrated");
 }
@@ -58,15 +57,15 @@ async fn a_process_set_to_manual_starts_once_migrated() {
 #[tokio::test]
 async fn the_migrate_command_migrates_once_however_often_and_however_many_run() {
     let database = Database::empty().await;
-    let together: Vec<(ExitStatus, String)> = std::thread::scope(|scope| {
+    let together: Vec<(bool, String)> = std::thread::scope(|scope| {
         let runs: Vec<_> = (0..3).map(|_| scope.spawn(|| run_product(&database, &["migrate"], &[]))).collect();
         runs.into_iter().map(|run| run.join().unwrap()).collect()
     });
-    for (status, stderr) in together {
-        assert!(status.success(), "a migrate run alongside others failed: {stderr}");
+    for (succeeded, stderr) in together {
+        assert!(succeeded, "a migrate run alongside others failed: {stderr}");
     }
-    let (status, stderr) = run_product(&database, &["migrate"], &[]);
-    assert!(status.success(), "migrating an up-to-date schema failed: {stderr}");
+    let (succeeded, stderr) = run_product(&database, &["migrate"], &[]);
+    assert!(succeeded, "migrating an up-to-date schema failed: {stderr}");
 
     // A process set to manual starts only when every migration it knows is applied.
     InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
@@ -77,8 +76,8 @@ async fn migrate_takes_the_password_apart_from_the_url() {
     // The test cluster trusts every connection, so this shows the setting is read and the
     // connection made with it, not that the server checked the password.
     let database = Database::empty().await;
-    let (status, stderr) = run_product(&database, &["migrate"], &[("DOWNBEAT_DATABASE_PASSWORD", "p@ss:w/rd é")]);
-    assert!(status.success(), "migrate with a separate password failed: {stderr}");
+    let (succeeded, stderr) = run_product(&database, &["migrate"], &[("DOWNBEAT_DATABASE_PASSWORD", "p@ss:w/rd é")]);
+    assert!(succeeded, "migrate with a separate password failed: {stderr}");
     assert!(has_schema(&database).await);
 }
 
@@ -108,8 +107,8 @@ async fn a_schema_made_by_0_2_or_older_is_refused_by_migrate_and_at_start() {
 
     let error = downbeat::migrate(&database.url).await.unwrap_err();
     assert!(matches!(error, downbeat::Error::ReplacedSchema), "{error}");
-    let (status, stderr) = run_product(&database, &["server"], &[]);
-    assert!(!status.success() && stderr.contains("made by downbeat 0.2 or older"), "{stderr}");
+    let (succeeded, stderr) = run_product(&database, &["server"], &[]);
+    assert!(!succeeded && stderr.contains("made by downbeat 0.2 or older"), "{stderr}");
 }
 
 #[tokio::test]

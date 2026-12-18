@@ -3,24 +3,18 @@
 
 use crate::support;
 
+use downbeat::measure;
 use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, StartRequest, Started};
 use downbeat::rpc::{Code, methods};
-use downbeat_e2e::Text;
+use downbeat_e2e::{Text, definition};
 use serde_json::{Value, json};
-use support::rpc::{LOCAL, Rpc, input, local_rpc, pause, refusal, resume};
+use support::rpc::{LOCAL, fresh_local_rpc, input, local_rpc_without_worker, pause, refusal, resume};
 use support::{Database, SOON, finished, finished_task};
-
-/// Pauses a task until it is resumed, so the runs started after stay queued.
-async fn hold(rpc: &Rpc, task: &str) {
-    let request = PauseRequest::new("held by the test").until_resumed();
-    let _: Done = rpc.call(pause(PauseKind::Task, Some(task), request)).await;
-}
 
 #[tokio::test]
 async fn cancelling_a_queued_run_ends_it_as_cancelled() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    hold(&rpc, "echo").await;
+    let (database, rpc) = fresh_local_rpc().await;
+    database.hold("echo").await;
     let started = rpc.start_task("echo", Text { text: "never".into() }).await;
 
     let _: Done = rpc.call(methods::RunsCancel { id: started.run_id() }).await;
@@ -31,9 +25,8 @@ async fn cancelling_a_queued_run_ends_it_as_cancelled() {
 
 #[tokio::test]
 async fn a_chain_is_cancelled_once() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    hold(&rpc, "echo").await;
+    let (database, rpc) = fresh_local_rpc().await;
+    database.hold("echo").await;
     let started = rpc.start_task("echo", Text { text: "held".into() }).await;
     let chain = rpc.run(started.run_id()).await.chain_id;
 
@@ -45,11 +38,32 @@ async fn a_chain_is_cancelled_once() {
     assert_eq!(chain.cancelled_by.as_deref(), Some(LOCAL));
 }
 
+// Cancelling a chain only asks its running run to stop, so the run's success can still be recorded.
+#[tokio::test]
+async fn a_parent_succeeding_after_its_chain_was_cancelled_creates_no_child() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let started = rpc.start_task("echo", Text { text: "cancelled while running".into() }).await;
+    let chain = rpc.run(started.run_id()).await.chain_id;
+    let (run, fence) = measure::claim(&database.pool, "default", &["echo".to_owned()]).await.unwrap().unwrap();
+    assert_eq!(run, started.run_id());
+
+    let _: Done = rpc.call(methods::ChainsCancel { id: chain }).await;
+    let engine = measure::Engine::new(definition()).unwrap();
+    assert!(engine.finish(&database.pool, run, fence).await.unwrap(), "the run was still held");
+    assert_eq!(finished(&database.pool, run, SOON).await.status, "succeeded");
+    let tasks: Vec<String> = sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE chain_id = $1")
+        .bind(chain)
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(tasks, ["echo"], "no shout run is created in a cancelled chain");
+}
+
 #[tokio::test]
 async fn starting_queued_work_again_joins_it_and_raises_its_priority() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    hold(&rpc, "echo").await;
+    let (database, rpc) = fresh_local_rpc().await;
+    database.hold("echo").await;
     let same = json!({ "text": "same" });
 
     let first = rpc.start_task("echo", &same).await;
@@ -78,9 +92,9 @@ async fn starting_queued_work_again_joins_it_and_raises_its_priority() {
 
 #[tokio::test]
 async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    hold(&rpc, "shout").await;
+    let (database, rpc) = fresh_local_rpc().await;
+    let request = PauseRequest::new("held by the test").until_resumed();
+    let _: Done = rpc.call(pause(PauseKind::Task, Some("shout"), request)).await;
     let parent = rpc.start_task("echo", Text { text: "quiet".into() }).await;
     finished(&database.pool, parent.run_id(), SOON).await;
     let queued: uuid::Uuid = loop {
@@ -112,8 +126,7 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
 
 #[tokio::test]
 async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancelled() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let signal = std::env::temp_dir().join(format!("not-ready-{}", uuid::Uuid::new_v4()));
     let started = rpc.start_task("not_ready_when_told", Text { text: signal.display().to_string() }).await;
     let running = format!(
@@ -154,8 +167,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
 
 #[tokio::test]
 async fn a_run_started_without_children_starts_none_when_it_ends() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let alone = rpc.start_task_with("echo", input(json!({ "text": "alone" })).without_children()).await.run_id();
     assert_eq!(finished(&database.pool, alone, SOON).await.status, "succeeded");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -183,11 +195,10 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
 
 #[tokio::test]
 async fn a_retry_is_refused_while_the_task_has_an_unfinished_run_in_the_chain() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let first = rpc.start_task("panics", ()).await.run_id();
     finished(&database.pool, first, SOON).await;
-    hold(&rpc, "panics").await;
+    database.hold("panics").await;
 
     let retried = rpc.retry(first).await.unwrap();
     let again = rpc.retry(first).await.expect_err("a second retry while the first waits");
@@ -204,8 +215,7 @@ async fn a_retry_is_refused_while_the_task_has_an_unfinished_run_in_the_chain() 
 
 #[tokio::test]
 async fn a_start_with_a_finished_runs_input_even_if_queued_starts_a_new_chain_with_that_input() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let first = rpc.start_task("echo", Text { text: "again".into() }).await;
     let first = finished(&database.pool, first.run_id(), SOON).await;
     let given = rpc.run(first.run_id).await.input.expect("a finished run's input");
@@ -220,8 +230,7 @@ async fn a_start_with_a_finished_runs_input_even_if_queued_starts_a_new_chain_wi
 
 #[tokio::test]
 async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_children() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let start = async |body: serde_json::Value| {
         let request: StartRequest = serde_json::from_value(body).unwrap();
         rpc.start_task_with("rehearses", request).await.run_id()
@@ -234,22 +243,14 @@ async fn a_child_inherits_a_dry_run_but_not_ignore_conditions_or_without_childre
     assert_eq!(child.chain_id, parent.chain_id);
     // The child's `accepts` test was checked, so it did not inherit `ignore_conditions`.
     assert_eq!(child.skipped_because.as_deref(), Some("not_accepted"), "{}", child.reason);
-    let flags: (bool, bool) = sqlx::query_as(
-        "SELECT dry_run, without_children FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
-    )
-    .bind(child.run_id)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(flags, (true, false), "(dry_run, without_children) of the child");
+    assert_eq!((child.dry_run, child.without_children), (true, false), "(dry_run, without_children) of the child");
 }
 
 // A run's children are the runs its ending started, all in its own chain; the single-run view
 // lists them whether they are still waiting or finished, and only them.
 #[tokio::test]
 async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let parent = rpc.start_task("echo", Text { text: "with children".into() }).await.run_id();
     let parent_chain = finished(&database.pool, parent, SOON).await.chain_id;
     let shouted = finished_task(&database.pool, "shout", SOON).await;
@@ -284,8 +285,7 @@ async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
 // Chain action 3: marking as succeeded clears `failed_because` and stores the note and output.
 #[tokio::test]
 async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_note() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let started = rpc.start_task("may_fail", Text { text: "fail, then be fixed".into() }).await;
     let failed = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(failed.failed_because.as_deref(), Some("error"));
@@ -309,8 +309,7 @@ async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_no
 // 7, chain action 3: the output is checked strictly against the output type.
 #[tokio::test]
 async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let failed = rpc.start("fails_with_a_text_output", &()).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
 
@@ -318,37 +317,22 @@ async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
     let refused = rpc.client.call(methods::RunsMarkSucceeded { id: failed, request }).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refused.to_string().contains("surplus"), "the refusal names the unknown field: {refused}");
-    let still: String =
-        sqlx::query_scalar("SELECT status FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
-            .bind(failed)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(still, "failed");
+    assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
 }
 
 #[tokio::test]
 async fn a_retry_keeps_the_dry_run() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let started = rpc.start("rehearses", &json!({ "text": "rehearsal" })).dry_run().send().await.unwrap();
     finished(&database.pool, started.run_id(), SOON).await;
     let retried = rpc.retry(started.run_id()).await.unwrap();
-    finished(&database.pool, retried, SOON).await;
-    let dry_run: bool =
-        sqlx::query_scalar("SELECT dry_run FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
-            .bind(retried)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert!(dry_run, "the retry lost the dry run");
+    assert!(finished(&database.pool, retried, SOON).await.dry_run, "the retry lost the dry run");
 }
 
 #[tokio::test]
 async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without_them() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let mark = MarkSucceededRequest::new("fixed by hand");
 
     let effects = |id| {

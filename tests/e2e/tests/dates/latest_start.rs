@@ -6,15 +6,15 @@
 use crate::support;
 
 use downbeat::Event;
-use downbeat::measure;
 use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done, RunView};
+use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::dated_tasks::Deadline;
-use downbeat_e2e::{ScheduleGroup, definition_for};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Span, Timestamp};
 use serde_json::json;
-use support::rpc::{local_rpc, local_rpc_in};
+use support::rpc::{fresh_local_rpc, local_rpc, local_rpc_in};
+use support::schedules::{ago, due_only, fire, registered};
 use support::{Database, SOON, eventually, finished, finished_task, utc_today};
 use uuid::Uuid;
 
@@ -31,8 +31,7 @@ async fn ended(database: &Database, run: Uuid) -> (String, String) {
 
 #[tokio::test]
 async fn a_run_past_its_latest_start_needs_attention_unless_its_entry_expires_quietly() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let loud = rpc.start("starts_by_midnight", &()).for_date(utc_today()).send().await.unwrap().run_id();
     let quiet = rpc.start("starts_by_midnight_quietly", &()).for_date(utc_today()).send().await.unwrap().run_id();
@@ -54,8 +53,7 @@ async fn a_run_past_its_latest_start_needs_attention_unless_its_entry_expires_qu
 
 #[tokio::test]
 async fn a_start_preview_says_a_run_past_its_latest_start_would_expire_or_run_when_conditions_are_ignored() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
 
     let preview = rpc.start("starts_by_midnight", &()).for_date(utc_today()).preview().await.unwrap();
     let expected = format!("Would end as expired: its latest start was {} 00:00 (by_its_midnight).", utc_today());
@@ -87,8 +85,7 @@ async fn a_schedule_run_now_preview_says_a_run_past_its_latest_start_would_expir
 
 #[tokio::test]
 async fn ignore_conditions_runs_it_and_every_follower_past_its_own_latest_start() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let root = rpc.start("starts_by_midnight", &()).for_date(utc_today()).ignore_conditions().send().await.unwrap();
     let (status, reason) = ended(&database, root.run_id()).await;
@@ -102,8 +99,7 @@ async fn ignore_conditions_runs_it_and_every_follower_past_its_own_latest_start(
 
 #[tokio::test]
 async fn a_retry_after_the_latest_start_expires_unless_its_chain_ignores_conditions() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let late = rpc.start("starts_by_midnight", &()).for_date(utc_today()).send().await.unwrap().run_id();
     let (status, reason) = ended(&database, late).await;
@@ -134,8 +130,7 @@ async fn a_retry_after_the_latest_start_expires_unless_its_chain_ignores_conditi
 
 #[tokio::test]
 async fn an_automatic_retry_after_the_latest_start_expires() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let deadline = Deadline { at: Some(Timestamp::now() + SignedDuration::from_secs(4)) };
     let run = rpc.start("deadline_in_input", &deadline).send().await.unwrap().run_id();
@@ -175,24 +170,11 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
 
 #[tokio::test]
 async fn a_scheduled_run_past_its_latest_start_expires() {
-    let database = Database::fresh().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     let schedule = "starts_by_midnight_today";
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> $1")
-        .bind(schedule)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '11 minutes'
-          WHERE schedule = $1",
-    )
-    .bind(schedule)
-    .execute(pool)
-    .await
-    .unwrap();
-    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
+    due_only(pool, &[schedule], ago(11)).await;
+    fire(pool, ScheduleGroup::Firing).await;
     let (run, date): (Uuid, Option<jiff_sqlx::Date>) =
         sqlx::query_as("SELECT run_id, for_date FROM downbeat.run WHERE finished_at IS NULL AND schedule = $1")
             .bind(schedule)

@@ -24,6 +24,11 @@ impl App {
         App::with_env(database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")])
     }
 
+    /// `start`, writing what it logs to a file, as `logging` does.
+    pub fn start_logging(database: &Database) -> App {
+        App::logging_with_env(database, &["server", "worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")])
+    }
+
     /// The roles in `args`, with the base schedules and those of `schedules`.
     pub fn with(database: &Database, args: &[&str], schedules: ScheduleGroup) -> App {
         App::with_env(database, args, schedules, &[])
@@ -187,15 +192,8 @@ pub fn e2e_app(args: &[&str]) -> (bool, String) {
 
 /// `e2e_app`, with these variables in the app's environment.
 pub fn e2e_app_with(args: &[&str], variables: &[(&str, &str)]) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(args)
-        .envs(variables.iter().copied())
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    (output.status.success(), printed)
+    let output = super::run_app(args, variables);
+    (output.succeeded(), format!("{}{}", output.stdout, output.stderr))
 }
 
 /// The test product as server and worker with one slot.

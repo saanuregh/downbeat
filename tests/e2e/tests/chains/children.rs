@@ -8,9 +8,10 @@ use downbeat::rpc::methods;
 use downbeat::rpc::types::Done;
 use downbeat_e2e::{Text, *};
 use serde_json::json;
-use sqlx::PgPool;
-use support::rpc::local_rpc;
-use support::{App, Database, SOON, chain_of, eventually, finished, finished_task, started_app};
+use support::rpc::{fresh_local_rpc, local_rpc};
+use support::{
+    App, Database, SOON, chain_of, count_in_chain, count_unfinished, eventually, finished, finished_task, started_app,
+};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -33,13 +34,7 @@ async fn a_child_takes_its_own_queue_and_priority_and_never_joins() {
     .unwrap();
     assert_ne!(child.0, alone, "the child is a run of its own, not the one already queued");
     assert_eq!((child.1.as_str(), child.2), ("quick", 5));
-    let queued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'on_its_own_queue'",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(queued, 2);
+    assert_eq!(count_unfinished(&database.pool, "on_its_own_queue").await, 2);
 }
 
 #[tokio::test]
@@ -92,23 +87,11 @@ async fn after_a_retry_only_children_that_have_not_run_follow() {
         SOON,
     )
     .await;
-    let letters: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = 'counts_letters' AND chain_id = $1")
-            .bind(chain)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(letters, 1, "the child that ran is not created again");
-}
-
-/// How many runs of `task`, finished or not, are in the chain.
-async fn runs_in_chain(pool: &PgPool, task: &str, chain: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE task_name = $1 AND chain_id = $2")
-        .bind(task)
-        .bind(chain)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    assert_eq!(
+        count_in_chain(&database.pool, "counts_letters", chain).await,
+        1,
+        "the child that ran is not created again"
+    );
 }
 
 // 7, child creation: "a parent has no run in this chain". `both` follows `echo` and `shout`.
@@ -132,10 +115,9 @@ async fn a_join_child_is_not_created_when_one_parent_never_ran_in_the_chain() {
 // that ends the parent, so the counts are final once the parent has ended.
 #[tokio::test]
 async fn a_child_is_created_only_when_its_parent_succeeds() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let pool = &database.pool;
-    let children = |chain: Uuid| async move { runs_in_chain(pool, "follows_success", chain).await };
+    let children = |chain: Uuid| async move { count_in_chain(pool, "follows_success", chain).await };
 
     let failed = rpc.start("ends_as_told", &Text { text: "fail".into() }).send().await.unwrap().run_id();
     let failed = finished(pool, failed, SOON).await;

@@ -7,7 +7,7 @@ use downbeat_e2e::ScheduleGroup;
 use scraper::Selector;
 use serde_json::json;
 use support::rpc::local_rpc_in;
-use support::{Database, local_console};
+use support::{Database, fresh_local_console};
 
 #[tokio::test]
 async fn a_task_publishes_its_doc_comments_and_an_enum_fields_values() {
@@ -56,8 +56,7 @@ async fn a_task_publishes_its_doc_comments_and_an_enum_fields_values() {
 
 #[tokio::test]
 async fn choices_fields_render_as_accessible_fieldset_with_wrapped_checkboxes() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console(&database).await;
+    let (_database, _app, console) = fresh_local_console().await;
 
     let form = console.page("/tasks/reads_a_market/start").await;
     assert!(

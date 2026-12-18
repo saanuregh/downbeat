@@ -13,8 +13,7 @@ use downbeat_e2e::runtime_tasks::*;
 use serde_json::json;
 use sqlx::PgPool;
 use support::rpc::{Rpc, input, local_rpc};
-use support::{Database, SOON, date, eventually, finished, started_app};
-use uuid::Uuid;
+use support::{Database, SOON, date, eventually, finished, finished_in_chain, started_app};
 
 const FIRST_DAY: &str = "2030-01-03";
 const SECOND_DAY: &str = "2030-01-04";
@@ -25,20 +24,6 @@ fn ran() -> (String, Option<String>) {
 
 fn unchanged() -> (String, Option<String>) {
     ("skipped".to_owned(), Some("parent_output_unchanged".to_owned()))
-}
-
-/// The run of `task` in this chain, once it has finished.
-async fn finished_in_chain(pool: &PgPool, task: &str, chain: Uuid) -> support::Finished {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = '{task}' AND chain_id = '{chain}')"
-    );
-    eventually(pool, &sql, SOON).await;
-    sqlx::query_as("SELECT * FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = $1 AND chain_id = $2")
-        .bind(task)
-        .bind(chain)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 /// Starts `parent` for `day` with a reading of `value` taken at `read_at`, and answers how the

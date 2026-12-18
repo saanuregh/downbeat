@@ -14,7 +14,8 @@ use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use support::rpc::local_rpc_with;
-use support::{Database, SOON, utc_at, utc_date, utc_midnight, utc_today};
+use support::schedules::{calendar_run, due_today, fire_today, firing};
+use support::{Database, utc_at, utc_date, utc_midnight, utc_today, waiting_for_a_lock};
 use uuid::Uuid;
 
 /// A run's id, priority, due time and expiry.
@@ -117,36 +118,6 @@ async fn a_schedule_s_next_occurrence_takes_over_its_queued_run() {
     assert_eq!(ended, ("expired".to_owned(), true), "an `every` run still expires quietly");
 }
 
-/// The test product with the schedules that fire all day, among them the four midnight schedules
-/// of `has_a_schedule_window`, which share its one kind of work for a date.
-pub(super) fn firing() -> downbeat::Definition<AppState> {
-    definition_for(ScheduleGroup::Firing)
-}
-
-/// Makes only these schedules due, as if they had missed the last day, so the next firing makes
-/// or joins today's midnight run.
-pub(super) async fn due_today(pool: &PgPool, schedules: &[&str]) {
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
-        .bind(schedules)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 day'
-          WHERE schedule = ANY($1)",
-    )
-    .bind(schedules)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-/// Fires only `schedule`, for today's midnight occurrence.
-pub(super) async fn fire_today(pool: &PgPool, schedule: &str) {
-    due_today(pool, &[schedule]).await;
-    measure::fire_due_schedules(pool, firing()).await.unwrap();
-}
-
 /// A run's id, schedule, due time, whether it waits for a later start, and its expiry.
 type WindowRun = (Uuid, Option<String>, Timestamp, bool, Option<Timestamp>);
 type WindowRunRow = (Uuid, Option<String>, jiff_sqlx::Timestamp, bool, Option<jiff_sqlx::Timestamp>);
@@ -209,10 +180,7 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     assert_eq!(expire(pool, firing(), run).await.0, "expired");
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
     let calendar = rpc.call(methods::CalendarGet { date: Some(utc_date(midnight)) }).await;
-    let became = |schedule: &str| {
-        let entry = calendar.entries.iter().find(|entry| entry.schedule == schedule && entry.at == midnight);
-        entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{schedule}: {calendar:?}"))
-    };
+    let became = |schedule: &str| calendar_run(&calendar, schedule, midnight);
     let earlier = became("has_a_schedule_window_at_midnight_without_a_window");
     assert_eq!((earlier.run_id, earlier.status), (run, RunStatus::Skipped), "{earlier:?}");
     assert!(
@@ -339,15 +307,6 @@ async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
     );
     let joined = ("has_a_schedule_window_at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned());
     assert_eq!(no_runs(pool).await, vec![joined]);
-}
-
-/// Waits until this many statements of this test's database wait for a lock.
-async fn waiting_for_a_lock(pool: &PgPool, count: i64) {
-    let waiting = format!(
-        "SELECT count(*) >= {count} FROM pg_stat_activity
-          WHERE datname = current_database() AND wait_event_type = 'Lock'"
-    );
-    support::eventually(pool, &waiting, SOON).await;
 }
 
 // Two schedules fire at once for the work a third one queued. The run's

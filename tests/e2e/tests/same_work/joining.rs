@@ -9,7 +9,8 @@ use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
-use support::rpc::{input, local_rpc, local_rpc_in};
+use support::rpc::{fresh_local_rpc, input, local_rpc, local_rpc_in};
+use support::schedules::{fire_today, firing, register};
 use support::{Database, SOON, finished, utc_date, utc_today};
 use uuid::Uuid;
 
@@ -95,22 +96,8 @@ async fn a_join_keeps_the_higher_priority_the_later_due_time_and_the_later_expir
 #[tokio::test]
 async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     let database = Database::fresh().await;
-    let firing = || definition_for(ScheduleGroup::Firing);
-    downbeat::measure::register_schedules(&database.pool, firing()).await.unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'has_a_schedule_window_at_midnight_without_a_window'",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 day'
-          WHERE schedule = 'has_a_schedule_window_at_midnight_without_a_window'",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    downbeat::measure::fire_due_schedules(&database.pool, firing()).await.unwrap();
+    register(&database.pool, ScheduleGroup::Firing).await;
+    fire_today(&database.pool, "has_a_schedule_window_at_midnight_without_a_window").await;
     // As a worker leaves a run it sent back to wait for its date's not_before.
     sqlx::query(
         "UPDATE downbeat.run
@@ -283,8 +270,7 @@ async fn each_deliberate_request_creates_a_run_instead_of_joining() {
 
 #[tokio::test]
 async fn a_retry_or_an_even_if_queued_start_never_joins_queued_work() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let again = || input(&Text { text: "again".into() });
     let first = rpc.start_task_with("echo", again()).await.run_id();
     finished(&database.pool, first, SOON).await;

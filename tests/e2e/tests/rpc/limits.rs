@@ -7,12 +7,11 @@ use downbeat::rpc::types::Started;
 use downbeat::rpc::{Client, methods};
 use serde_json::json;
 use support::Database;
-use support::rpc::{input, keyed_rpc, keyed_rpc_with_api_keys, new_key};
+use support::rpc::{fresh_keyed_rpc, input, keyed_rpc_with_api_keys, new_key};
 
 #[tokio::test]
 async fn a_body_over_256_kib_is_too_large() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (_database, rpc) = fresh_keyed_rpc().await;
     let call = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tasks.start",
         "params": { "name": "echo", "request": { "input": { "text": "x".repeat(300 * 1024) } } },

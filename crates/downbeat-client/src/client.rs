@@ -254,7 +254,23 @@ fn is_this_machine(base_url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_this_machine;
+    use super::{Client, Error, is_this_machine};
+    use crate::methods::TasksList;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    // Polled once, without a runtime: a call that tried to connect could not finish here.
+    #[test]
+    fn a_call_over_plain_http_to_another_host_is_refused_before_it_connects() {
+        let client = Client::new("http://server.example", "the key");
+        let mut call = pin!(client.call(TasksList {}));
+        let Poll::Ready(answer) = call.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+            panic!("the call should be refused at once, not wait on the network");
+        };
+        let Err(Error::Unreachable(source)) = answer else { panic!("{answer:?}") };
+        assert!(source.is_builder(), "refused before any connection: {source:?}");
+    }
 
     #[test]
     fn only_loopback_addresses_are_this_machine() {

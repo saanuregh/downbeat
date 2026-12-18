@@ -9,7 +9,7 @@ use downbeat::InAppClient;
 use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest};
 use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
-use support::rpc::{local_rpc, refusal};
+use support::rpc::{fresh_local_rpc, local_rpc, refusal};
 use support::{App, Database, SOON, chain_of, finished};
 use uuid::Uuid;
 
@@ -35,8 +35,7 @@ async fn waits_for_the_chain_lock<T>(
 
 #[tokio::test]
 async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let admin = &rpc.client;
 
     database.hold("echo").await;
@@ -56,13 +55,7 @@ async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     let note = MarkSucceededRequest::new("fixed by hand");
     let mark = admin.call(methods::RunsMarkSucceeded { id: failed, request: note });
     waits_for_the_chain_lock(&database, chain, mark).await;
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
-            .bind(failed)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-    assert_eq!(status, "succeeded");
+    assert_eq!(finished(&database.pool, failed, SOON).await.status, "succeeded");
 }
 
 /// Takes the chain's lock in a transaction of the test's own, as a cancel or a retry in it would.
@@ -126,10 +119,7 @@ async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
         .await
         .unwrap();
     // Every chain is past its retention, so pruning takes each as soon as it may.
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    support::age_every_chain(&database).await;
     let rpc = local_rpc(&database).await;
     database.release().await;
 

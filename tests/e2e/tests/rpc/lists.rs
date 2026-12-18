@@ -8,13 +8,12 @@ use downbeat::rpc::types::{
     AuditEntry, ChainView, Done, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
 };
 use downbeat_e2e::*;
-use support::rpc::{local_rpc, pause, resume};
-use support::{Database, SOON, finished};
+use support::rpc::{fresh_local_rpc, pause, resume};
+use support::{SOON, finished};
 
 #[tokio::test]
 async fn runs_filters_by_status_and_an_input_with_special_characters() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let tricky = rpc.start_task("echo", Text { text: "a&b c=d".into() }).await.run_id();
     let plain = rpc.start_task("echo", Text { text: "plain".into() }).await.run_id();
     finished(&database.pool, tricky, SOON).await;
@@ -34,8 +33,7 @@ async fn runs_filters_by_status_and_an_input_with_special_characters() {
 
 #[tokio::test]
 async fn the_audit_list_pages_by_cursor() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let request = PauseRequest::new("for the audit").until_resumed();
     let _: Done = rpc.call(pause(PauseKind::All, None, request)).await;
     let _: Done = rpc.call(resume(PauseKind::All, None)).await;
@@ -49,8 +47,7 @@ async fn the_audit_list_pages_by_cursor() {
 
 #[tokio::test]
 async fn finished_runs_follow_a_page_that_unfinished_runs_fill_exactly() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let runs = async |query: RunsQuery| -> Page<RunView> { rpc.call(methods::RunsList(query)).await };
     database.hold("echo").await;
     let waiting = rpc.start_task("echo", Text { text: "waiting".into() }).await.run_id();
@@ -77,8 +74,7 @@ async fn finished_runs_follow_a_page_that_unfinished_runs_fill_exactly() {
 
 #[tokio::test]
 async fn a_chain_shows_the_newest_twenty_runs_of_each_task() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let minutes_ago: Vec<i64> = (1..=25).rev().collect();
     let chain = support::finished_chain(&database.pool, "basics", "echo", &minutes_ago, false).await;
     let view: ChainView = rpc.call(methods::ChainsGet { id: chain }).await;

@@ -1,39 +1,26 @@
 //! The test product's command line refuses a start it cannot serve safely: an RPC with no API keys
-//! or open beyond this machine in `DOWNBEAT_LOCAL` mode, API keys that are malformed or listed twice, and a console
-//! setting without the console.
+//! or open beyond this machine in `DOWNBEAT_LOCAL` mode, `DOWNBEAT_LOCAL` with a console URL, API
+//! keys that are malformed or listed twice, and a console setting without the console.
 
 use crate::support;
-
-use std::process::Command;
 
 use support::{Database, free_port};
 
 /// What a refused start printed, after checking it exited with a failure.
 fn refused(database: &Database, args: &[&str], variables: &[(&str, &str)]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command
-        .args(args)
-        .envs(variables.iter().copied())
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("RUST_LOG", "warn");
-    let (status, stderr) = support::run_to_exit(command, &format!("the app started with {args:?} instead of refusing"));
-    assert!(!status.success(), "{args:?} exited successfully: {stderr}");
-    stderr
+    let mut env = variables.to_vec();
+    env.push(("DOWNBEAT_DATABASE_URL", &database.url));
+    let output = support::run_app(args, &env);
+    assert!(!output.succeeded(), "{args:?} exited successfully: {}", output.stderr);
+    output.stderr
 }
 
 /// What a server listening with these variables printed when it refused to start.
 fn refused_listening_with(database: &Database, variables: &[(&str, &str)]) -> String {
     let listen = format!("127.0.0.1:{}", free_port());
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command
-        .arg("server")
-        .env("DOWNBEAT_LISTEN", &listen)
-        .envs(variables.iter().copied())
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("RUST_LOG", "warn");
-    let (status, stderr) = support::run_to_exit(command, &format!("the server started with {variables:?}"));
-    assert!(!status.success(), "the server started with {variables:?}: {stderr}");
-    stderr
+    let mut env = vec![("DOWNBEAT_LISTEN", listen.as_str())];
+    env.extend_from_slice(variables);
+    refused(database, &["server"], &env)
 }
 
 /// What a server listening with `DOWNBEAT_API_KEYS` set to this printed when it refused to start.
@@ -57,6 +44,17 @@ async fn local_with_an_address_beyond_this_machine_is_refused() {
     let listen = format!("0.0.0.0:{}", free_port());
     let stderr = refused(&database, &["server"], &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)]);
     assert!(stderr.contains("is not a loopback address"), "{stderr}");
+}
+
+#[tokio::test]
+async fn local_with_a_console_url_is_refused() {
+    let database = Database::fresh().await;
+    let stderr = refused_listening_with(
+        &database,
+        &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_CONSOLE_URL", "https://downbeat.example.com")],
+    );
+    let expected = "DOWNBEAT_LOCAL serves the console without sign-in, and DOWNBEAT_CONSOLE_URL with it; set only one";
+    assert!(stderr.contains(expected), "{stderr}");
 }
 
 #[tokio::test]

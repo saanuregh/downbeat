@@ -9,13 +9,12 @@ use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest, OverrideRequest, Pre
 use downbeat::rpc::{Code, Request, methods};
 use downbeat_e2e::{Text, definition, *};
 use serde_json::json;
-use support::rpc::{local_rpc, local_rpc_in, refusal};
-use support::{App, Database, SOON, finished};
+use support::rpc::{fresh_local_rpc, local_rpc_in, refusal};
+use support::{App, Database, SOON, finished, pending_event};
 
 #[tokio::test]
 async fn a_condition_that_panics_in_a_start_preview_counts_as_false() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let preview = |text: &str| rpc.start("panics_when_tested", &json!({ "text": text })).ignore_conditions().preview();
 
     let panicked: Preview = preview("panic").await.unwrap();
@@ -31,8 +30,7 @@ async fn a_condition_that_panics_in_a_start_preview_counts_as_false() {
 
 #[tokio::test]
 async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let failed = rpc.start("touchy_output", &json!({ "text": "fail" })).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
@@ -60,8 +58,7 @@ async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
 // which runs no product code.
 #[tokio::test]
 async fn a_panic_while_an_input_is_started_is_an_error_and_the_server_keeps_working() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     for stage in ["decode", "identity"] {
         let refused = rpc.start("takes_fragile", &json!({ "stage": stage, "account": stage })).send().await;
@@ -94,15 +91,8 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     let run = client.start(echo, Text { text: "delivered".into() }).await.unwrap().run_id();
     finished(&database.pool, run, SOON).await;
     app.stop();
-    let event: i64 = sqlx::query_scalar(
-        "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
-         VALUES (now(), 'test', 'event', '{\"event\": \"database_unreachable\", \"worker\": \"w\"}') RETURNING audit_id),
-         d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
-         SELECT audit_id FROM a",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
+    let event =
+        pending_event(&database.pool, json!({ "event": "database_unreachable", "worker": "w" }), "0 seconds").await;
     let pending = async || -> (f64, f64) {
         sqlx::query_as(
             "SELECT extract(epoch FROM (SELECT deliver_after FROM downbeat.run_delivery WHERE run_id = $1) - now())::float8,

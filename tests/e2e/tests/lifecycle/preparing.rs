@@ -7,7 +7,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{input, local_rpc};
+use support::rpc::{fresh_local_rpc, input};
 use support::{App, Database, SOON, finished, started_app, until_run};
 use uuid::Uuid;
 
@@ -25,8 +25,7 @@ async fn a_timeout_while_a_run_is_prepared_gets_another_attempt() {
 
 #[tokio::test]
 async fn preparing_is_bounded_by_the_timeout_a_person_set() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     // Its condition takes five seconds, well within the task's own timeout.
     let request = input(json!({ "text": "in a hurry" })).timeout(Duration::from_secs(1));

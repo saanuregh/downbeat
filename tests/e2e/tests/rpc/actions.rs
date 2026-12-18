@@ -8,24 +8,15 @@ use downbeat::rpc::types::{
     BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, MarkSucceededRequest, Page, PauseKind, PauseRequest,
     PipelineView, QueuedBecause, RunStatus, RunView, RunsQuery, TaskView,
 };
-use downbeat::rpc::{Code, Error, methods};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{LOCAL, input, keyed_rpc, local_rpc, pause, refusal, resume};
-use support::{Database, SOON, eventually, finished, until_run};
-
-/// The sentence of a refused call.
-fn message(error: &Error) -> &str {
-    match error {
-        Error::Refused { message, .. } => message,
-        other => panic!("not a JSON-RPC error: {other}"),
-    }
-}
+use support::rpc::{LOCAL, fresh_keyed_rpc, fresh_local_rpc, input, pause, refusal, refusal_message, resume};
+use support::{SOON, eventually, finished, until_run};
 
 #[tokio::test]
 async fn runs_are_listed_with_their_reasons() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let started = rpc.start_task("panics", ()).await;
     finished(&database.pool, started.run_id(), SOON).await;
 
@@ -40,8 +31,7 @@ async fn runs_are_listed_with_their_reasons() {
 
 #[tokio::test]
 async fn a_running_task_can_be_cancelled() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let started = rpc.start_task("counts", Seconds { seconds: 30 }).await;
     until_run(&database.pool, started.run_id(), "calls > 0").await;
     let _: Done = rpc.call(methods::RunsCancel { id: started.run_id() }).await;
@@ -52,8 +42,7 @@ async fn a_running_task_can_be_cancelled() {
 
 #[tokio::test]
 async fn a_pause_of_a_task_or_of_everything_holds_runs_until_resumed() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
     for (kind, name, request) in [
         (PauseKind::Task, Some("echo"), PauseRequest::new("bad upstream data").until(until)),
@@ -74,8 +63,7 @@ async fn a_pause_of_a_task_or_of_everything_holds_runs_until_resumed() {
 
 #[tokio::test]
 async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let failed = rpc.start_task("panics", ()).await;
     let failed_run = finished(&database.pool, failed.run_id(), SOON).await;
@@ -92,8 +80,7 @@ async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
 
 #[tokio::test]
 async fn a_backfill_names_only_one_of_its_task_s_schedules() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let day = downbeat::date!("2030-01-07");
 
     assert!(rpc.task("dated").await.reads_date);
@@ -102,14 +89,13 @@ async fn a_backfill_names_only_one_of_its_task_s_schedules() {
     let backfill = |request| methods::BackfillsStart { request };
     let named = rpc.refused(backfill(BackfillRequest::new("dated", day, day).schedule("report"))).await;
     assert_eq!(refusal(&named), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{named}");
-    assert_eq!(message(&named), "report is not one of dated's schedules");
+    assert_eq!(refusal_message(&named), "report is not one of dated's schedules");
     let _: Done = rpc.call(backfill(BackfillRequest::new("dated", day, day))).await;
 }
 
 #[tokio::test]
 async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     // 2030-01-04 is a Friday; the 5th and 6th are a weekend, which are not dates of the task.
     let request = BackfillRequest::new("dated", downbeat::date!("2030-01-04"), downbeat::date!("2030-01-07"));
     let _: Done = rpc.call(methods::BackfillsStart { request }).await;
@@ -130,8 +116,7 @@ async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
 
 #[tokio::test]
 async fn a_chain_shows_every_task_it_could_reach() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let started = rpc.start_task("echo", Text { text: "chain".into() }).await;
     let first = finished(&database.pool, started.run_id(), SOON).await;
     support::finished_task(&database.pool, "both", SOON).await;
@@ -145,8 +130,7 @@ async fn a_chain_shows_every_task_it_could_reach() {
 
 #[tokio::test]
 async fn a_task_names_the_tasks_it_follows_in_the_order_written() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     assert_eq!(rpc.task("both").await.parents, ["echo", "shout"]);
     assert!(rpc.task("echo").await.parents.is_empty(), "echo follows no task");
     let tasks: Vec<TaskView> = rpc.call(methods::TasksList {}).await;
@@ -156,8 +140,7 @@ async fn a_task_names_the_tasks_it_follows_in_the_order_written() {
 
 #[tokio::test]
 async fn a_caller_sees_every_chain_and_step_of_a_pipeline() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (database, rpc) = fresh_keyed_rpc().await;
     let product = downbeat::InAppClient::connect(definition, &database.url).await.unwrap();
     let other = product.start(guarded, Number { n: 1 }).await.unwrap();
     finished(&database.pool, other.run_id(), SOON).await;
@@ -183,8 +166,7 @@ async fn a_caller_sees_every_chain_and_step_of_a_pipeline() {
 
 #[tokio::test]
 async fn concurrent_retries_with_one_idempotency_key_create_one_run() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let attempts = (0..8).map(|_| {
         rpc.client.call(methods::TasksStart {
             name: "echo".into(),

@@ -13,7 +13,7 @@ use downbeat_e2e::process_tasks::*;
 use downbeat_e2e::program_steps::{passes_a_value_to_a_step, step_prints_secrets};
 use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition};
 use serde_json::{Value, json};
-use support::rpc::local_rpc;
+use support::rpc::fresh_local_rpc;
 use support::{App, Database, SOON, finished, one_slot, started_app};
 use uuid::Uuid;
 
@@ -76,8 +76,7 @@ async fn a_value_that_looks_like_an_option_fails_as_bad_input_unless_the_program
 
 #[tokio::test]
 async fn a_timeout_override_changes_the_deadline_and_zero_means_none() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let ended = |task: &'static str, body: Value| {
         let rpc = &rpc;
         let pool = database.pool.clone();

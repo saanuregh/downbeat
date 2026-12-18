@@ -11,7 +11,7 @@ use downbeat_e2e::chain_tasks::{before_switched_off, needs_switched_off, switche
 use downbeat_e2e::*;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use support::rpc::{local_rpc, refusal, refusal_message};
+use support::rpc::{fresh_local_rpc, local_rpc, refusal, refusal_message};
 use support::{Database, SOON, eventually, finished, finished_task};
 use uuid::Uuid;
 
@@ -42,8 +42,7 @@ async fn failed_run(database: &Database) -> Uuid {
 
 #[tokio::test]
 async fn a_task_off_refuses_every_start() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
 
     let refused = client.start(switched_off, ()).for_date(day()).await.unwrap_err();
@@ -90,8 +89,7 @@ async fn a_task_off_refuses_every_start() {
 
 #[tokio::test]
 async fn a_link_into_a_task_off_creates_no_child_and_the_chain_says_why() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
 
     let parent = client.start(before_switched_off, ()).await.unwrap().run_id();
@@ -136,8 +134,7 @@ async fn a_run_queued_before_its_task_went_off_is_skipped() {
 
 #[tokio::test]
 async fn a_need_for_the_same_date_on_a_task_off_is_met() {
-    let database = Database::fresh().await;
-    let _rpc = local_rpc(&database).await;
+    let (database, _rpc) = fresh_local_rpc().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
 
     let run = client.start(needs_switched_off, ()).for_date(day()).await.unwrap().run_id();
@@ -147,8 +144,7 @@ async fn a_need_for_the_same_date_on_a_task_off_is_met() {
 
 #[tokio::test]
 async fn a_task_off_is_never_overdue() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     // Its last success, two days ago, is older than its `expect_success_every` of a day.
     let old = failed_run(&database).await;
     sqlx::query(
@@ -168,8 +164,7 @@ async fn a_task_off_is_never_overdue() {
 
 #[tokio::test]
 async fn a_backfill_running_when_its_task_went_off_stops() {
-    let database = Database::fresh().await;
-    let _rpc = local_rpc(&database).await;
+    let (database, _rpc) = fresh_local_rpc().await;
     // As a backfill started before the deploy that switched the task off.
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, continue_on_failure, created_by)

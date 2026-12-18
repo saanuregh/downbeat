@@ -13,7 +13,7 @@ use downbeat_e2e::Text;
 use downbeat_e2e::dated_tasks::Window;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
-use support::rpc::{local_rpc, local_rpc_in};
+use support::rpc::{fresh_local_rpc, local_rpc_in};
 use support::{Database, SOON, date, eventually, finished, until_run, utc_today};
 use uuid::Uuid;
 
@@ -29,8 +29,7 @@ async fn ended(database: &Database, run: Uuid) -> (String, Option<String>, Strin
 
 #[tokio::test]
 async fn a_start_for_a_date_the_task_does_not_have_is_skipped_unless_conditions_are_ignored() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let even = rpc.start("odd_root", &()).for_date(date("2030-01-08")).send().await.unwrap().run_id();
     let (status, because, reason) = ended(&database, even).await;
@@ -52,8 +51,7 @@ async fn a_start_for_a_date_the_task_does_not_have_is_skipped_unless_conditions_
 
 #[tokio::test]
 async fn a_date_off_skips_the_run_before_its_accepts_rule_is_asked() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run =
         rpc.start("today_off_accepts_panics", &market("nse")).for_date(utc_today()).send().await.unwrap().run_id();
@@ -63,8 +61,7 @@ async fn a_date_off_skips_the_run_before_its_accepts_rule_is_asked() {
 
 #[tokio::test]
 async fn a_task_whose_function_takes_no_date_obeys_its_dates_for_the_date_its_run_is_for() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start("undated_today_off", &()).for_date(utc_today()).send().await.unwrap().run_id();
     let (status, because, reason) = ended(&database, run).await;
@@ -99,8 +96,7 @@ async fn a_schedule_run_now_preview_leaves_a_date_the_task_does_not_have_to_the_
 
 #[tokio::test]
 async fn a_chain_started_with_ignore_conditions_runs_every_follower_on_an_off_date_but_checks_its_other_conditions() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let root = rpc.start("odd_root", &()).for_date(date("2030-01-08")).ignore_conditions().send().await.unwrap();
     assert_eq!(finished(&database.pool, root.run_id(), SOON).await.status, "succeeded");
@@ -120,8 +116,7 @@ async fn a_chain_started_with_ignore_conditions_runs_every_follower_on_an_off_da
 
 #[tokio::test]
 async fn a_follower_checks_the_dates_rule_it_shares_with_its_parent() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let root = rpc.start("closes_the_market", &market("nse")).for_date(utc_today()).send().await.unwrap();
     let (status, _, reason) = ended(&database, root.run_id()).await;
@@ -137,8 +132,7 @@ async fn a_follower_checks_the_dates_rule_it_shares_with_its_parent() {
 
 #[tokio::test]
 async fn a_rule_that_takes_the_input_skips_one_input_and_runs_another_on_the_same_date() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let day = date("2030-01-08");
 
     let closed = rpc.start("market_dated", &market("closed")).for_date(day).send().await.unwrap().run_id();
@@ -154,8 +148,7 @@ async fn a_rule_that_takes_the_input_skips_one_input_and_runs_another_on_the_sam
 
 #[tokio::test]
 async fn a_run_for_a_date_not_ready_waits_without_spending_an_attempt_unless_conditions_are_ignored() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let waiting = rpc.start("never_ready", &()).send().await.unwrap().run_id();
     eventually(
@@ -203,8 +196,7 @@ async fn waits_for_its_not_before(database: &Database, run: Uuid) {
 
 #[tokio::test]
 async fn a_run_waits_until_its_not_before_and_expires_once_its_start_by_has_passed() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let now = Timestamp::now();
     let seconds = SignedDuration::from_secs;
     let window = Window { not_before: Some(now + seconds(5)), start_by: Some(now + seconds(120)) };
@@ -237,8 +229,7 @@ async fn a_run_waits_until_its_not_before_and_expires_once_its_start_by_has_pass
 
 #[tokio::test]
 async fn a_time_function_that_returns_none_sets_no_bound() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let past = Timestamp::now() - SignedDuration::from_secs(60);
 
     let unbounded = Window { not_before: None, start_by: None };
@@ -254,8 +245,7 @@ async fn a_time_function_that_returns_none_sets_no_bound() {
 
 #[tokio::test]
 async fn a_start_without_a_date_is_for_the_latest_date_that_is_ready() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start("ready_when_ended", &()).send().await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -265,8 +255,7 @@ async fn a_start_without_a_date_is_for_the_latest_date_that_is_ready() {
 
 #[tokio::test]
 async fn done_on_same_date_is_met_on_a_date_the_needed_task_does_not_have() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let even = rpc.start("needs_odd_root", &()).for_date(date("2030-01-08")).send().await.unwrap().run_id();
     let (status, _, reason) = ended(&database, even).await;
@@ -283,8 +272,7 @@ async fn done_on_same_date_is_met_on_a_date_the_needed_task_does_not_have() {
 
 #[tokio::test]
 async fn a_start_preview_says_a_date_off_would_be_skipped_or_run_when_conditions_are_ignored() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let even = date("2030-01-08");
 
     let skipped = rpc.start("odd_root", &()).for_date(even).preview().await.unwrap();

@@ -4,18 +4,15 @@
 //! `DOWNBEAT_LOG_FORMAT`'s format.
 
 use downbeat_e2e::ScheduleGroup;
-use std::process::Command;
 
 use crate::support;
 
 /// What the test product printed when `keygen` refused to run with these variables, after checking
 /// it failed.
 fn refused_with(variables: &[(&str, &str)]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command.args(["keygen", "--name", "billing"]).envs(variables.iter().copied()).env("RUST_LOG", "warn");
-    let (status, stderr) = support::run_to_exit(command, "keygen did not end");
-    assert!(!status.success(), "keygen ran with {variables:?}: {stderr}");
-    stderr
+    let output = support::run_app(&["keygen", "--name", "billing"], variables);
+    assert!(!output.succeeded(), "keygen ran with {variables:?}: {}", output.stderr);
+    output.stderr
 }
 
 #[test]
@@ -31,15 +28,11 @@ fn an_unknown_downbeat_variable_is_refused_and_named() {
 /// Its database is never reached: these refusals come first. The variables may replace the
 /// unreachable `DOWNBEAT_DATABASE_URL`.
 fn refused_at_start(command_name: &str, variables: &[(&str, &str)]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
-    command
-        .arg(command_name)
-        .env("DOWNBEAT_DATABASE_URL", "postgres://127.0.0.1:1/unused")
-        .envs(variables.iter().copied())
-        .env("RUST_LOG", "warn");
-    let (status, stderr) = support::run_to_exit(command, &format!("{command_name} started with {variables:?}"));
-    assert!(!status.success(), "{command_name} started with {variables:?}: {stderr}");
-    stderr
+    let mut env = vec![("DOWNBEAT_DATABASE_URL", "postgres://127.0.0.1:1/unused")];
+    env.extend_from_slice(variables);
+    let output = support::run_app(&[command_name], &env);
+    assert!(!output.succeeded(), "{command_name} started with {variables:?}: {}", output.stderr);
+    output.stderr
 }
 
 #[test]

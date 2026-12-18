@@ -24,7 +24,7 @@ fn now() -> i64 {
 
 /// Signs in this person and returns their session cookie.
 async fn signed_in(provider: &fake_provider::Provider, base: &str, email: &str) -> String {
-    *provider.next_email.lock().unwrap() = email.into();
+    provider.next(email);
     sign_in(base).await.unwrap()
 }
 
@@ -90,13 +90,7 @@ async fn without_a_session_a_page_sends_the_browser_to_sign_in_and_back() {
 async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in() {
     let database = Database::fresh().await;
     let (_provider, console) = setup(&database, BY_DOMAIN).await;
-    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let refresh = http
-        .get(format!("{}/runs?status=failed", console.base))
-        .header("x-downbeat-partial", "1")
-        .send()
-        .await
-        .unwrap();
+    let refresh = Console::new(&console.base).refresh("/runs?status=failed").await;
     assert_eq!(refresh.status(), 200, "no redirect for the background fetch to follow");
     assert!(refresh.headers().get("location").is_none());
     assert_eq!(refresh.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
@@ -113,12 +107,7 @@ async fn a_session_ends_when_idle_too_long_or_too_old() {
     let base = &console.base;
     let cookie = signed_in(&provider, base, "asha@example.com").await;
     let session = open(&console.cookie_key, &cookie).unwrap();
-    let with = |issued_at: i64, last_used_at: i64| {
-        let mut changed = session.clone();
-        changed["issued_at"] = json!(issued_at);
-        changed["last_used_at"] = json!(last_used_at);
-        seal(&console.cookie_key, SESSION, &changed)
-    };
+    let with = |issued_at: i64, last_used_at: i64| console.reseal(&session, issued_at, last_used_at);
     let hour = 3600;
 
     assert_eq!(overview(base, &with(now() - 14 * hour, now() - 13 * hour)).await.0, 303, "13 hours without use");
@@ -147,14 +136,9 @@ async fn the_sign_in_cookie_is_cleared_at_the_callback_and_a_replayed_callback_i
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;
     let base = &console.base;
-    *provider.next_email.lock().unwrap() = "asha@example.com".into();
+    provider.next("asha@example.com");
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let start = || async {
-        let to_provider = http.get(format!("{base}/auth/sign-in?return=/runs")).send().await.unwrap();
-        let [pending] = set_cookies(&to_provider, SIGN_IN).try_into().unwrap();
-        let authorize = to_provider.headers()["location"].to_str().unwrap().to_owned();
-        (pending, authorize)
-    };
+    let start = || fake_provider::begin_sign_in(base, "/runs");
 
     let (pending, authorize) = start().await;
     for attribute in ["HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=600"] {

@@ -23,6 +23,13 @@ pub async fn local_console(database: &Database) -> (App, Console) {
     (app, Console::new(&base))
 }
 
+/// A fresh database and [`local_console`] on it.
+pub async fn fresh_local_console() -> (Database, App, Console) {
+    let database = Database::fresh().await;
+    let (app, console) = local_console(&database).await;
+    (database, app, console)
+}
+
 /// A person's browser on the console: keeps the cookies it is given, and follows no redirect by
 /// itself, so a test sees each one.
 pub struct Console {
@@ -67,6 +74,11 @@ impl Console {
         let page = self.get(path).await;
         assert_eq!(page.status, 200, "{path}:\n{}", page.html.html());
         page
+    }
+
+    /// `path` as `live.js` asks for it to refresh a live section, whatever its answer.
+    pub async fn refresh(&self, path: &str) -> reqwest::Response {
+        self.http.get(format!("{}{path}", self.base)).header("X-Downbeat-Partial", "1").send().await.unwrap()
     }
 
     /// Posts these fields to `path` as a form, as they are: add the CSRF token yourself.

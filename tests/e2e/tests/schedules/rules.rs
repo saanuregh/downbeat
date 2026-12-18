@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use support::rpc::{local_rpc, local_rpc_in, refusal_message};
 use support::{utc_at, utc_date, utc_midnight};
 
-use super::firing::{ago, due_only, events, fire, instant, registered, turn_off};
+use crate::support::schedules::{ago, due_only, events, fire, instant, registered, turn_off};
 
 /// The occurrences a schedule fired, oldest first: each created a run, or joined one with the same
 /// work (`takes_a_day_odd_days` and `takes_a_day_even_days` start the same task with the same input).
@@ -47,10 +47,10 @@ fn parity_schedule(odd: bool) -> &'static str {
 
 #[tokio::test]
 async fn a_rule_s_skip_creates_no_run_and_reports_nothing_dropped() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     due_only(pool, &["never_on_the_clock_rule_always_skips"], ago(3 * 24 * 60)).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     assert!(due_times(pool, "never_on_the_clock_rule_always_skips").await.is_empty());
     assert!(events(pool, "never_on_the_clock_rule_always_skips", "occurrences_dropped").await.is_empty());
@@ -87,11 +87,11 @@ async fn the_calendar_shows_a_day_the_rule_skips_entirely_as_off_with_the_reason
 // Catching up walks the missed occurrences newest first and passes over each skip.
 #[tokio::test]
 async fn catching_up_passes_over_a_skipped_latest_occurrence_and_runs_the_one_before() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     // At least the last two midnights are missed; each schedule skips one of them.
     due_only(pool, &["takes_a_day_odd_days", "takes_a_day_even_days"], ago(50 * 60)).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     let mut ran = Vec::new();
     for odd in [true, false] {
@@ -110,11 +110,11 @@ async fn catching_up_passes_over_a_skipped_latest_occurrence_and_runs_the_one_be
 // Only occurrences the rule would have run are reported dropped.
 #[tokio::test]
 async fn the_dropped_count_leaves_out_the_occurrences_the_rule_skips() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     let watermark = ago(6 * 24 * 60 + 30);
     due_only(pool, &["takes_a_day_odd_days", "takes_a_day_even_days"], watermark).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     for odd in [true, false] {
         assert_ran_only_on_its_days(pool, parity_schedule(odd), odd, watermark).await;
@@ -152,11 +152,11 @@ const LATER_ON_ODD_DAYS: &str = "later_on_odd_days";
 // it is on, and reports every older one dropped.
 #[tokio::test]
 async fn a_special_day_fires_at_its_special_time() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     let watermark = ago(6 * 24 * 60 + 30);
     due_only(pool, &[LATER_ON_ODD_DAYS], watermark).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     let due = due_times(pool, LATER_ON_ODD_DAYS).await;
     assert_eq!(due.len(), 1, "only one occurrence runs: {due:?}");
@@ -174,7 +174,7 @@ async fn a_special_day_fires_at_its_special_time() {
 
 #[tokio::test]
 async fn a_dated_override_turns_a_special_day_off() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     let watermark = ago(6 * 24 * 60 + 30);
     let dates: Vec<Date> =
@@ -182,7 +182,7 @@ async fn a_dated_override_turns_a_special_day_off() {
     let odd: Vec<Date> = dates.into_iter().filter(|date| is_odd_day(*date)).collect();
     turn_off(pool, LATER_ON_ODD_DAYS, &odd).await;
     due_only(pool, &[LATER_ON_ODD_DAYS], watermark).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     assert_ran_only_on_its_days(pool, LATER_ON_ODD_DAYS, false, watermark).await;
 }

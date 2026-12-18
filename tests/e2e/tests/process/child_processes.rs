@@ -5,14 +5,14 @@
 
 use crate::support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::process_tasks::{starts_a_mapped_link, *};
 use downbeat_e2e::runtime_tasks::{records_its_span, *};
 use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_thread, leaves_a_tokio_task, naps, *};
-use support::{App, Database, SOON, eventually, finished, finished_task, running, started_app, until_run};
+use support::{App, Database, SOON, eventually, finished, finished_task, gone_within, running, started_app, until_run};
 use uuid::Uuid;
 
 /// A worker with one slot, so every run is called in that slot's next child.
@@ -111,14 +111,7 @@ async fn no_child_outlives_a_shutdown() {
         .await
         .unwrap();
     assert_eq!(state, "queued", "the run was interrupted");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while busy.iter().any(|child| running(*child)) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let survived: Vec<u32> = busy.into_iter().filter(|child| running(*child)).collect();
-    for child in &survived {
-        let _ = std::process::Command::new("kill").args(["-KILL", &child.to_string()]).status();
-    }
+    let survived = gone_within(&busy, Duration::from_secs(2)).await;
     assert!(survived.is_empty(), "these children outlived the shutdown: {survived:?}");
 }
 
@@ -211,11 +204,8 @@ async fn a_child_that_dies_by_itself_takes_its_helper_with_it() {
     let _reaper = Reaper(vec![helper]);
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("crash")), "{}", done.reason);
 
-    let deadline = tokio::time::Instant::now() + SOON;
-    while running(helper) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(!running(helper), "the helper {helper} outlived its crashed child");
+    let left = gone_within(&[helper], SOON).await;
+    assert!(left.is_empty(), "the helper {helper} outlived its crashed child");
 }
 
 /// Kills the processes it holds when dropped, so a failing test leaves none running.
@@ -318,18 +308,12 @@ async fn a_child_serves_one_run() {
         let done = finished(&database.pool, run, SOON).await;
         assert_eq!(done.status, "succeeded", "{}", done.reason);
     }
-    let mut by_child: BTreeMap<u32, Vec<(u128, u128)>> = BTreeMap::new();
-    for n in 0..8 {
-        let line = std::fs::read_to_string(base.join(n.to_string())).unwrap();
-        let parts: Vec<&str> = line.split(' ').collect();
-        by_child
-            .entry(parts[0].parse().unwrap())
-            .or_default()
-            .push((parts[1].parse().unwrap(), parts[2].parse().unwrap()));
-    }
+    let children: BTreeSet<u32> = (0..8)
+        .map(|n| std::fs::read_to_string(base.join(n.to_string())).unwrap().split(' ').next().unwrap().parse().unwrap())
+        .collect();
     std::fs::remove_dir_all(&base).unwrap();
 
-    assert_eq!(by_child.len(), 8, "each of the eight runs had a child of its own: {by_child:?}");
+    assert_eq!(children.len(), 8, "each of the eight runs had a child of its own: {children:?}");
 }
 
 /// The ids of processes holding a connection to the test cluster, read with `ss`: the processes

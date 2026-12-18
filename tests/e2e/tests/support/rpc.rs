@@ -48,6 +48,13 @@ pub async fn local_rpc_in(database: &Database, schedules: ScheduleGroup) -> Rpc 
     local_rpc_with(database, &["server", "worker"], schedules, &[("DOWNBEAT_QUEUES", "default=2")]).await
 }
 
+/// A fresh database and [`local_rpc`] on it.
+pub async fn fresh_local_rpc() -> (Database, Rpc) {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    (database, rpc)
+}
+
 /// A server with `DOWNBEAT_LOCAL=true` and no worker, so runs stay queued.
 pub async fn local_rpc_without_worker(database: &Database) -> Rpc {
     local_rpc_with(database, &["server"], ScheduleGroup::Base, &[]).await
@@ -83,6 +90,13 @@ pub async fn keyed_rpc_with_api_keys(database: &Database, more: &str) -> Rpc {
     let (app, base) = with_api_keys(database, &format!("{more},{CALLER}={hash}")).await;
     let client = Client::new(&base, &key);
     Rpc { app, client, base, key }
+}
+
+/// A fresh database and [`keyed_rpc`] on it.
+pub async fn fresh_keyed_rpc() -> (Database, Rpc) {
+    let database = Database::fresh().await;
+    let rpc = keyed_rpc(&database).await;
+    (database, rpc)
 }
 
 /// A new random key and the hex SHA-256 `DOWNBEAT_API_KEYS` lists for it.

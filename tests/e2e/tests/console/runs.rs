@@ -8,16 +8,11 @@ use crate::support;
 use downbeat_e2e::Text;
 use serde_json::json;
 use support::console::Page;
-use support::rpc::{Rpc, local_rpc, local_rpc_without_worker};
-use support::{Console, Database, SOON, chain_of, eventually, finished, seed_queued};
+use support::rpc::{fresh_local_rpc, local_rpc_without_worker};
+use support::{Console, Database, SOON, chain_of, eventually, finished, seed_queued, snapshot};
 use uuid::Uuid;
 
 const PERSON: &str = "local@localhost";
-
-/// The console of the server `rpc` runs.
-fn console_of(rpc: &Rpc) -> Console {
-    Console::new(&rpc.base)
-}
 
 /// The ids of the runs of `task`, oldest first.
 async fn runs_of(database: &Database, task: &str) -> Vec<Uuid> {
@@ -26,21 +21,6 @@ async fn runs_of(database: &Database, task: &str) -> Vec<Uuid> {
         .fetch_all(&database.pool)
         .await
         .unwrap()
-}
-
-/// What an action may change: the runs, the history, the chains and the audit.
-async fn snapshot(database: &Database) -> Vec<String> {
-    let queries = [
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NULL",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NOT NULL",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
-        "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
-    ];
-    let mut rows = Vec::new();
-    for query in queries {
-        rows.push(sqlx::query_scalar(query).fetch_one(&database.pool).await.unwrap());
-    }
-    rows
 }
 
 /// Who the audit says did `action`, every time.
@@ -74,7 +54,7 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
     seed_queued(&database, "echo", 52).await;
     seed_queued(&database, "shout", 1).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let console = console_of(&rpc);
+    let console = Console::new(&rpc.base);
 
     let first = console.page("/runs?task=echo").await;
     assert_eq!(first.texts("run-row").len(), 50, "one page of runs");
@@ -112,7 +92,7 @@ async fn a_live_section_answers_a_partial_refresh_with_the_page_alone() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let console = console_of(&rpc);
+    let console = Console::new(&rpc.base);
     let run = runs_of(&database, "echo").await[0];
     let chain = chain_of(&database, run).await;
 
@@ -123,12 +103,7 @@ async fn a_live_section_answers_a_partial_refresh_with_the_page_alone() {
         assert_eq!(page.attribute(&format!("#{section}"), "data-live-url").as_deref(), Some(path.as_str()), "{path}");
         assert_eq!(page.text("live").as_deref(), Some("· live"), "{path}");
 
-        let fragment = reqwest::Client::new()
-            .get(format!("{}{path}", console.base))
-            .header("X-Downbeat-Partial", "1")
-            .send()
-            .await
-            .unwrap();
+        let fragment = console.refresh(&path).await;
         assert_eq!(fragment.status(), 200, "{path}");
         let body = fragment.text().await.unwrap();
         assert!(
@@ -141,9 +116,8 @@ async fn a_live_section_answers_a_partial_refresh_with_the_page_alone() {
 
 #[tokio::test]
 async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let console = console_of(&rpc);
+    let (database, rpc) = fresh_local_rpc().await;
+    let console = Console::new(&rpc.base);
     let started = rpc.start_task("may_fail", Text { text: "fail now".into() }).await.run_id();
     let ended = finished(&database.pool, started, SOON).await;
 
@@ -187,7 +161,7 @@ async fn cancelling_a_run_previews_then_cancels_it_as_the_person() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let console = console_of(&rpc);
+    let console = Console::new(&rpc.base);
     let run = runs_of(&database, "echo").await[0];
     let path = format!("/runs/{run}/cancel");
 
@@ -210,7 +184,7 @@ async fn retrying_a_run_that_has_not_finished_is_refused() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let console = console_of(&rpc);
+    let console = Console::new(&rpc.base);
     let run = runs_of(&database, "echo").await[0];
     let before = snapshot(&database).await;
 
@@ -223,9 +197,8 @@ async fn retrying_a_run_that_has_not_finished_is_refused() {
 
 #[tokio::test]
 async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let console = console_of(&rpc);
+    let (database, rpc) = fresh_local_rpc().await;
+    let console = Console::new(&rpc.base);
     let failed = rpc.start_task("may_fail", Text { text: "fail first".into() }).await.run_id();
     let chain = finished(&database.pool, failed, SOON).await.chain_id;
     all_finished(&database).await;
@@ -284,9 +257,8 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
 
 #[tokio::test]
 async fn marking_a_serde_only_output_takes_json() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let console = console_of(&rpc);
+    let (database, rpc) = fresh_local_rpc().await;
+    let console = Console::new(&rpc.base);
     let failed = rpc.start("fails_with_a_serde_only_output", &()).send().await.unwrap().run_id();
     finished(&database.pool, failed, SOON).await;
 
@@ -326,7 +298,7 @@ async fn check_now_makes_a_waiting_run_due() {
     .await
     .unwrap();
     let rpc = local_rpc_without_worker(&database).await;
-    let console = console_of(&rpc);
+    let console = Console::new(&rpc.base);
 
     assert!(console.page(&format!("/runs/{run}")).await.text("check-now").is_some(), "a waiting run offers it");
     preview_then_confirm(&database, &console, &format!("/runs/{run}/check-now"), &[]).await;
@@ -340,7 +312,7 @@ async fn cancelling_a_chain_previews_then_cancels_it_as_the_person() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let console = console_of(&rpc);
+    let console = Console::new(&rpc.base);
     let chain = chain_of(&database, runs_of(&database, "echo").await[0]).await;
     let path = format!("/chains/{chain}/cancel");
 
@@ -360,9 +332,8 @@ async fn cancelling_a_chain_previews_then_cancels_it_as_the_person() {
 
 #[tokio::test]
 async fn restarting_a_dry_run_starts_a_dry_run_and_says_so() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
-    let console = console_of(&rpc);
+    let (database, rpc) = fresh_local_rpc().await;
+    let console = Console::new(&rpc.base);
     let dry = rpc.start("says_if_dry", &()).dry_run().send().await.unwrap().run_id();
     finished(&database.pool, dry, SOON).await;
 

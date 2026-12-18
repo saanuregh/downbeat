@@ -12,7 +12,7 @@ use downbeat::{Event, InAppClient};
 use downbeat_e2e::*;
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
-use support::rpc::{input, local_rpc, local_rpc_without_worker};
+use support::rpc::{fresh_local_rpc, input, local_rpc_without_worker};
 use support::{
     App, Backlog, Database, SOON, eventually, finished, queued_echo, queued_two_hours_ago, seed_backlog, sql,
     start_first_runs, until_run, worker_serving,
@@ -48,8 +48,7 @@ async fn a_queued_run_past_its_expiry_expires_even_after_a_start() {
 
 #[tokio::test]
 async fn a_run_past_its_expiry_expires_with_its_last_reason_and_needs_attention() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let missing = Text { text: format!("/nonexistent/downbeat-{}", Uuid::new_v4()) };
     let run = rpc.start_task_with("waits_for_file", input(&missing)).await.run_id();
@@ -184,6 +183,21 @@ async fn a_lost_worker_is_a_crash_retried_while_attempts_remain_and_failed_after
     .await
     .unwrap();
     assert_eq!(reported, 2, "the loss is reported whether the run is tried again or ends");
+}
+
+#[tokio::test]
+async fn a_lost_run_with_a_pending_cancel_ends_cancelled_with_nothing_counted() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let run = queued_echo(&client, "asked to stop, then lost").await;
+    lost_an_hour_ago(&database, run).await;
+    sql(&database, "UPDATE downbeat.run SET cancel_requested_by = 'asha' WHERE run_id = $1", run).await;
+
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    let done = finished(&database.pool, run, SOON).await;
+    assert_eq!((done.status.as_str(), done.reason.as_str()), ("cancelled", "Cancelled by asha."));
+    assert_eq!((done.failures, done.failed_because), (0, None), "the lost call is not a failed attempt");
 }
 
 // 3.7: only a running run can be asked to stop; the database refuses a queued one with a request.

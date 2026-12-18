@@ -1,8 +1,9 @@
 //! The simulator decides as the engine does where its own copies of the engine's rules used to
 //! differ: when a run's `start_within` runs out and what it says, a `done_within` need at its
-//! boundary, a start that waits until a time, a schedule whose rule cannot read a later date,
-//! which successes keep a task from being overdue, and how a not-ready call ends by the task's
-//! `if_not_ready_wait` and `ready_by`: which runs wait for the next scheduled time. A task wait's
+//! boundary, a start that waits until a time, a schedule whose rule cannot read a later date, a
+//! date rule that fails while a run is prepared, which successes keep a task from being overdue,
+//! and how a not-ready call ends by the task's `if_not_ready_wait` and `ready_by`: which runs wait
+//! for the next scheduled time. A task wait's
 //! rules are in `task_waits`, the newest hand-over's in `hand_overs`, and a backfill's in
 //! `backfill_waits`.
 
@@ -68,6 +69,22 @@ async fn fetch_a_region(_run: Run, _date: ForDate, dry_run: DryRun, region: u32)
     Ok(())
 }
 
+#[task]
+async fn has_unreadable_dates(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn needs_unreadable_dates(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+/// A calendar that cannot be read: a start of a task that needs it on the same date does not call
+/// it, so the run starts, and preparing the run is the first thing that calls it.
+fn calendar_not_loaded(_date: Date) -> bool {
+    panic!("the calendar is not loaded")
+}
+
 /// The time from which a missing file is a failure.
 fn half_past_eight(date: Date) -> civil::DateTime {
     date.to_datetime(time!("20:30"))
@@ -103,6 +120,11 @@ fn definition_with(schedule: bool) -> Definition {
             .if_not_ready_wait_for_next_scheduled_time()
             .after(posts_a_region)
             .schedule(daily_at(time!("18:35")).label("evening").with_input(1_u32));
+        p.task(has_unreadable_dates).dates(calendar_not_loaded);
+        p.task(needs_unreadable_dates)
+            .needs(has_unreadable_dates.done_on_same_date())
+            .retries(1)
+            .retry_after(1.minutes());
         let ten_minutes = p.task(every_ten_minutes);
         if schedule {
             ten_minutes.schedule(every(10.minutes()).label("ten_minutes").on(loaded_until_tuesday));
@@ -472,4 +494,38 @@ async fn the_next_scheduled_time_wakes_a_parked_run_which_then_succeeds() {
     let joined: Vec<_> =
         sim.no_runs().iter().map(|no_run| (no_run.schedule.as_str(), no_run.run_id, no_run.because)).collect();
     assert_eq!(joined, [("fetch_twice_an_evening_twice_an_evening", run, SimNoRunBecause::Joined)]);
+}
+
+#[tokio::test]
+async fn a_needed_task_s_failing_dates_rule_fails_the_call_and_is_retried_as_an_error() {
+    let mut sim = Simulator::stubbed(definition(), monday_at(time!("09:00"))).unwrap();
+    let run = sim.start(needs_unreadable_dates, ()).for_date(date!("2026-11-23")).await.unwrap().run_id();
+
+    sim.advance_by(1.seconds()).await;
+    let retried = sim.run(run).unwrap();
+    assert_eq!(
+        (retried.status, retried.queued_because, retried.attempt),
+        (RunStatus::Queued, Some(QueuedBecause::BackingOff), 2),
+        "{}",
+        sim.timeline()
+    );
+    assert_eq!(
+        retried.reason,
+        "Attempt 1 of 2 failed (a rule about the run's date failed: dates rule calendar_not_loaded panicked: the \
+         calendar is not loaded); attempt 2 at 09:01."
+    );
+
+    sim.advance_by(2.minutes()).await;
+    let failed = sim.run(run).unwrap();
+    assert_eq!(
+        (failed.status, failed.failed_because, failed.attempt),
+        (RunStatus::Failed, Some(FailedBecause::Error), 2),
+        "{}",
+        sim.timeline()
+    );
+    assert_eq!(
+        failed.reason,
+        "Failed: a rule about the run's date failed: dates rule calendar_not_loaded panicked: the calendar is not \
+         loaded."
+    );
 }

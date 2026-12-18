@@ -7,7 +7,7 @@ use downbeat::Event;
 use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest};
 use downbeat::rpc::{Code, methods};
 use downbeat_e2e::Text;
-use support::rpc::{input, local_rpc, refusal};
+use support::rpc::{fresh_local_rpc, input, refusal};
 use support::{Database, Ended, SOON, ended_yesterday, eventually, finished, seed_history};
 use uuid::Uuid;
 
@@ -27,8 +27,7 @@ async fn move_back(database: &Database, runs: &[Uuid], days: i32) {
 
 #[tokio::test]
 async fn report_counts_each_day_and_lists_yesterdays_failures() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let mut echoes = Vec::new();
     for text in ["a", "b", "c"] {
         let started = rpc.start_task_with("echo", input(&Text { text: text.into() })).await;
@@ -69,8 +68,7 @@ async fn report_counts_each_day_and_lists_yesterdays_failures() {
 
 #[tokio::test]
 async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let warned = rpc.start_task_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
     let today = rpc.start_task_with("warns", input(&Text { text: "c".into() })).await.run_id();
     let marked = rpc.start_task_with("warns_then_fails", input(())).await.run_id();
@@ -96,8 +94,7 @@ async fn report_counts_and_lists_yesterdays_warned_runs_but_not_marked_ones() {
 
 #[tokio::test]
 async fn every_run_of_yesterday_that_needs_attention_is_listed_once_and_no_other_run_is() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let cases = [
         Ended::new("single", "failed"),
         Ended { dry_run: true, ..Ended::new("single", "failed") },
@@ -170,8 +167,7 @@ async fn the_reports_lists_of_yesterday_read_the_attention_index() {
 
 #[tokio::test]
 async fn report_refuses_days_outside_one_to_thirty() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     for days in [0, 31] {
         let refused = rpc.refused(methods::ReportGet { days: Some(days) }).await;
         assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{days}: {refused}");
@@ -181,8 +177,7 @@ async fn report_refuses_days_outside_one_to_thirty() {
 
 #[tokio::test]
 async fn the_report_counts_only_kept_history() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let mut runs = Vec::new();
     for text in ["a", "b", "c", "d"] {
         runs.push(rpc.start_task_with("echo", input(&Text { text: text.into() })).await.run_id());

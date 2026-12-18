@@ -11,7 +11,7 @@ use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::registry::Registry;
 use crate::schedule::firing::{self, Fired};
-use crate::schedule::plan::{self, ScheduleOverride};
+use crate::schedule::plan;
 use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::store::audit;
 use crate::store::overrides;
@@ -65,10 +65,13 @@ async fn fire_batch(
     let locked = i64::try_from(due.len()).unwrap_or(BATCH);
     let now = due.first().map_or(due_by, |(_, _, now)| *now);
     // The batch's overrides and pauses, read once: one saved after this read is seen on the next
-    // pass, as one saved after the lock always was.
+    // pass, as one saved after the lock always was. Firing looks at dates from the oldest
+    // watermark to the next run ahead, so the overrides of those dates are all it can use.
     let locked_names: Vec<&str> = due.iter().map(|(name, _, _)| name.as_str()).collect();
-    let rows = overrides::of_schedules(&mut *transaction, &locked_names).await?;
-    let overrides = plan::by_schedule(rows.into_iter().map(ScheduleOverride::from).collect());
+    let oldest = due.iter().map(|(_, watermark, _)| *watermark).min().unwrap_or(now);
+    let (from, _) = overrides::look_ahead(oldest);
+    let (_, to) = overrides::look_ahead(now);
+    let overrides = plan::by_schedule(overrides::in_range(&mut *transaction, &locked_names, from, to).await?);
     let paused: HashSet<String> =
         pauses::schedules_paused(&mut *transaction, &locked_names).await?.into_iter().collect();
     for (name, watermark, _) in due {

@@ -24,7 +24,7 @@ use support::rpc::local_rpc;
 use support::{Database, SOON, eventually, finished};
 use uuid::Uuid;
 
-use super::firing::{due_only, events, fire, latest_mark};
+use crate::support::schedules::{due_only, events, fire, latest_mark};
 
 /// A run's status and reason, as both record them.
 type Ended = (String, String);
@@ -58,7 +58,7 @@ async fn catches_up_in_both(pool: &PgPool) {
     let latest = latest_mark().await;
     let watermark = latest - SignedDuration::from_mins(35);
     due_only(pool, &["on_the_clock_every_ten_minutes"], watermark).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
     let fired_at = Timestamp::now();
     let engine_runs: Vec<(Timestamp, Timestamp, String)> =
         sqlx::query_as::<_, (jiff_sqlx::Timestamp, jiff_sqlx::Timestamp, String)>(

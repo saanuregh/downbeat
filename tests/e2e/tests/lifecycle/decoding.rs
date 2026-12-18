@@ -6,34 +6,7 @@ use crate::support;
 use downbeat::InAppClient;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
-use support::{App, Database, SOON, finished, started_app};
-use uuid::Uuid;
-
-/// Puts a queued run of a task straight into the table, with this stored input.
-async fn insert_queued(database: &Database, task: &str, input: serde_json::Value) -> Uuid {
-    let run_id = Uuid::new_v4();
-    let chain_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'runtime_rules', $2)")
-        .bind(chain_id)
-        .bind(task)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
-                                   for_date)
-         VALUES ($1, $2, 'default', 0, now(), 'client', $3, $4, md5($1::text), $2 || '@' || CURRENT_DATE || ':' || md5($1::text),
-                 CURRENT_DATE)",
-    )
-    .bind(run_id)
-    .bind(task)
-    .bind(chain_id)
-    .bind(input)
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    run_id
-}
+use support::{App, Database, SOON, finished, insert_queued, started_app};
 
 fn lopsided() -> Wrapped {
     Wrapped { inner: Lopsided { kept: "a".into(), written_only: "b".into() } }

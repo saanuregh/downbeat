@@ -14,7 +14,7 @@ use downbeat_e2e::process_tasks::{
     ticks_and_checkpoints,
 };
 use downbeat_e2e::*;
-use support::rpc::{Rpc, input, local_rpc, local_rpc_with};
+use support::rpc::{Rpc, fresh_local_rpc, input, local_rpc_with};
 use support::{App, Database, SOON, eventually, finished, until_run};
 use uuid::Uuid;
 
@@ -85,12 +85,7 @@ async fn the_reaper_waits_ten_seconds_after_a_lease_expires_whatever_the_tasks_g
 async fn a_call_whose_lease_is_lost_or_unreachable_is_killed_with_no_grace() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -144,12 +139,7 @@ async fn hold_row(database: &Database, run: Uuid) -> sqlx::Transaction<'static, 
 async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at_once() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -187,12 +177,7 @@ async fn a_call_whose_lease_is_lost_or_unreachable_during_its_grace_is_killed_at
 async fn a_call_waiting_for_its_checkpoint_is_killed_when_its_lease_becomes_unreachable() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let count_file = app.finished_dir.join("count");
     let row_held = app.finished_dir.join("row held");
 
@@ -263,12 +248,7 @@ async fn a_step_that_ends_by_itself_during_a_shutdown_keeps_its_ending_unless_it
 async fn a_tasks_own_time_to_stop_lets_a_timed_out_function_and_program_finish_cleaning_up() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let function_file = app.finished_dir.join("function-cleaned-up");
     let program_file = app.finished_dir.join("program-cleaned-up");
 
@@ -394,8 +374,7 @@ async fn ok_after_a_shutdown_asked_the_function_to_stop_is_an_interruption_when_
 // same error before any stop fails the run as an error.
 #[tokio::test]
 async fn an_error_is_a_timeout_or_a_cancel_once_one_asked_the_function_to_stop() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     let timed_out = running_stops_as_told(&rpc, &database, "error", Some(1)).await;
     let done = finished(&database.pool, timed_out, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);

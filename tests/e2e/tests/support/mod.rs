@@ -6,7 +6,9 @@
 mod app;
 pub mod console;
 mod database;
+mod process;
 pub mod rpc;
+pub mod schedules;
 mod waiting;
 
 use std::process::{Command, ExitStatus, Stdio};
@@ -20,8 +22,9 @@ use jiff::tz::{Offset, TimeZone};
 use uuid::Uuid;
 
 pub use app::*;
-pub use console::{Console, local_console};
+pub use console::{Console, fresh_local_console, local_console};
 pub use database::*;
+pub use process::*;
 pub use waiting::*;
 
 pub const SOON: Duration = Duration::from_secs(20);

@@ -6,8 +6,8 @@ use crate::support;
 
 use downbeat_e2e::dated_tasks::FinishBy;
 use jiff::{SignedDuration, Timestamp};
-use support::rpc::local_rpc;
-use support::{Database, SOON, finished, utc_today};
+use support::rpc::fresh_local_rpc;
+use support::{SOON, finished, utc_today};
 
 /// A deadline this many seconds from now.
 fn in_seconds(seconds: i64) -> Timestamp {
@@ -20,8 +20,7 @@ fn finish_by(at: Timestamp) -> FinishBy {
 
 #[tokio::test]
 async fn a_call_that_could_not_finish_by_the_deadline_expires_with_the_sum_in_its_reason() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start("finishes_by_input", &finish_by(in_seconds(3))).send().await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -38,8 +37,7 @@ async fn a_call_that_could_not_finish_by_the_deadline_expires_with_the_sum_in_it
 
 #[tokio::test]
 async fn a_retry_that_could_not_finish_in_time_expires() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     // Its latest start is 4s from now; the first call fails after 3.5s, and the retry would start
     // a second later.
@@ -53,8 +51,7 @@ async fn a_retry_that_could_not_finish_in_time_expires() {
 
 #[tokio::test]
 async fn a_run_with_no_timeout_must_start_by_the_deadline_itself() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let run = rpc.start("finishes_by_input", &finish_by(in_seconds(5))).no_timeout().send().await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
@@ -76,8 +73,7 @@ async fn a_run_with_no_timeout_must_start_by_the_deadline_itself() {
 
 #[tokio::test]
 async fn the_earlier_of_start_by_and_finish_by_wins() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let finish = FinishBy { start_by: Some(in_seconds(-1)), ..finish_by(in_seconds(60)) };
     let run = rpc.start("finishes_by_input", &finish).send().await.unwrap().run_id();
@@ -88,8 +84,7 @@ async fn the_earlier_of_start_by_and_finish_by_wins() {
 
 #[tokio::test]
 async fn a_start_preview_says_a_run_that_could_not_finish_in_time_would_expire() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (_database, rpc) = fresh_local_rpc().await;
     let finish = finish_by(in_seconds(5));
 
     let preview = rpc.start("finishes_by_input", &finish).preview().await.unwrap();

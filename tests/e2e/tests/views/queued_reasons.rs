@@ -7,13 +7,12 @@ use downbeat::rpc::methods;
 use downbeat::rpc::types::{Page, QueuedBecause, RunView, RunsQuery};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{input, local_rpc, local_rpc_without_worker, start_later};
+use support::rpc::{fresh_local_rpc, input, local_rpc_without_worker, start_later};
 use support::{Database, execute};
 
 #[tokio::test]
 async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     execute(
         &database,
         "INSERT INTO downbeat.worker (worker_id, queues, build, last_seen_at)

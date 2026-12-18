@@ -6,7 +6,7 @@ use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PauseKind};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{CALLER, Rpc, keyed_rpc, pause, resume, start_later, until_resumed};
+use support::rpc::{CALLER, Rpc, fresh_keyed_rpc, pause, resume, start_later, until_resumed};
 use support::{Database, SOON, finished, until_run};
 use uuid::Uuid;
 
@@ -94,7 +94,6 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 
 #[tokio::test]
 async fn every_change_is_audited_under_its_caller() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (database, rpc) = fresh_keyed_rpc().await;
     audits_every_change(&database, &rpc, CALLER).await;
 }

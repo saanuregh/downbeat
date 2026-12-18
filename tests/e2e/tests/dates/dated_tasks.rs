@@ -4,16 +4,16 @@
 
 use crate::support;
 
-use downbeat::measure;
 use downbeat::rpc::types::{BackfillRequest, Done, ErrorCode, Started};
 use downbeat::rpc::{Code, Previewable, methods};
+use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::Text;
-use downbeat_e2e::{ScheduleGroup, definition_for};
 use jiff::Span;
 use jiff::civil::Date;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, refusal};
+use support::schedules::{ago, due_only, fire, registered};
 use support::{Database, SOON, date, e2e_app, eventually, finished, latest_odd_on_or_before, utc_today};
 use uuid::Uuid;
 
@@ -35,24 +35,10 @@ fn text(value: &str) -> Text {
 
 #[tokio::test]
 async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_date_its_rule_chooses() {
-    let database = Database::fresh().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
-    measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
-    let schedules = ["dated_clock_dated_today", "dated_clock_dated_previous"];
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
-        .bind(&schedules[..])
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '11 minutes'
-          WHERE schedule = ANY($1)",
-    )
-    .bind(&schedules[..])
-    .execute(pool)
-    .await
-    .unwrap();
-    measure::fire_due_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
+    due_only(pool, &["dated_clock_dated_today", "dated_clock_dated_previous"], ago(11)).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     let runs: Vec<(String, jiff_sqlx::Date, bool)> = sqlx::query_as(
         "SELECT schedule, for_date, joins_queued_work FROM downbeat.run WHERE finished_at IS NULL AND task_name = 'dated_clock' ORDER BY schedule",

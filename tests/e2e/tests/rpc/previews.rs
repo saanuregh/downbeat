@@ -11,8 +11,8 @@ use std::fmt::Debug;
 use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{Rpc, input, keyed_rpc, local_rpc, refusal};
-use support::{Database, SOON, finished, sql};
+use support::rpc::{Rpc, fresh_keyed_rpc, fresh_local_rpc, input, refusal};
+use support::{SOON, finished, snapshot, sql};
 
 type Refusal = (Code, Option<ErrorCode>);
 
@@ -33,8 +33,7 @@ const BAD_INPUT: Refusal = (Code::Application, Some(ErrorCode::BadInput));
 
 #[tokio::test]
 async fn a_start_preview_refuses_an_input_that_does_not_decode() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (_database, rpc) = fresh_keyed_rpc().await;
 
     let start = methods::TasksStart {
         name: "echo".into(),
@@ -46,8 +45,7 @@ async fn a_start_preview_refuses_an_input_that_does_not_decode() {
 
 #[tokio::test]
 async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (database, rpc) = fresh_keyed_rpc().await;
     let request = StartRequest::new(json!({ "text": "fail on purpose" }));
     let start = methods::TasksStart { name: "may_fail".into(), request, idempotency_key: None };
     let run = rpc.call(start).await.run_id();
@@ -60,28 +58,9 @@ async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
     assert_eq!(both_refusals(&rpc, mark).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
 }
 
-/// What a preview must not change: each table's rows, by the columns an action would change.
-async fn snapshot(database: &Database) -> Vec<String> {
-    let queries = [
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status || run_at || coalesce(queued_because, '') || calls, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NULL",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(run_id || status, ',' ORDER BY run_id)), '') FROM downbeat.run WHERE finished_at IS NOT NULL",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(chain_id || coalesce(cancelled_at::text, ''), ',' ORDER BY chain_id)), '') FROM downbeat.chain",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(kind || name || coalesce(until::text, '') || paused_by, ',' ORDER BY kind, name)), '') FROM downbeat.pause",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(override_id || ':' || date, ',' ORDER BY override_id)), '') FROM downbeat.schedule_override",
-        "SELECT count(*) || ':' || coalesce(md5(string_agg(backfill_id || state || reached || coalesce(current_chain_id::text, ''), ',' ORDER BY backfill_id)), '') FROM downbeat.backfill",
-        "SELECT count(*)::text FROM downbeat.audit WHERE action <> 'event'",
-    ];
-    let mut rows = Vec::new();
-    for query in queries {
-        rows.push(sqlx::query_scalar(query).fetch_one(&database.pool).await.unwrap());
-    }
-    rows
-}
-
 #[tokio::test]
 async fn every_preview_changes_nothing() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
     database.hold("echo").await;
     database.hold("dated").await;
 
@@ -136,8 +115,7 @@ async fn every_preview_changes_nothing() {
 
 #[tokio::test]
 async fn a_preview_refuses_what_the_action_would_refuse() {
-    let database = Database::fresh().await;
-    let rpc = local_rpc(&database).await;
+    let (database, rpc) = fresh_local_rpc().await;
 
     let done = rpc.start_task("shout", Text { text: "done".into() }).await;
     finished(&database.pool, done.run_id(), SOON).await;

@@ -8,19 +8,14 @@ use downbeat::rpc::types::{Done, ErrorCode, OverrideRequest, Preview, RunView, S
 use downbeat::rpc::{Client, Code, Request, methods};
 use downbeat_e2e::Text;
 use serde_json::{Value, json};
-use support::rpc::{keyed_rpc, refusal};
+use support::rpc::{fresh_keyed_rpc, input, refusal};
 use support::{Database, with_api_keys};
 
 downbeat::declare_task!(echo: Text);
 
-fn start_echo(text: &str) -> StartRequest {
-    StartRequest::new(json!({ "text": text }))
-}
-
 #[tokio::test]
 async fn a_body_that_is_not_one_valid_call_is_answered_with_its_json_rpc_error() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (_database, rpc) = fresh_keyed_rpc().await;
 
     let cases = [
         ("{", -32_700, Value::Null, "not JSON"),
@@ -57,8 +52,7 @@ async fn a_body_that_is_not_one_valid_call_is_answered_with_its_json_rpc_error()
 
 #[tokio::test]
 async fn a_call_without_a_listed_key_is_refused_with_401() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (_database, rpc) = fresh_keyed_rpc().await;
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#;
 
     for (key, what) in [(None, "no key"), (Some("not-a-listed-key"), "a wrong key")] {
@@ -79,12 +73,11 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
 
 #[tokio::test]
 async fn a_start_with_an_idempotency_key_creates_one_run() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (_database, rpc) = fresh_keyed_rpc().await;
 
     let start = |key: &str| methods::TasksStart {
         name: "echo".into(),
-        request: start_echo("once").even_if_queued(),
+        request: input(json!({ "text": "once" })).even_if_queued(),
         idempotency_key: Some(key.into()),
     };
     let first = rpc
@@ -104,13 +97,13 @@ async fn a_start_with_an_idempotency_key_creates_one_run() {
         request,
         idempotency_key: Some("order-7".into()),
     };
-    let repeated: Preview = rpc.preview(preview(start_echo("once").even_if_queued())).await;
+    let repeated: Preview = rpc.preview(preview(input(json!({ "text": "once" })).even_if_queued())).await;
     assert!(repeated.effects.iter().any(|effect| effect.contains("earlier start with this key")), "{repeated:?}");
     let day = downbeat::date!("2030-01-07");
     for (request, what) in [
-        (start_echo("twice").even_if_queued(), "another input"),
-        (start_echo("once").even_if_queued().for_date(day), "another date"),
-        (start_echo("once").even_if_queued().without_children(), "another option"),
+        (input(json!({ "text": "twice" })).even_if_queued(), "another input"),
+        (input(json!({ "text": "once" })).even_if_queued().for_date(day), "another date"),
+        (input(json!({ "text": "once" })).even_if_queued().without_children(), "another option"),
     ] {
         let conflict = (Code::Application, Some(ErrorCode::Conflict));
         let previewed = rpc.refused(preview(request.clone())).await;
@@ -128,8 +121,7 @@ async fn a_start_with_an_idempotency_key_creates_one_run() {
 
 #[tokio::test]
 async fn an_override_removed_many_times_at_once_is_removed_once() {
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
+    let (database, rpc) = fresh_keyed_rpc().await;
     let request = OverrideRequest::new(["report"], downbeat::date!("2030-01-07"), "exchange holiday");
     let added: Done = rpc.call(methods::OverridesAdd { request }).await;
 
@@ -182,18 +174,13 @@ async fn the_api_keys_listed_are_trusted_and_no_other() {
 async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
     use base64::Engine;
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .args(["keygen", "--name", "billing"])
-        .env("RUST_LOG", "warn")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let printed = String::from_utf8(output.stdout).unwrap();
-    let [key, item] = printed.lines().collect::<Vec<_>>().try_into().unwrap();
+    let output = support::run_app(&["keygen", "--name", "billing"], &[]);
+    assert!(output.succeeded(), "{}", output.stderr);
+    let [key, item] = output.stdout.lines().collect::<Vec<_>>().try_into().unwrap();
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(key).unwrap();
     assert_eq!(bytes.len(), 32, "{key}");
     assert!(item.starts_with("billing="), "{item}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
+    let stderr = &output.stderr;
     assert!(stderr.contains("DOWNBEAT_API_KEYS"), "the hint names where the item goes: {stderr}");
 
     let database = Database::fresh().await;
@@ -228,7 +215,11 @@ async fn concurrent_runs_get_under_a_tiny_connection_pool_does_not_deadlock() {
     support::wait_until_up(&base).await;
     let client = Client::new(&base, key);
     let started: Started = client
-        .call(methods::TasksStart { name: "echo".into(), request: start_echo("pool-stress"), idempotency_key: None })
+        .call(methods::TasksStart {
+            name: "echo".into(),
+            request: input(json!({ "text": "pool-stress" })),
+            idempotency_key: None,
+        })
         .await
         .unwrap();
     let run_id = started.run_id();
@@ -257,10 +248,12 @@ async fn concurrent_runs_get_under_a_tiny_connection_pool_does_not_deadlock() {
 async fn a_method_answers_its_type_and_a_request_answers_json() {
     use downbeat::rpc::methods::{RunsGet, RunsRetry, TasksGet, TasksStart};
 
-    let database = Database::fresh().await;
-    let rpc = keyed_rpc(&database).await;
-    let start =
-        TasksStart { name: "echo".into(), request: start_echo("typed").without_children(), idempotency_key: None };
+    let (database, rpc) = fresh_keyed_rpc().await;
+    let start = TasksStart {
+        name: "echo".into(),
+        request: input(json!({ "text": "typed" })).without_children(),
+        idempotency_key: None,
+    };
     let started: Started = rpc.client.call(start).await.unwrap();
     let id = started.run_id();
     support::finished(&database.pool, id, support::SOON).await;

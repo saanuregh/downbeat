@@ -8,7 +8,7 @@ use downbeat_e2e::scheduling_tasks::LATER_DATES_LOADED;
 use downbeat_e2e::{ScheduleGroup, definition_for};
 use sqlx::PgPool;
 
-use super::firing::{
+use crate::support::schedules::{
     ago, close_to, due_only, events, fire, latest_mark, register, registered, runs, seconds_from_now, state,
 };
 
@@ -38,12 +38,12 @@ async fn due_now(pool: &PgPool, schedule: &str) {
 // made and only its next time is unknown.
 #[tokio::test]
 async fn a_rule_failing_for_a_later_date_keeps_the_run_due_now_and_tries_again_in_a_minute() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     // Away from a ten-minute mark, so no new occurrence falls due while the test fires again.
     latest_mark().await;
     due_only(pool, &["on_the_clock_next_time_fails"], ago(30)).await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
 
     let made = runs(pool, "on_the_clock_next_time_fails").await;
     assert_eq!(made.len(), 1, "the occurrence due now has its run: {made:?}");
@@ -60,7 +60,7 @@ async fn a_rule_failing_for_a_later_date_keeps_the_run_due_now_and_tries_again_i
 
     // A minute later it fails again, and the occurrence it ran makes no second run.
     due_now(pool, "on_the_clock_next_time_fails").await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
     assert_eq!(runs(pool, "on_the_clock_next_time_fails").await, made);
     assert_eq!(events(pool, "on_the_clock_next_time_fails", "schedule_failed").await.len(), 2);
     assert!(shows_failing(pool, "on_the_clock_next_time_fails").await);
@@ -68,7 +68,7 @@ async fn a_rule_failing_for_a_later_date_keeps_the_run_due_now_and_tries_again_i
     // Once the later dates read, it fires as usual and no longer shows as failing.
     LATER_DATES_LOADED.store(true, Ordering::SeqCst);
     due_now(pool, "on_the_clock_next_time_fails").await;
-    fire(pool).await;
+    fire(pool, ScheduleGroup::Firing).await;
     assert_eq!(runs(pool, "on_the_clock_next_time_fails").await, made);
     assert!(!shows_failing(pool, "on_the_clock_next_time_fails").await);
     let next = seconds_from_now(pool, "on_the_clock_next_time_fails", "next_due_at").await.unwrap();
@@ -77,7 +77,7 @@ async fn a_rule_failing_for_a_later_date_keeps_the_run_due_now_and_tries_again_i
 
 #[tokio::test]
 async fn a_schedule_no_server_has_registered_for_a_day_is_not_due_until_it_returns() {
-    let database = registered().await;
+    let database = registered(ScheduleGroup::Firing).await;
     let pool = &database.pool;
     for (schedule, unseen) in
         [("on_the_clock_every_ten_minutes", "25 hours"), ("on_the_clock_every_second", "23 hours")]
@@ -100,6 +100,6 @@ async fn a_schedule_no_server_has_registered_for_a_day_is_not_due_until_it_retur
     assert!(state(pool, "on_the_clock_every_second").await.1.is_some(), "gone for less than a day");
 
     // A build that has it again starts and wakes it.
-    register(pool).await;
+    register(pool, ScheduleGroup::Firing).await;
     assert!(close_to(seconds_from_now(pool, "on_the_clock_every_ten_minutes", "next_due_at").await, 0.0));
 }

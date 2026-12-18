@@ -185,3 +185,17 @@ pub(crate) fn refuse_off(found: &RegisteredTask) -> Result<(), Error> {
 pub(crate) fn known_schedule<'a>(registry: &'a Registry, name: &str) -> Result<&'a CompiledSchedule, Error> {
     registry.schedules.get(name).ok_or_else(|| Error::NotFound(format!("there is no schedule named {name}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::page_size;
+    use crate::rpc::types::PageRequest;
+
+    #[test]
+    fn a_page_holds_fifty_items_by_default_and_from_one_to_two_hundred() {
+        assert_eq!(page_size(&PageRequest::new()), 50);
+        for (limit, size) in [(0, 1), (1, 1), (7, 7), (200, 200), (201, 200), (5000, 200), (u32::MAX, 200)] {
+            assert_eq!(page_size(&PageRequest::new().limit(limit)), size, "limit {limit}");
+        }
+    }
+}

@@ -138,12 +138,7 @@ async fn a_crash_is_recorded_and_harms_nothing_else() {
     // It once failed under the full suite with a run still running after 20 s, while the crashed
     // child's core dump was being written; `aborts` now leaves none. The app's log is printed if it
     // fails again.
-    let app = App::logging_with_env(
-        &database,
-        &["server", "worker"],
-        ScheduleGroup::Base,
-        &[("DOWNBEAT_QUEUES", "default=2")],
-    );
+    let app = App::start_logging(&database);
     let log = || format!("the app logged:\n{}", app.log());
 
     let crash = client.start(aborts, ()).await.unwrap();
