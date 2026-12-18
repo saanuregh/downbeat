@@ -108,10 +108,10 @@ impl Checked {
     )]
     pub fn task(&self, task: impl TaskRef) -> &CheckedTask {
         let name = task.task_name();
-        self.tasks.iter().find(|checked| checked.name == name).unwrap_or_else(|| {
-            let names: Vec<&str> = self.tasks.iter().map(|checked| checked.name).collect();
-            panic!("{name} is named in no pipeline of this definition; the tasks are {}", names.join(", "))
-        })
+        self.tasks
+            .iter()
+            .find(|checked| checked.name == name)
+            .unwrap_or_else(|| handles::unknown_task(name, self.tasks.iter().map(|checked| checked.name)))
     }
 }
 

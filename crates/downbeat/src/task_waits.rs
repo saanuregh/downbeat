@@ -57,6 +57,7 @@ pub(crate) async fn look<H: History>(
         return Ok(None);
     }
     let date = run.for_date;
+    let waits = |reason| Fate::WaitsForTasks { look_again_at: look_again_at(latest_start, now), reason };
     if let Some(compared) = compared_hand_over(run, prepared) {
         let stream = HandOverStream {
             run_id: run.run_id,
@@ -73,7 +74,7 @@ pub(crate) async fn look<H: History>(
             }
             NewerHandOver::NotJudgedYet => {
                 let reason = reasons::waiting_for_newer_hand_over(&compared.parents);
-                return Ok(Some(Fate::WaitsForTasks { look_again_at: look_again_at(latest_start, now), reason }));
+                return Ok(Some(waits(reason)));
             }
             NewerHandOver::Neither => {}
         }
@@ -86,7 +87,7 @@ pub(crate) async fn look<H: History>(
         return Ok(None);
     }
     let reason = reasons::waiting_for_tasks(&unmet, date, latest_start, &registry.zone);
-    Ok(Some(Fate::WaitsForTasks { look_again_at: look_again_at(latest_start, now), reason }))
+    Ok(Some(waits(reason)))
 }
 
 /// The tasks `task` waits for whose wait does not hold for `date`, in the order written; one

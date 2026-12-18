@@ -108,10 +108,13 @@ impl ScheduleRef for &String {
 ///
 /// When no pipeline names it, listing the tasks that exist.
 pub(crate) fn task_named<'r>(registry: &'r Registry, name: &str) -> &'r RegisteredTask {
-    registry.task(name).unwrap_or_else(|| {
-        let names: Vec<&str> = registry.tasks.keys().copied().collect();
-        panic!("{name} is named in no pipeline of this definition; the tasks are {}", names.join(", "))
-    })
+    registry.task(name).unwrap_or_else(|| unknown_task(name, registry.tasks.keys().copied()))
+}
+
+/// Panics for a task name no pipeline of the definition has, listing the tasks it has.
+pub(crate) fn unknown_task<'n>(name: &str, tasks: impl Iterator<Item = &'n str>) -> ! {
+    let names: Vec<&str> = tasks.collect();
+    panic!("{name} is named in no pipeline of this definition; the tasks are {}", names.join(", "))
 }
 
 /// The name of `task` as the registry stores it. A name the test gave must be a task's; a
@@ -124,7 +127,7 @@ pub(crate) fn task_named<'r>(registry: &'r Registry, name: &str) -> &'r Register
 #[expect(clippy::needless_pass_by_value, reason = "the test kit takes a handle or name by value, as a test writes it")]
 pub(crate) fn task_name_in(registry: &Registry, task: impl TaskRef) -> String {
     if task.is_name() {
-        return task_named(registry, task.task_name()).spec.name.to_owned();
+        task_named(registry, task.task_name());
     }
     task.task_name().to_owned()
 }

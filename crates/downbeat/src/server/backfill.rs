@@ -112,12 +112,13 @@ async fn skip_stuck_waiters(pool: &PgPool, registry: &Registry, backfill_id: i64
     let waiters: Vec<BackfillWaiter<'_>> =
         unfinished.iter().map(|run| BackfillWaiter { task: &run.task_name, date: run.for_date }).collect();
     let waiting_ids: Vec<Uuid> = unfinished.iter().map(|run| run.run_id).collect();
-    let mut still_to_run = Vec::new();
+    let mut still_to_run: HashSet<(&str, Date)> = HashSet::new();
     for (date, tasks) in task_waits::awaited_by(registry, &waiters) {
         let with_a_run = history::unfinished_on_date(pool, &tasks, date, &waiting_ids).await?;
-        still_to_run.extend(with_a_run.into_iter().map(|task| (task, date)));
+        still_to_run.extend(
+            tasks.into_iter().filter(|task| with_a_run.iter().any(|name| name == task)).map(|task| (task, date)),
+        );
     }
-    let still_to_run: HashSet<(&str, Date)> = still_to_run.iter().map(|(task, date)| (task.as_str(), *date)).collect();
     let Some(stuck) = task_waits::stuck_in_backfill(registry, &waiters, &still_to_run, &StoreHistory(pool)).await?
     else {
         return Ok(false);
