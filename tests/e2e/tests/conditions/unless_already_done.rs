@@ -4,8 +4,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::CalendarDay;
+use downbeat::rpc::methods;
 use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::rpc::{Rpc, local_rpc_in};
@@ -158,7 +157,7 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
         assert_eq!(made, 0, "{schedule}: the work was done, so the occurrence made no run");
     }
 
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_today()) }).await;
+    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
     for schedule in [READS_NO_DATE, READS_DATE] {
         let entry = calendar
             .entries

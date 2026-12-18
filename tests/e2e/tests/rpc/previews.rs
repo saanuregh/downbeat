@@ -5,9 +5,10 @@ use crate::support;
 
 use downbeat::rpc::types::{
     BackfillRequest, ErrorCode, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, Preview, StartRequest,
-    Started,
 };
-use downbeat::rpc::{Code, Request};
+use std::fmt::Debug;
+
+use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{Rpc, input, keyed_rpc, local_rpc, refusal};
@@ -15,12 +16,17 @@ use support::{Database, SOON, finished, sql};
 
 type Refusal = (Code, Option<ErrorCode>);
 
-/// How the preview of a request, and the request itself, are refused: `request` writes the call
-/// with its `preview` flag.
-async fn both_refusals(rpc: &Rpc, request: impl Fn(bool) -> Request) -> (Refusal, Refusal) {
-    let preview = refusal(&rpc.refused(request(true)).await);
-    let real = refusal(&rpc.refused(request(false)).await);
+/// How the preview of a call, and the call itself, are refused.
+async fn both_refusals<M: Previewable + Clone + Debug>(rpc: &Rpc, method: M) -> (Refusal, Refusal) {
+    let preview = refusal(&rpc.refused(method.clone().into_preview()).await);
+    let real = refusal(&rpc.refused(method).await);
     (preview, real)
+}
+
+/// What `method` would do, with how it was written.
+async fn previewed<M: Previewable + Debug>(rpc: &Rpc, method: M) -> (String, Preview) {
+    let what = format!("{method:?}");
+    (what, rpc.preview(method).await)
 }
 
 const BAD_INPUT: Refusal = (Code::Application, Some(ErrorCode::BadInput));
@@ -30,11 +36,10 @@ async fn a_start_preview_refuses_an_input_that_does_not_decode() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
 
-    let start = |preview| Request::TasksStart {
+    let start = methods::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "text": 5 })),
         idempotency_key: None,
-        preview,
     };
     assert_eq!(both_refusals(&rpc, start).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
 }
@@ -44,14 +49,13 @@ async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
     let request = StartRequest::new(json!({ "text": "fail on purpose" }));
-    let start = Request::TasksStart { name: "may_fail".into(), request, idempotency_key: None, preview: false };
-    let run = rpc.call::<Started>(start).await.run_id();
+    let start = methods::TasksStart { name: "may_fail".into(), request, idempotency_key: None };
+    let run = rpc.call(start).await.run_id();
     assert_eq!(finished(&database.pool, run, SOON).await.status, "failed");
 
-    let mark = |preview| Request::RunsMarkSucceeded {
+    let mark = methods::RunsMarkSucceeded {
         id: run,
         request: MarkSucceededRequest::new("fixed by hand").output(json!({ "text": 5 })),
-        preview,
     };
     assert_eq!(both_refusals(&rpc, mark).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
 }
@@ -95,21 +99,20 @@ async fn every_preview_changes_nothing() {
         day.checked_add(jiff::Span::new().days(7)).unwrap(),
         day.checked_add(jiff::Span::new().days(8)).unwrap(),
     );
-    let start = |text: &str| Request::TasksStart {
+    let start = |text: &str| methods::TasksStart {
         name: "echo".into(),
         request: input(json!({ "text": text })),
         idempotency_key: None,
-        preview: true,
     };
     let mut previews = vec![
-        start("new"),
-        start("held"),
-        Request::RunsCancel { id: queued, preview: true },
-        Request::RunsRetry { id: failed, preview: true },
-        Request::RunsMarkSucceeded { id: failed, request: MarkSucceededRequest::new("fixed"), preview: true },
-        Request::ChainsCancel { id: chain, preview: true },
-        Request::OverridesAdd { request: off(day.tomorrow().unwrap()), preview: true },
-        Request::BackfillsStart { request: backfill, preview: true },
+        previewed(&rpc, start("new")).await,
+        previewed(&rpc, start("held")).await,
+        previewed(&rpc, methods::RunsCancel { id: queued }).await,
+        previewed(&rpc, methods::RunsRetry { id: failed }).await,
+        previewed(&rpc, methods::RunsMarkSucceeded { id: failed, request: MarkSucceededRequest::new("fixed") }).await,
+        previewed(&rpc, methods::ChainsCancel { id: chain }).await,
+        previewed(&rpc, methods::OverridesAdd { request: off(day.tomorrow().unwrap()) }).await,
+        previewed(&rpc, methods::BackfillsStart { request: backfill }).await,
     ];
     let targets = |task| {
         [
@@ -122,12 +125,10 @@ async fn every_preview_changes_nothing() {
         .map(|(kind, name)| (kind, name.map(String::from)))
     };
     for (kind, name) in targets("shout") {
-        previews.push(Request::PausesAdd { kind, name, request: pause(), preview: true });
+        previews.push(previewed(&rpc, methods::PausesAdd { kind, name, request: pause() }).await);
     }
 
-    for request in previews {
-        let what = format!("{request:?}");
-        let preview: Preview = rpc.call(request).await;
+    for (what, preview) in previews {
         assert!(!preview.effects.is_empty(), "{what} says what it would do");
     }
     assert_eq!(snapshot(&database).await, before, "a preview changed the database");
@@ -148,8 +149,8 @@ async fn a_preview_refuses_what_the_action_would_refuse() {
     )
     .await;
     let conflict = (Code::Application, Some(ErrorCode::Conflict));
-    for preview in [false, true] {
-        let retry = rpc.refused(Request::RunsRetry { id: done.run_id(), preview }).await;
-        assert_eq!(refusal(&retry), conflict, "a cancelled chain is not retried, nor previewed: {retry}");
+    let retry = methods::RunsRetry { id: done.run_id() };
+    for refused in [rpc.refused(retry.clone()).await, rpc.refused(retry.into_preview()).await] {
+        assert_eq!(refusal(&refused), conflict, "a cancelled chain is not retried, nor previewed: {refused}");
     }
 }

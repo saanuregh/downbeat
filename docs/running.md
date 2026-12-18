@@ -70,15 +70,15 @@ console variables only to `server`.
 - **Health checks**: `server` exposes `GET /healthz` and `GET /readyz` on `DOWNBEAT_LISTEN`. For
   workers, run `<binary> health` (succeeds when a local worker has heartbeated recently).
 - **Graceful shutdown and crashes**: on `SIGTERM`, workers stop claiming, wait for running tasks
-  within `Settings::stop_within` minus `time_to_stop` minus 5 s, ask remaining tasks to stop
+  within `Settings::shutdown_within` minus `time_to_stop` minus 5 s, ask remaining tasks to stop
   (`run.asked_to_stop()`), kill their process groups after `time_to_stop`, and release unfinished
-  runs back to the queue. Match `Settings::stop_within` to your platform's SIGTERM-to-SIGKILL
+  runs back to the queue. Match `Settings::shutdown_within` to your platform's SIGTERM-to-SIGKILL
   timeout.
 - **Crashes**: when a worker dies (`SIGKILL` or OOM), the reaper takes its runs back about 15 seconds
   after `Settings::lease` (default 3 min) runs out. A run whose function had not started goes back to
-  the queue. One whose function had started counts a failed try: it runs again while the task has
+  the queue. One whose function had started counts a failed attempt: it runs again while the task has
   `retries` left, and otherwise ends as failed. The default is no retries.
-- **systemd**: set `KillMode=mixed`, and `TimeoutStopSec` to at least `Settings::stop_within`, so only
+- **systemd**: set `KillMode=mixed`, and `TimeoutStopSec` to at least `Settings::shutdown_within`, so only
   the worker gets SIGTERM and stops its runs itself. With the default `KillMode=control-group`, the
   programs that tasks started are stopped at once and their runs fail.
 - **Containers and PID 1**: when a worker runs as PID 1, it reaps killed run process groups itself
@@ -87,7 +87,7 @@ console variables only to `server`.
   signal forwarding and any subprocess that starts its own process group.
 - **Migrations**: by default, roles apply pending `downbeat` schema migrations on start under an
   advisory lock. To migrate in a separate deploy step instead, set
-  `definition.migrations(Migrations::Manual)` and run `<binary> migrate` before deploying.
+  `.migrations(Migrations::Manual)` on the definition and run `<binary> migrate` before deploying.
   `InAppClient::connect` migrates by default too. A schema made by downbeat 0.2 or older cannot be
   upgraded, and is refused: drop the `downbeat` schema, which deletes its runs and history, and migrate again.
 - **Database privileges**: migrating an empty database needs `CREATE` on the database. Once the schema
@@ -97,5 +97,7 @@ console variables only to `server`.
   tasks no longer in the product for at least 90 days. A task's latest success is always kept. Audit
   rows are kept a year, idempotency keys 7 days, and ended backfills and past overrides 30 days.
 - **Observability**: workers log one `run ended` line for each run they end, with its id, task, status
-  and duration. Attach `definition.on_event(callback)` for finished runs and engine events,
-  and `definition.log_link("https://logs.example/runs/{run_id}")` to link runs in the console.
+  and duration. Attach `.on_event(callback)` to the definition for finished runs and engine events;
+  `Event::needs_attention` says which should alert someone, and the table of what alerts is the
+  [`events` module's doc](../crates/downbeat/src/events.rs). Add
+  `.log_link("https://logs.example/runs/{run_id}")` to link runs in the console.

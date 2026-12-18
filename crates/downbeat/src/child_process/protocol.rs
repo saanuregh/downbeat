@@ -16,7 +16,8 @@ const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
 pub(crate) struct RunInfo {
     pub(crate) run_id: Uuid,
     pub(crate) task: String,
-    pub(crate) retries_so_far: u32,
+    /// Counts from 1, as [`Run::attempt`](crate::Run::attempt) does.
+    pub(crate) attempt: u32,
     pub(crate) due_at: jiff::Timestamp,
     pub(crate) for_date: jiff::civil::Date,
     pub(crate) dry_run: bool,

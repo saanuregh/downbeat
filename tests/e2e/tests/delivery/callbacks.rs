@@ -6,8 +6,8 @@ use crate::support;
 use std::sync::{Arc, Mutex};
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{Done, MarkSucceededRequest};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::MarkSucceededRequest;
 use downbeat_e2e::*;
 use support::rpc::{input, local_rpc};
 use support::{App, Database, SOON, delivered, eventually, finished, started_app};
@@ -151,7 +151,7 @@ async fn a_run_marked_while_its_first_delivery_runs_is_still_delivered_as_marked
     )
     .await;
     let request = MarkSucceededRequest::new("fixed by hand");
-    rpc.client.call_as::<Done>(Request::RunsMarkSucceeded { id: run, request, preview: false }).await.unwrap();
+    rpc.client.call(methods::RunsMarkSucceeded { id: run, request }).await.unwrap();
 
     assert_eq!(delivered(&rpc.app.finished_dir.join(run.to_string()), SOON).await, "failed");
     let marked = delivered(&rpc.app.finished_dir.join(format!("{run}:marked")), SOON).await;
@@ -244,7 +244,7 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
     let seen: Arc<Mutex<Vec<(Uuid, i64, bool)>>> = Arc::default();
     let mut definition = definition_without_callbacks();
     let (url, record) = (database.url.clone(), Arc::clone(&seen));
-    definition.on_event(move |delivery: downbeat::EventDelivery| {
+    definition = definition.on_event(move |delivery: downbeat::EventDelivery| {
         let (url, record) = (url.clone(), Arc::clone(&record));
         async move {
             use sqlx::Connection;
@@ -351,6 +351,6 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
         .await
         .unwrap();
     let mark = MarkSucceededRequest::new("fixed by hand");
-    rpc.call::<Done>(Request::RunsMarkSucceeded { id: failed.run_id(), request: mark.clone(), preview: false }).await;
+    rpc.call(methods::RunsMarkSucceeded { id: failed.run_id(), request: mark.clone() }).await;
     read_when(format!("{}:marked", failed.run_id()), "succeeded").await;
 }

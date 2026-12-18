@@ -6,7 +6,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{ChainView, PipelineView};
 use downbeat_e2e::chain_tasks::{first_writer, rolls_up, second_writer};
 use downbeat_e2e::*;
@@ -88,10 +88,10 @@ async fn each_writers_chain_creates_its_own_rollup_with_its_own_input() {
     assert_eq!(rollups_in(&database, first.chain_id).await, 1);
     assert_eq!(rollups_in(&database, second.chain_id).await, 1);
 
-    let chain: ChainView = rpc.call(Request::ChainsGet { id: second.chain_id }).await;
+    let chain: ChainView = rpc.call(methods::ChainsGet { id: second.chain_id }).await;
     let node = chain.nodes.iter().find(|node| node.task == "rolls_up").unwrap();
     assert_eq!(node.parents, ["second_writer"], "the chain shows the link that created the child");
-    let pipeline: PipelineView = rpc.call(Request::PipelinesGet { name: "chain_rules".into() }).await;
+    let pipeline: PipelineView = rpc.call(methods::PipelinesGet { name: "chain_rules".into() }).await;
     let node = pipeline.tasks.iter().find(|node| node.task == "rolls_up").unwrap();
     let links: Vec<(Vec<String>, Option<String>)> =
         node.links.iter().map(|link| (link.parents.clone(), link.when.clone())).collect();

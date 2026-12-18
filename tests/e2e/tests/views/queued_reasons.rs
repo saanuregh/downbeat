@@ -3,7 +3,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{Page, QueuedBecause, RunView, RunsQuery};
 use downbeat_e2e::*;
 use serde_json::json;
@@ -22,12 +22,12 @@ async fn only_a_worker_seen_in_the_last_minute_counts_as_serving_a_queue() {
     .await;
 
     let run = rpc.start_task_with("on_an_unserved_queue", input(())).await.run_id();
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!(view.queued_because, Some(QueuedBecause::NoFreeWorker));
     assert!(view.reason.contains("no running worker serves queue nobody_serves"), "{}", view.reason);
 
     execute(&database, "UPDATE downbeat.worker SET last_seen_at = now() WHERE worker_id = 'ghost'").await;
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert!(view.reason.contains("every slot on queue nobody_serves is busy"), "{}", view.reason);
 }
 
@@ -48,7 +48,7 @@ async fn a_queued_because_filter_pages_past_the_runs_it_drops() {
         if let Some(cursor) = &cursor {
             query = query.cursor(cursor.clone());
         }
-        let page: Page<RunView> = rpc.call(Request::RunsList(query)).await;
+        let page: Page<RunView> = rpc.call(methods::RunsList(query)).await;
         found.extend(page.items.into_iter().map(|run| run.run_id));
         cursor = page.next_cursor;
         if cursor.is_none() {

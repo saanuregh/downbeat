@@ -22,11 +22,16 @@ use std::any::TypeId;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use crate::rpc::types::Started;
 pub use choices::{Choices, choices};
-pub use data::{FieldIdentity, Json, NestedIdentity, PlainIdentity, TaskData, compared_identity};
+pub use data::{
+    DerivedOutput, FieldIdentity, Json, NestedIdentity, OutputType, PlainIdentity, SerdeOutput, TaskData,
+    compared_identity, whole_identity, whole_shape,
+};
 pub(crate) use data::{decode_strict, identity_hash};
 pub use dry_run::DryRun;
 #[doc(hidden)]
@@ -34,10 +39,10 @@ pub use dry_run::{run_dry_run, test_dry_run};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{run_date, test_date};
-pub use limits::{Backoff, Failure, NotReadyWait};
-pub(crate) use limits::{FailureSet, Limits, OneAtATimePerField, Turn};
+pub use limits::{Backoff, Failure, Limits};
+pub(crate) use limits::{FailureSet, OneAtATimePerField, Turn};
 pub(crate) use outcome::TaskEnding;
-pub use outcome::{Outcome, TaskError, TaskResult, fail_without_retry, not_ready, skip};
+pub use outcome::{Outcome, TaskError, TaskResult, fail, fail_without_retry, not_ready, skip};
 pub use program::{EXIT_NOT_READY, EXIT_SKIP, Program, ProgramSpec};
 pub(crate) use program::{ProgramEnv, env_names};
 pub use queue::Queue;
@@ -51,14 +56,31 @@ pub(crate) use warnings::Warnings;
 use crate::schedule::{DatesRule, TimeFn};
 use crate::state::LazyState;
 
-/// A task: the handle `#[task]` makes from a function.
+/// A task: the handle `#[task]` makes from a function. Implement it with `#[task]`; a hand-written
+/// impl shows its output as JSON and compares it whole.
 pub trait Task: Copy + Send + Sync + 'static {
-    /// What the function takes; `()` for a task with no input.
+    /// What the function takes; `()` for a task with no input. A person can type it into the
+    /// console, so it has a shape.
     type Input: TaskData;
-    /// What the function returns, and what its children receive.
-    type Output: TaskData;
+    /// What the function returns, and what its children receive: any serde type. One that
+    /// implements [`TaskData`] gets form fields in the console, and `.when_changed()` leaves out
+    /// its `not_compared` fields; any other is edited as JSON and compared whole.
+    type Output: Serialize + DeserializeOwned + Send + Sync + 'static;
     /// The task's name, stored with every run.
     const NAME: &'static str;
+
+    /// The output's shape. `#[task]` writes it; do not write it by hand.
+    #[doc(hidden)]
+    fn output_shape() -> Shape {
+        whole_shape::<Self>()
+    }
+
+    /// The part of an output `.when_changed()` compares. `#[task]` writes it; do not write it by
+    /// hand.
+    #[doc(hidden)]
+    fn output_identity(output: &Self::Output) -> Value {
+        whole_identity::<Self>(output)
+    }
 }
 
 /// A task that honours a dry run. `#[task]` implements it for a task whose
@@ -236,7 +258,7 @@ impl TaskSpec {
             description,
             limits: Limits::DEFAULT,
             input: LazyShape::new(J::Input::shape),
-            output: LazyShape::new(J::Output::shape),
+            output: LazyShape::new(J::output_shape),
             takes_input: TypeId::of::<J::Input>() != TypeId::of::<()>(),
             reads_date: false,
             latest_date_only: false,
@@ -286,7 +308,10 @@ impl TaskSpec {
 
 /// Decode a value into `T` and encode it again, so what is stored is what the type would write.
 #[allow(clippy::needless_pass_by_value)] // Its type is the `fn(Value, bool)` stored in `InputOps`.
-pub(crate) fn normalize<T: TaskData>(value: Value, strict: bool) -> std::result::Result<Value, String> {
+pub(crate) fn normalize<T: Serialize + DeserializeOwned>(
+    value: Value,
+    strict: bool,
+) -> std::result::Result<Value, String> {
     let typed: T = if strict { decode_strict(&value)? } else { decode(value)? };
     let encoded = serde_json::to_value(&typed).map_err(|error| error.to_string())?;
     refuse_unstorable(&encoded, "value")?;
@@ -294,16 +319,17 @@ pub(crate) fn normalize<T: TaskData>(value: Value, strict: bool) -> std::result:
 }
 
 /// The hash that identifies a value of `T`: of its fields, without those marked
-/// `#[task_data(not_compared)]`. An input's hash, and what `.when_changed()` compares.
+/// `#[task_data(not_compared)]`. An input's hash; `.when_changed()` hashes the same way.
 pub(crate) fn hash<T: TaskData>(value: &Value) -> std::result::Result<String, String> {
     let typed: T = decode(value.clone())?;
     Ok(identity_hash(&typed.identity()))
 }
 
-/// Encode a task's output, for the code `#[task]` generates.
+/// Encode `J`'s output, for the code `#[task]` generates. Keyed by the task, so an output that is
+/// not serde fails once, at its `impl Task`.
 #[doc(hidden)]
-pub fn encode_output<T: TaskData>(output: &T) -> TaskResult<Value> {
-    serde_json::to_value(output).map_err(|error| TaskError::msg(format!("the output could not be encoded: {error}")))
+pub fn encode_output<J: Task>(output: &J::Output) -> TaskResult<Value> {
+    serde_json::to_value(output).map_err(|error| TaskError::from(format!("the output could not be encoded: {error}")))
 }
 
 /// Decode a task's input, for the code `#[task]` generates.

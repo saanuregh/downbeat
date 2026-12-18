@@ -2,18 +2,14 @@
 
 use serde_json::Value;
 
-use super::{CompiledSchedule, OnRule, ScheduleForm, ScheduleRole, ScheduleSpec, Times};
+use super::{CompiledSchedule, ScheduleForm, ScheduleSpec, Times};
 use crate::registry::Problems;
 use crate::zone::IanaZone;
 
-/// The schedule's name: its own or the task's.
-pub(crate) fn name_of(spec: &ScheduleSpec, task: &str) -> String {
-    spec.name.clone().unwrap_or_else(|| task.to_owned())
-}
-
-/// A replacement schedule's name: its own, or `<task>_on_<rule>`.
-pub(crate) fn replacement_name_of(spec: &ScheduleSpec, task: &str, rule: &OnRule) -> String {
-    spec.name.clone().unwrap_or_else(|| format!("{task}_on_{}", rule.name))
+/// The stored name of `task`'s schedule with `label`: `<task>_<label>`, or the task's name
+/// without a label.
+pub(crate) fn name_of(task: &str, label: Option<&str>) -> String {
+    label.map_or_else(|| task.to_owned(), |label| format!("{task}_{label}"))
 }
 
 /// The schedule ready to fire; each problem with it goes to `problems`.
@@ -21,7 +17,6 @@ pub(crate) fn compile(
     name: &str,
     task: &'static str,
     spec: ScheduleSpec,
-    role: ScheduleRole,
     zone: IanaZone,
     problems: &mut Problems,
 ) -> CompiledSchedule {
@@ -48,6 +43,26 @@ pub(crate) fn compile(
             Times::Every { interval }
         }
     };
+    if matches!(times, Times::Every { .. }) && !spec.special_times.is_empty() {
+        problems.add(
+            name,
+            "instead_on gives a daily_at schedule other times on some dates; an every schedule has none to replace",
+        );
+    }
+    let mut special_times = spec.special_times;
+    for special in &mut special_times {
+        if special.times.is_empty() {
+            problems.add(
+                name,
+                format!(
+                    "its .instead_on({}, …) gives no time; for no run on these dates, give the schedule an .on(…) rule \
+                     that is false on them",
+                    special.rule.name
+                ),
+            );
+        }
+        special.times.sort();
+    }
     // An `every` schedule's run is only worth starting within one interval, the next run being
     // due by then, so missing one is routine: it defaults to that `start_within` and is quiet.
     let mut window = spec.window;
@@ -66,7 +81,7 @@ pub(crate) fn compile(
         zone,
         input,
         on: spec.on,
-        role,
+        special_times,
         unless_already_done: spec.unless_already_done,
         date_picker: spec.date_pickers.first().copied(),
         window,

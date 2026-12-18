@@ -7,8 +7,7 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::RunView;
+use downbeat::rpc::methods;
 use serde_json::Value;
 use sqlx::PgPool;
 use support::rpc::{Rpc, local_rpc_without_worker};
@@ -107,7 +106,7 @@ async fn the_server_watches_by_itself() {
 
 /// What the views say about a run: whether it is slow, and its task's expected duration.
 async fn slow(rpc: &Rpc, run_id: Uuid) -> (bool, Option<i64>) {
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run_id }).await;
+    let view = rpc.call(methods::RunsGet { id: run_id }).await;
     (view.slow, view.expected_seconds)
 }
 
@@ -293,7 +292,7 @@ async fn a_task_whose_queue_or_everything_is_paused_is_not_told_overdue() {
             .unwrap();
         watch(&database.pool).await;
         assert!(events(&database.pool, "task_overdue", "expected_often").await.is_empty(), "paused by {kind}");
-        let tasks: Vec<downbeat::rpc::types::TaskView> = rpc.call(Request::TasksList {}).await;
+        let tasks: Vec<downbeat::rpc::types::TaskView> = rpc.call(methods::TasksList {}).await;
         let view = tasks.iter().find(|t| t.name == "expected_often").unwrap();
         assert!(!view.overdue, "TaskView.overdue must be false when paused by {kind}");
         database.release().await;

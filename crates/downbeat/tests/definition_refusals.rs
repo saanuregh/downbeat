@@ -21,8 +21,8 @@ async fn needs_itself(_run: Run) -> TaskResult<()> {
 }
 
 fn in_zone(zone: &str) -> Definition {
-    let mut definition = Definition::without_state(zone);
-    definition.pipeline("all", |pipeline| {
+    let mut definition = Definition::new(zone);
+    definition = definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
         pipeline.task(needs_itself);
     });
@@ -35,8 +35,8 @@ fn sound() -> Definition {
 
 /// `needs_itself` needs itself, which can never be met.
 fn broken() -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("all", |pipeline| {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("all", |pipeline| {
         pipeline.task(marks);
         pipeline.task(needs_itself).needs(needs_itself.done_within(1.hours()));
     });

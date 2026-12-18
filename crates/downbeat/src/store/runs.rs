@@ -42,6 +42,8 @@ pub(crate) struct RunRow {
     #[sqlx(try_from = "jiff_sqlx::Date")]
     pub(crate) for_date: Date,
     pub(crate) turn_key: Option<String>,
+    /// Whether the same-work rule applies to it, as [`NewRun::joins_queued_work`] says.
+    pub(crate) joins_queued_work: bool,
     pub(crate) dry_run: bool,
     pub(crate) ignore_conditions: bool,
     pub(crate) without_children: bool,
@@ -226,7 +228,9 @@ pub(crate) struct TakenFrom {
 /// work (the same-work rule) in one statement. Joining keeps the higher priority, keeps the later expiry,
 /// preserves `run_at`, `queued_because`, and `reason` when the queued run is
 /// parked for its task's `.not_before` (`queued_because = 'scheduled_later'`), and otherwise
-/// advances `run_at` to start no later than the incoming request. A run that joins queued work
+/// advances `run_at` to start no later than the incoming request. A run that waits for a task
+/// (`waiting_for_task`) keeps its word and sentence while its look moves earlier, so a joined run
+/// that cannot be claimed, for a pause or a held turn, still says what it waits for. A run that joins queued work
 /// leaves no chain behind and does not change the chain of the run it joins; the chain foreign key
 /// is checked at the end of the statement, when a new chain row exists. A request that wakes waiting
 /// work ([`NewRun::wakes_waiting_work`]) first joins a begun run of the same work, if one is running
@@ -295,10 +299,11 @@ async fn insert_or_join(
                                         ELSE GREATEST(r.due_at, EXCLUDED.due_at) END,
                           run_at = CASE WHEN r.queued_because = 'scheduled_later' THEN r.run_at
                                         ELSE LEAST(r.run_at, EXCLUDED.run_at) END,
-                          queued_because = CASE WHEN r.queued_because = 'scheduled_later' THEN r.queued_because
+                          queued_because = CASE WHEN r.queued_because IN ('scheduled_later', 'waiting_for_task')
+                                                     THEN r.queued_because
                                                 WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_because
                                                 ELSE r.queued_because END,
-                          reason = CASE WHEN r.queued_because = 'scheduled_later' THEN r.reason
+                          reason = CASE WHEN r.queued_because IN ('scheduled_later', 'waiting_for_task') THEN r.reason
                                                WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.reason
                                                ELSE r.reason END,
                           expires_at = GREATEST(r.expires_at, EXCLUDED.expires_at)

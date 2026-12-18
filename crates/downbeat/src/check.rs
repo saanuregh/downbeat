@@ -59,7 +59,7 @@ pub(crate) fn look_ahead_from(registry: &Registry, today: Date) -> Result<Vec<St
 }
 
 /// `schedules --next n`: each schedule's next `n` runs after now, through its `.on` rule, its
-/// entry's `.instead_on` rules and its task's dates rule, from the definition alone. Dated
+/// `.instead_on` rules and its task's dates rule, from the definition alone. Dated
 /// overrides and pauses are in the database, so they are not applied. Fails when a rule fails.
 pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCode, ProcessError> {
     use crate::schedule::plan;
@@ -103,12 +103,12 @@ fn warnings(registry: &Registry) -> Vec<String> {
         .values()
         .filter_map(|task| {
             let grace = task.spec.limits.time_to_stop?;
-            (grace > registry.settings.stop_within).then(|| {
+            (grace > registry.settings.shutdown_within).then(|| {
                 format!(
-                    "{}: its time_to_stop ({}) is longer than stop_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every task at most the definition's time_to_stop ({})",
+                    "{}: its time_to_stop ({}) is longer than shutdown_within ({}), so a deploy can never give it all of it; a worker's shutdown gives every task at most the definition's time_to_stop ({})",
                     task.spec.name,
                     crate::units::format_duration(grace),
-                    crate::units::format_duration(registry.settings.stop_within),
+                    crate::units::format_duration(registry.settings.shutdown_within),
                     crate::units::format_duration(registry.settings.time_to_stop)
                 )
             })

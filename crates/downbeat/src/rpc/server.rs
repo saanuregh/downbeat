@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::postgres::{PgDatabaseError, PgSeverity};
 
-use super::{Code, Request};
+use super::{Code, Method, Previewable, Request, methods};
 use crate::operations::start::Idempotency;
 use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::server::http::State;
@@ -164,52 +164,70 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
     };
     let actor = &actor;
     match call {
-        Request::TasksList {} => value(tasks::tasks(ops).await),
-        Request::TasksGet { name } => value(tasks::task(ops, &name).await),
+        Request::TasksList {} => value::<methods::TasksList>(tasks::tasks(ops).await),
+        Request::TasksGet { name } => value::<methods::TasksGet>(tasks::task(ops, &name).await),
         Request::TasksStart { name, request, idempotency_key, preview } => {
             let idempotency = idempotency(actor, idempotency_key);
-            acted(start::start(ops, actor, mode(preview), &name, &request, idempotency).await)
+            acted::<methods::TasksStart>(start::start(ops, actor, mode(preview), &name, &request, idempotency).await)
         }
-        Request::PipelinesList {} => value(pipelines::pipelines(ops).await),
-        Request::PipelinesGet { name } => value(pipelines::pipeline(ops, &name).await),
-        Request::ChainsGet { id } => value(chains::chain(ops, id).await),
-        Request::ChainsCancel { id, preview } => acted(chains::cancel_chain(ops, actor, mode(preview), id).await),
-        Request::RunsList(query) => value(runs::runs(ops, &query).await),
-        Request::RunsGet { id } => value(runs::run(ops, id).await),
-        Request::RunsCancel { id, preview } => acted(runs::cancel_run(ops, actor, mode(preview), id).await),
-        Request::RunsRetry { id, preview } => acted(runs::retry(ops, actor, mode(preview), id).await),
+        Request::PipelinesList {} => value::<methods::PipelinesList>(pipelines::pipelines(ops).await),
+        Request::PipelinesGet { name } => value::<methods::PipelinesGet>(pipelines::pipeline(ops, &name).await),
+        Request::ChainsGet { id } => value::<methods::ChainsGet>(chains::chain(ops, id).await),
+        Request::ChainsCancel { id, preview } => {
+            acted::<methods::ChainsCancel>(chains::cancel_chain(ops, actor, mode(preview), id).await)
+        }
+        Request::RunsList(query) => value::<methods::RunsList>(runs::runs(ops, &query).await),
+        Request::RunsGet { id } => value::<methods::RunsGet>(runs::run(ops, id).await),
+        Request::RunsCancel { id, preview } => {
+            acted::<methods::RunsCancel>(runs::cancel_run(ops, actor, mode(preview), id).await)
+        }
+        Request::RunsRetry { id, preview } => {
+            acted::<methods::RunsRetry>(runs::retry(ops, actor, mode(preview), id).await)
+        }
         Request::RunsMarkSucceeded { id, request, preview } => {
-            acted(runs::mark_succeeded(ops, actor, mode(preview), id, request).await)
+            acted::<methods::RunsMarkSucceeded>(runs::mark_succeeded(ops, actor, mode(preview), id, request).await)
         }
-        Request::RunsCheckNow { id } => value(runs::check_now(ops, actor, id).await),
-        Request::CalendarGet { date } => value(calendar::calendar(ops, date).await),
-        Request::SchedulesList { task } => value(schedules::schedules(ops, task.as_deref()).await),
+        Request::RunsCheckNow { id } => value::<methods::RunsCheckNow>(runs::check_now(ops, actor, id).await),
+        Request::CalendarGet { date } => value::<methods::CalendarGet>(calendar::calendar(ops, date).await),
+        Request::SchedulesList { task } => {
+            value::<methods::SchedulesList>(schedules::schedules(ops, task.as_deref()).await)
+        }
         Request::SchedulesRunNow { name, request, idempotency_key, preview } => {
             let idempotency = idempotency(actor, idempotency_key);
-            acted(start::start_schedule(ops, actor, mode(preview), &name, &request, idempotency).await)
+            acted::<methods::SchedulesRunNow>(
+                start::start_schedule(ops, actor, mode(preview), &name, &request, idempotency).await,
+            )
         }
-        Request::QueuesList {} => value(queues::queues(ops).await),
-        Request::PausesList { page } => value(pauses::pauses(ops, &page).await),
+        Request::QueuesList {} => value::<methods::QueuesList>(queues::queues(ops).await),
+        Request::PausesList { page } => value::<methods::PausesList>(pauses::pauses(ops, &page).await),
         Request::PausesAdd { kind, name, request, preview } => {
             let name = pause_name(kind, name)?;
-            acted(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
+            acted::<methods::PausesAdd>(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
         }
         Request::PausesRemove { kind, name } => {
             let name = pause_name(kind, name)?;
-            value(pauses::resume(ops, actor, kind, &name).await)
+            value::<methods::PausesRemove>(pauses::resume(ops, actor, kind, &name).await)
         }
-        Request::OverridesList { date, page } => value(overrides::overrides(ops, date, &page).await),
+        Request::OverridesList { date, page } => {
+            value::<methods::OverridesList>(overrides::overrides(ops, date, &page).await)
+        }
         Request::OverridesAdd { request, preview } => {
-            acted(overrides::add_override(ops, actor, mode(preview), request).await)
+            acted::<methods::OverridesAdd>(overrides::add_override(ops, actor, mode(preview), request).await)
         }
-        Request::OverridesRemove { id } => value(overrides::remove_override(ops, actor, id).await),
-        Request::BackfillsList { task, page } => value(backfills::backfills(ops, task.as_deref(), &page).await),
+        Request::OverridesRemove { id } => {
+            value::<methods::OverridesRemove>(overrides::remove_override(ops, actor, id).await)
+        }
+        Request::BackfillsList { task, page } => {
+            value::<methods::BackfillsList>(backfills::backfills(ops, task.as_deref(), &page).await)
+        }
         Request::BackfillsStart { request, preview } => {
-            acted(backfills::start_backfill(ops, actor, mode(preview), request).await)
+            acted::<methods::BackfillsStart>(backfills::start_backfill(ops, actor, mode(preview), request).await)
         }
-        Request::BackfillsCancel { id } => value(backfills::cancel_backfill(ops, actor, id).await),
-        Request::AuditList { page } => value(audit::audit(ops, &page).await),
-        Request::ReportGet { days } => value(report::report(ops, days).await),
+        Request::BackfillsCancel { id } => {
+            value::<methods::BackfillsCancel>(backfills::cancel_backfill(ops, actor, id).await)
+        }
+        Request::AuditList { page } => value::<methods::AuditList>(audit::audit(ops, &page).await),
+        Request::ReportGet { days } => value::<methods::ReportGet>(report::report(ops, days).await),
     }
 }
 
@@ -240,20 +258,30 @@ fn pause_name(kind: PauseKind, name: Option<String>) -> Result<String, Failure> 
     }
 }
 
-fn value<T: Serialize>(answer: Result<T, operations::Error>) -> Result<Value, Failure> {
-    let answer = answer.map_err(failure)?;
+/// The answer of a method, which must be the type its row in the table declares.
+fn value<M: Method>(answer: Result<M::Answer, operations::Error>) -> Result<Value, Failure>
+where
+    M::Answer: Serialize,
+{
+    json(answer.map_err(failure)?)
+}
+
+/// The answer of a method that can be previewed: its declared type, or the preview.
+fn acted<M: Previewable>(answer: Result<Acted<M::Answer>, operations::Error>) -> Result<Value, Failure>
+where
+    M::Answer: Serialize,
+{
+    match answer.map_err(failure)? {
+        Acted::Previewed(preview) => json(preview),
+        Acted::Done(done) => json(done),
+    }
+}
+
+fn json<T: Serialize>(answer: T) -> Result<Value, Failure> {
     serde_json::to_value(answer).map_err(|error| {
         tracing::error!(%error, "an RPC result could not be written as JSON");
         Failure::application(ErrorCode::Internal, "the server failed to answer this call")
     })
-}
-
-fn acted<T: Serialize>(answer: Result<Acted<T>, operations::Error>) -> Result<Value, Failure> {
-    match answer {
-        Ok(Acted::Previewed(preview)) => value(Ok(preview)),
-        Ok(Acted::Done(done)) => value(Ok(done)),
-        Err(error) => Err(failure(error)),
-    }
 }
 
 /// The JSON-RPC error for an operation's error: its code, its error word and its sentence.

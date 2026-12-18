@@ -20,8 +20,8 @@ fn slowly_every_day(_date: Date) -> bool {
 
 /// A definition whose schedule rule is slow, so that two checks of it overlap.
 fn slow_definition() -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("slow", |pipeline| {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("slow", |pipeline| {
         pipeline.task(ticks).schedule(daily_at(time!("09:00")).on(slowly_every_day));
     });
     definition

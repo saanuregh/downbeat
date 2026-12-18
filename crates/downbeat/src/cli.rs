@@ -506,8 +506,8 @@ async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
 
 /// `start`: checks the task and the input here, then calls `tasks.start` on the server.
 async fn start<S>(args: StartArgs, definition: Definition<S>, binary: &str) -> Result<ExitCode, ProcessError> {
-    use crate::rpc::types::{Preview, StartRequest, Started};
-    use crate::rpc::{Client, Request};
+    use crate::rpc::types::{StartRequest, Started};
+    use crate::rpc::{Client, methods};
 
     let registry = Registry::build_or_explain(definition)?;
     let name = match task_named(&registry, args.task.as_deref(), binary) {
@@ -528,9 +528,9 @@ async fn start<S>(args: StartArgs, definition: Definition<S>, binary: &str) -> R
     let server_url = env::text(env::SERVER_URL).map_err(ProcessError::Refused)?;
     let (url, key) = server_and_key(server_url, env::switch(env::LOCAL).map_err(ProcessError::Refused)?)?;
     let client = Client::new(&url, key);
-    let call = Request::TasksStart { name, request, idempotency_key: None, preview: args.preview };
+    let start = methods::TasksStart { name, request, idempotency_key: None };
     if args.preview {
-        let preview: Preview = client.call_as(call).await?;
+        let preview = client.preview(start).await?;
         for effect in &preview.effects {
             println!("{effect}");
         }
@@ -540,7 +540,7 @@ async fn start<S>(args: StartArgs, definition: Definition<S>, binary: &str) -> R
         eprintln!("This was a preview: nothing was started.");
         return Ok(ExitCode::SUCCESS);
     }
-    let started: Started = client.call_as(call).await?;
+    let started = client.call(start).await?;
     println!(
         "{}",
         match started {

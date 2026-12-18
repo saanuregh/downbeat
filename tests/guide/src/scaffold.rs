@@ -53,7 +53,7 @@ pub fn trading_days(_date: Date) -> bool {
 }
 
 pub fn definition() -> Definition<Market> {
-    Definition::new("UTC", Market::connect)
+    Definition::with_state("UTC", Market::connect)
 }
 
 pub mod alerts {

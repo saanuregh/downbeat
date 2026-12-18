@@ -146,7 +146,7 @@ impl NewRun {
         let task = registry.task_of(schedule)?;
         Ok(NewRun {
             joins_queued_work: true,
-            wakes_waiting_work: task.spec.limits.waits_for_next_scheduled_time(),
+            wakes_waiting_work: task.spec.limits.if_not_ready_wait_for_next_scheduled_time(),
             due_at: Some(occurrence.at),
             expires_at: plan::run_expiry(registry, schedule, occurrence, for_date)?,
             schedule: Some(schedule.name.clone()),
@@ -174,7 +174,7 @@ impl NewRun {
 /// the same work: it would join queued work, and the task's not-ready runs wait for its next
 /// scheduled time. A start's run and its preview both ask this.
 pub(crate) fn start_wakes_waiting_work(options: &StartOptions, limits: &Limits) -> bool {
-    !options.deliberate() && limits.waits_for_next_scheduled_time()
+    !options.deliberate() && limits.if_not_ready_wait_for_next_scheduled_time()
 }
 
 /// Refuses every start of a task that is off in this deployment, before a run exists, with

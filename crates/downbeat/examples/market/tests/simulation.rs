@@ -1,12 +1,12 @@
 //! Full multi-day trading-week simulation against the real production `market` definition,
-//! proving that an implementer can test trading days, holidays, weekends, late-close replacements,
+//! proving that an implementer can test trading days, holidays, weekends, late-close times,
 //! outages, `not_ready`, `when_changed`, programs, overrides, pauses, backfills, and overdue
 //! alerting without Postgres.
 
 use downbeat::jiff::SignedDuration;
 use downbeat::prelude::*;
 use downbeat::rpc::types::{BackfillState, RunStatus};
-use downbeat::testing::{Pause, Schedules, Simulator};
+use downbeat::testing::Simulator;
 use downbeat::{Event, Outcome, StartedBy, time};
 
 use super::date;
@@ -28,7 +28,9 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
         Market { exchange: Exchange },
         thursday.to_datetime(time!("00:00")) - SignedDuration::from_secs(1),
     )
-    .unwrap();
+    .unwrap()
+    // Pause the other pipelines' schedules, so the assertions see only these.
+    .only_pipelines(["market_hours", "after_close", "upkeep"]);
 
     // Stub only IO/sleep-heavy tasks (`build_candles` has a 200ms sleep loop; `export_csv` spawns `/bin/sh`).
     // Keep `fetch_prices`, `daily_report`, and `housekeeping` executing their REAL `#[task]` functions!
@@ -39,12 +41,6 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
         assert_eq!(spec.program(), "/bin/sh");
         Outcome::Succeeded(())
     });
-    // Pause the other pipelines' schedules, so the assertions see only these.
-    for schedule in Schedules::of(definition_for(Deployment::Production)).unwrap().names() {
-        if !["fetch_prices", "daily_report", "housekeeping"].contains(&schedule.as_str()) {
-            sim.pause(Pause::schedule(schedule)).unwrap();
-        }
-    }
 
     // 1. Simulate a Thursday morning outage from 09:00 to 10:30 IST -> catches up 10:15 and drops 09:15 & 09:45!
     sim.advance_to(thursday.to_datetime(time!("09:00"))).await;
@@ -94,7 +90,7 @@ async fn full_trading_week_with_holiday_weekend_outage_and_recovery() {
     assert!(!sim.is_overdue(daily_report));
 
     // 5. Ordered backfill over Thu..Mon skips holiday + weekend automatically and runs Thu then Mon in order.
-    let bf = sim.backfill(daily_report, thursday..=monday).send().unwrap();
+    let bf = sim.backfill(daily_report, thursday..=monday).await.unwrap();
     assert!(sim.advance_until(|s| s.backfill_state(bf) != BackfillState::Running, 1.hours()).await);
     assert_eq!(sim.backfill_state(bf), BackfillState::Done);
     let backfill_dates: Vec<Date> = sim

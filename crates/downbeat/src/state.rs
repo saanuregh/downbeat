@@ -59,7 +59,7 @@ impl<S> LazyState<S> {
         self.built
             .get_or_try_init(|| (self.build)())
             .await
-            .map_err(|error| TaskError::msg(format!("building {} failed: {error}", type_name::<S>())))
+            .map_err(|error| TaskError::from(format!("building {} failed: {error}", type_name::<S>())))
     }
 }
 

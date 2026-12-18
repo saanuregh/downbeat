@@ -5,11 +5,11 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use super::Problems;
+use super::handles::{ScheduleRef, TaskRef, schedule_name_in, task_name_in};
 use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::schedule::plan::{self, Decision, PlanSource};
-use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, Times};
-use crate::task::Task;
+use crate::schedule::{CompiledSchedule, Occurrence, Times};
 
 /// A definition's schedules, ready to be asked about any date or instant.
 #[derive(Debug)]
@@ -37,7 +37,7 @@ impl Schedules {
 
     /// Every occurrence of every schedule on a local date, sorted by time and then by schedule
     /// name, each with the input and date a run created for it would receive, or why it would have
-    /// none: each schedule's `.on` rule and its entry's `.instead_on` rules are called, and its
+    /// none: each schedule's `.on` rule and its `.instead_on` rules are called, and its
     /// task's dates rule asked about the run's date. A schedule that picks no date has no
     /// occurrences on a date its task's dates rule turns off, and dated overrides live in the
     /// database and are not applied.
@@ -61,7 +61,7 @@ impl Schedules {
 
     /// The schedule's occurrences on a local date that would run, as [`Schedules::day`] decides
     /// them. Dated overrides live in the database and are not applied.
-    pub fn on(&self, schedule: &str, date: Date) -> Result<Vec<Occurrence>, ScheduleLookup> {
+    pub fn on(&self, schedule: impl ScheduleRef, date: Date) -> Result<Vec<Occurrence>, ScheduleLookup> {
         self.runs_on(self.schedule(schedule)?, date)
     }
 
@@ -76,12 +76,12 @@ impl Schedules {
     }
 
     /// The schedule's next `n` occurrences after `after` that would run, walking forward through
-    /// its `.on` rule, its entry's `.instead_on` rules and its task's dates rule as
+    /// its `.on` rule, its `.instead_on` rules and its task's dates rule as
     /// [`Schedules::day`] decides each one, with the
     /// date each run is for. The walk stops after 1,000 occurrences or 400 days, as the
     /// console's next run does, so it returns fewer when the schedule runs less often than that.
     /// Dated overrides live in the database and are not applied.
-    pub fn next(&self, schedule: &str, after: Timestamp, n: usize) -> Result<Vec<Firing>, ScheduleLookup> {
+    pub fn next(&self, schedule: impl ScheduleRef, after: Timestamp, n: usize) -> Result<Vec<Firing>, ScheduleLookup> {
         self.next_of(self.schedule(schedule)?, after, n)
     }
 
@@ -94,13 +94,21 @@ impl Schedules {
 
     /// The same questions, about `task`'s schedules only. A schedule is still asked about by name
     /// when the task has several and the test means one of them.
-    pub fn of_task<J: Task>(&self, task: J) -> TaskSchedules<'_> {
-        let _ = task;
-        TaskSchedules { schedules: self, task: J::NAME }
+    ///
+    /// # Panics
+    ///
+    /// When `task` is a name no pipeline has.
+    pub fn of_task(&self, task: impl TaskRef) -> TaskSchedules<'_> {
+        let name = task_name_in(&self.registry, task);
+        TaskSchedules { schedules: self, task: self.registry.task(&name).map(|task| task.spec.name) }
     }
 
     /// The schedule's first occurrence after an instant.
-    pub fn next_after(&self, schedule: &str, after: Timestamp) -> Result<Option<Timestamp>, ScheduleLookup> {
+    pub fn next_after(
+        &self,
+        schedule: impl ScheduleRef,
+        after: Timestamp,
+    ) -> Result<Option<Timestamp>, ScheduleLookup> {
         plan::next_after(&self.registry, self.schedule(schedule)?, &[], after).map_err(ScheduleLookup::Failed)
     }
 
@@ -108,7 +116,7 @@ impl Schedules {
     /// in between would find missed.
     pub fn between(
         &self,
-        schedule: &str,
+        schedule: impl ScheduleRef,
         after: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<Occurrence>, ScheduleLookup> {
@@ -117,14 +125,18 @@ impl Schedules {
     }
 
     /// The input every run the schedule creates receives, as JSON: null without one.
-    pub fn input_of(&self, schedule: &str) -> Result<Value, ScheduleLookup> {
+    pub fn input_of(&self, schedule: impl ScheduleRef) -> Result<Value, ScheduleLookup> {
         Ok(self.schedule(schedule)?.input.clone())
     }
 
     /// The date a run created for this occurrence would be for: the date the schedule picks with
     /// `.for_previous_date()` or `.for_latest_date()`, or the occurrence's own; `None` for an
     /// occurrence with no run.
-    pub fn date_for(&self, schedule: &str, occurrence: &Occurrence) -> Result<Option<Date>, ScheduleLookup> {
+    pub fn date_for(
+        &self,
+        schedule: impl ScheduleRef,
+        occurrence: &Occurrence,
+    ) -> Result<Option<Date>, ScheduleLookup> {
         let compiled = self.schedule(schedule)?;
         match plan::decide(&self.registry, compiled, occurrence).map_err(ScheduleLookup::Failed)? {
             Decision::Run { for_date, .. } => Ok(Some(for_date)),
@@ -132,8 +144,12 @@ impl Schedules {
         }
     }
 
-    fn schedule(&self, name: &str) -> Result<&CompiledSchedule, ScheduleLookup> {
-        self.registry.schedules.get(name).ok_or_else(|| ScheduleLookup::Unknown(name.to_owned()))
+    /// # Panics
+    ///
+    /// When `schedule` is a bare handle whose task has no schedule without a label.
+    fn schedule(&self, schedule: impl ScheduleRef) -> Result<&CompiledSchedule, ScheduleLookup> {
+        let name = schedule_name_in(&self.registry, schedule);
+        self.registry.schedules.get(&name).ok_or(ScheduleLookup::Unknown(name))
     }
 }
 
@@ -141,12 +157,13 @@ impl Schedules {
 #[derive(Debug, Clone, Copy)]
 pub struct TaskSchedules<'a> {
     schedules: &'a Schedules,
-    task: &'static str,
+    /// `None` for a handle the definition does not have, which has no schedules.
+    task: Option<&'static str>,
 }
 
 impl TaskSchedules<'_> {
     fn own(&self) -> impl Iterator<Item = &CompiledSchedule> {
-        self.schedules.registry.schedules.values().filter(|compiled| compiled.task == self.task)
+        self.schedules.registry.schedules.values().filter(|compiled| Some(compiled.task) == self.task)
     }
 
     /// The task's schedules, sorted by name.
@@ -185,8 +202,7 @@ impl TaskSchedules<'_> {
 /// Which occurrences a date the engine plans no run on keeps, so each shows why it has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
-    /// Those of a date the schedule's `.on` rule is false for, or that a replacement schedule
-    /// replaces, as [`Schedules::day`] lists them.
+    /// Those of a date the schedule's `.on` rule is false for, as [`Schedules::day`] lists them.
     RuleSkips,
     /// Those of a date its task's dates rule turns off too, as the `day` command lists them.
     EveryOff,
@@ -213,8 +229,9 @@ pub(crate) fn firings_on(
 }
 
 /// The schedule's occurrences on a date, planned as the engine plans them, except that a date the
-/// engine plans none on keeps them as `kept` says. Without [`Kept::EveryOff`], none on a date its
-/// task's dates rule turns off, for a schedule that picks no date.
+/// engine plans none on keeps them as `kept` says, at the date's own times ([`plan::fires_on`]).
+/// Without [`Kept::EveryOff`], none on a date its task's dates rule turns off, for a schedule that
+/// picks no date.
 fn planned(
     registry: &Registry,
     compiled: &CompiledSchedule,
@@ -223,10 +240,11 @@ fn planned(
 ) -> Result<Vec<Occurrence>, ScheduleLookup> {
     let (day, source) = plan::plan_for(registry, compiled, &[], date).map_err(ScheduleLookup::Failed)?;
     let keep = match kept {
-        Kept::RuleSkips => matches!(source, PlanSource::ScheduleRule | PlanSource::Replaced),
-        Kept::EveryOff => matches!(source, PlanSource::ScheduleRule | PlanSource::Replaced | PlanSource::TaskDates),
+        Kept::RuleSkips => matches!(source, PlanSource::ScheduleRule),
+        Kept::EveryOff => matches!(source, PlanSource::ScheduleRule | PlanSource::TaskDates),
     };
-    Ok(compiled.occurrences_on(date, if keep { &DayPlan::Normal } else { &day }))
+    let day = if keep { plan::fires_on(compiled, date).map_err(ScheduleLookup::Failed)? } else { day };
+    Ok(compiled.occurrences_on(date, &day))
 }
 
 fn sort(firings: &mut [Firing]) {
@@ -248,19 +266,18 @@ pub struct Firing {
     /// The date its run is for, as [`Schedules::date_for`] gives it: the date the schedule picks,
     /// or the occurrence's own date; `None` when there is no run.
     pub for_date: Option<Date>,
-    /// Why the occurrence has no run: the schedule's `.on` rule is false for its date, a
-    /// replacement schedule runs instead, the run's date is not one of the task's dates, or the
-    /// task is off. `None` when it runs.
+    /// Why the occurrence has no run: the schedule's `.on` rule is false for its date, the run's
+    /// date is not one of the task's dates, or the task is off. `None` when it runs.
     pub skipped: Option<String>,
     /// True for an `every(…)` schedule, so a test can summarise frequent ones.
     pub repeats: bool,
     /// When its run may first start: the later of the occurrence and its task's `not_before` for
-    /// the run's date, which holds every try of the run. `None` when there is no run.
+    /// the run's date, which holds every call of the run. `None` when there is no run.
     pub earliest_start: Option<Timestamp>,
-    /// The latest a try of its run may start, from both windows: the earliest of [`expires_at`]
+    /// The latest a call of its run may start, from both windows: the earliest of [`expires_at`]
     /// and its task's latest start for the run's date (its `start_by`, its `finish_by` less one
-    /// try, and its `start_within` after the occurrence). A run whose earliest start is after it
-    /// expires without a try. `None` when neither window sets one, or there is no run.
+    /// call, and its `start_within` after the occurrence). A run whose earliest start is after it
+    /// expires without a call. `None` when neither window sets one, or there is no run.
     ///
     /// [`expires_at`]: Firing::expires_at
     pub latest_start: Option<Timestamp>,
@@ -269,14 +286,14 @@ pub struct Firing {
     /// fires, or there is no run.
     pub waits_for: Option<String>,
     /// When its run expires, as the run stores it: the earliest of the schedule's `start_by`, its
-    /// `finish_by` less one try of the task, and the occurrence plus its `start_within` (one
+    /// `finish_by` less one call of the task, and the occurrence plus its `start_within` (one
     /// interval for `every`). `None` when the schedule sets none of them, or there is no run. The
-    /// entry's window is checked again before each try.
+    /// entry's window is checked again before each call.
     pub expires_at: Option<Timestamp>,
     /// Whether its run, if it expires, needs no attention: its entry or its schedule says
     /// `.expire_quietly()`, as an `every` schedule always does.
     pub expires_quietly: bool,
-    /// The longest one try of this task may take (`timeout + time_to_stop`), or `None` when the
+    /// The longest one call of this task may take (`timeout + time_to_stop`), or `None` when the
     /// task has no timeout.
     pub longest_call: Option<std::time::Duration>,
 }

@@ -10,10 +10,8 @@ use crate::support;
 use std::time::{Duration, Instant};
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{
-    CalendarDay, Done, Page, QueueView, Report, RunStatus, RunView, RunsQuery, ScheduleView, TaskView,
-};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{CalendarDay, Page, QueueView, RunStatus, RunView, RunsQuery, ScheduleView, TaskView};
 use downbeat_e2e::*;
 use support::rpc::{Rpc, local_rpc_with, local_rpc_without_worker};
 use support::{
@@ -196,7 +194,7 @@ async fn a_page_of_a_hundred_queued_runs() {
     seed_queued(&database, "noop", 100).await;
     let rpc = local_rpc_without_worker(&database).await;
     measure_calls(&database, "runs.list, a page of 100 queued runs", 200, async || {
-        let page: Page<RunView> = rpc.client.call_as(Request::RunsList(RunsQuery::new().limit(100))).await.unwrap();
+        let page: Page<RunView> = rpc.client.call(methods::RunsList(RunsQuery::new().limit(100))).await.unwrap();
         assert_eq!(page.items.len(), 100);
     })
     .await;
@@ -214,14 +212,14 @@ async fn with_measured_schedules(count: usize) -> (Database, Rpc) {
     // Written directly: one statement, rather than a call per pause.
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, paused_by, note)
-         SELECT 'schedule', 'every_minute_' || n, 'measure', 'measured' FROM generate_series(0, $1 - 1, 10) AS n",
+         SELECT 'schedule', 'on_many_schedules_every_minute_' || n, 'measure', 'measured' FROM generate_series(0, $1 - 1, 10) AS n",
     )
     .bind(i32::try_from(count).unwrap())
     .execute(&database.pool)
     .await
     .unwrap();
     let fired = format!(
-        "SELECT count(*) >= {count} FROM downbeat.schedule_state WHERE schedule LIKE 'every_minute_%' AND next_due_at > now()"
+        "SELECT count(*) >= {count} FROM downbeat.schedule_state WHERE schedule LIKE 'on_many_schedules_every_minute_%' AND next_due_at > now()"
     );
     eventually(&database.pool, &fired, support::SOON).await;
     (database, rpc)
@@ -260,8 +258,11 @@ async fn the_schedules_list() {
         let (database, rpc) = with_measured_schedules(count).await;
         let client = &rpc.client;
         measure_calls(&database, &format!("schedules.list, {count} schedules"), 200, async || {
-            let list: Vec<ScheduleView> = client.call_as(Request::SchedulesList { task: None }).await.unwrap();
-            assert_eq!(list.iter().filter(|schedule| schedule.name.starts_with("every_minute_")).count(), count);
+            let list: Vec<ScheduleView> = client.call(methods::SchedulesList { task: None }).await.unwrap();
+            assert_eq!(
+                list.iter().filter(|schedule| schedule.name.starts_with("on_many_schedules_every_minute_")).count(),
+                count
+            );
             assert_eq!(list.iter().filter(|schedule| schedule.paused.is_some()).count(), count / 10);
         })
         .await;
@@ -273,7 +274,7 @@ async fn the_schedules_list() {
 async fn seed_todays_occurrences(database: &Database, count: usize) {
     sqlx::query(
         "WITH o AS MATERIALIZED (
-              SELECT gen_random_uuid() AS chain_id, 'every_minute_' || n AS schedule, due
+              SELECT gen_random_uuid() AS chain_id, 'on_many_schedules_every_minute_' || n AS schedule, due
                 FROM generate_series(0, $1 - 1) AS n
                CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 minute', interval '1 minute') AS due),
               c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
@@ -302,7 +303,7 @@ async fn the_calendar() {
         let today = support::utc_today();
         let name = format!("calendar.get, {count} schedules every minute, today's runs and a month of history");
         measure_calls(&database, &name, samples, async || {
-            let day: CalendarDay = client.call_as(Request::CalendarGet { date: Some(today) }).await.unwrap();
+            let day: CalendarDay = client.call(methods::CalendarGet { date: Some(today) }).await.unwrap();
             assert!(day.entries.len() >= count * 1440, "{}", day.entries.len());
         })
         .await;
@@ -315,18 +316,18 @@ async fn reads_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let tasks: Vec<TaskView> = rpc.client.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<TaskView> = rpc.client.call(methods::TasksList {}).await.unwrap();
     let tasks: Vec<String> = tasks.into_iter().map(|task| task.name).collect();
     seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;
     let history = format!("{} runs of {} tasks over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, tasks.len());
-    let queues = rpc.client.call_as::<Vec<QueueView>>(Request::QueuesList {}).await.unwrap().len();
+    let queues = rpc.client.call(methods::QueuesList {}).await.unwrap().len();
 
     measure_calls(&database, &format!("tasks.list, {history}"), 200, async || {
-        rpc.client.call_as::<Vec<TaskView>>(Request::TasksList {}).await.unwrap();
+        rpc.client.call(methods::TasksList {}).await.unwrap();
     })
     .await;
     measure_calls(&database, &format!("queues.list, {queues} queues"), 200, async || {
-        rpc.client.call_as::<Vec<QueueView>>(Request::QueuesList {}).await.unwrap();
+        rpc.client.call(methods::QueuesList {}).await.unwrap();
     })
     .await;
     let pages = [
@@ -337,14 +338,14 @@ async fn reads_over_a_month_of_history() {
     for (which, query) in pages {
         let query = query.limit(100);
         measure_calls(&database, &format!("runs.list, a page of the 100 {which} runs, {history}"), 200, async || {
-            let page: Page<RunView> = rpc.client.call_as(Request::RunsList(query.clone())).await.unwrap();
+            let page: Page<RunView> = rpc.client.call(methods::RunsList(query.clone())).await.unwrap();
             assert_eq!(page.items.len(), 100);
         })
         .await;
     }
     for days in [7, 30] {
         measure_calls(&database, &format!("report.get, {days} days, {history}"), 50, async || {
-            rpc.client.call_as::<Report>(Request::ReportGet { days: Some(days) }).await.unwrap();
+            rpc.client.call(methods::ReportGet { days: Some(days) }).await.unwrap();
         })
         .await;
     }
@@ -358,7 +359,7 @@ async fn the_queues_list_with_a_hundred_thousand_queued_runs() {
     seed_queued(&database, "noop", 100_000).await;
     let rpc = local_rpc_without_worker(&database).await;
     measure_calls(&database, "queues.list, 100,000 queued runs in one queue", 200, async || {
-        let queues: Vec<QueueView> = rpc.client.call_as(Request::QueuesList {}).await.unwrap();
+        let queues: Vec<QueueView> = rpc.client.call(methods::QueuesList {}).await.unwrap();
         assert!(queues.iter().any(|queue| queue.queued >= 500));
     })
     .await;
@@ -484,7 +485,7 @@ async fn statements_of_runs_and_chain_actions() {
         .unwrap();
     measure_calls(&database, "runs.cancel, a queued run", 100, async || {
         let id = queued.pop().unwrap();
-        rpc.client.call_as::<Done>(Request::RunsCancel { id, preview: false }).await.unwrap();
+        rpc.client.call(methods::RunsCancel { id }).await.unwrap();
     })
     .await;
     seed_queued(&database, "noop", calls).await;
@@ -494,7 +495,7 @@ async fn statements_of_runs_and_chain_actions() {
         .unwrap();
     measure_calls(&database, "chains.cancel, a chain with one queued run", 100, async || {
         let id = chains.pop().unwrap();
-        rpc.client.call_as::<Done>(Request::ChainsCancel { id, preview: false }).await.unwrap();
+        rpc.client.call(methods::ChainsCancel { id }).await.unwrap();
     })
     .await;
     let mut failed: Vec<uuid::Uuid> = sqlx::query_scalar(
@@ -512,7 +513,7 @@ async fn statements_of_runs_and_chain_actions() {
     .unwrap();
     measure_calls(&database, "runs.retry, a failed run", 100, async || {
         let id = failed.pop().unwrap();
-        rpc.client.call_as::<Done>(Request::RunsRetry { id, preview: false }).await.unwrap();
+        rpc.client.call(methods::RunsRetry { id }).await.unwrap();
     })
     .await;
 }

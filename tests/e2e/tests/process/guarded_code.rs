@@ -5,8 +5,8 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, OverrideRequest, Preview, StartRequest};
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest, OverrideRequest, Preview, StartRequest};
+use downbeat::rpc::{Code, Request, methods};
 use downbeat_e2e::{Text, definition, *};
 use serde_json::json;
 use support::rpc::{local_rpc, local_rpc_in, refusal};
@@ -36,10 +36,9 @@ async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
 
     let failed = rpc.start("touchy_output", &json!({ "text": "fail" })).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
-    let mark = |text: &str| Request::RunsMarkSucceeded {
+    let mark = |text: &str| methods::RunsMarkSucceeded {
         id: failed,
         request: MarkSucceededRequest::new("by hand").output(json!({ "text": text })),
-        preview: false,
     };
 
     let refused = rpc.client.call(mark("panic")).await.unwrap_err();
@@ -53,7 +52,7 @@ async fn an_output_that_panics_when_marked_as_succeeded_is_refused_cleanly() {
             .unwrap();
     assert_eq!(still, "failed");
 
-    let marked = rpc.client.call_as::<Done>(mark("fine")).await;
+    let marked = rpc.client.call(mark("fine")).await;
     assert!(marked.is_ok(), "the RPC still works after the panic: {marked:?}");
 }
 
@@ -117,7 +116,7 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     };
 
     let mut panicking = definition_without_callbacks();
-    panicking.on_event(|_: downbeat::EventDelivery| async move {
+    panicking = panicking.on_event(|_: downbeat::EventDelivery| async move {
         assert!(std::hint::black_box(false), "on_event panics on purpose");
         Ok::<(), std::io::Error>(())
     });
@@ -143,7 +142,10 @@ async fn a_panicking_dates_rule_answers_rule_failed() {
     let requests = [
         start(false),
         start(true),
-        Request::OverridesAdd { request: OverrideRequest::new(["dates_rule_panics"], date, "n"), preview: true },
+        Request::OverridesAdd {
+            request: OverrideRequest::new(["on_a_panicking_rule_dates_rule_panics"], date, "n"),
+            preview: true,
+        },
     ];
     for request in requests {
         let method = request.method();

@@ -3,27 +3,29 @@
 
 use std::future::Future;
 
-use crate::task::{Outcome, TaskData, TaskResult, decode, decode_input, encode_output, normalize, refuse_unstorable};
+use crate::task::{
+    Outcome, Task, TaskData, TaskResult, decode, decode_input, encode_output, normalize, refuse_unstorable,
+};
 
-/// Calls a `#[task]` function with `input` as a run would receive it, and returns how the run
-/// would end, with the output as a reader would decode it. A failure once the run was asked to stop
+/// Calls the function of the `#[task]` `J` with `input` as a run would receive it, and returns how
+/// the run would end, with the output as a reader would decode it. A failure once the run was asked to stop
 /// (`asked_to_stop` is read after the call) is [`Outcome::Stopped`], as the worker reads it.
 ///
 /// # Panics
 ///
 /// When a start with this input would be refused: it does not encode, does not decode back into
 /// its type, or is over the stored value limit.
-pub async fn test_call<I: TaskData, O: TaskData, F: Future<Output = TaskResult<O>>>(
-    input: &I,
+pub async fn test_call<J: Task, F: Future<Output = TaskResult<J::Output>>>(
+    input: &J::Input,
     asked_to_stop: impl Fn() -> bool,
-    call: impl FnOnce(I) -> F,
-) -> Outcome<O> {
+    call: impl FnOnce(J::Input) -> F,
+) -> Outcome<J::Output> {
     let input = match as_received(input) {
         Ok(input) => input,
         Err(error) => return Outcome::from(Err(error)),
     };
     match call(input).await {
-        Ok(output) => as_read(&output),
+        Ok(output) => as_read::<J>(&output),
         Err(error) if error.may_be_the_stop() && asked_to_stop() => Outcome::Stopped(error.message().to_owned()),
         Err(error) => Outcome::from(Err(error)),
     }
@@ -40,8 +42,8 @@ fn as_received<I: TaskData>(input: &I) -> TaskResult<I> {
 
 /// The output as the run stores it and a reader decodes it. A value that does not come back as
 /// it went in fails here, though production would store it, because every reader would fail.
-fn as_read<O: TaskData>(output: &O) -> Outcome<O> {
-    let value = match encode_output(output) {
+fn as_read<J: Task>(output: &J::Output) -> Outcome<J::Output> {
+    let value = match encode_output::<J>(output) {
         Ok(value) => value,
         Err(error) => return Outcome::from(Err(error)),
     };

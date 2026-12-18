@@ -85,7 +85,7 @@ mod tests {
             zone: IanaZone::UTC,
             input: serde_json::Value::Null,
             on: None,
-            role: crate::schedule::ScheduleRole::Usual { replaced_by: Vec::new() },
+            special_times: Vec::new(),
             unless_already_done: false,
             date_picker: None,
             window: ScheduleWindow::default(),
@@ -94,7 +94,7 @@ mod tests {
 
     fn at_nine() -> Occurrence {
         let s = schedule(Times::DailyAt(vec![crate::time!("09:00")]));
-        s.occurrences_on(crate::date!("2030-01-07"), &DayPlan::Normal).remove(0)
+        s.occurrences_on(crate::date!("2030-01-07"), &DayPlan::Fires(s.times.clone())).remove(0)
     }
 
     fn at_noon(date: Date) -> jiff::civil::DateTime {

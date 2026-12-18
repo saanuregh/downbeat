@@ -4,7 +4,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, ChainView, ErrorCode, StartRequest, TaskView};
 use downbeat::{Error, InAppClient};
 use downbeat_e2e::chain_tasks::{before_switched_off, needs_switched_off, switched_off};
@@ -60,24 +60,23 @@ async fn a_task_off_refuses_every_start() {
     let mut with_input = StartRequest::new(serde_json::json!({ "text": "x" }));
     with_input.for_date = Some(day());
     let run_now = rpc
-        .refused(Request::SchedulesRunNow {
+        .refused(methods::SchedulesRunNow {
             name: "switched_off_daily".into(),
             request: with_input,
             idempotency_key: None,
-            preview: false,
         })
         .await;
     assert_eq!(refusal_message(&run_now), REFUSED, "off is said before the input is looked at");
 
     let backfill = BackfillRequest::new("switched_off", day(), day());
-    let backfill = rpc.refused(Request::BackfillsStart { request: backfill, preview: false }).await;
+    let backfill = rpc.refused(methods::BackfillsStart { request: backfill }).await;
     assert_eq!(refusal_message(&backfill), REFUSED);
 
     let old = failed_run(&database).await;
-    let retry = rpc.refused(Request::RunsRetry { id: old, preview: false }).await;
+    let retry = rpc.refused(methods::RunsRetry { id: old }).await;
     assert_eq!(refusal_message(&retry), REFUSED);
 
-    let view: TaskView = rpc.call(Request::TasksGet { name: "switched_off".into() }).await;
+    let view: TaskView = rpc.call(methods::TasksGet { name: "switched_off".into() }).await;
     assert_eq!(view.off.as_deref(), Some("the tests switch it off"), "the API says why");
 
     let created: i64 = sqlx::query_scalar(
@@ -98,7 +97,7 @@ async fn a_link_into_a_task_off_creates_no_child_and_the_chain_says_why() {
     let parent = client.start(before_switched_off, ()).await.unwrap().run_id();
     let parent = finished(&database.pool, parent, SOON).await;
     assert_eq!(parent.status, "succeeded");
-    let chain: ChainView = rpc.call(Request::ChainsGet { id: parent.chain_id }).await;
+    let chain: ChainView = rpc.call(methods::ChainsGet { id: parent.chain_id }).await;
     let node = chain.nodes.iter().find(|node| node.task == "switched_off").expect("the chain shows the child");
     assert_eq!(
         node.reason.as_deref(),
@@ -163,7 +162,7 @@ async fn a_task_off_is_never_overdue() {
     .await
     .unwrap();
 
-    let view: TaskView = rpc.call(Request::TasksGet { name: "switched_off".into() }).await;
+    let view: TaskView = rpc.call(methods::TasksGet { name: "switched_off".into() }).await;
     assert!(!view.overdue, "a task that is off never runs, so it is never overdue");
 }
 

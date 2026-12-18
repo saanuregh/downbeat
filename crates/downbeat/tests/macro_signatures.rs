@@ -23,13 +23,13 @@ fn supports_dry_runs<J: downbeat::SupportsDryRun>(task: J) -> J {
 #[tokio::test]
 async fn a_task_takes_dry_run_after_its_date() {
     let day = downbeat::date!("2026-11-23");
-    let dry = TestRun::new(supports_dry_runs(settle)).date(day).dry_run();
+    let dry = TestRun::new(supports_dry_runs(settle)).for_date(day).dry_run();
     assert_eq!(settle.test(&dry, 7).await, Outcome::Succeeded("2026-11-23 7 dry=true".into()));
-    let real = TestRun::new(settle).date(day);
+    let real = TestRun::new(settle).for_date(day);
     assert_eq!(settle.test(&real, 7).await, Outcome::Succeeded("2026-11-23 7 dry=false".into()));
 
-    let mut definition = Definition::without_state("Europe/London");
-    definition.pipeline("settlements", |pipeline: &mut Pipeline| {
+    let mut definition = Definition::new("Europe/London");
+    definition = definition.pipeline("settlements", |pipeline: &mut Pipeline| {
         pipeline.task(settle).expect_success_every(26.hours());
     });
     let checked = downbeat::testing::check(definition).unwrap();

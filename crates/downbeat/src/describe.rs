@@ -4,40 +4,33 @@
 use std::fmt::Write as _;
 
 use crate::definition::OkAfterStop;
-use crate::pipeline::{LinkInput, LinkSpec, NeedTest};
+use crate::pipeline::{FactSpec, FactTest, LinkInput, LinkSpec};
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, DatePicker, ScheduleRole, Times};
+use crate::schedule::{CompiledSchedule, DatePicker, Times};
 use crate::units::format_duration;
 
-/// A schedule in words: `Asia/Kolkata daily at 17:00, on weekdays, unless already done`, with
-/// `instead on r` after the times of a replacement schedule and `except on r` after `unless already
-/// done` on a schedule that replacements replace, then which date its runs are for when it picks
-/// it, then its own window: `start by f`, `finish by f`, `start within 6h` and `expires quietly`,
-/// an `every` schedule's defaults included, since its entry does not show them.
+/// A schedule in words: `Asia/Kolkata daily at 17:00, instead on r at 20:30, on weekdays, unless
+/// already done`, with `instead on r at …` for each `.instead_on` rule in the order written, then
+/// which date its runs are for when it picks it, then its own window: `start by f`, `finish by f`,
+/// `start within 6h` and `expires quietly`, an `every` schedule's defaults included, since its
+/// entry does not show them.
 pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
-        Times::DailyAt(times) => {
-            let times: Vec<String> = times.iter().map(|time| time.strftime("%H:%M").to_string()).collect();
-            format!("daily at {}", times.join(", "))
-        }
+        Times::DailyAt(times) => format!("daily at {}", clock_times(times)),
         Times::Every { interval } => format!("every {}", format_duration(*interval)),
     };
     let on = schedule.on.as_ref().map_or_default(|rule| format!(", on {}", rule.name));
-    let (instead_on, except_on) = match &schedule.role {
-        ScheduleRole::Replacement { instead_on } => (format!(", instead on {}", instead_on.name), String::new()),
-        ScheduleRole::Usual { replaced_by } if replaced_by.is_empty() => (String::new(), String::new()),
-        ScheduleRole::Usual { replaced_by } => {
-            let rules: Vec<&str> = replaced_by.iter().map(|replacement| replacement.rule.name).collect();
-            (String::new(), format!(", except on {}", rules.join(" or ")))
-        }
-    };
+    let mut instead_on = String::new();
+    for special in &schedule.special_times {
+        write!(instead_on, ", instead on {} at {}", special.rule.name, clock_times(&special.times)).ok();
+    }
     let unless_already_done = if schedule.unless_already_done { ", unless already done" } else { "" };
     let date_picker = match schedule.date_picker {
         None => "",
         Some(DatePicker::PreviousDate) => ", for the task's latest date before that day",
         Some(DatePicker::LatestDate) => ", for the task's latest date up to that day",
     };
-    let mut text = format!("{} {times}{on}{instead_on}{unless_already_done}{except_on}{date_picker}", schedule.zone);
+    let mut text = format!("{} {times}{instead_on}{on}{unless_already_done}{date_picker}", schedule.zone);
     let window = &schedule.window;
     for (setting, function) in window.functions() {
         write!(text, ", {} {}", setting.replace('_', " "), function.name).ok();
@@ -49,6 +42,12 @@ pub(crate) fn schedule(schedule: &CompiledSchedule) -> String {
         text.push_str(", expires quietly");
     }
     text
+}
+
+/// Times of the day as `07:00, 17:30`.
+pub(crate) fn clock_times(times: &[jiff::civil::Time]) -> String {
+    let times: Vec<String> = times.iter().map(|time| time.strftime("%H:%M").to_string()).collect();
+    times.join(", ")
 }
 
 /// A link in words: `after a and b when rule, when changed, mapped by function`, or `with input`
@@ -71,6 +70,14 @@ pub(crate) fn link(link: &LinkSpec) -> String {
     text
 }
 
+/// What a need or a task wait asks of the other task: `within 1h` or `for the same date`.
+fn fact(fact: &FactSpec) -> String {
+    match fact.test {
+        FactTest::DoneWithin(within) => format!("within {}", format_duration(within)),
+        FactTest::DoneOnSameDate => "for the same date".to_owned(),
+    }
+}
+
 /// What starts a task and on what conditions, one phrase each.
 pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
     let mut lines = Vec::new();
@@ -88,11 +95,10 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
         lines.push(format!("{or}{}", self::link(link)));
     }
     for need in &task.needs {
-        let what = match need.test {
-            NeedTest::DoneWithin(within) => format!("within {}", format_duration(within)),
-            NeedTest::DoneOnSameDate => "for the same date".to_owned(),
-        };
-        lines.push(format!("needs {} {what}", need.task));
+        lines.push(format!("needs {} {}", need.task, fact(need)));
+    }
+    for wait in &task.waits {
+        lines.push(format!("waits for {} {}", wait.task, fact(wait)));
     }
     if let Some(rule) = &task.spec.accepts {
         lines.push(format!("if {} accepts its input", rule.name));
@@ -122,6 +128,88 @@ pub(crate) fn triggers_and_conditions(registry: &Registry, task: &RegisteredTask
     lines
 }
 
+/// The tasks linked after `task`, each with the link that follows it, in the order of
+/// `registry.children`.
+pub(crate) fn followers<'a>(
+    registry: &'a Registry,
+    task: &RegisteredTask,
+) -> impl Iterator<Item = (&'a RegisteredTask, &'a LinkSpec)> {
+    let name = task.spec.name;
+    let children = registry.children.get(name).map_or(&[][..], Vec::as_slice);
+    children.iter().filter_map(move |child| {
+        let follower = registry.task(child)?;
+        let link = follower.links.iter().find(|link| link.parents.contains(&name))?;
+        Some((follower, link))
+    })
+}
+
+/// The tasks linked after `task`, grouped by pipeline: its own pipeline first, then the others in
+/// the order `check` prints them, each group's tasks in the order written; a pipeline without a
+/// follower is left out.
+pub(crate) fn followers_by_pipeline<'a>(
+    registry: &'a Registry,
+    task: &RegisteredTask,
+) -> Vec<(&'a str, Vec<(&'a RegisteredTask, &'a LinkSpec)>)> {
+    let all: Vec<_> = followers(registry, task).collect();
+    let (own, others): (Vec<_>, Vec<_>) =
+        registry.pipelines_as_written().partition(|(pipeline, _)| *pipeline == task.pipeline);
+    own.into_iter()
+        .chain(others)
+        .filter_map(|(pipeline, names)| {
+            let group: Vec<_> = names
+                .iter()
+                .filter_map(|name| all.iter().copied().find(|(follower, _)| follower.spec.name == *name))
+                .collect();
+            (!group.is_empty()).then_some((pipeline, group))
+        })
+        .collect()
+}
+
+/// What follows `task`, a line per pipeline: `then: b (when changed)` for its own pipeline and
+/// `then, in reports: c and d (with b)` for another. Followers whose links read the same share
+/// one bracket; groups with different words are separated by `; `.
+fn what_follows(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
+    followers_by_pipeline(registry, task)
+        .into_iter()
+        .map(|(pipeline, group)| {
+            let mut by_words: Vec<(String, Vec<&str>)> = Vec::new();
+            for (follower, link) in group {
+                let words = link_words(task.spec.name, link);
+                match by_words.iter_mut().find(|(existing, _)| *existing == words) {
+                    Some((_, names)) => names.push(follower.spec.name),
+                    None => by_words.push((words, vec![follower.spec.name])),
+                }
+            }
+            let groups: Vec<String> = by_words
+                .iter()
+                .map(|(words, names)| {
+                    let names = crate::reasons::task_names(names);
+                    if words.is_empty() { names } else { format!("{names} ({words})") }
+                })
+                .collect();
+            let label = if pipeline == task.pipeline { String::new() } else { format!(", in {pipeline}") };
+            format!("then{label}: {}", groups.join("; "))
+        })
+        .collect()
+}
+
+/// A link's words as seen from `parent`: `when rule`, `when changed` and `with` its other parents,
+/// joined by `, `; empty for a plain link.
+fn link_words(parent: &str, link: &LinkSpec) -> String {
+    let mut words = Vec::new();
+    if let Some(when) = &link.when {
+        words.push(format!("when {}", when.name));
+    }
+    if link.when_changed.is_some() {
+        words.push("when changed".to_owned());
+    }
+    let others: Vec<&str> = link.parents.iter().copied().filter(|other| *other != parent).collect();
+    if !others.is_empty() {
+        words.push(format!("with {}", crate::reasons::task_names(&others)));
+    }
+    words.join(", ")
+}
+
 /// Every pipeline with its tasks, in the order written, as `check` prints it.
 pub(crate) fn pipelines(registry: &Registry) -> String {
     let mut text = String::new();
@@ -134,6 +222,9 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
                 writeln!(text, "    {line}").ok();
             }
             for line in task.spec.describe_limits() {
+                writeln!(text, "    {line}").ok();
+            }
+            for line in what_follows(registry, task) {
                 writeln!(text, "    {line}").ok();
             }
         }
@@ -160,7 +251,7 @@ mod tests {
             zone: crate::zone::IanaZone::parse("Asia/Kolkata").unwrap(),
             input: serde_json::Value::Null,
             on: None,
-            role: crate::schedule::ScheduleRole::Usual { replaced_by: Vec::new() },
+            special_times: Vec::new(),
             unless_already_done: false,
             date_picker: None,
             window: crate::schedule::ScheduleWindow::default(),

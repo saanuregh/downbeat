@@ -8,8 +8,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::Done;
+use downbeat::rpc::methods;
 use downbeat_e2e::process_tasks::{
     TickFiles, cleans_up_for_long, cleans_up_slowly, program_cleans_up_for_long, program_cleans_up_slowly,
     ticks_and_checkpoints,
@@ -294,14 +293,15 @@ async fn a_tasks_own_time_to_stop_lets_a_timed_out_function_and_program_finish_c
 }
 
 #[test]
-fn check_warns_about_a_time_to_stop_longer_than_stop_within() {
+fn check_warns_about_a_time_to_stop_longer_than_shutdown_within() {
     let (ok, printed) = support::e2e_app(&["check"]);
     assert!(ok, "{printed}");
     assert!(
-        printed.contains("warning: program_cleans_up_slowly: its time_to_stop (8s) is longer than stop_within (7s)"),
+        printed
+            .contains("warning: program_cleans_up_slowly: its time_to_stop (8s) is longer than shutdown_within (7s)"),
         "{printed}"
     );
-    assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside stop_within is fine: {printed}");
+    assert!(!printed.contains("warning: cleans_up_slowly:"), "a grace inside shutdown_within is fine: {printed}");
 }
 
 /// Starts `stops_as_told` with this text and waits until it has stored its checkpoint, so its
@@ -401,7 +401,7 @@ async fn an_error_is_a_timeout_or_a_cancel_once_one_asked_the_function_to_stop()
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("failed", Some("timeout")), "{}", done.reason);
 
     let cancelled = running_stops_as_told(&rpc, &database, "error", None).await;
-    rpc.call::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await;
+    rpc.call(methods::RunsCancel { id: cancelled }).await;
     let done = finished(&database.pool, cancelled, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
 

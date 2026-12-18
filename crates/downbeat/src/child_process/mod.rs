@@ -32,7 +32,7 @@ use self::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::task::{
-    MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, holds_nul, storable_text,
+    MAX_VALUE_BYTES, ProgramSpec, Run, RunLink, TaskEnding, TaskError, Warnings, fail, holds_nul, storable_text,
 };
 
 /// Answers the running function waits for, by request number.
@@ -250,7 +250,7 @@ fn go(
     let run = Run {
         id: run_id,
         task: task.spec.name,
-        retries_so_far: info.retries_so_far,
+        attempt: info.attempt,
         due_at: info.due_at,
         for_date: info.for_date,
         dry_run: info.dry_run,
@@ -353,8 +353,8 @@ impl RunLink for ChildLink {
         Box::pin(async move {
             match answer.await {
                 Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(TaskError::msg(error)),
-                Err(_) => Err(TaskError::msg("the worker went away before the checkpoint was stored")),
+                Ok(Err(error)) => fail(error),
+                Err(_) => fail("the worker went away before the checkpoint was stored"),
             }
         })
     }

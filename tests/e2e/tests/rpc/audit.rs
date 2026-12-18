@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PauseKind};
 use downbeat_e2e::*;
 use serde_json::json;
@@ -36,17 +36,17 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 
     let later = start_later(rpc, "echo", json!({ "text": format!("later by {actor}") })).await;
     audited("start").await;
-    let _: Done = rpc.call(Request::RunsCancel { id: later, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsCancel { id: later }).await;
     audited("cancel_run").await;
 
     let failed = rpc.start_task("panics", ()).await;
     audited("start").await;
     finished(&database.pool, failed.run_id(), SOON).await;
-    let retried: Done = rpc.call(Request::RunsRetry { id: failed.run_id(), preview: false }).await;
+    let retried: Done = rpc.call(methods::RunsRetry { id: failed.run_id() }).await;
     audited("retry").await;
     finished(&database.pool, retried.run_id.expect("a retry names its run"), SOON).await;
     let note = MarkSucceededRequest::new("fixed by hand");
-    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: failed.run_id(), request: note, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: failed.run_id(), request: note }).await;
     audited("mark_succeeded").await;
 
     let file = std::env::temp_dir().join(format!("told-{}", Uuid::new_v4()));
@@ -54,7 +54,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     let waiting = rpc.start_task("not_ready_when_told", Text { text: file.display().to_string() }).await;
     audited("start").await;
     until_run(&database.pool, waiting.run_id(), "queued_because = 'not_ready'").await;
-    let _: Done = rpc.call(Request::RunsCheckNow { id: waiting.run_id() }).await;
+    let _: Done = rpc.call(methods::RunsCheckNow { id: waiting.run_id() }).await;
     audited("check_now").await;
     let _ = std::fs::remove_file(&file);
 
@@ -65,7 +65,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
+    let _: Done = rpc.call(methods::ChainsCancel { id: chain }).await;
     audited("cancel_chain").await;
 
     let _: Done = rpc.call(pause(PauseKind::Task, Some("shout"), until_resumed())).await;
@@ -78,17 +78,17 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     audited("resume").await;
 
     let request = OverrideRequest::new(["report"], downbeat::date!("2030-01-07"), "holiday");
-    let added: Done = rpc.call(Request::OverridesAdd { request, preview: false }).await;
+    let added: Done = rpc.call(methods::OverridesAdd { request }).await;
     audited("add_override").await;
-    let _: Done = rpc.call(Request::OverridesRemove { id: added.ids[0] }).await;
+    let _: Done = rpc.call(methods::OverridesRemove { id: added.ids[0] }).await;
     audited("remove_override").await;
 
     // Held, so the backfill is still running when it is cancelled.
     database.hold("dated").await;
     let backfill = BackfillRequest::new("dated", downbeat::date!("2030-01-07"), downbeat::date!("2030-01-08"));
-    let started: Done = rpc.call(Request::BackfillsStart { request: backfill, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request: backfill }).await;
     audited("start_backfill").await;
-    let _: Done = rpc.call(Request::BackfillsCancel { id: started.id.expect("a backfill's id") }).await;
+    let _: Done = rpc.call(methods::BackfillsCancel { id: started.id.expect("a backfill's id") }).await;
     audited("cancel_backfill").await;
 }
 

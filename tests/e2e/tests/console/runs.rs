@@ -283,6 +283,37 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
 }
 
 #[tokio::test]
+async fn marking_a_serde_only_output_takes_json() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc(&database).await;
+    let console = console_of(&rpc);
+    let failed = rpc.start("fails_with_a_serde_only_output", &()).send().await.unwrap().run_id();
+    finished(&database.pool, failed, SOON).await;
+
+    let mark = format!("/runs/{failed}/mark-succeeded");
+    let form = console.page(&mark).await;
+    assert_eq!(form.attribute("#output-json", "name").as_deref(), Some("output_json"), "a JSON box");
+    assert!(form.attribute("#output-inserted", "name").is_none(), "no field of its own");
+
+    let typo =
+        console.preview(&mark, &[("output_json", r#"{"inserted": 3, "insrted": 4}"#), ("note", "by hand")]).await;
+    assert_eq!(typo.status, 422, "{}", typo.html.html());
+    let refused = typo.text("refused").unwrap();
+    assert!(refused.contains("unknown field(s): insrted"), "{refused}");
+
+    let fields = [("output_json", r#"{"inserted": 3}"#), ("note", "by hand")];
+    let marked = preview_then_confirm(&database, &console, &mark, &fields).await;
+    assert!(marked.text("state").unwrap().starts_with("succeeded"), "{:?}", marked.text("state"));
+    let output: serde_json::Value =
+        sqlx::query_scalar("SELECT output FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+            .bind(failed)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(output, json!({ "inserted": 3 }));
+}
+
+#[tokio::test]
 async fn check_now_makes_a_waiting_run_due() {
     let database = Database::fresh().await;
     seed_queued(&database, "echo", 1).await;

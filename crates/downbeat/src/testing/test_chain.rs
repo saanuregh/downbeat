@@ -1,7 +1,9 @@
 //! [`TestChain`]: one chain a [`ChainTest`](super::ChainTest) started, whose runs the test ends one
 //! at a time. A run is decided when it is created and, while it waits, again at the time it waits
 //! for, as a worker prepares a run as soon as it may: by the claim's stored times, then
-//! `evaluate::evaluate` and `conditions::decide`, the worker's own steps.
+//! `evaluate::evaluate` and `conditions::decide`, the worker's own steps. A run that waits for
+//! another task is decided again at every question, so a success the test records, in any chain,
+//! ends its wait at once.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -12,6 +14,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::chain_test::{Shared, lock};
+use super::handles::{TaskRef, output_json, task_name_in};
 use super::record::{Success, answered, followers};
 use crate::conditions::{self, Fate, RunFacts};
 use crate::evaluate::{self, HandedOver};
@@ -19,7 +22,7 @@ use crate::reasons::{self, NotInChain, ParentRun};
 use crate::rpc::types::{RunStatus, StartedBy};
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
-use crate::task::{Task, decode};
+use crate::task_waits;
 use crate::worker::{Decision, DecisionEnv, decide_fate};
 
 /// One chain of a [`ChainTest`](super::ChainTest): its runs, each decided by the engine's own
@@ -50,11 +53,22 @@ struct Runs {
 pub struct Waiting {
     /// The run's task.
     pub task: &'static str,
-    /// When it is decided again: its date's `not_before`, or when a date rule that failed is
-    /// tried again.
-    pub until: Timestamp,
+    /// What it waits for.
+    pub for_what: WaitingFor,
     /// Why it waits, as the engine words it.
     pub reason: String,
+}
+
+/// What a waiting run waits for, from [`Waiting::for_what`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaitingFor {
+    /// A time, when it is decided again: its date's `not_before`, or when a date rule that failed
+    /// is tried again.
+    Time(Timestamp),
+    /// These tasks, which it waits for (`.waits_for`), to succeed for its date; decided again at
+    /// every question.
+    Tasks(Vec<&'static str>),
 }
 
 /// A run to create: what a start or an occurrence gives it.
@@ -88,8 +102,9 @@ struct ChainRun {
 
 #[derive(Debug, Clone)]
 enum RunState {
-    /// Decided again at `until`, once the clock reaches it.
-    Waiting { until: Timestamp, reason: String },
+    /// Decided again at the time it waits for, once the clock reaches it, or at every question
+    /// when it waits for tasks.
+    Waiting { for_what: WaitingFor, reason: String },
     /// Its function would be called now.
     Ready,
     /// Ended: by a condition, with its reason, or by the test, with none.
@@ -127,12 +142,14 @@ impl TestChain {
     ///
     /// # Panics
     ///
-    /// When `task` has no run ready in this chain (see [`TestChain::ready`]), or the output does
-    /// not encode as JSON.
-    pub fn succeeds<J: Task>(&mut self, task: J, output: &J::Output) -> &mut Self {
-        let _ = task;
-        let output = serde_json::to_value(output).unwrap_or_else(|error| panic!("the output does not encode: {error}"));
-        self.with(|runs, shared| runs.succeed(shared, J::NAME, output));
+    /// When `task` has no run ready in this chain (see [`TestChain::ready`]), the output does not
+    /// encode as JSON, or JSON given with a name does not read as the task's output type.
+    pub fn succeeds<T: TaskRef>(&mut self, task: T, output: &T::Output) -> &mut Self {
+        self.with(|runs, shared| {
+            let output = output_json(&shared.registry, &task, output);
+            let name = task_name_in(&shared.registry, task);
+            runs.succeed(shared, &name, output);
+        });
         self
     }
 
@@ -142,9 +159,8 @@ impl TestChain {
     /// # Panics
     ///
     /// When `task` has no run ready in this chain.
-    pub fn skips<J: Task>(&mut self, task: J) -> &mut Self {
-        let _ = task;
-        self.with(|runs, _| runs.end_by_test(J::NAME, RunStatus::Skipped));
+    pub fn skips(&mut self, task: impl TaskRef) -> &mut Self {
+        self.with(|runs, shared| runs.end_by_test(&task_name_in(&shared.registry, task), RunStatus::Skipped));
         self
     }
 
@@ -153,13 +169,12 @@ impl TestChain {
     /// # Panics
     ///
     /// When `task` has no run ready in this chain.
-    pub fn fails<J: Task>(&mut self, task: J) -> &mut Self {
-        let _ = task;
-        self.with(|runs, _| runs.end_by_test(J::NAME, RunStatus::Failed));
+    pub fn fails(&mut self, task: impl TaskRef) -> &mut Self {
+        self.with(|runs, shared| runs.end_by_test(&task_name_in(&shared.registry, task), RunStatus::Failed));
         self
     }
 
-    /// The tasks whose runs would start a try now, at the clock's time, in the order their runs
+    /// The tasks whose runs would start a call now, at the clock's time, in the order their runs
     /// were created.
     pub fn ready(&self) -> Vec<&'static str> {
         self.with(|runs, _| {
@@ -167,13 +182,13 @@ impl TestChain {
         })
     }
 
-    /// The tasks whose runs wait, each with the time it waits for and why, in the order their runs
+    /// The tasks whose runs wait, each with what it waits for and why, in the order their runs
     /// were created.
     pub fn waiting(&self) -> Vec<Waiting> {
         self.with(|runs, _| {
             let waiting = runs.list.iter().filter_map(|run| match &run.state {
-                RunState::Waiting { until, reason } => {
-                    Some(Waiting { task: run.new.task, until: *until, reason: reason.clone() })
+                RunState::Waiting { for_what, reason } => {
+                    Some(Waiting { task: run.new.task, for_what: for_what.clone(), reason: reason.clone() })
                 }
                 _ => None,
             });
@@ -189,9 +204,8 @@ impl TestChain {
     /// # Panics
     ///
     /// When the chain cannot reach `task` from its first task.
-    pub fn why_not<J: Task>(&self, task: J) -> Option<String> {
-        let _ = task;
-        self.with(|runs, shared| runs.why_not(shared, J::NAME))
+    pub fn why_not(&self, task: impl TaskRef) -> Option<String> {
+        self.with(|runs, shared| runs.why_not(shared, &task_name_in(&shared.registry, task)))
     }
 
     /// The input `task`'s run gets, as preparing built it; `None` when the task has no run in the
@@ -200,16 +214,19 @@ impl TestChain {
     /// # Panics
     ///
     /// When the input does not decode as the task's input type.
-    pub fn input_of<J: Task>(&self, task: J) -> Option<J::Input> {
-        let _ = task;
-        let (input, ..) = self.with(|runs, _| runs.run_of(J::NAME)?.prepared.clone())?;
-        Some(decode(input).unwrap_or_else(|error| panic!("the input of {} does not decode: {error}", J::NAME)))
+    pub fn input_of<T: TaskRef>(&self, task: T) -> Option<T::Input> {
+        let name = self.with(|_, shared| task_name_in(&shared.registry, task));
+        let (input, ..) = self.with(|runs, _| runs.run_of(&name)?.prepared.clone())?;
+        Some(
+            serde_json::from_value(input)
+                .unwrap_or_else(|error| panic!("the input of {name} does not decode: {error}")),
+        )
     }
 }
 
 impl Runs {
     /// Records that `task`'s run succeeded with `output` and creates its followers.
-    fn succeed(&mut self, shared: &mut Shared, task: &'static str, output: Value) {
+    fn succeed(&mut self, shared: &mut Shared, task: &str, output: Value) {
         let index = self.ready_run(task, "succeed");
         let run = &self.list[index];
         let (_, input_hash, turn_key) = run.prepared.clone().unwrap_or_default();
@@ -231,7 +248,7 @@ impl Runs {
     }
 
     /// As [`TestChain::why_not`].
-    fn why_not(&self, shared: &Shared, task: &'static str) -> Option<String> {
+    fn why_not(&self, shared: &Shared, task: &str) -> Option<String> {
         if let Some(run) = self.run_of(task) {
             return match &run.state {
                 RunState::Waiting { reason, .. } => Some(reason.clone()),
@@ -272,14 +289,19 @@ impl Runs {
         run.parents.iter().filter_map(|id| self.list.iter().find(|parent| parent.id == *id))
     }
 
-    /// Decides again every waiting run whose wait has passed, and expires any waiting or ready run
-    /// whose expiry or latest start has passed by the clock's time.
+    /// Decides again every waiting run whose wait has passed, and every run that waits for tasks
+    /// at the clock's time, and expires any waiting or ready run whose expiry or latest start has
+    /// passed by then.
     fn catch_up(&mut self, shared: &mut Shared) {
         for index in 0..self.list.len() {
-            while let RunState::Waiting { until, .. } = self.list[index].state
-                && until <= shared.clock
+            while let RunState::Waiting { for_what: WaitingFor::Time(until), .. } = &self.list[index].state
+                && *until <= shared.clock
             {
+                let until = *until;
                 self.list[index].state = self.decide(shared, index, until);
+            }
+            if let RunState::Waiting { for_what: WaitingFor::Tasks(_), .. } = &self.list[index].state {
+                self.list[index].state = self.decide(shared, index, shared.clock);
             }
             self.expire_if_past(shared, index, shared.clock);
         }
@@ -330,7 +352,7 @@ impl Runs {
     fn add(&mut self, shared: &mut Shared, new: NewRun, parents: Vec<Uuid>) {
         let id = shared.new_id();
         let now = shared.clock;
-        let state = RunState::Waiting { until: now, reason: String::new() };
+        let state = RunState::Waiting { for_what: WaitingFor::Time(now), reason: String::new() };
         let start_within = shared.task(new.task).spec.limits.start_within;
         let expires_at = conditions::expiry(new.expires_at, new.due_at, now, start_within);
         self.list.push(ChainRun { id, new, expires_at, parents, prepared: None, failures: 0, state });
@@ -364,17 +386,17 @@ impl Runs {
         if run.new.started_by != StartedBy::Link {
             return None;
         }
-        let (tasks, outputs) = self
-            .parent_runs(run)
-            .map(|parent| {
-                let output = match &parent.state {
-                    RunState::Ended { output: Some(output), .. } => output.clone(),
-                    _ => Value::Null,
-                };
-                (parent.new.task.to_owned(), output)
-            })
-            .unzip();
-        Some(HandedOver { tasks, outputs })
+        let mut handed = HandedOver { tasks: Vec::new(), outputs: Vec::new(), input_hashes: Vec::new() };
+        for parent in self.parent_runs(run) {
+            let output = match &parent.state {
+                RunState::Ended { output: Some(output), .. } => output.clone(),
+                _ => Value::Null,
+            };
+            handed.tasks.push(parent.new.task.to_owned());
+            handed.outputs.push(output);
+            handed.input_hashes.push(parent.prepared.as_ref().map(|(_, hash, _)| hash.clone()));
+        }
+        Some(handed)
     }
 
     /// Decides the run at `now` as a worker would: by its stored times, then by preparing it.
@@ -393,6 +415,7 @@ impl Runs {
         let turn =
             turn_key(new.task, &task.spec.limits, self.date, &prepared.input_hash, prepared.turn_value.as_deref());
         let facts = RunFacts {
+            run_id: run.id,
             for_date: self.date,
             started_by: new.started_by,
             schedule: new.schedule.as_deref(),
@@ -413,13 +436,21 @@ impl Runs {
     fn state_of(&mut self, shared: &Shared, index: usize, now: Timestamp, fate: Fate) -> RunState {
         let run = &mut self.list[index];
         let (task, schedule) = (shared.task(run.new.task), run.new.schedule.as_deref());
+        // The decision named these tasks in its reason; asked again here, as the record answers at once.
+        let tasks = matches!(fate, Fate::WaitsForTasks { .. }).then(|| {
+            let history = shared.successes.at(now);
+            answered(task_waits::unmet(&shared.registry, task, self.date, &history)).unwrap_or_default()
+        });
         let env = DecisionEnv { worker: "chain-test", build: "chain-test", zone: &shared.registry.zone, now };
         match decide_fate(env, &shared.registry, task, schedule, run.failures, fate) {
             Decision::Nothing => RunState::Ready,
             Decision::Requeue(requeue) | Decision::PutBack(requeue) => {
                 run.failures += i32::from(requeue.counts == Counts::Failure);
-                let until = requeue.until.unwrap_or_else(|| crate::time::plus(now, requeue.delay));
-                RunState::Waiting { until, reason: requeue.reason }
+                let for_what = tasks.map_or_else(
+                    || WaitingFor::Time(requeue.until.unwrap_or_else(|| crate::time::plus(now, requeue.delay))),
+                    WaitingFor::Tasks,
+                );
+                RunState::Waiting { for_what, reason: requeue.reason }
             }
             Decision::End(ending) => {
                 RunState::Ended { status: ending.status, reason: Some(ending.reason), output: None }

@@ -4,7 +4,7 @@
 use crate::support;
 
 use downbeat::rpc::types::ErrorCode;
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use serde_json::{Value, json};
 use support::rpc::{input, local_rpc, refusal, refusal_message, start_call};
@@ -89,7 +89,7 @@ async fn a_name_with_a_space_or_a_slash_is_looked_up_as_it_is() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     for name in ["no such task", "no/such?task"] {
-        let refused = rpc.refused(Request::TasksGet { name: name.into() }).await;
+        let refused = rpc.refused(methods::TasksGet { name: name.into() }).await;
         assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::NotFound)), "{name}: {refused}");
         assert!(refused.to_string().contains(name), "{refused}");
     }

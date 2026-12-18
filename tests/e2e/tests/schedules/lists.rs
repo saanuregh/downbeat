@@ -7,8 +7,8 @@ use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::scheduling_tasks::is_odd_day;
 use std::time::Duration;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{CalendarDay, PauseKind, RunStatus, ScheduleView, TaskView};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{PauseKind, RunStatus, ScheduleView};
 use jiff::Timestamp;
 use jiff::civil::Time;
 use serde_json::json;
@@ -55,28 +55,35 @@ async fn a_schedule_the_definition_leaves_out_does_not_fire() {
 async fn the_schedules_list_shows_the_definition_s_schedules_with_their_next_time_and_pause() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    rpc.pause_until_resumed(PauseKind::Schedule, "never_fires", "not today").await;
+    rpc.pause_until_resumed(PauseKind::Schedule, "never_on_the_clock_never_fires", "not today").await;
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let schedules = rpc.call(methods::SchedulesList { task: None }).await;
 
     let names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     assert!(names.is_sorted(), "by name: {names:?}");
-    assert!(names.contains(&"crowd_00"), "{names:?}");
-    assert!(!names.contains(&"every_second"), "only this definition's schedules: {names:?}");
+    assert!(names.contains(&"never_on_the_clock_crowd_00"), "{names:?}");
+    assert!(!names.contains(&"on_the_clock_every_second"), "only this definition's schedules: {names:?}");
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
-    assert_eq!(view("never_fires").paused.as_ref().map(|pause| pause.note.as_str()), Some("not today"));
-    assert_eq!(view("crowd_00").paused, None);
-    assert_eq!(view("crowd_00").task, "never_on_the_clock");
-    assert_eq!(view("never_fires").next_occurrence, None, "a schedule that never fires has no next time");
+    assert_eq!(
+        view("never_on_the_clock_never_fires").paused.as_ref().map(|pause| pause.note.as_str()),
+        Some("not today")
+    );
+    assert_eq!(view("never_on_the_clock_crowd_00").paused, None);
+    assert_eq!(view("never_on_the_clock_crowd_00").task, "never_on_the_clock");
+    assert_eq!(
+        view("never_on_the_clock_never_fires").next_occurrence,
+        None,
+        "a schedule that never fires has no next time"
+    );
 }
 
 #[tokio::test]
 async fn the_schedules_list_keeps_one_task_s_schedules_when_asked() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let all = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let all = rpc.call(methods::SchedulesList { task: None }).await;
 
-    let own: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("never_on_the_clock".into()) }).await;
+    let own: Vec<ScheduleView> = rpc.call(methods::SchedulesList { task: Some("never_on_the_clock".into()) }).await;
 
     let expected: Vec<&ScheduleView> = all.iter().filter(|schedule| schedule.task == "never_on_the_clock").collect();
     assert!(expected.len() > 1 && expected.len() < all.len(), "the product has other tasks' schedules too");
@@ -85,7 +92,7 @@ async fn the_schedules_list_keeps_one_task_s_schedules_when_asked() {
     for (view, listed) in own.iter().zip(expected) {
         assert_eq!((&view.task, &view.times, &view.paused), (&listed.task, &listed.times, &listed.paused));
     }
-    let unknown: Vec<ScheduleView> = rpc.call(Request::SchedulesList { task: Some("no_such_task".into()) }).await;
+    let unknown: Vec<ScheduleView> = rpc.call(methods::SchedulesList { task: Some("no_such_task".into()) }).await;
     assert!(unknown.is_empty(), "a task that is not in the definition has no schedules, as other task filters answer");
     let misspelt =
         json!({ "jsonrpc": "2.0", "id": 1, "method": "schedules.list", "params": { "tasks": "never_on_the_clock" } });
@@ -93,7 +100,7 @@ async fn the_schedules_list_keeps_one_task_s_schedules_when_asked() {
     assert_eq!(answer["error"]["code"], -32_602, "{answer}");
 }
 
-/// The first time of `three_times_on_the_31st` after `after`: 09:00, 09:30 or 10:00 UTC on a 31st.
+/// The first time of `on_the_31st_three_times_on_the_31st` after `after`: 09:00, 09:30 or 10:00 UTC on a 31st.
 fn next_time_on_the_31st(after: Timestamp) -> Timestamp {
     std::iter::successors(Some(utc_date(after)), |day| day.tomorrow().ok())
         .filter(|day| day.day() == 31)
@@ -111,23 +118,28 @@ fn next_time_on_the_31st(after: Timestamp) -> Timestamp {
 async fn the_next_occurrence_is_the_schedules_next_time_even_after_a_failed_fire() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let registered = "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'three_times_on_the_31st')";
+    let registered =
+        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'on_the_31st_three_times_on_the_31st')";
     eventually(&database.pool, registered, SOON).await;
     // What a failed fire leaves behind: the server tries again in a minute.
     sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 minute' WHERE schedule = 'three_times_on_the_31st'",
+        "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 minute' WHERE schedule = 'on_the_31st_three_times_on_the_31st'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
     let expected = next_time_on_the_31st(Timestamp::now());
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let task = rpc.call::<TaskView>(Request::TasksGet { name: "on_the_31st".into() }).await;
+    let schedules = rpc.call(methods::SchedulesList { task: None }).await;
+    let task = rpc.call(methods::TasksGet { name: "on_the_31st".into() }).await;
 
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap();
-    assert_eq!(view("three_times_on_the_31st").next_occurrence, Some(expected));
-    assert_eq!(view("dates_rule_panics").next_occurrence, None, "a schedule whose dates rule fails has none");
+    assert_eq!(view("on_the_31st_three_times_on_the_31st").next_occurrence, Some(expected));
+    assert_eq!(
+        view("on_a_panicking_rule_dates_rule_panics").next_occurrence,
+        None,
+        "a schedule whose dates rule fails has none"
+    );
     assert_eq!(task.next_occurrence, Some(expected), "the soonest of the task's schedules");
 }
 
@@ -140,7 +152,7 @@ fn next_half_past_nine_on_an_odd_31st(after: Timestamp) -> Timestamp {
         .unwrap()
 }
 
-/// The next occurrence walks forward through the schedule's rule: `odd_31sts` fires at 09:30 on
+/// The next occurrence walks forward through the schedule's rule: `on_the_31st_odd_31sts` fires at 09:30 on
 /// each 31st, and its rule skips the 31sts whose day number is even.
 #[tokio::test]
 async fn the_next_occurrence_passes_over_what_the_schedule_s_rule_skips() {
@@ -148,12 +160,13 @@ async fn the_next_occurrence_passes_over_what_the_schedule_s_rule_skips() {
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let before = Timestamp::now();
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: Some("on_the_31st".into()) }).await;
+    let schedules = rpc.call(methods::SchedulesList { task: Some("on_the_31st".into()) }).await;
 
-    let next = schedules.iter().find(|schedule| schedule.name == "odd_31sts").unwrap().next_occurrence;
+    let next = schedules.iter().find(|schedule| schedule.name == "on_the_31st_odd_31sts").unwrap().next_occurrence;
     assert_eq!(next, Some(next_half_past_nine_on_an_odd_31st(before)));
-    let rule_always_skips = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let skipped = rule_always_skips.iter().find(|schedule| schedule.name == "rule_always_skips").unwrap();
+    let rule_always_skips = rpc.call(methods::SchedulesList { task: None }).await;
+    let skipped =
+        rule_always_skips.iter().find(|schedule| schedule.name == "never_on_the_clock_rule_always_skips").unwrap();
     assert_eq!(skipped.next_occurrence, None, "a rule that skips every occurrence has no next run");
 }
 
@@ -174,7 +187,7 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
     let runs: Vec<(Uuid, Timestamp)> = runs.into_iter().map(|(id, due_at)| (id, due_at.to_jiff())).collect();
 
     let date = utc_date(runs[0].1);
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(date) }).await;
+    let calendar = rpc.call(methods::CalendarGet { date: Some(date) }).await;
 
     // Runs after midnight belong to the next day's calendar.
     for (run_id, due_at) in runs.iter().filter(|(_, due_at)| utc_date(*due_at) == date) {
@@ -204,59 +217,61 @@ async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_aga
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     eventually(
         &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'dates_rule_panics')",
+        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'on_a_panicking_rule_dates_rule_panics')",
         SOON,
     )
     .await;
     sqlx::query(
         "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 hour'
-          WHERE schedule = 'dates_rule_panics'",
+          WHERE schedule = 'on_a_panicking_rule_dates_rule_panics'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
     let failed = "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
-                                  AND schedule = 'dates_rule_panics')";
+                                  AND schedule = 'on_a_panicking_rule_dates_rule_panics')";
     eventually(&database.pool, failed, SOON).await;
     let first_failure: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "SELECT min(at) FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed' AND schedule = 'dates_rule_panics'",
+        "SELECT min(at) FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed' AND schedule = 'on_a_panicking_rule_dates_rule_panics'",
     )
     .fetch_one(&database.pool)
     .await
     .unwrap();
     let first_failure = first_failure.to_jiff();
 
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let schedules = rpc.call(methods::SchedulesList { task: None }).await;
     let view = |name: &str| schedules.iter().find(|schedule| schedule.name == name).unwrap().clone();
-    let failing = view("dates_rule_panics").failing.expect("it cannot fire");
+    let failing = view("on_a_panicking_rule_dates_rule_panics").failing.expect("it cannot fire");
     assert_eq!(failing.since, first_failure);
     assert!(failing.error.contains("panicked"), "{failing:?}");
-    assert_eq!(view("crowd_00").failing, None);
+    assert_eq!(view("never_on_the_clock_crowd_00").failing, None);
 
     // What a fire that succeeds does to the schedule's state.
-    sqlx::query("UPDATE downbeat.schedule_state SET watermark = now() WHERE schedule = 'dates_rule_panics'")
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let after = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
-    assert_eq!(after.failing, None);
-
-    // Paused, it has nothing to run, but the rule still fails for its next time.
     sqlx::query(
-        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'dates_rule_panics', 'test', 'held')",
+        "UPDATE downbeat.schedule_state SET watermark = now() WHERE schedule = 'on_a_panicking_rule_dates_rule_panics'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = 'dates_rule_panics'")
+    let schedules = rpc.call(methods::SchedulesList { task: None }).await;
+    let after = schedules.iter().find(|schedule| schedule.name == "on_a_panicking_rule_dates_rule_panics").unwrap();
+    assert_eq!(after.failing, None);
+
+    // Paused, it has nothing to run, but the rule still fails for its next time.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ('schedule', 'on_a_panicking_rule_dates_rule_panics', 'test', 'held')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = 'on_a_panicking_rule_dates_rule_panics'")
         .execute(&database.pool)
         .await
         .unwrap();
     let failed_again = "SELECT count(*) = 2 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
-                         AND schedule = 'dates_rule_panics'";
+                         AND schedule = 'on_a_panicking_rule_dates_rule_panics'";
     eventually(&database.pool, failed_again, SOON).await;
-    let schedules = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let paused = schedules.iter().find(|schedule| schedule.name == "dates_rule_panics").unwrap();
+    let schedules = rpc.call(methods::SchedulesList { task: None }).await;
+    let paused = schedules.iter().find(|schedule| schedule.name == "on_a_panicking_rule_dates_rule_panics").unwrap();
     assert!(paused.failing.is_some(), "a paused schedule that cannot fire still shows so");
 }

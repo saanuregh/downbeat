@@ -7,7 +7,7 @@ use downbeat::rpc::types::{
     BackfillRequest, BackfillView, DateState, Done, ErrorCode, Page, PageRequest, RunStatus, RunView, RunsQuery,
     TaskView,
 };
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, methods};
 use jiff::Span;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -118,7 +118,7 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
     assert_eq!(on(10), (DateState::Missing, None), "a dry run's success is not the date's work");
     assert_eq!(on(3), (DateState::Off, None));
 
-    let listed: Vec<TaskView> = rpc.call(Request::TasksList {}).await;
+    let listed: Vec<TaskView> = rpc.call(methods::TasksList {}).await;
     let listed = listed.iter().find(|task| task.name == "dated_child").unwrap();
     assert!(listed.reads_date && listed.recent_dates.is_empty(), "only the single-task view reads dates");
 }
@@ -142,18 +142,18 @@ async fn the_runs_of_one_date_need_the_task_and_carry_their_date() {
     let rpc = local_rpc_without_worker(&database).await;
 
     let page: Page<RunView> =
-        rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(before(latest, 4)))).await;
+        rpc.call(methods::RunsList(RunsQuery::new().task("dated_child").for_date(before(latest, 4)))).await;
     let runs: Vec<(Uuid, Date)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
     assert_eq!(runs, [(id(12), before(latest, 4)), (id(11), before(latest, 4))]);
 
-    let page: Page<RunView> = rpc.call(Request::RunsList(RunsQuery::new().task("dated_child").for_date(latest))).await;
+    let page: Page<RunView> = rpc.call(methods::RunsList(RunsQuery::new().task("dated_child").for_date(latest))).await;
     let queued: Vec<(Uuid, RunStatus, Date)> =
         page.items.iter().map(|run| (run.run_id, run.status, run.for_date)).collect();
     assert_eq!(queued, [(id(1), RunStatus::Queued, latest)]);
     assert_eq!(rpc.run(id(1)).await.for_date, latest);
     assert_eq!(rpc.run(id(14)).await.for_date, before(latest, 6));
 
-    let refused = rpc.refused(Request::RunsList(RunsQuery::new().for_date(latest))).await;
+    let refused = rpc.refused(methods::RunsList(RunsQuery::new().for_date(latest))).await;
     assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
     assert!(refused.to_string().starts_with("filter by for_date only together with task ("), "{refused}");
 }
@@ -164,11 +164,11 @@ async fn a_backfill_without_a_schedule_shows_none_and_its_input() {
     let rpc = local_rpc_without_worker(&database).await;
     let day = downbeat::date!("2030-01-01");
     let request = BackfillRequest::new("dated_child", day, day).input(json!({ "text": "x" }));
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
 
     let page: Page<BackfillView> =
-        rpc.call(Request::BackfillsList { task: Some("dated_child".into()), page: PageRequest::new() }).await;
+        rpc.call(methods::BackfillsList { task: Some("dated_child".into()), page: PageRequest::new() }).await;
     let backfill = page.items.iter().find(|backfill| backfill.backfill_id == id).unwrap();
     assert_eq!((backfill.schedule.as_deref(), backfill.input.clone()), (None, Some(json!({ "text": "x" }))));
 }

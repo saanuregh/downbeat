@@ -5,8 +5,8 @@ use crate::support;
 
 use std::process::{Command, Stdio};
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{Page, RunView, RunsQuery};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{RunView, RunsQuery};
 use support::rpc::{Rpc, keyed_rpc};
 use support::{Database, SOON, finished};
 use uuid::Uuid;
@@ -45,7 +45,7 @@ fn created_run(printed: &Printed) -> Uuid {
 }
 
 async fn runs_of(rpc: &Rpc, task: &str) -> Vec<RunView> {
-    rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().task(task))).await.items
+    rpc.call(methods::RunsList(RunsQuery::new().task(task))).await.items
 }
 
 #[tokio::test]

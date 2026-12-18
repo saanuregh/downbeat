@@ -38,7 +38,7 @@ pub(crate) async fn cancel_run(
     if row.status == RunStatus::Queued {
         let ending = Ending::new(RunStatus::Cancelled, reason);
         // The row is locked and its fence was just read, so ending it cannot miss.
-        end_locked(connection, registry, row.run_id, row.fence, &ending, chain).await?;
+        end_locked(connection, registry, &row.task_name, row.run_id, row.fence, &ending, chain).await?;
         return Ok(Cancelled::Ended);
     }
     request_cancel(connection, run_id, by).await?;
@@ -62,11 +62,13 @@ pub(crate) async fn cancel_chain(
     if marked.rows_affected() == 0 {
         return Ok(false);
     }
-    let unfinished: Vec<Uuid> =
-        sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE chain_id = $1 AND finished_at IS NULL")
-            .bind(chain_id)
-            .fetch_all(&mut *connection)
-            .await?;
+    // In `run_id` order, as a success's wake locks runs, so the two cannot deadlock.
+    let unfinished: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT run_id FROM downbeat.run WHERE chain_id = $1 AND finished_at IS NULL ORDER BY run_id",
+    )
+    .bind(chain_id)
+    .fetch_all(&mut *connection)
+    .await?;
     for run_id in unfinished {
         cancel_run(connection, registry, run_id, reason, by, LockedChain { cancelled: true }).await?;
     }

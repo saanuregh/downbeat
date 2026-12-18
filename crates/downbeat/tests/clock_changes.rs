@@ -5,7 +5,7 @@
 
 use downbeat::jiff::tz::Offset;
 use downbeat::prelude::*;
-use downbeat::testing::Schedules;
+use downbeat::testing::{Occurrence, Schedules};
 
 #[task]
 async fn tick(_run: Run) -> TaskResult<()> {
@@ -15,13 +15,13 @@ async fn tick(_run: Run) -> TaskResult<()> {
 fn clock(pipeline: &mut Pipeline) {
     pipeline
         .task(tick)
-        .schedule(every(1.hours()).named("hourly"))
-        .schedule(every(90.minutes()).named("every_ninety_minutes"));
+        .schedule(every(1.hours()).label("hourly"))
+        .schedule(every(90.minutes()).label("every_ninety_minutes"));
 }
 
 fn schedules() -> Schedules {
-    let mut definition = Definition::without_state("America/New_York");
-    definition.pipeline("clock", clock);
+    let mut definition = Definition::new("America/New_York");
+    definition = definition.pipeline("clock", clock);
     Schedules::of(definition).unwrap()
 }
 
@@ -31,7 +31,7 @@ fn utc(month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
 
 #[test]
 fn a_server_down_over_the_autumn_change_finds_the_repeated_hour_too() {
-    let missed = schedules().between("hourly", utc(11, 1, 3, 0), utc(11, 1, 9, 0)).unwrap();
+    let missed = schedules().between("tick_hourly", utc(11, 1, 3, 0), utc(11, 1, 9, 0)).unwrap();
     let at: Vec<_> = missed.iter().map(Occurrence::at).collect();
     // Local 00:00 EDT, 01:00 EDT, 01:00 EST, 02:00, 03:00 and 04:00 EST.
     assert_eq!(at, [4, 5, 6, 7, 8, 9].map(|hour| utc(11, 1, hour, 0)));
@@ -41,6 +41,6 @@ fn a_server_down_over_the_autumn_change_finds_the_repeated_hour_too() {
 fn every_counts_elapsed_time_over_the_spring_change() {
     // From local midnight, 05:00 UTC: 00:00 and 01:30 EST, then ninety minutes later 04:00 EDT.
     // Counting the wall clock instead would give 03:00 EDT, 07:00 UTC.
-    let next = schedules().next_after("every_ninety_minutes", utc(3, 8, 6, 30)).unwrap();
+    let next = schedules().next_after("tick_every_ninety_minutes", utc(3, 8, 6, 30)).unwrap();
     assert_eq!(next, Some(utc(3, 8, 8, 0)));
 }

@@ -5,7 +5,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::condition_tasks::*;
 use downbeat_e2e::runtime_tasks::*;
@@ -63,7 +63,7 @@ async fn a_backfill_run_does_not_meet_a_done_within_need() {
     let day = downbeat::date!("2030-01-07");
     // The need names a linked child in the backfill's chain, which takes no date and no input.
     let request = BackfillRequest::new("dated", day, day);
-    let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let _: Done = rpc.call(methods::BackfillsStart { request }).await;
     eventually(
         &database.pool,
         "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",

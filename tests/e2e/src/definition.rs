@@ -133,7 +133,7 @@ pub fn definition_for(schedules: ScheduleGroup) -> Definition<AppState> {
     // first, longer than the server waits for one, after leaving a `hanging-<id>` file so a test
     // knows the call is waiting.
     let finished_dir = std::env::var_os(FINISHED_DIR).map(std::path::PathBuf::from);
-    definition.on_event(move |delivery: downbeat::EventDelivery| {
+    definition = definition.on_event(move |delivery: downbeat::EventDelivery| {
         let finished_dir = finished_dir.clone();
         async move { write_delivery(finished_dir.as_deref(), delivery).await }
     });
@@ -168,7 +168,7 @@ async fn write_delivery(dir: Option<&std::path::Path>, delivery: downbeat::Event
 /// The test product, set to leave migrating to a separate step.
 pub fn definition_with_manual_migrations() -> Definition<AppState> {
     let mut definition = definition();
-    definition.migrations(Migrations::Manual);
+    definition = definition.migrations(Migrations::Manual);
     definition
 }
 
@@ -180,13 +180,13 @@ pub fn definition_without_callbacks() -> Definition<AppState> {
 fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
     // `tests/dates/zones.rs` sets E2E_ZONE to run the product outside UTC.
     let zone = std::env::var("E2E_ZONE").unwrap_or_else(|_| "UTC".to_owned());
-    let mut definition = Definition::new(&zone, AppState::build);
+    let mut definition = Definition::with_state(&zone, AppState::build);
     // `tests/command_line/migrations.rs` sets E2E_MIGRATIONS to `manual` to start the product without migrating.
     if std::env::var("E2E_MIGRATIONS").as_deref() == Ok("manual") {
-        definition.migrations(Migrations::Manual);
+        definition = definition.migrations(Migrations::Manual);
     }
     // The measurements at scale run with the engine's own defaults, as a product would.
-    definition.settings(if std::env::var_os(DEFAULT_SETTINGS).is_some() {
+    definition = definition.settings(if std::env::var_os(DEFAULT_SETTINGS).is_some() {
         Settings::DEFAULT
     } else {
         Settings {
@@ -194,7 +194,7 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
             lease: Duration::from_secs(3),
             time_to_stop: Duration::from_secs(1),
             // Leaves one second to drain, after the grace and five seconds to release runs.
-            stop_within: Duration::from_secs(7),
+            shutdown_within: Duration::from_secs(7),
             poll: Duration::from_millis(200),
             watch_every: Duration::from_secs(1),
             child_ready_within: Duration::from_secs(2),
@@ -206,22 +206,26 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
             },
         }
     });
-    definition.pipeline("basics", basics);
-    definition.pipeline("failures", failures);
-    definition.pipeline("clock", move |pipeline| clock(pipeline, schedules));
-    definition.pipeline("links", links);
-    definition
+    definition = definition.pipeline("basics", basics);
+    definition = definition.pipeline("failures", failures);
+    definition = definition.pipeline("clock", move |pipeline| clock(pipeline, schedules));
+    definition = definition.pipeline("links", links);
+    definition = definition
         .pipeline("scheduling_rules", move |pipeline| scheduling_tasks::scheduling_rules_tasks(pipeline, schedules));
-    definition.pipeline("condition_rules", move |pipeline| condition_tasks::condition_rules_tasks(pipeline, schedules));
-    definition.pipeline("runtime_rules", move |pipeline| runtime_tasks::runtime_rules_tasks(pipeline, schedules));
-    definition.pipeline("chain_rules", move |pipeline| chain_tasks::chain_rules_tasks(pipeline, schedules));
-    definition.pipeline("dated_rules", move |pipeline| dated_tasks::dated_rules_tasks(pipeline, schedules));
-    definition.pipeline("process_rules", process_tasks::process_rules_tasks);
-    definition.pipeline("program_steps", program_steps::program_steps_tasks);
-    definition.pipeline("measured", move |pipeline| measured::measured_tasks(pipeline, schedules));
+    definition = definition
+        .pipeline("condition_rules", move |pipeline| condition_tasks::condition_rules_tasks(pipeline, schedules));
+    definition =
+        definition.pipeline("runtime_rules", move |pipeline| runtime_tasks::runtime_rules_tasks(pipeline, schedules));
+    definition =
+        definition.pipeline("chain_rules", move |pipeline| chain_tasks::chain_rules_tasks(pipeline, schedules));
+    definition =
+        definition.pipeline("dated_rules", move |pipeline| dated_tasks::dated_rules_tasks(pipeline, schedules));
+    definition = definition.pipeline("process_rules", process_tasks::process_rules_tasks);
+    definition = definition.pipeline("program_steps", program_steps::program_steps_tasks);
+    definition = definition.pipeline("measured", move |pipeline| measured::measured_tasks(pipeline, schedules));
     if std::env::var_os(DEFINITION_ENV).is_some() {
-        definition.pass_env(["E2E_SHARED"]);
-        definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);
+        definition = definition.pass_env(["E2E_SHARED"]);
+        definition = definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);
     }
     definition
 }

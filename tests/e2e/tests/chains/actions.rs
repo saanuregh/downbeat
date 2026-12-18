@@ -3,10 +3,8 @@
 
 use crate::support;
 
-use downbeat::rpc::types::{
-    Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, Preview, RunView, StartRequest, Started,
-};
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, StartRequest, Started};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::Text;
 use serde_json::{Value, json};
 use support::rpc::{LOCAL, Rpc, input, local_rpc, pause, refusal, resume};
@@ -25,7 +23,7 @@ async fn cancelling_a_queued_run_ends_it_as_cancelled() {
     hold(&rpc, "echo").await;
     let started = rpc.start_task("echo", Text { text: "never".into() }).await;
 
-    let _: Done = rpc.call(Request::RunsCancel { id: started.run_id(), preview: false }).await;
+    let _: Done = rpc.call(methods::RunsCancel { id: started.run_id() }).await;
     let done = finished(&database.pool, started.run_id(), SOON).await;
     assert_eq!(done.status, "cancelled");
     assert_eq!(done.calls, 0, "a queued run is never claimed");
@@ -39,11 +37,11 @@ async fn a_chain_is_cancelled_once() {
     let started = rpc.start_task("echo", Text { text: "held".into() }).await;
     let chain = rpc.run(started.run_id()).await.chain_id;
 
-    let _: Done = rpc.call(Request::ChainsCancel { id: chain, preview: false }).await;
+    let _: Done = rpc.call(methods::ChainsCancel { id: chain }).await;
     assert_eq!(finished(&database.pool, started.run_id(), SOON).await.status, "cancelled");
-    let again = rpc.refused(Request::ChainsCancel { id: chain, preview: false }).await;
+    let again = rpc.refused(methods::ChainsCancel { id: chain }).await;
     assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::Conflict)), "{again}");
-    let chain: downbeat::rpc::types::ChainView = rpc.call(Request::ChainsGet { id: chain }).await;
+    let chain: downbeat::rpc::types::ChainView = rpc.call(methods::ChainsGet { id: chain }).await;
     assert_eq!(chain.cancelled_by.as_deref(), Some(LOCAL));
 }
 
@@ -96,10 +94,10 @@ async fn a_linked_run_cancelled_before_it_ran_is_retried_with_its_parents_output
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
-    let _: Done = rpc.call(Request::RunsCancel { id: queued, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsCancel { id: queued }).await;
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
-    let _: Done = rpc.call(Request::RunsRetry { id: queued, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsRetry { id: queued }).await;
     let _: Done = rpc.call(resume(PauseKind::Task, Some("shout"))).await;
     let succeeded = "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'shout' AND status = 'succeeded')";
     support::eventually(&database.pool, succeeded, SOON).await;
@@ -293,7 +291,7 @@ async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_no
     assert_eq!(failed.failed_because.as_deref(), Some("error"));
 
     let mark = MarkSucceededRequest::new("repaired the rows by hand").output(json!({ "text": "fixed" }));
-    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: started.run_id(), request: mark, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: started.run_id(), request: mark }).await;
 
     let marked: (String, Option<String>, Option<String>, Option<Value>) = sqlx::query_as(
         "SELECT status, failed_because, note, output FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
@@ -317,8 +315,7 @@ async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");
 
     let request = MarkSucceededRequest::new("by hand").output(json!({ "text": "fine", "surplus": 1 }));
-    let refused =
-        rpc.client.call(Request::RunsMarkSucceeded { id: failed, request, preview: false }).await.unwrap_err();
+    let refused = rpc.client.call(methods::RunsMarkSucceeded { id: failed, request }).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::BadInput)), "{refused}");
     assert!(refused.to_string().contains("surplus"), "the refusal names the unknown field: {refused}");
     let still: String =
@@ -355,16 +352,16 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
     let mark = MarkSucceededRequest::new("fixed by hand");
 
     let effects = |id| {
-        let request = Request::RunsMarkSucceeded { id, request: mark.clone(), preview: true };
-        async { rpc.call::<Preview>(request).await.effects }
+        let request = methods::RunsMarkSucceeded { id, request: mark.clone() };
+        async { rpc.preview(request).await.effects }
     };
 
     let alone = rpc.start_task_with("panics", input(()).without_children()).await;
     assert_eq!(finished(&database.pool, alone.run_id(), SOON).await.status, "failed");
     let previewed = effects(alone.run_id()).await;
     assert!(previewed.contains(&"Nothing would follow it.".to_owned()), "{previewed:?}");
-    rpc.call::<Done>(Request::RunsMarkSucceeded { id: alone.run_id(), request: mark.clone(), preview: false }).await;
-    let marked = rpc.call::<RunView>(Request::RunsGet { id: alone.run_id() }).await;
+    rpc.call(methods::RunsMarkSucceeded { id: alone.run_id(), request: mark.clone() }).await;
+    let marked = rpc.call(methods::RunsGet { id: alone.run_id() }).await;
     assert_eq!(marked.marked_by.as_deref(), Some(LOCAL));
     assert!(marked.marked_at.is_some(), "the run says when it was marked");
 
@@ -372,7 +369,7 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
     assert_eq!(finished(&database.pool, linked.run_id(), SOON).await.status, "failed");
     let previewed = effects(linked.run_id()).await;
     assert!(previewed.iter().any(|effect| effect.ends_with("start what follows it: after_panics.")), "{previewed:?}");
-    rpc.call::<Done>(Request::RunsMarkSucceeded { id: linked.run_id(), request: mark.clone(), preview: false }).await;
+    rpc.call(methods::RunsMarkSucceeded { id: linked.run_id(), request: mark.clone() }).await;
 
     let child = finished_task(&database.pool, "after_panics", SOON).await;
     let parents: Vec<uuid::Uuid> =

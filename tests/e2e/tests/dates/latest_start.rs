@@ -7,7 +7,7 @@ use crate::support;
 
 use downbeat::Event;
 use downbeat::measure;
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done, RunView};
 use downbeat_e2e::dated_tasks::Deadline;
 use downbeat_e2e::{ScheduleGroup, definition_for};
@@ -41,7 +41,7 @@ async fn a_run_past_its_latest_start_needs_attention_unless_its_entry_expires_qu
         assert_eq!(status, "expired", "{reason}");
         assert_eq!(reason, past_midnight(utc_today()));
         assert_eq!(finished(&database.pool, run, SOON).await.calls, 0, "its function was never called");
-        let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+        let view: RunView = rpc.call(methods::RunsGet { id: run }).await;
         assert_eq!(view.expired_quietly, quietly, "{}", view.task);
         assert_eq!(Event::Finished(view).needs_attention(), !quietly);
     }
@@ -155,7 +155,7 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
 
     // An expired date stops a backfill as a failed one does, unless it goes on.
     let request = BackfillRequest::new("starts_by_midnight", first, last).continue_on_failure();
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 

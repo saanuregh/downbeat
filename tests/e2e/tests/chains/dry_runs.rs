@@ -6,7 +6,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{ChainView, Done, MarkSucceededRequest, Preview};
 use serde_json::json;
 use sqlx::PgPool;
@@ -55,7 +55,7 @@ async fn a_dry_run_creates_only_children_that_take_dry_run_and_the_chain_says_wh
     assert_eq!((child.status.as_str(), child.started_by.as_str()), ("succeeded", "link"), "{}", child.reason);
     assert!(is_dry(&database.pool, child.run_id).await, "the child is a dry run too");
 
-    let chain: ChainView = rpc.call(Request::ChainsGet { id: parent.chain_id }).await;
+    let chain: ChainView = rpc.call(methods::ChainsGet { id: parent.chain_id }).await;
     let reason = |task: &str| {
         let node = chain.nodes.iter().find(|node| node.task == task).unwrap_or_else(|| panic!("no node {task}"));
         node.reason.clone()
@@ -125,12 +125,11 @@ async fn marking_a_failed_dry_run_as_succeeded_creates_only_children_that_take_d
     assert_eq!(parent.status, "failed", "{}", parent.reason);
     let mark = MarkSucceededRequest::new("fixed by hand").output(json!({ "text": "fixed" }));
 
-    let preview: Preview =
-        rpc.call(Request::RunsMarkSucceeded { id: parent.run_id, request: mark.clone(), preview: true }).await;
+    let preview: Preview = rpc.preview(methods::RunsMarkSucceeded { id: parent.run_id, request: mark.clone() }).await;
     let listed = preview.effects.iter().any(|effect| effect.ends_with("start what follows it: rehearsed_child."));
     assert!(listed, "{:?}", preview.effects);
 
-    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: parent.run_id, request: mark, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: parent.run_id, request: mark }).await;
     let child = finished_task(&database.pool, "rehearsed_child", SOON).await;
     assert_eq!(child.chain_id, parent.chain_id);
     assert!(is_dry(&database.pool, child.run_id).await, "the child is a dry run too");

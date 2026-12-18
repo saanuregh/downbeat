@@ -4,8 +4,8 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{CalendarDay, RunStatus};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::RunStatus;
 use downbeat::{InAppClient, Started, measure};
 use downbeat_e2e::scheduling_tasks::waits_for_the_next_time;
 use downbeat_e2e::*;
@@ -63,7 +63,7 @@ async fn unfinished(pool: &PgPool, task: &str) -> i64 {
         .unwrap()
 }
 
-/// Today's 00:01, when `second_look` and `second_hourly_look` are due.
+/// Today's 00:01, when `waits_for_the_next_time_second_look` and `waits_an_hour_second_hourly_look` are due.
 fn a_minute_past_midnight() -> Timestamp {
     utc_at(utc_today(), Time::new(0, 1, 0, 0).unwrap())
 }
@@ -78,20 +78,26 @@ async fn the_next_scheduled_time_wakes_a_parked_run_which_then_succeeds() {
     measure::register_schedules(pool, firing()).await.unwrap();
     let app = worker(&database);
 
-    let run = not_ready_once(pool, "first_look", "waits_for_the_next_time").await;
+    let run = not_ready_once(pool, "waits_for_the_next_time_first_look", "waits_for_the_next_time").await;
     assert!(is_parked(pool, run).await, "a run a schedule started waits until its expiry");
 
     tell(&app, "ready");
-    fire_today(pool, "second_look").await;
+    fire_today(pool, "waits_for_the_next_time_second_look").await;
     let ended = finished(pool, run, SOON).await;
     assert_eq!((ended.status.as_str(), ended.calls), ("succeeded", 2), "{ended:?}");
     assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 0, "the second time made no run");
     let second = a_minute_past_midnight();
-    assert_eq!(no_runs(pool).await, vec![("second_look".to_owned(), second, run, "joined".to_owned())]);
+    assert_eq!(
+        no_runs(pool).await,
+        vec![("waits_for_the_next_time_second_look".to_owned(), second, run, "joined".to_owned())]
+    );
 
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_today()) }).await;
-    let entry = calendar.entries.iter().find(|entry| entry.schedule == "second_look" && entry.at == second);
+    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
+    let entry = calendar
+        .entries
+        .iter()
+        .find(|entry| entry.schedule == "waits_for_the_next_time_second_look" && entry.at == second);
     let became = entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{calendar:?}"));
     assert_eq!((became.run_id, became.status), (run, RunStatus::Succeeded), "{became:?}");
     assert_eq!(became.reason, ended.reason);
@@ -105,7 +111,7 @@ async fn a_person_s_start_wakes_a_parked_run_and_a_deliberate_one_makes_its_own(
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let _app = worker(&database);
-    let run = not_ready_once(pool, "first_look", "waits_for_the_next_time").await;
+    let run = not_ready_once(pool, "waits_for_the_next_time_first_look", "waits_for_the_next_time").await;
     let client = InAppClient::connect(firing, &database.url).await.unwrap();
 
     let deliberate = client.start(waits_for_the_next_time, ()).for_date(utc_today()).even_if_queued().await.unwrap();
@@ -139,7 +145,7 @@ async fn a_deliberate_run_that_is_not_ready_is_not_woken_by_the_next_time() {
         client.start(waits_for_the_next_time, ()).for_date(utc_today()).without_children().await.unwrap().run_id();
     until_run(pool, deliberate, "calls = 1 AND status = 'queued' AND queued_because = 'not_ready'").await;
 
-    fire_today(pool, "second_look").await;
+    fire_today(pool, "waits_for_the_next_time_second_look").await;
     assert_eq!(unfinished(pool, "waits_for_the_next_time").await, 2, "the next time made a run of its own");
     assert_eq!(no_runs(pool).await, Vec::new());
 }
@@ -151,10 +157,10 @@ async fn a_woken_call_still_not_ready_from_ready_by_fails_the_run() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let app = worker(&database);
-    let run = not_ready_once(pool, "first_look", "waits_for_the_next_time").await;
+    let run = not_ready_once(pool, "waits_for_the_next_time_first_look", "waits_for_the_next_time").await;
 
     tell(&app, "cut_off_passed");
-    fire_today(pool, "second_look").await;
+    fire_today(pool, "waits_for_the_next_time_second_look").await;
     let ended = finished(pool, run, SOON).await;
     assert_eq!(
         (ended.status.as_str(), ended.failed_because.as_deref(), ended.calls),
@@ -164,9 +170,12 @@ async fn a_woken_call_still_not_ready_from_ready_by_fails_the_run() {
 
     // The calendar shows the time that woke it as the failure it became, which needs attention.
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_today()) }).await;
+    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
     let second = a_minute_past_midnight();
-    let entry = calendar.entries.iter().find(|entry| entry.schedule == "second_look" && entry.at == second);
+    let entry = calendar
+        .entries
+        .iter()
+        .find(|entry| entry.schedule == "waits_for_the_next_time_second_look" && entry.at == second);
     let became = entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{calendar:?}"));
     assert_eq!((became.run_id, became.status, became.needs_attention), (run, RunStatus::Failed, true), "{became:?}");
 }
@@ -179,9 +188,9 @@ async fn a_run_waiting_for_a_duration_is_not_woken_by_the_next_time() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let _app = worker(&database);
-    let run = not_ready_once(pool, "first_hourly_look", "waits_an_hour").await;
+    let run = not_ready_once(pool, "waits_an_hour_first_hourly_look", "waits_an_hour").await;
 
-    fire_today(pool, "second_hourly_look").await;
+    fire_today(pool, "waits_an_hour_second_hourly_look").await;
     assert_eq!(unfinished(pool, "waits_an_hour").await, 2, "the next time made a run of its own");
     assert_eq!(no_runs(pool).await, Vec::new());
     until_run(pool, run, "run_at > now() + interval '50 minutes' AND run_at < expires_at").await;

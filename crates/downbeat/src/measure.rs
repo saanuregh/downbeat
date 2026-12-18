@@ -61,6 +61,30 @@ impl Engine {
         Ok(ending::end(pool, &self.registry, &task_name, run_id, chain_id, fence, ending).await?.is_some())
     }
 
+    /// Ends a claimed run as succeeded under its chain's lock, as a worker records a function of a
+    /// task with children that returned, with `between` awaited before the transaction commits, so a
+    /// test can act while the success, and its wake, are not committed. False when the run had
+    /// changed hands.
+    pub async fn finish_with_a_pause<F: Future<Output = ()>>(
+        &self,
+        pool: &PgPool,
+        run_id: Uuid,
+        fence: i64,
+        between: impl FnOnce() -> F,
+    ) -> sqlx::Result<bool> {
+        let Some((chain_id, task_name)) = runs::chain_and_task_of(pool, run_id).await? else {
+            return Ok(false);
+        };
+        let ending = Ending::new(RunStatus::Succeeded, "Succeeded.");
+        let mut transaction = pool.begin().await?;
+        let Some(chain) = ending::lock_chain(&mut transaction, chain_id).await? else { return Ok(false) };
+        let ended =
+            ending::end_locked(&mut transaction, &self.registry, &task_name, run_id, fence, &ending, chain).await?;
+        between().await;
+        transaction.commit().await?;
+        Ok(ended.is_some())
+    }
+
     /// One sweep of the reaper, as every process with a role runs it every five seconds; what it
     /// could not do, empty when it did everything.
     pub async fn sweep(&self, pool: &PgPool) -> Vec<String> {
@@ -90,6 +114,29 @@ pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bo
         reason: "Not ready.".to_owned(),
         counts: Counts::Neither,
         call: None,
+        claimed_run_at: None,
+    };
+    Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
+}
+
+/// Sends a claimed run back to the queue, as a worker does when the run's task wait is unmet: its
+/// next look in five minutes, or at once when its `run_at` is no longer `claimed_run_at`, the one it
+/// was claimed with. False when the run had changed hands.
+pub async fn requeue_waiting_for_task(
+    pool: &PgPool,
+    run_id: Uuid,
+    fence: i64,
+    claimed_run_at: jiff::Timestamp,
+) -> sqlx::Result<bool> {
+    let requeue = Requeue {
+        delay: crate::task_waits::LOOK_EVERY,
+        until: None,
+        park: false,
+        because: QueuedBecause::WaitingForTask,
+        reason: "Waiting for a task.".to_owned(),
+        counts: Counts::Neither,
+        call: None,
+        claimed_run_at: Some(claimed_run_at),
     };
     Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
 }

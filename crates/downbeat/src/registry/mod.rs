@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::zone::IanaZone;
 
 use crate::definition::{Definition, Migrations, OnEvent, Settings};
-use crate::pipeline::{Entry, LinkInput, LinkSpec, NeedSpec, Pipeline, unnamed};
-use crate::schedule::{CompiledSchedule, ScheduleRole, Times};
+use crate::pipeline::{EntrySpec, FactSpec, FactTest, LinkInput, LinkSpec, Pipeline, unnamed};
+use crate::schedule::{CompiledSchedule, Times};
 use crate::store::history::Watched;
 use crate::store::runs::Timeout;
 use crate::task::{ProgramEnv, TaskSpec, Turn};
@@ -18,7 +18,7 @@ mod schedules;
 mod waits;
 
 use checks::check_graph;
-use schedules::{add_schedule, replacements};
+use schedules::add_schedule;
 
 /// A task with everything the pipelines say about it.
 pub(crate) struct RegisteredTask {
@@ -26,7 +26,9 @@ pub(crate) struct RegisteredTask {
     pub(crate) pipeline: String,
     /// Its links, in the order written. A task is a parent in at most one of them (`check`).
     pub(crate) links: Vec<LinkSpec>,
-    pub(crate) needs: Vec<NeedSpec>,
+    pub(crate) needs: Vec<FactSpec>,
+    /// What each of its runs waits for (`.waits_for`), in the order written.
+    pub(crate) waits: Vec<FactSpec>,
     /// The names of its schedules.
     pub(crate) schedules: Vec<String>,
 }
@@ -90,6 +92,8 @@ pub(crate) struct Registry {
     pub(crate) schedules: BTreeMap<String, CompiledSchedule>,
     /// For each task, the tasks linked after it.
     pub(crate) children: HashMap<&'static str, Vec<&'static str>>,
+    /// For each task some entry waits for, the tasks that wait for it, by name.
+    waiters: HashMap<&'static str, Vec<&'static str>>,
     /// Each pipeline's tasks, in the order its function names them.
     pub(crate) pipelines: BTreeMap<String, Vec<&'static str>>,
     /// The pipelines' names in the order the definition adds them, so what prints the whole
@@ -191,6 +195,7 @@ impl Registry {
         }
 
         let children = check_graph(&tasks, &mut problems);
+        let waiters = waits::waiters(&tasks);
         if let Some(problem) = definition.settings.shutdown_problem() {
             problems.add("settings", problem);
         }
@@ -214,6 +219,7 @@ impl Registry {
             tasks,
             schedules,
             children,
+            waiters,
             pipelines,
             pipeline_order,
             on_event: definition.on_event,
@@ -302,6 +308,11 @@ impl Registry {
         self.task(schedule.task).ok_or_else(|| format!("there is no task named {}", schedule.task))
     }
 
+    /// The tasks that wait for `task` (`.waits_for`), by name; empty for a task nobody waits for.
+    pub(crate) fn waiters_of(&self, task: &str) -> &[&'static str] {
+        self.waiters.get(task).map_or(&[], Vec::as_slice)
+    }
+
     /// The names of every task, for the claim's "tasks this worker knows".
     pub(crate) fn task_names(&self) -> Vec<String> {
         self.tasks.keys().map(|name| (*name).to_owned()).collect()
@@ -309,13 +320,14 @@ impl Registry {
 
     /// Each circle of tasks waiting on each other that a run with `ignore_conditions`, or the
     /// tasks' dates, may still let through, as `check` warns about it; the circles that can never
-    /// be met are problems.
+    /// be met are problems. Then each task wait that always holds for a run a link starts.
     pub(crate) fn waits_worth_a_look(&self) -> Vec<String> {
         let cycles = waits::wait_cycles(&self.tasks);
         cycles
             .iter()
             .filter(|cycle| !cycle.never_met())
             .map(|cycle| format!("{}: {}", cycle.subject(), cycle.explain()))
+            .chain(waits::kept_by_every_link(&self.tasks))
             .collect()
     }
 
@@ -360,7 +372,7 @@ impl Problems {
 }
 
 fn register(
-    entry: Entry,
+    entry: EntrySpec,
     pipeline: &str,
     zone: &IanaZone,
     schedules: &mut BTreeMap<String, CompiledSchedule>,
@@ -372,6 +384,9 @@ fn register(
             task_name,
             "accepts needs a task that takes an input; it tests the input, and with none there is nothing to test",
         );
+    }
+    for method in &entry.given_twice {
+        problems.add(task_name, format!("{method} is given twice, and the second would replace the first; keep one"));
     }
     if let Some(problem) = one_at_a_time_per_problem(&entry.task) {
         problems.add(task_name, problem);
@@ -391,48 +406,42 @@ fn register(
     }
     let mut names = Vec::new();
     let mut wakes_waiting_runs = false;
-    let (replaced_by, replacements) =
-        replacements(task_name, entry.replacements, !entry.schedules.is_empty(), problems);
-    let usual: Vec<_> = entry
+    let written: Vec<_> = entry
         .schedules
         .into_iter()
         .enumerate()
         .map(|(index, schedule)| {
-            if index > 0 && schedule.name.is_none() {
-                problems.add(task_name, "a task's second schedule needs a name: add .named(\"…\")");
+            if index > 0 && schedule.label.is_none() {
+                problems.add(task_name, "a task's second schedule needs a label: add .label(\"…\")");
             }
-            (
-                crate::schedule::compile::name_of(&schedule, task_name),
-                schedule,
-                ScheduleRole::Usual { replaced_by: replaced_by.clone() },
-            )
+            (crate::schedule::compile::name_of(task_name, schedule.label.as_deref()), schedule)
         })
         .collect();
-    for (name, schedule, role) in usual.into_iter().chain(replacements) {
+    for (name, schedule) in written {
         // A schedule named after a task whose name is refused is fixed with the task's name.
         if crate::task::is_name(task_name) && !crate::task::is_name(&name) {
-            problems.add(
-                &name,
-                format!("a schedule's name has only {NAME_CHARACTERS}; give it another with .named(\"…\")"),
-            );
+            problems.add(&name, format!("a schedule's name has only {NAME_CHARACTERS}; give it another .label(\"…\")"));
         }
-        let compiled = add_schedule(&name, &entry.task, schedule, role, zone.clone(), problems);
+        let compiled = add_schedule(&name, &entry.task, schedule, zone.clone(), problems);
         wakes_waiting_runs |= matches!(compiled.times, Times::DailyAt(_));
         if schedules.insert(name.clone(), compiled).is_some() {
-            problems.add(&name, "two schedules have this name");
+            problems.add(&name, "two schedules have this name; give one of them another label");
         }
         names.push(name);
     }
     if entry.needs.iter().any(|need| need.task == task_name) {
         problems.add(task_name, "a task cannot need itself");
     }
+    for wait in &entry.waits {
+        task_wait_problems(task_name, wait, &entry.needs, problems);
+    }
     for problem in entry.task.limits.problems() {
         problems.add(task_name, problem);
     }
-    if entry.task.limits.waits_for_next_scheduled_time() && !wakes_waiting_runs {
+    if entry.task.limits.if_not_ready_wait_for_next_scheduled_time() && !wakes_waiting_runs {
         problems.add(
             task_name,
-            "if_not_ready_wait(NotReadyWait::NextScheduledTime) needs a daily_at schedule, whose times wake its \
+            "if_not_ready_wait_for_next_scheduled_time() needs a daily_at schedule, whose times wake its \
              waiting runs; add one, or wait for a duration",
         );
     }
@@ -453,7 +462,30 @@ fn register(
         pipeline: pipeline.to_owned(),
         links: entry.links,
         needs: entry.needs,
+        waits: entry.waits,
         schedules: names,
+    }
+}
+
+/// What `check` refuses in one of `task`'s waits, `wait`, beside its `needs`: a wait it cannot keep in
+/// this version. An awaited task in no pipeline, and a circle, are checked once every pipeline is
+/// read.
+fn task_wait_problems(task: &str, wait: &FactSpec, needs: &[FactSpec], problems: &mut Problems) {
+    if let FactTest::DoneWithin(within) = wait.test {
+        problems.add(
+            task,
+            format!(
+                "it waits for {awaited} done within {}; a wait takes {awaited}.done_on_same_date() only",
+                crate::units::format_duration(within),
+                awaited = wait.task
+            ),
+        );
+    }
+    if wait.task == task {
+        problems.add(task, "a task cannot wait for itself");
+    }
+    if needs.iter().any(|need| need.task == wait.task) {
+        problems.add(task, format!("it both needs and waits for {}; keep one", wait.task));
     }
 }
 

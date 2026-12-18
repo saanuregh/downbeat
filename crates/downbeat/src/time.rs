@@ -1,7 +1,6 @@
 //! Wall-clock times: [`time!`](crate::time!), a time checked when the code is built, and times on
 //! dates, read the way the engine reads a schedule's times.
 
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -36,23 +35,6 @@ pub(crate) fn elapsed(from: Timestamp, to: Timestamp) -> Duration {
 pub fn at(date: Date, time: Time, zone: &str) -> Timestamp {
     let zone = IanaZone::parse(zone).unwrap_or_else(|error| panic!("time::at: {error}"));
     crate::schedule::times::resolve(&zone, date.to_datetime(time))
-}
-
-/// Every wall-clock time from the start of `range` through its end, stepping by `step`. Pass the
-/// result straight to [`daily_at`](crate::daily_at), such as
-/// `daily_at(time::every(15.minutes(), time!("17:00")..=time!("23:45")))`.
-///
-/// Returns an empty list when the start is after the end.
-///
-/// # Panics
-///
-/// When `step` is zero or has sub-second nanoseconds.
-pub fn every(step: Duration, range: RangeInclusive<Time>) -> Vec<Time> {
-    assert!(!step.is_zero(), "time::every needs a step longer than zero");
-    assert!(step.subsec_nanos() == 0, "time::every steps in whole seconds");
-    let whole_seconds = |t: Time| Time::new(t.hour(), t.minute(), t.second(), 0).expect("valid time");
-    let (start, end) = (whole_seconds(*range.start()), whole_seconds(*range.end()));
-    std::iter::successors(Some(start), |t| t.checked_add(step).ok()).take_while(|t| *t <= end).collect()
 }
 
 /// [`time!`](crate::time!), under its own name: `#[macro_export]` puts a macro at the crate root,
@@ -129,17 +111,5 @@ mod tests {
     fn a_time_that_happens_twice_is_the_first() {
         // 2030-11-03 02:00 EDT becomes 01:00 EST, so 01:30 happens at 05:30 and again at 06:30 UTC.
         assert_eq!(at(crate::date!("2030-11-03"), time(1, 30), "America/New_York"), utc("2030-11-03T05:30:00Z"));
-    }
-
-    #[test]
-    fn every_steps_across_an_inclusive_range() {
-        use crate::DurationExt;
-        let times = super::every(15.minutes(), crate::time!("17:00")..=crate::time!("17:45"));
-        assert_eq!(
-            times,
-            vec![crate::time!("17:00"), crate::time!("17:15"), crate::time!("17:30"), crate::time!("17:45")]
-        );
-        assert!(super::every(15.minutes(), crate::time!("18:00")..=crate::time!("17:00")).is_empty());
-        assert_eq!(super::every(1.hours(), crate::time!("23:30")..=crate::time!("23:59")), vec![crate::time!("23:30")]);
     }
 }

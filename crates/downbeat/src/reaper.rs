@@ -223,7 +223,7 @@ impl LostCall {
     fn new(registry: &Registry, row: &LostRow, worker: &str, started: Timestamp) -> Self {
         // A task this build does not know gets the default limits.
         let limits = registry.task(&row.task_name).map_or(&Limits::DEFAULT, |task| &task.spec.limits);
-        let retries_so_far = u32::try_from(row.failures).unwrap_or(0);
+        let retries_done = u32::try_from(row.failures).unwrap_or(0);
         let now = row.db_now;
         let ran_for = crate::time::elapsed(started, now);
         let call = Call {
@@ -234,10 +234,10 @@ impl LostCall {
             ended: CallEnded::WorkerLost,
         };
         LostCall {
-            attempt: retries_so_far + 1,
+            attempt: retries_done + 1,
             detail: reasons::worker_lost(worker, ran_for),
             call,
-            retry_after: limits.wait_before_retry(Failure::Crash, retries_so_far),
+            retry_after: limits.wait_before_retry(Failure::Crash, retries_done),
             attempts: limits.tries(),
         }
     }
@@ -284,7 +284,8 @@ async fn end_and_report_lost(
     let Some(chain) = ending::lock_chain(&mut transaction, row.chain_id).await? else {
         return Ok(());
     };
-    let ended = ending::end_locked(&mut transaction, registry, row.run_id, row.fence, &ending, chain).await?;
+    let ended =
+        ending::end_locked(&mut transaction, registry, &row.task_name, row.run_id, row.fence, &ending, chain).await?;
     if ended.is_some() {
         let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
         audit::event(&mut transaction, &event, Some(&row.task_name), Some(row.run_id), None).await?;

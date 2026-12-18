@@ -3,8 +3,8 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{CalendarDay, ChainView, Done, Page, Report, RunStatus, RunView, RunsQuery, TaskView};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{Done, RunStatus, RunsQuery};
 use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use jiff::{SignedDuration, Timestamp};
@@ -98,14 +98,14 @@ async fn joining_a_not_before_parked_run_preserves_run_at_and_queued_because() {
     let firing = || definition_for(ScheduleGroup::Firing);
     downbeat::measure::register_schedules(&database.pool, firing()).await.unwrap();
     sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'at_midnight_without_a_window'",
+        "UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> 'has_a_schedule_window_at_midnight_without_a_window'",
     )
     .execute(&database.pool)
     .await
     .unwrap();
     sqlx::query(
         "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 day'
-          WHERE schedule = 'at_midnight_without_a_window'",
+          WHERE schedule = 'has_a_schedule_window_at_midnight_without_a_window'",
     )
     .execute(&database.pool)
     .await
@@ -205,7 +205,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     assert!(delivered.is_empty(), "no finished run was delivered: {delivered:?}");
 
     let (due_at, _) = requests[0];
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_date(due_at)) }).await;
+    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_date(due_at)) }).await;
     let entry = calendar
         .entries
         .iter()
@@ -215,14 +215,14 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     assert_eq!((run.run_id, run.status), (held, RunStatus::Queued), "{run:?}");
     assert!(run.reason.starts_with("Joined run "), "{run:?}");
 
-    let listed = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().task("ticker"))).await;
+    let listed = rpc.call(methods::RunsList(RunsQuery::new().task("ticker"))).await;
     assert!(listed.items.iter().all(|run| run.run_id == held), "the runs list shows only the held run: {listed:?}");
-    let chain = rpc.call::<ChainView>(Request::ChainsGet { id: chain }).await;
+    let chain = rpc.call(methods::ChainsGet { id: chain }).await;
     let shown: Vec<Uuid> = chain.nodes.iter().flat_map(|node| node.runs.iter().map(|run| run.run_id)).collect();
     assert_eq!(shown, vec![held], "the chain shows only the held run: {chain:?}");
-    let task = rpc.call::<TaskView>(Request::TasksGet { name: "ticker".into() }).await;
+    let task = rpc.call(methods::TasksGet { name: "ticker".into() }).await;
     assert!(task.last_run.is_none(), "nothing of ticker has finished: {:?}", task.last_run);
-    let day_report = rpc.call::<Report>(Request::ReportGet { days: Some(1) }).await;
+    let day_report = rpc.call(methods::ReportGet { days: Some(1) }).await;
     let skipped: i64 = day_report
         .tasks
         .iter()
@@ -292,7 +292,7 @@ async fn a_retry_or_an_even_if_queued_start_never_joins_queued_work() {
     database.hold("echo").await;
     let queued = rpc.start_task_with("echo", again()).await;
     assert!(!matches!(queued, Started::Joined(_)), "{queued:?}");
-    let retried: Done = rpc.call(Request::RunsRetry { id: first, preview: false }).await;
+    let retried: Done = rpc.call(methods::RunsRetry { id: first }).await;
     let retried = retried.run_id.expect("a retry names the run it created");
     let started = rpc.start_task_with("echo", again().even_if_queued()).await;
     assert!(!matches!(started, Started::Joined(_)), "{started:?}");

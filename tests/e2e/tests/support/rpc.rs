@@ -8,14 +8,14 @@
 use downbeat::rpc::types::{
     ErrorCode, PauseKind, PauseRequest, Preview, QueuedBecause, RunView, StartRequest, Started, TaskView,
 };
-use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Request};
+use downbeat::rpc::{Client, Code, Error, LOCAL_DEVELOPMENT_KEY, Method, Previewable, methods};
 use downbeat_e2e::ScheduleGroup;
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::fmt::Debug;
 use uuid::Uuid;
 
 use super::{App, Database, free_port, with_api_keys};
@@ -94,16 +94,22 @@ pub fn new_key() -> (String, String) {
 
 impl Rpc {
     /// Makes a call that must succeed, and decodes its result.
-    pub async fn call<T: DeserializeOwned>(&self, request: Request) -> T {
-        let method = request.method();
-        self.client.call_as(request).await.unwrap_or_else(|error| panic!("{method}: {error}"))
+    pub async fn call<M: Method + Debug>(&self, method: M) -> M::Answer {
+        let called = format!("{method:?}");
+        self.client.call(method).await.unwrap_or_else(|error| panic!("{called}: {error}"))
     }
 
-    /// Makes a call that must fail, and answers why.
-    pub async fn refused(&self, request: Request) -> Error {
-        let method = request.method();
-        match self.client.call(request).await {
-            Ok(result) => panic!("{method} answered {result}, not an error"),
+    /// Asks what a call would do, which must succeed.
+    pub async fn preview<M: Previewable + Debug>(&self, method: M) -> Preview {
+        let called = format!("{method:?}");
+        self.client.preview(method).await.unwrap_or_else(|error| panic!("{called}: {error}"))
+    }
+
+    /// Makes a call that must fail, and answers why. It takes a method struct or a [`Request`].
+    pub async fn refused<M: Method + Debug>(&self, method: M) -> Error {
+        let called = format!("{method:?}");
+        match self.client.call(method).await {
+            Ok(_) => panic!("{called} answered, not an error"),
             Err(error) => error,
         }
     }
@@ -157,24 +163,23 @@ impl Rpc {
 
     /// One run; it must exist.
     pub async fn run(&self, id: Uuid) -> RunView {
-        self.call(Request::RunsGet { id }).await
+        self.call(methods::RunsGet { id }).await
     }
 
     /// One task; it must exist.
     pub async fn task(&self, name: &str) -> TaskView {
-        self.call(Request::TasksGet { name: name.into() }).await
+        self.call(methods::TasksGet { name: name.into() }).await
     }
 
     /// Retries a run through `runs.retry`, answering the new run's id.
     pub async fn retry(&self, run: Uuid) -> Result<Uuid, Error> {
-        let done: downbeat::rpc::types::Done =
-            self.client.call_as(Request::RunsRetry { id: run, preview: false }).await?;
+        let done = self.client.call(methods::RunsRetry { id: run }).await?;
         Ok(done.run_id.expect("a retry answers the new run's id"))
     }
 
     /// What `runs.retry` would do, changing nothing.
     pub async fn retry_preview(&self, run: Uuid) -> Result<Preview, Error> {
-        self.client.call_as(Request::RunsRetry { id: run, preview: true }).await
+        self.client.preview(methods::RunsRetry { id: run }).await
     }
 
     /// Pauses a schedule, task or queue named `name` until it is resumed.
@@ -189,24 +194,24 @@ pub fn input(input: impl Serialize) -> StartRequest {
     StartRequest::new(serde_json::to_value(input).expect("a test input is JSON"))
 }
 
-/// `tasks.start` of `task` with this request, without an idempotency key or preview.
-pub fn start_call(task: &str, request: StartRequest) -> Request {
-    Request::TasksStart { name: task.to_owned(), request, idempotency_key: None, preview: false }
+/// `tasks.start` of `task` with this request, without an idempotency key.
+pub fn start_call(task: &str, request: StartRequest) -> methods::TasksStart {
+    methods::TasksStart { name: task.to_owned(), request, idempotency_key: None }
 }
 
-/// `schedules.run_now` of `schedule`, without an idempotency key or preview.
-pub fn run_now_call(schedule: &str, request: StartRequest) -> Request {
-    Request::SchedulesRunNow { name: schedule.to_owned(), request, idempotency_key: None, preview: false }
+/// `schedules.run_now` of `schedule`, without an idempotency key.
+pub fn run_now_call(schedule: &str, request: StartRequest) -> methods::SchedulesRunNow {
+    methods::SchedulesRunNow { name: schedule.to_owned(), request, idempotency_key: None }
 }
 
 /// `pauses.add` of what `kind` and `name` name.
-pub fn pause(kind: PauseKind, name: Option<&str>, request: PauseRequest) -> Request {
-    Request::PausesAdd { kind, name: name.map(Into::into), request, preview: false }
+pub fn pause(kind: PauseKind, name: Option<&str>, request: PauseRequest) -> methods::PausesAdd {
+    methods::PausesAdd { kind, name: name.map(Into::into), request }
 }
 
 /// `pauses.remove` of what `kind` and `name` name.
-pub fn resume(kind: PauseKind, name: Option<&str>) -> Request {
-    Request::PausesRemove { kind, name: name.map(Into::into) }
+pub fn resume(kind: PauseKind, name: Option<&str>) -> methods::PausesRemove {
+    methods::PausesRemove { kind, name: name.map(Into::into) }
 }
 
 /// The JSON-RPC code of a refused call, and its error word; panics on any other error.
@@ -276,20 +281,18 @@ impl Start {
     }
 
     pub async fn send(self) -> Result<Started, Error> {
-        let client = self.client.clone();
-        client.call_as(self.into_request(false)).await
+        let Start { client, target, request, key: idempotency_key } = self;
+        match target {
+            Target::Task(name) => client.call(methods::TasksStart { name, request, idempotency_key }).await,
+            Target::Schedule(name) => client.call(methods::SchedulesRunNow { name, request, idempotency_key }).await,
+        }
     }
 
     pub async fn preview(self) -> Result<Preview, Error> {
-        let client = self.client.clone();
-        client.call_as(self.into_request(true)).await
-    }
-
-    fn into_request(self, preview: bool) -> Request {
-        let Start { target, request, key: idempotency_key, .. } = self;
+        let Start { client, target, request, key: idempotency_key } = self;
         match target {
-            Target::Task(name) => Request::TasksStart { name, request, idempotency_key, preview },
-            Target::Schedule(name) => Request::SchedulesRunNow { name, request, idempotency_key, preview },
+            Target::Task(name) => client.preview(methods::TasksStart { name, request, idempotency_key }).await,
+            Target::Schedule(name) => client.preview(methods::SchedulesRunNow { name, request, idempotency_key }).await,
         }
     }
 }

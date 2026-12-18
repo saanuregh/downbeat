@@ -7,7 +7,7 @@ use crate::support;
 use std::path::Path;
 
 use downbeat::Event;
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{Done, MarkSucceededRequest, RunStatus, RunView};
 use downbeat_e2e::Text;
 use support::rpc::{input, local_rpc};
@@ -25,7 +25,7 @@ async fn a_run_that_warns_succeeds_starts_its_children_and_needs_attention() {
 
     let run = rpc.start_task_with("warns", input(&Text { text: "a,b".into() })).await.run_id();
     finished(&database.pool, run, SOON).await;
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.warnings, ["a skipped", "b skipped"]);
     assert_eq!(view.reason, "Succeeded with 2 warnings; the first: a skipped.");
@@ -39,7 +39,7 @@ async fn a_run_that_warns_succeeds_starts_its_children_and_needs_attention() {
 
     let quiet = rpc.start_task_with("echo", input(&Text { text: "no warnings".into() })).await.run_id();
     finished(&database.pool, quiet, SOON).await;
-    let quiet = rpc.call::<RunView>(Request::RunsGet { id: quiet }).await;
+    let quiet = rpc.call(methods::RunsGet { id: quiet }).await;
     assert!(quiet.warnings.is_empty());
     assert_eq!(quiet.reason, "Succeeded.");
     let stored: Option<Vec<String>> =
@@ -61,7 +61,7 @@ async fn a_retried_call_starts_without_the_failed_calls_warnings() {
     let text = Text { text: marker.display().to_string() };
     let run = rpc.start_task_with("warns_then_recovers", input(&text)).await.run_id();
     finished(&database.pool, run, SOON).await;
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!((view.status, view.calls), (RunStatus::Succeeded, 2));
     assert!(view.warnings.is_empty(), "{:?}", view.warnings);
     assert_eq!(view.reason, "Succeeded.");
@@ -75,13 +75,13 @@ async fn a_failed_run_keeps_its_warnings_and_marking_it_needs_no_attention() {
 
     let run = rpc.start_task_with("warns_then_fails", input(())).await.run_id();
     finished(&database.pool, run, SOON).await;
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!(view.status, RunStatus::Failed);
     assert_eq!(view.warnings, ["fell back to the last good copy"]);
     assert!(Event::Finished(delivered_view(&rpc.app.finished_dir.join(format!("{run}.json"))).await).needs_attention());
 
     let mark = MarkSucceededRequest::new("fixed by hand");
-    let _: Done = rpc.call(Request::RunsMarkSucceeded { id: run, request: mark, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: run, request: mark }).await;
     let marked = delivered_view(&rpc.app.finished_dir.join(format!("{run}:marked.json"))).await;
     assert_eq!(marked.status, RunStatus::Succeeded);
     assert_eq!(marked.warnings, ["fell back to the last good copy"], "marking keeps what the call recorded");
@@ -95,7 +95,7 @@ async fn a_call_that_times_out_keeps_no_warnings_even_when_it_returns_in_its_gra
     let rpc = local_rpc(&database).await;
     let run = rpc.start_task_with("warns_then_times_out", input(())).await.run_id();
     finished(&database.pool, run, SOON).await;
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!(view.status, RunStatus::Failed);
     assert!(view.warnings.is_empty(), "{:?}", view.warnings);
     rpc.app.stop();
@@ -107,7 +107,7 @@ async fn a_warning_with_a_nul_character_is_stored() {
     let rpc = local_rpc(&database).await;
     let run = rpc.start_task_with("warns_with_a_nul", input(())).await.run_id();
     finished(&database.pool, run, SOON).await;
-    let view = rpc.call::<RunView>(Request::RunsGet { id: run }).await;
+    let view = rpc.call(methods::RunsGet { id: run }).await;
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.warnings, ["row a\u{fffd}b skipped"]);
     rpc.app.stop();

@@ -12,7 +12,7 @@ use crate::conditions::History;
 use crate::events::Event;
 use crate::overdue;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{BackfillState, PauseKind, RunStatus, StartedBy};
+use crate::rpc::types::{BackfillState, PauseKind, QueuedBecause, RunStatus, StartedBy};
 use crate::schedule::firing::{self, Fired};
 use crate::schedule::plan;
 use crate::store::runs::{Created, NewRun};
@@ -93,8 +93,9 @@ impl Simulator {
 
     /// Moves each running backfill one date on once its current date's chain has finished, as
     /// `server/backfill.rs` does: one date at a time, in order, stopping at a date whose chain
-    /// failed, expired or was cancelled unless it continues on failure.
-    pub(super) fn drive_backfills(&mut self) -> bool {
+    /// failed, expired or was cancelled unless it continues on failure. A chain whose waiting runs
+    /// are all stuck is first skipped ([`Simulator::skip_stuck_backfill_waiters`]).
+    pub(super) async fn drive_backfills(&mut self) -> bool {
         let mut acted = false;
         for index in 0..self.backfills.len() {
             if self.backfills[index].state != BackfillState::Running {
@@ -102,9 +103,12 @@ impl Simulator {
             }
             if let Some(chain_id) = self.backfills[index].current_chain_id {
                 let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
-                if chain_indices.iter().any(|&i| self.runs[i].status.is_unfinished()) {
+                if chain_indices.iter().any(|&i| self.runs[i].status.is_unfinished())
+                    && !self.skip_stuck_backfill_waiters(self.backfills[index].id, chain_id).await
+                {
                     continue;
                 }
+                let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
                 let chain_failed = chain_indices.iter().any(|&i| {
                     matches!(self.runs[i].status, RunStatus::Failed | RunStatus::Expired | RunStatus::Cancelled)
                 });
@@ -151,10 +155,11 @@ impl Simulator {
                     indices.iter().map(|&index| &self.runs[index]).filter(|run| !self.in_backfill(run)).collect();
                 let first_ended =
                     counted.iter().filter(|run| run.finished_at.is_some()).min_by_key(|run| run.finished_at);
-                let unfinished = counted
-                    .iter()
-                    .filter(|run| run.status.is_unfinished())
-                    .map(|run| if run.calls == 0 { run.run_at } else { run.created_at });
+                let unfinished = counted.iter().filter(|run| run.status.is_unfinished()).map(|run| {
+                    // A task wait moves `run_at` ahead at every look; it began when the run was made.
+                    let waits_for_a_task = run.queued_because == Some(QueuedBecause::WaitingForTask);
+                    if run.calls == 0 && !waits_for_a_task { run.run_at } else { run.created_at }
+                });
                 unfinished.chain(first_ended.map(|run| run.created_at)).min()
             });
             let from_schedules =

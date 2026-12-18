@@ -20,8 +20,8 @@ use crate::zone::IanaZone;
 
 /// Every occurrence of every schedule on a date, in time order, after overrides, the schedules'
 /// rules, the tasks' dates rules and pauses; past occurrences show their run, or why there was
-/// none. An occurrence on a date the schedule's `.on` rule is false for, that a replacement schedule
-/// replaces, or whose run's date is off, is left out, and a
+/// none. A special day of a schedule's `.instead_on` rules lists its special times. An occurrence
+/// on a date the schedule's `.on` rule is false for, or whose run's date is off, is left out, and a
 /// schedule with none left that day shows as off, with the first one's reason. An occurrence that
 /// joined another run shows that run's status. Five statements whatever the number of
 /// schedules: overrides, pauses, finished runs, requests that made no run, and the runs they joined.
@@ -90,9 +90,8 @@ fn day_of(
     if let DayPlan::Off(reason) = &day_plan {
         let by = match &source {
             PlanSource::Override => " (dated override)",
-            // The reason of the `.on` rule, of a replacement and of the task's `dates` rule names
-            // the rule.
-            PlanSource::ScheduleRule | PlanSource::Replaced | PlanSource::TaskDates | PlanSource::Normal => "",
+            // The reason of the `.on` rule and of the task's `dates` rule names the rule.
+            PlanSource::ScheduleRule | PlanSource::TaskDates | PlanSource::Normal => "",
         };
         return Ok(Day::Off(format!("{reason}{by}")));
     }

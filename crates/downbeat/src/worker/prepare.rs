@@ -2,8 +2,9 @@
 //! handed over; build its input and test its link's `.when` rule and the task's `accepts` rule in
 //! the worker ([`evaluate`]); store the input; then decide the run by [`conditions::decide`], which
 //! checks the task's `dates` rule and window about the run's date and asks the database, through
-//! [`StoreHistory`], about `latest_date_only`, `.unless_already_done()`, needs and the link's
-//! `.when_changed()`. A run that has begun its work is never prepared again; only its latest start
+//! [`StoreHistory`], about `latest_date_only`, `.unless_already_done()`, needs, task waits and the
+//! link's `.when_changed()`. A run that waits for a task goes back to the queue and is prepared
+//! again at its next look. A run that has begun its work is never prepared again; only its latest start
 //! is checked again before each later call. A run started with `ignore_conditions` checks none of
 //! it; a later run of the chain it started checks all but the `dates` rule and the window.
 
@@ -11,7 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
 use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -20,14 +21,14 @@ use uuid::Uuid;
 use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{DbClock, Decision, WorkerContext};
-use crate::conditions::{self, Fate, History, RunFacts, SameInput};
+use crate::conditions::{self, Fate, HandOverStream, History, RunFacts, SameInput};
 use crate::evaluate::{self, HandedOver, NotEvaluated};
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::starting::turn_key;
 use crate::store::claim::{self, Held};
 use crate::store::ending::Ending;
-use crate::store::history::{self, LastSuccess};
+use crate::store::history::{self, LastSuccess, NewerHandOver};
 use crate::store::runs::RunRow;
 use crate::task::Failure;
 
@@ -94,6 +95,7 @@ pub(crate) async fn prepare(
         }
     }
     let run_facts = RunFacts {
+        run_id: run.run_id,
         for_date: run.for_date,
         started_by: run.started_by,
         schedule: run.schedule.as_deref(),
@@ -112,13 +114,20 @@ pub(crate) async fn prepare(
         Fate::Go => Ok(prepared.input),
         fate => {
             let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
-            Err(facts.decide_fate(&context.registry, &run.task_name, run.schedule.as_deref(), fate))
+            let mut decision = facts.decide_fate(&context.registry, &run.task_name, run.schedule.as_deref(), fate);
+            // A success can wake the run while it is looked at; its requeue sees the moved `run_at`.
+            if let Decision::Requeue(requeue) = &mut decision
+                && requeue.because == QueuedBecause::WaitingForTask
+            {
+                requeue.claimed_run_at = Some(run.run_at);
+            }
+            Err(decision)
         }
     }
 }
 
 /// The conditions' questions, answered from the database, one statement each.
-struct StoreHistory<'a>(&'a PgPool);
+pub(crate) struct StoreHistory<'a>(pub(crate) &'a PgPool);
 
 impl History for StoreHistory<'_> {
     type Error = sqlx::Error;
@@ -158,6 +167,10 @@ impl History for StoreHistory<'_> {
     ) -> impl Future<Output = sqlx::Result<Option<LastSuccess>>> + Send {
         history::last_success_through(self.0, task, date, turn_key, parents)
     }
+
+    fn newer_hand_over(&self, stream: &HandOverStream<'_>) -> impl Future<Output = sqlx::Result<NewerHandOver>> + Send {
+        history::newer_hand_over(self.0, stream)
+    }
 }
 
 /// What to do with a run whose preparation, or the start of its child, was cut short.
@@ -189,13 +202,18 @@ pub(super) fn cut_short(
     }
 }
 
-/// What each parent handed over, in the link's order, with its task, which names the link.
+/// What each parent handed over, in the link's order, with its task, which names the link, and its
+/// input hash, which names its stream of hand-overs.
 #[allow(clippy::result_large_err)]
 async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver, Decision> {
     let parents = history::by_ids(&context.pool, &run.parents).await.map_err(Decision::database)?;
-    let (tasks, outputs) =
-        parents.into_iter().map(|parent| (parent.task_name, parent.output.unwrap_or(Value::Null))).unzip();
-    Ok(HandedOver { tasks, outputs })
+    let mut handed = HandedOver { tasks: Vec::new(), outputs: Vec::new(), input_hashes: Vec::new() };
+    for parent in parents {
+        handed.tasks.push(parent.task_name);
+        handed.outputs.push(parent.output.unwrap_or(Value::Null));
+        handed.input_hashes.push(parent.input_hash);
+    }
+    Ok(handed)
 }
 
 /// Checks the latest start (the entry's `start_by`, or its `finish_by` less the call's timeout and

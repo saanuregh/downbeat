@@ -6,7 +6,7 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::RunView;
 use downbeat::{Event, InAppClient};
 use downbeat_e2e::*;
@@ -61,7 +61,7 @@ async fn a_run_past_its_expiry_expires_with_its_last_reason_and_needs_attention(
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.failed_because.as_deref()), ("expired", None), "{}", done.reason);
     assert!(done.reason.contains("is not there yet"), "the reason ends with why it was waiting: {}", done.reason);
-    let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+    let view: RunView = rpc.call(methods::RunsGet { id: run }).await;
     assert!(!view.expired_quietly);
     assert!(Event::Finished(view).needs_attention(), "a missed start alerts");
 }
@@ -77,7 +77,7 @@ async fn a_run_of_an_entry_that_expires_quietly_expires_with_no_attention() {
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "expired", "{}", done.reason);
-    let view: RunView = rpc.call(Request::RunsGet { id: run }).await;
+    let view: RunView = rpc.call(methods::RunsGet { id: run }).await;
     assert!(view.expired_quietly, "its entry says .expire_quietly()");
     assert!(!Event::Finished(view).needs_attention());
 }

@@ -6,7 +6,7 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use jiff::civil::Date;
 use sqlx::PgPool;
@@ -15,7 +15,7 @@ use support::{App, Database, date, eventually};
 
 async fn start_backfill(rpc: &Rpc, task: &str, from: &str, to: &str) -> i64 {
     let request = BackfillRequest::new(task, date(from), date(to));
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     started.id.expect("a backfill's id")
 }
 
@@ -66,7 +66,7 @@ async fn two_servers_driving_one_backfill_start_each_date_once() {
 async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_task_s_rule_turns_off() {
     let database = Database::fresh().await;
     let pool = &database.pool;
-    let schedule = "early_days_but_the_second";
+    let schedule = "backfilled_early_day_early_days_but_the_second";
     // Turned off by an override, but the backfill still runs it.
     sqlx::query(
         "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)

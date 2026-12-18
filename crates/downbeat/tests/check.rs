@@ -47,8 +47,8 @@ fn broken(pipeline: &mut Pipeline) {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("broken", broken);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("broken", broken);
     definition
 }
 
@@ -71,15 +71,15 @@ fn check_names_each_problem_and_its_fix() {
 fn check_refuses_shutdown_timings_that_cannot_fit_in_the_stop_window() {
     let settings = downbeat::Settings {
         time_to_stop: std::time::Duration::from_secs(25),
-        stop_within: std::time::Duration::from_secs(30),
+        shutdown_within: std::time::Duration::from_secs(30),
         ..downbeat::Settings::DEFAULT
     };
-    let mut definition = Definition::without_state("UTC");
-    definition.settings(settings);
+    let mut definition = Definition::new("UTC");
+    definition = definition.settings(settings);
     let problems = downbeat::testing::check(definition).unwrap_err();
     let problems = problems.lines();
     assert!(
-        problems.iter().any(|problem| problem.starts_with("settings:") && problem.contains("stop_within")),
+        problems.iter().any(|problem| problem.starts_with("settings:") && problem.contains("shutdown_within")),
         "{problems:#?}"
     );
 }
@@ -95,8 +95,8 @@ fn undated_with_dates(pipeline: &mut Pipeline) {
 
 #[test]
 fn a_task_that_does_not_read_its_date_may_have_a_dates_rule() {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("undated", undated_with_dates);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("undated", undated_with_dates);
     downbeat::testing::check(definition).unwrap();
 }
 
@@ -122,8 +122,8 @@ fn weekdays(date: Date) -> bool {
 }
 
 fn checked(pipeline: impl Fn(&mut Pipeline) + Send + Sync + 'static) -> Result<Vec<String>, Vec<String>> {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("p", pipeline);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("p", pipeline);
     downbeat::testing::check(definition).map(|checked| checked.warnings).map_err(|problems| problems.lines().to_vec())
 }
 
@@ -233,5 +233,17 @@ fn same_date_needs_on_a_task_with_a_dates_rule_are_a_warning() {
     .unwrap();
     let expected = "closes: closes needs opens done on the same date and opens needs closes done on the same date, \
                     so none of them can succeed first on a date every one of them has";
+    assert!(warnings.iter().any(|warning| warning == expected), "{warnings:#?}");
+}
+
+#[test]
+fn a_wait_for_a_task_every_link_follows_is_a_warning() {
+    let warnings = checked(|pipeline| {
+        pipeline.task(opens).schedule(daily_at(time!("09:00")));
+        pipeline.task(closes).after(opens).waits_for(opens.done_on_same_date());
+    })
+    .unwrap();
+    let expected = "closes: it waits for opens, which every one of its links follows, so the wait always holds for a \
+                    run a link starts";
     assert!(warnings.iter().any(|warning| warning == expected), "{warnings:#?}");
 }

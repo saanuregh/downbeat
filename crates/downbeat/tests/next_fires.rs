@@ -57,26 +57,26 @@ fn sessions(pipeline: &mut Pipeline) {
     pipeline
         .task(summary)
         .dates(weekdays_only)
-        .schedule(daily_at(time!("07:30")).named("morning").on(tuesday_to_saturday).for_previous_date())
-        .schedule(daily_at(time!("18:00")).named("evening"))
-        .schedule(daily_at(time!("06:00")).named("latest_session").for_previous_date());
+        .schedule(daily_at(time!("07:30")).label("morning").on(tuesday_to_saturday).for_previous_date())
+        .schedule(daily_at(time!("18:00")).label("evening"))
+        .schedule(daily_at(time!("06:00")).label("latest_session").for_previous_date());
     pipeline
         .task(ping)
-        .schedule(every(1.hours()).named("hourly"))
-        .schedule(daily_at(time!("12:00")).named("never_runs").on(never))
-        .schedule(daily_at(time!("12:00")).named("in_369_days").on(from_2027_12_01))
-        .schedule(daily_at(time!("12:00")).named("in_500_days").on(from_2028_04_10))
-        .schedule(every(1.minutes()).named("on_from_sunday_by_the_minute").on(from_2026_11_29));
+        .schedule(every(1.hours()).label("hourly"))
+        .schedule(daily_at(time!("12:00")).label("never_runs").on(never))
+        .schedule(daily_at(time!("12:00")).label("in_369_days").on(from_2027_12_01))
+        .schedule(daily_at(time!("12:00")).label("in_500_days").on(from_2028_04_10))
+        .schedule(every(1.minutes()).label("on_from_sunday_by_the_minute").on(from_2026_11_29));
     // Each occurrence before Sunday is decided, and is for a date the task does not have yet.
     pipeline
         .task(opening)
         .dates(open_from_2026_11_29)
-        .schedule(every(1.minutes()).named("in_two_days_by_the_minute").for_latest_date());
+        .schedule(every(1.minutes()).label("in_two_days_by_the_minute").for_latest_date());
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("sessions", sessions);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("sessions", sessions);
     definition
 }
 
@@ -93,7 +93,7 @@ fn dates(firings: &[Firing]) -> Vec<(Date, Option<Date>)> {
 fn next_passes_over_the_rule_s_dates_and_off_dates_and_keeps_the_picked_date() {
     let schedules = Schedules::of(definition()).unwrap();
 
-    let next = schedules.next("morning", friday_noon(), 3).unwrap();
+    let next = schedules.next("summary_morning", friday_noon(), 3).unwrap();
 
     // Saturday is for Friday; Sunday and Monday are not one of the rule's dates.
     assert_eq!(
@@ -106,9 +106,9 @@ fn next_passes_over_the_rule_s_dates_and_off_dates_and_keeps_the_picked_date() {
     );
     for firing in &next {
         assert_eq!(firing.skipped, None);
-        assert_eq!((firing.schedule.as_str(), firing.task.as_str()), ("morning", "summary"));
+        assert_eq!((firing.schedule.as_str(), firing.task.as_str()), ("summary_morning", "summary"));
     }
-    let evening = schedules.next("evening", friday_noon(), 2).unwrap();
+    let evening = schedules.next("summary_evening", friday_noon(), 2).unwrap();
     assert_eq!(dates(&evening)[1].0, downbeat::date!("2026-11-30"), "a schedule that picks no date skips the weekend");
 }
 
@@ -116,17 +116,20 @@ fn next_passes_over_the_rule_s_dates_and_off_dates_and_keeps_the_picked_date() {
 fn next_stops_after_four_hundred_days_or_a_thousand_occurrences() {
     let schedules = Schedules::of(definition()).unwrap();
 
-    assert!(schedules.next("never_runs", friday_noon(), 1).unwrap().is_empty());
-    assert_eq!(dates(&schedules.next("in_369_days", friday_noon(), 1).unwrap())[0].0, downbeat::date!("2027-12-01"));
-    assert!(schedules.next("in_500_days", friday_noon(), 1).unwrap().is_empty(), "past 400 days");
+    assert!(schedules.next("ping_never_runs", friday_noon(), 1).unwrap().is_empty());
+    assert_eq!(
+        dates(&schedules.next("ping_in_369_days", friday_noon(), 1).unwrap())[0].0,
+        downbeat::date!("2027-12-01")
+    );
+    assert!(schedules.next("ping_in_500_days", friday_noon(), 1).unwrap().is_empty(), "past 400 days");
     assert!(
-        schedules.next("in_two_days_by_the_minute", friday_noon(), 1).unwrap().is_empty(),
+        schedules.next("opening_in_two_days_by_the_minute", friday_noon(), 1).unwrap().is_empty(),
         "Sunday is more than 1,000 decided minutes away"
     );
-    let sunday = schedules.next("on_from_sunday_by_the_minute", friday_noon(), 1).unwrap();
+    let sunday = schedules.next("ping_on_from_sunday_by_the_minute", friday_noon(), 1).unwrap();
     assert_eq!(dates(&sunday)[0].0, downbeat::date!("2026-11-29"), "the days the rule is false for are not counted");
-    assert_eq!(schedules.next("hourly", friday_noon(), 5).unwrap().len(), 5);
-    assert!(schedules.next("hourly", friday_noon(), 0).unwrap().is_empty());
+    assert_eq!(schedules.next("ping_hourly", friday_noon(), 5).unwrap().len(), 5);
+    assert!(schedules.next("ping_hourly", friday_noon(), 0).unwrap().is_empty());
     assert!(schedules.next("no_such_schedule", friday_noon(), 1).is_err());
 }
 
@@ -137,7 +140,7 @@ fn of_task_keeps_only_that_task_s_schedules() {
 
     let own = schedules.of_task(summary);
 
-    assert_eq!(own.names(), ["evening", "latest_session", "morning"]);
+    assert_eq!(own.names(), ["summary_evening", "summary_latest_session", "summary_morning"]);
     let day = own.day(saturday).unwrap();
     assert!(!day.is_empty() && day.iter().all(|firing| firing.task == "summary"), "{day:#?}");
     let all_day = schedules.day(saturday).unwrap();
@@ -147,6 +150,10 @@ fn of_task_keeps_only_that_task_s_schedules() {
     assert_eq!(runs, ["06:00:00", "07:30:00"], "the evening has no run on a Saturday");
     let next = own.next(friday_noon(), 3).unwrap();
     let names: Vec<&str> = next.iter().map(|firing| firing.schedule.as_str()).collect();
-    assert_eq!(names, ["evening", "latest_session", "morning"], "Friday 18:00, then Saturday 06:00 and 07:30");
+    assert_eq!(
+        names,
+        ["summary_evening", "summary_latest_session", "summary_morning"],
+        "Friday 18:00, then Saturday 06:00 and 07:30"
+    );
     assert_eq!(schedules.of_task(ping).names().len(), 5);
 }

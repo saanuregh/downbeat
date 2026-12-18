@@ -33,7 +33,7 @@ pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResul
     run.progress("asking the exchange");
     let count = market.exchange.prices_for(*date, run.now());
     if count == 0 {
-        return skip("the exchange has published nothing yet");
+        return not_ready("the exchange has published nothing yet");
     }
     Ok(Prices {
         date: *date,
@@ -52,7 +52,7 @@ pub(crate) async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candle
         run.checkpoint(&built).await?;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         if run.asked_to_stop() {
-            return Err(TaskError::msg("stopped on request"));
+            return fail("stopped on request");
         }
     }
     // A price without trades repeats the last traded price: its candle is flat, but someone should
@@ -98,7 +98,7 @@ pub(crate) fn trading_days(date: Date) -> bool {
 
 /// Every half hour of the session, from the open at 09:15 to 15:15, the last before the close.
 fn half_hours_of_the_session() -> Vec<Time> {
-    downbeat::time::every(30.minutes(), time!("09:15")..=time!("15:15"))
+    downbeat::times_every(30.minutes(), time!("09:15")..=time!("15:15"))
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
@@ -117,7 +117,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
             fetches.schedule(daily_at(half_hours_of_the_session()).start_within(30.minutes()).expire_quietly());
         }
         Deployment::Dev => {
-            fetches.schedule(every(5.minutes()).named("fetch_prices_dev"));
+            fetches.schedule(every(5.minutes()).label("dev"));
         }
     }
     pipeline.task(build_candles).queue(HEAVY).timeout(30.minutes()).after(fetch_prices.when_changed());
@@ -166,29 +166,27 @@ pub fn definition() -> Definition<Market> {
 
 /// The product's definition in one deployment, so a test can check each.
 pub fn definition_for(deployment: Deployment) -> Definition<Market> {
-    let mut definition =
-        Definition::new("Asia/Kolkata", || async { Ok::<_, std::convert::Infallible>(Market { exchange: Exchange }) });
-    definition.settings(downbeat::Settings {
-        // Look for work twice a second, so the console shows a start at once.
-        poll: std::time::Duration::from_millis(500),
-        ..downbeat::Settings::DEFAULT
-    });
-    definition.pass_env(["PATH"]);
-    // Any program may connect to the product's database, and its URL holds a password.
-    definition.pass_secret_env(["DATABASE_URL"]);
-    definition.pipeline("market_hours", move |pipeline| market_hours(pipeline, deployment));
-    definition.pipeline("after_close", after_close);
-    definition.pipeline("upkeep", upkeep);
-    definition.pipeline("accounts", move |pipeline| accounts::accounts(pipeline, deployment));
-    definition.pipeline("reports", move |pipeline| reports::reports(pipeline, deployment));
-    definition.pipeline("batch", batch::batch);
-    definition.on_event(|delivery: EventDelivery| async move {
-        if delivery.event.needs_attention() {
-            eprintln!("[alert] {}", delivery.event.summary());
-        }
-    });
-    definition.log_link("https://logs.example.com/search?run={run_id}");
-    definition
+    Definition::with_state("Asia/Kolkata", || async { Market { exchange: Exchange } })
+        .settings(downbeat::Settings {
+            // Look for work twice a second, so the console shows a start at once.
+            poll: std::time::Duration::from_millis(500),
+            ..downbeat::Settings::DEFAULT
+        })
+        .pass_env(["PATH"])
+        // Any program may connect to the product's database, and its URL holds a password.
+        .pass_secret_env(["DATABASE_URL"])
+        .pipeline("market_hours", move |pipeline| market_hours(pipeline, deployment))
+        .pipeline("after_close", after_close)
+        .pipeline("upkeep", upkeep)
+        .pipeline("accounts", move |pipeline| accounts::accounts(pipeline, deployment))
+        .pipeline("reports", move |pipeline| reports::reports(pipeline, deployment))
+        .pipeline("batch", batch::batch)
+        .on_event(|delivery: EventDelivery| async move {
+            if delivery.event.needs_attention() {
+                eprintln!("[alert] {}", delivery.event.summary());
+            }
+        })
+        .log_link("https://logs.example.com/search?run={run_id}")
 }
 
 fn main() -> std::process::ExitCode {

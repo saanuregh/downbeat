@@ -78,24 +78,13 @@ pub(crate) fn not_one_of(date: Date, rule: &str) -> String {
     format!("{date} is not one of {rule}")
 }
 
-/// An occurrence on `date`, a date its entry's `.instead_on` rule `rule` is true for, so these
-/// replacement schedules run instead.
-pub(crate) fn replaced(date: Date, rule: &str, replacements: &[String]) -> String {
-    let (runs, names) = match replacements {
-        [] => ("runs", "nothing".to_owned()),
-        [one] => ("runs", one.clone()),
-        [first @ .., last] => ("run", format!("{} and {last}", first.join(", "))),
-    };
-    format!("{date} is one of {rule}: {names} {runs} instead")
-}
-
 /// A run for `date`, a date the task's `dates` rule, `rule`, is false for.
 pub(crate) fn date_off(date: Date, rule: &str) -> String {
     format!("Skipped: {}.", not_one_of(date, rule))
 }
 
-/// Why Run now on schedule `schedule` is refused: its rule, or a replacement's, skips an occurrence
-/// now, for `reason`.
+/// Why Run now on schedule `schedule` is refused: its `.on` rule skips an occurrence now, for
+/// `reason`.
 pub(crate) fn run_now_skipped(schedule: &str, reason: &str, task: &str) -> String {
     format!(
         "schedule {schedule}'s rule skips an occurrence now: {reason}. To run {task} anyway, start the task itself."
@@ -162,6 +151,71 @@ fn local_time_to_the_second(at: Timestamp, zone: &IanaZone) -> String {
 /// A date and time in `zone`, for a time that may be on another day.
 pub(crate) fn local_time(at: Timestamp, zone: &IanaZone) -> String {
     zone.local(at).strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// A run that waits for `tasks` to succeed for `date` (`.waits_for`), and expires past `latest`, its
+/// latest start, when it has one.
+pub(crate) fn waiting_for_tasks(tasks: &[&str], date: Date, latest: Option<&LatestStart>, zone: &IanaZone) -> String {
+    let names = task_names(tasks);
+    let have = if tasks.len() == 1 { "it has" } else { "they have" };
+    let expires = latest.map_or_else(String::new, |latest| format!(", and expires at {}", expiry(latest, date, zone)));
+    format!("Waiting for {names} to succeed for {date}; it starts when {have}{expires}.")
+}
+
+/// A run a link started through `.when_changed()` that waits while a newer hand-over from `parents`
+/// has not been looked at.
+pub(crate) fn waiting_for_newer_hand_over(parents: &[&str]) -> String {
+    let parents = task_names(parents);
+    format!(
+        "Waiting: a newer hand-over from {parents} has not been looked at yet. This run goes only if that one is not taken."
+    )
+}
+
+/// A run a link started through `.when_changed()` that run `by`, a newer hand-over from `parents`,
+/// replaced.
+pub(crate) fn replaced(by: Uuid, parents: &[&str]) -> String {
+    format!("Skipped: replaced by run {}, a newer hand-over from {}.", short(by), task_names(parents))
+}
+
+/// What a start's preview says of a run that would wait for `tasks`, as [`waiting_for_tasks`] says
+/// it once the run waits.
+pub(crate) fn would_wait_for_tasks(
+    tasks: &[&str],
+    date: Date,
+    latest: Option<&LatestStart>,
+    zone: &IanaZone,
+) -> String {
+    let names = task_names(tasks);
+    let expires = latest.map_or_else(String::new, |latest| {
+        let not = if tasks.len() == 1 { "has not" } else { "have not" };
+        format!("; it expires at {} if {names} {not}", expiry(latest, date, zone))
+    });
+    format!("Would wait for {names} to succeed for {date}{expires}.")
+}
+
+/// What "mark as succeeded"'s preview says of the runs it would wake, each with its task, and
+/// whether there are `more`; `None` when there are none.
+pub(crate) fn would_wake(woken: &[(Uuid, String)], more: bool) -> Option<String> {
+    if woken.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = woken.iter().map(|(id, task)| format!("{task} ({})", short(*id))).collect();
+    let more = if more { ", and more" } else { "" };
+    Some(format!("Would wake the runs that wait for it: {}{more}.", names.join(", ")))
+}
+
+/// Tasks' names for a sentence: `a`, `a and b`, `a, b and c`.
+pub(crate) fn task_names(tasks: &[&str]) -> String {
+    match tasks.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// When a waiting run for `date` expires: its latest start, and what set it.
+fn expiry(latest: &LatestStart, date: Date, zone: &IanaZone) -> String {
+    format!("{} ({})", crate::task_on_date::time_on(latest.at, date, zone), latest_start_basis(latest, zone))
 }
 
 pub(crate) fn need_unmet(task: &str, what: &str) -> String {
@@ -317,6 +371,14 @@ pub(crate) fn skipped_need(unmet: &str) -> String {
     format!("Skipped: {unmet}.")
 }
 
+/// A backfill's waiting run skipped because nothing left in it will run `task` for `date`.
+pub(crate) fn skipped_wait_in_backfill(task: &str, date: Date) -> String {
+    skipped_need(&format!(
+        "{}, and nothing left in this backfill will run it",
+        need_unmet(task, &format!("for {date}"))
+    ))
+}
+
 /// A running run: on its worker for `running_for` once its function has started, or being prepared.
 pub(crate) fn running(worker: Option<&str>, running_for: Option<Duration>) -> String {
     match (worker, running_for) {
@@ -441,11 +503,18 @@ pub(crate) fn expired(
     let why = match (queued_because, last_reason) {
         (Some(QueuedBecause::Paused), _) => "it was paused",
         (Some(QueuedBecause::WaitingTurn), _) => "it was waiting its turn",
-        (Some(QueuedBecause::BackingOff | QueuedBecause::NotReady | QueuedBecause::ScheduledLater), Some(reason)) => {
-            reason.trim_end_matches('.')
-        }
+        (
+            Some(
+                QueuedBecause::BackingOff
+                | QueuedBecause::NotReady
+                | QueuedBecause::ScheduledLater
+                | QueuedBecause::WaitingForTask,
+            ),
+            Some(reason),
+        ) => reason.trim_end_matches('.'),
         (Some(QueuedBecause::BackingOff), None) => "it was waiting to try again",
         (Some(QueuedBecause::NotReady), None) => "it was not ready",
+        (Some(QueuedBecause::WaitingForTask), None) => "it was waiting for another task",
         _ => "no worker started it in time",
     };
     let (due, expires) = (zone.local(due_at), zone.local(expires_at));
@@ -517,6 +586,23 @@ mod tests {
                 .ends_with("one at a time per account.")
         );
     }
+    #[test]
+    fn a_start_that_would_wait_names_what_for_and_when_it_expires() {
+        let zone = IanaZone::parse("UTC").unwrap();
+        let date = jiff::civil::date(2026, 12, 17);
+        let at = "2026-12-17T23:30:00Z".parse().unwrap();
+        let latest = LatestStart { at, set_by: crate::dates::SetBy::StartBy("end_of_day") };
+        assert_eq!(
+            would_wait_for_tasks(&["insert_north"], date, Some(&latest), &zone),
+            "Would wait for insert_north to succeed for 2026-12-17; it expires at 23:30 (end_of_day) if insert_north \
+             has not."
+        );
+        assert_eq!(
+            would_wait_for_tasks(&["insert_north", "insert_south"], date, None, &zone),
+            "Would wait for insert_north and insert_south to succeed for 2026-12-17."
+        );
+    }
+
     #[test]
     fn a_warned_run_names_its_first_warning_unless_it_is_blank() {
         assert_eq!(succeeded_with_warnings(1, "rows skipped"), "Succeeded with a warning: rows skipped.");

@@ -78,8 +78,8 @@ async fn r#match(_run: Run) -> TaskResult<()> {
 #[test]
 fn a_raw_function_name_names_the_task_without_its_prefix() {
     assert_eq!(<r#match as Task>::NAME, "match");
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("all", |pipeline| {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("all", |pipeline| {
         pipeline.task(r#match).schedule(daily_at(time!("09:00")));
     });
     let checked = downbeat::testing::check(definition).unwrap();
@@ -88,9 +88,9 @@ fn a_raw_function_name_names_the_task_without_its_prefix() {
 
 /// What `check` prints for a definition that names every task here.
 fn check_output_of_every_task() -> String {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("all", every_task);
-    definition.pipeline("deadlines", deadline_tasks);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("all", every_task);
+    definition = definition.pipeline("deadlines", deadline_tasks);
     downbeat::testing::check(definition).unwrap().pipelines
 }
 

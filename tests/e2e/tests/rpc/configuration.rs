@@ -6,8 +6,8 @@ use crate::support;
 use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
-use downbeat::rpc::types::{ErrorCode, StartRequest, TaskView};
-use downbeat::rpc::{Client, Code, LOCAL_DEVELOPMENT_KEY, Request};
+use downbeat::rpc::types::{ErrorCode, StartRequest};
+use downbeat::rpc::{Client, Code, LOCAL_DEVELOPMENT_KEY, methods};
 use serde_json::json;
 use support::rpc::{local_rpc, refusal};
 use support::{App, Database, SOON};
@@ -46,7 +46,7 @@ async fn the_api_is_off_without_listen_or_local_and_local_defaults_to_port_7400(
         assert!(tokio::time::Instant::now() < deadline, "DOWNBEAT_LOCAL did not listen on {LOCAL_DEFAULT}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let tasks = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call_as::<Vec<TaskView>>(Request::TasksList {}).await;
+    let tasks = Client::new(&base, LOCAL_DEVELOPMENT_KEY).call(methods::TasksList {}).await;
     assert!(tasks.is_ok_and(|tasks| !tasks.is_empty()), "the development key is trusted there");
 }
 
@@ -92,11 +92,10 @@ async fn a_database_error_is_answered_as_internal() {
     let database = Database::fresh().await;
     let rpc = local_rpc(&database).await;
     sqlx::query("ALTER TABLE downbeat.run RENAME TO run_gone").execute(&database.pool).await.unwrap();
-    let start = Request::TasksStart {
+    let start = methods::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "text": "x" })),
         idempotency_key: None,
-        preview: false,
     };
     let refused = rpc.refused(start).await;
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Internal)), "{refused}");

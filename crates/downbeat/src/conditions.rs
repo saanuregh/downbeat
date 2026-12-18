@@ -1,6 +1,7 @@
 //! The decision before a run's first try, after its input is built ([`crate::evaluate`]): the
 //! task's `dates` rule and window for the run's date, then `accepts`, `latest_date_only`, a
-//! schedule's `.unless_already_done()`, needs and a link's `.when_changed()`. The questions about
+//! schedule's `.unless_already_done()`, needs, task waits ([`crate::task_waits`]) and a link's
+//! `.when_changed()`. The questions about
 //! earlier runs go through [`History`], which the worker answers from the database and
 //! `testing::ChainTest` from its own record, so both decide by this one function. Each question is
 //! asked only when the conditions before it let the run go on, in this order, so the worker makes
@@ -14,13 +15,13 @@ use jiff::civil::Date;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::dates::CallAt;
+use crate::dates::{CallAt, LatestStart};
 use crate::evaluate::{ComparedHandOver, Evaluated, NotAccepted, NotEvaluated};
-use crate::pipeline::NeedTest;
+use crate::pipeline::{FactSpec, FactTest};
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::{SkippedBecause, StartedBy};
-use crate::store::history::LastSuccess;
+use crate::store::history::{LastSuccess, NewerHandOver};
 use crate::store::runs::Timeout;
 use crate::task::Turn;
 
@@ -69,7 +70,7 @@ pub(crate) trait History: Sync {
         date: Date,
     ) -> impl Future<Output = Result<Option<Uuid>, Self::Error>> + Send;
 
-    /// Whether the task has succeeded for this date, for a `done_on_same_date()` need.
+    /// Whether the task has succeeded for this date, for a `done_on_same_date()` need or task wait.
     fn succeeded_on_date(&self, task: &str, date: Date) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Whether the task has succeeded within this long, outside a backfill, for a `done_within`
@@ -86,11 +87,36 @@ pub(crate) trait History: Sync {
         turn_key: Option<&str>,
         parents: &[&str],
     ) -> impl Future<Output = Result<Option<LastSuccess>, Self::Error>> + Send;
+
+    /// What the newer runs of a hand-over's stream say about it, for a run its link started
+    /// through `.when_changed()` that waits for a task ([`crate::task_waits`]).
+    fn newer_hand_over(
+        &self,
+        stream: &HandOverStream<'_>,
+    ) -> impl Future<Output = Result<NewerHandOver, Self::Error>> + Send;
+}
+
+/// A run its link started through `.when_changed()`, with no person behind it, as the question
+/// about newer hand-overs names its stream: the runs of the same task, date and `dry_run` that a
+/// link started with no person behind them, whose parent runs are of the same tasks with the same
+/// input hashes, and, under `one_at_a_time_per`, that take the same turn. The run itself gives its
+/// creation time and `dry_run`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HandOverStream<'a> {
+    pub(crate) run_id: Uuid,
+    pub(crate) task: &'a str,
+    pub(crate) date: Date,
+    /// The run's turn key, under `one_at_a_time_per`.
+    pub(crate) turn_key: Option<&'a str>,
+    /// Its link's parents, in its order, and their runs' input hashes.
+    pub(crate) parents: &'a [&'static str],
+    pub(crate) parent_input_hashes: &'a [Option<String>],
 }
 
 /// What the conditions read about the run itself.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RunFacts<'a> {
+    pub(crate) run_id: Uuid,
     pub(crate) for_date: Date,
     pub(crate) started_by: StartedBy,
     /// The schedule that made the run, if one did.
@@ -119,6 +145,9 @@ pub(crate) enum Fate {
     Expired { reason: String },
     /// Its date's `not_before` has not come: it waits until then, spending nothing.
     WaitsUntil { at: Timestamp, reason: String },
+    /// A task it waits for has not succeeded for its date: it waits, spending nothing, and is
+    /// looked at again at `look_again_at` ([`crate::task_waits`]).
+    WaitsForTasks { look_again_at: Timestamp, reason: String },
     /// Its input, or what its parents handed over, does not fit: this error from the product's code.
     BadInput(String),
     /// Product code it called panicked, with this message, which names that code.
@@ -158,11 +187,15 @@ pub(crate) async fn decide<H: History>(
     if run.ignore_conditions {
         return Ok(Fate::Go);
     }
-    if !run.chain_ignores_conditions
-        && let Some(fate) = date_and_window(registry, task, run, &prepared.input, now)
-    {
-        return Ok(fate);
-    }
+    // `None` too when the window was not checked: then a task wait has no latest start.
+    let latest_start = if run.chain_ignores_conditions {
+        None
+    } else {
+        match date_and_window(registry, task, run, &prepared.input, now) {
+            Ok(latest_start) => latest_start,
+            Err(fate) => return Ok(fate),
+        }
+    };
     match &prepared.not_accepted {
         None => {}
         Some(NotAccepted::By(name)) => {
@@ -191,33 +224,25 @@ pub(crate) async fn decide<H: History>(
         return Ok(Fate::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by)));
     }
     for need in &task.needs {
-        let (met, what) = match need.test {
-            NeedTest::DoneWithin(within) => (
-                history.succeeded_within(need.task, within).await?,
-                format!("within {}", crate::units::format_duration(within)),
-            ),
-            NeedTest::DoneOnSameDate => {
-                // Met on a date the needed task does not have: it has no run to wait for.
-                let off = match registry.needed_date_off(need.task, date) {
-                    Ok(off) => off,
-                    Err(error) => return Ok(Fate::DateRuleFailed(error)),
+        match fact_holds(registry, need, date, history).await? {
+            Ok(true) => {}
+            Ok(false) => {
+                let what = match need.test {
+                    FactTest::DoneWithin(within) => format!("within {}", crate::units::format_duration(within)),
+                    FactTest::DoneOnSameDate => format!("for {date}"),
                 };
-                (off || history.succeeded_on_date(need.task, date).await?, format!("for {date}"))
+                let unmet = reasons::need_unmet(need.task, &what);
+                return Ok(Fate::skipped(SkippedBecause::NeedNotMet, reasons::skipped_need(&unmet)));
             }
-        };
-        if !met {
-            let unmet = reasons::need_unmet(need.task, &what);
-            return Ok(Fate::skipped(SkippedBecause::NeedNotMet, reasons::skipped_need(&unmet)));
+            Err(error) => return Ok(Fate::DateRuleFailed(error)),
         }
     }
-    // Only a run its link started compares: a person's or a program's retry of a linked run that
-    // ended before it was prepared is started by `link` too, and names who retried it.
-    if run.started_by == StartedBy::Link
-        && !run.has_actor
-        && let Some(compared) = &prepared.when_changed
-    {
-        let per_value = matches!(task.spec.limits.turn, Turn::OneAtATimePer(_)).then_some(run.turn_key);
-        let last = history.last_success_through(task.spec.name, date, per_value, &compared.parents).await?;
+    let waits = crate::task_waits::look(registry, task, run, prepared, latest_start.as_ref(), now, history).await?;
+    if let Some(fate) = waits {
+        return Ok(fate);
+    }
+    if let Some(compared) = compared_hand_over(run, prepared) {
+        let last = history.last_success_through(task.spec.name, date, per_value(task, run), &compared.parents).await?;
         if let Some(last) = last
             && handed_over_the_same(compared, last.outputs.as_deref())
         {
@@ -228,35 +253,67 @@ pub(crate) async fn decide<H: History>(
     Ok(Fate::Go)
 }
 
+/// What the run's link compares through `.when_changed()`, for a run its link started: a person's
+/// or a program's retry of a linked run that ended before it was prepared is started by `link`
+/// too, and names who retried it.
+pub(crate) fn compared_hand_over<'a>(run: &RunFacts<'_>, prepared: &'a Evaluated) -> Option<&'a ComparedHandOver> {
+    if run.started_by == StartedBy::Link && !run.has_actor { prepared.when_changed.as_ref() } else { None }
+}
+
+/// The run's turn key when its task takes turns by value (`one_at_a_time_per`): `.when_changed()`
+/// compares within one value.
+pub(crate) fn per_value<'a>(task: &RegisteredTask, run: &RunFacts<'a>) -> Option<&'a str> {
+    matches!(task.spec.limits.turn, Turn::OneAtATimePer(_)).then_some(run.turn_key)
+}
+
+/// Whether `fact` holds for a run for `date`, as a need and a task wait both ask it: the other task
+/// succeeded within its time, or for the date; a same-date fact also holds on a date the other task
+/// does not have, or when it is off, as it then has no run to wait for. `Err(error)` when the other
+/// task's `dates` rule failed.
+pub(crate) async fn fact_holds<H: History>(
+    registry: &Registry,
+    fact: &FactSpec,
+    date: Date,
+    history: &H,
+) -> Result<Result<bool, String>, H::Error> {
+    match fact.test {
+        FactTest::DoneWithin(within) => Ok(Ok(history.succeeded_within(fact.task, within).await?)),
+        FactTest::DoneOnSameDate => match registry.needed_date_off(fact.task, date) {
+            Ok(true) => Ok(Ok(true)),
+            Ok(false) => Ok(Ok(history.succeeded_on_date(fact.task, date).await?)),
+            Err(error) => Ok(Err(error)),
+        },
+    }
+}
+
 /// The task's `dates` rule and window about the run's date, which every start obeys, each function
-/// called once: a date the rule is false for is skipped, a run whose latest start has passed expires, and a date whose `not_before` has not come waits. `None`
-/// when they let the run go on.
+/// called once: a date the rule is false for is skipped, a run whose latest start has passed
+/// expires, and a date whose `not_before` has not come waits. `Ok` with the date's latest start, if
+/// it has one, when they let the run go on.
 fn date_and_window(
     registry: &Registry,
     task: &RegisteredTask,
     run: &RunFacts<'_>,
     input: &Value,
     now: Timestamp,
-) -> Option<Fate> {
+) -> Result<Option<LatestStart>, Fate> {
     let date = run.for_date;
     match task.date_off_by(date, Some(input)) {
-        Err(error) => return Some(Fate::DateRuleFailed(error)),
-        Ok(Some(rule)) => return Some(Fate::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))),
+        Err(error) => return Err(Fate::DateRuleFailed(error)),
+        Ok(Some(rule)) => return Err(Fate::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))),
         Ok(None) => {}
     }
-    let window = match task.window(date, Some(input), &registry.zone) {
-        Ok(window) => window,
-        Err(error) => return Some(Fate::DateRuleFailed(error)),
-    };
-    match window.call_at(now, registry.longest_call(task, run.timeout)) {
+    let window = task.window(date, Some(input), &registry.zone).map_err(Fate::DateRuleFailed)?;
+    let longest_call = registry.longest_call(task, run.timeout);
+    match window.call_at(now, longest_call) {
         CallAt::PastLatestStart(latest) => {
-            Some(Fate::Expired { reason: reasons::past_latest_start(date, &latest, &registry.zone) })
+            Err(Fate::Expired { reason: reasons::past_latest_start(date, &latest, &registry.zone) })
         }
-        CallAt::NotReadyUntil(not_before) => Some(Fate::WaitsUntil {
+        CallAt::NotReadyUntil(not_before) => Err(Fate::WaitsUntil {
             at: not_before.at,
             reason: reasons::waiting_for_date(date, &not_before, &registry.zone),
         }),
-        CallAt::Go => None,
+        CallAt::Go => Ok(window.latest_start(longest_call)),
     }
 }
 
@@ -333,30 +390,60 @@ pub(crate) fn check_latest_start(
 /// until the task's next scheduled time wakes it, and from when such a call fails instead.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct NotReadyRule {
-    /// The task waits for its next scheduled time and a schedule started the run.
+    /// The run waits for its task's next scheduled time ([`waits_for_next_scheduled_time`]).
     pub(crate) park: bool,
     /// The task's `ready_by` for the run's date: a not-ready call begun at or after it fails.
     pub(crate) fails_from: Option<Timestamp>,
 }
 
-/// The [`NotReadyRule`] for a run of `task` for `for_date` with `input`, started by `started_by`.
-/// `ready_by` is not read for a run that ignores conditions, or whose chain does, as preparing
-/// skips the window. `Err(error)` if a window function failed. Shared by `worker::decide` and
-/// `testing::Simulator`.
+/// The [`NotReadyRule`] for a run of `task` for `for_date` with `input`, whose stored facts are
+/// `joins_queued_work`, `dry_run` and `input_hash`. `ready_by` is not read for a run that ignores
+/// conditions, or whose chain does, as preparing skips the window. `Err(error)` if a window
+/// function failed. Shared by `worker::decide` and `testing::Simulator`.
+#[expect(clippy::too_many_arguments, reason = "the run's facts the rule reads, each a column")]
 pub(crate) fn not_ready_rule(
     registry: &Registry,
     task: &RegisteredTask,
     for_date: Date,
     input: &Value,
-    started_by: StartedBy,
+    input_hash: Option<&str>,
+    joins_queued_work: bool,
+    dry_run: bool,
     ignores_conditions: bool,
 ) -> Result<NotReadyRule, String> {
-    let park = task.spec.limits.waits_for_next_scheduled_time() && started_by == StartedBy::Schedule;
+    let park = waits_for_next_scheduled_time(registry, task, joins_queued_work, dry_run, input_hash);
     if ignores_conditions || task.spec.ready_by.is_none() {
         return Ok(NotReadyRule { park, fails_from: None });
     }
     let ready_by = task.ready_by_time(for_date, Some(input), &registry.zone)?;
     Ok(NotReadyRule { park, fails_from: ready_by.map(|bound| bound.at) })
+}
+
+/// Whether a not-ready run of `task` waits for the task's next scheduled time: the task says so and
+/// a scheduled time would join the run, which wakes it. That is a run that joins queued work, is
+/// not a dry run, and has an input a schedule of the task makes, as the same-work statements
+/// that wake a waiting run read it. Any other not-ready run waits the task's interval. A start's
+/// preview asks this too.
+pub(crate) fn waits_for_next_scheduled_time(
+    registry: &Registry,
+    task: &RegisteredTask,
+    joins_queued_work: bool,
+    dry_run: bool,
+    input_hash: Option<&str>,
+) -> bool {
+    task.spec.limits.if_not_ready_wait_for_next_scheduled_time()
+        && joins_queued_work
+        && !dry_run
+        && input_hash.is_some_and(|hash| a_schedule_makes(registry, task, hash))
+}
+
+/// Whether a schedule of `task` makes the input with this hash, keyed as firing keys it. A
+/// schedule whose input cannot be keyed makes none, as firing it makes no run.
+fn a_schedule_makes(registry: &Registry, task: &RegisteredTask, input_hash: &str) -> bool {
+    task.schedules
+        .iter()
+        .filter_map(|name| registry.schedules.get(name))
+        .any(|schedule| task.spec.keyed(schedule.input.clone(), false).is_ok_and(|work| work.hash == input_hash))
 }
 
 #[cfg(test)]
@@ -390,8 +477,8 @@ mod tests {
 
     #[test]
     fn check_latest_start_respects_passed_now() {
-        let mut def = Definition::without_state("UTC");
-        def.pipeline("p", |p| {
+        let mut def = Definition::new("UTC");
+        def = def.pipeline("p", |p| {
             p.task(WindowedTask).start_by(by_noon);
         });
         let registry = Registry::build(def).unwrap();

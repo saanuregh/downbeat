@@ -1,0 +1,62 @@
+error[E0277]: the trait bound `Report: serde::Deserialize<'de>` is not satisfied
+ --> tests/compile_fail/an_output_that_is_not_serde.rs:8:49
+  |
+8 | async fn writes_report(_run: Run) -> TaskResult<Report> {
+  |                                                 ^^^^^^ unsatisfied trait bound
+  |
+help: the trait `for<'de> Deserialize<'de>` is not implemented for `Report`
+ --> tests/compile_fail/an_output_that_is_not_serde.rs:3:1
+  |
+3 | struct Report {
+  | ^^^^^^^^^^^^^
+  = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `Report` type
+  = note: for types from other crates check whether the crate offers a `serde` feature flag
+  = help: the following other types implement trait `Deserialize<'de>`:
+            &'a Path
+            &'a [u8]
+            &'a serde_json::raw::RawValue
+            &'a str
+            ()
+            (T,)
+            (T0, T1)
+            (T0, T1, T2)
+          and $N others
+  = note: required for `<writes_report as downbeat::Task>::Output` to implement `downbeat::__private::DeserializeOwned`
+note: required by a bound in `downbeat::Task::Output`
+ --> src/task/mod.rs
+  |
+  | pub trait Task: Copy + Send + Sync + 'static {
+...
+  |     type Output: Serialize + DeserializeOwned + Send + Sync + 'static;
+  |                              ^^^^^^^^^^^^^^^^ required by this bound in `Task::Output`
+
+error[E0277]: the trait bound `Report: serde::Serialize` is not satisfied
+ --> tests/compile_fail/an_output_that_is_not_serde.rs:8:49
+  |
+8 | async fn writes_report(_run: Run) -> TaskResult<Report> {
+  |                                                 ^^^^^^ unsatisfied trait bound
+  |
+help: the trait `Serialize` is not implemented for `Report`
+ --> tests/compile_fail/an_output_that_is_not_serde.rs:3:1
+  |
+3 | struct Report {
+  | ^^^^^^^^^^^^^
+  = note: for local types consider adding `#[derive(serde::Serialize)]` to your `Report` type
+  = note: for types from other crates check whether the crate offers a `serde` feature flag
+  = help: the following other types implement trait `Serialize`:
+            &'a T
+            &'a mut T
+            ()
+            (T,)
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+          and $N others
+note: required by a bound in `downbeat::Task::Output`
+ --> src/task/mod.rs
+  |
+  | pub trait Task: Copy + Send + Sync + 'static {
+...
+  |     type Output: Serialize + DeserializeOwned + Send + Sync + 'static;
+  |                  ^^^^^^^^^ required by this bound in `Task::Output`

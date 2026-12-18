@@ -6,8 +6,8 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest};
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest};
+use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
 use support::rpc::{local_rpc, refusal};
 use support::{App, Database, SOON, chain_of, finished};
@@ -42,7 +42,7 @@ async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     database.hold("echo").await;
     let queued = rpc.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id();
     let chain = chain_of(&database, queued).await;
-    let cancel = admin.call_as::<Done>(Request::RunsCancel { id: queued, preview: false });
+    let cancel = admin.call(methods::RunsCancel { id: queued });
     waits_for_the_chain_lock(&database, chain, cancel).await;
     assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
 
@@ -54,7 +54,7 @@ async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     finished(&database.pool, retried, SOON).await;
 
     let note = MarkSucceededRequest::new("fixed by hand");
-    let mark = admin.call_as::<Done>(Request::RunsMarkSucceeded { id: failed, request: note, preview: false });
+    let mark = admin.call(methods::RunsMarkSucceeded { id: failed, request: note });
     waits_for_the_chain_lock(&database, chain, mark).await;
     let status: String =
         sqlx::query_scalar("SELECT status FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
@@ -135,7 +135,7 @@ async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
 
     let cancels = async {
         for (_, chain) in &runs {
-            match rpc.client.call_as::<Done>(Request::ChainsCancel { id: *chain, preview: false }).await {
+            match rpc.client.call(methods::ChainsCancel { id: *chain }).await {
                 // Cancelled, whether its run had ended or not; or pruned already.
                 Ok(_) => {}
                 Err(error) if refusal(&error) == (Code::Application, Some(ErrorCode::NotFound)) => {}

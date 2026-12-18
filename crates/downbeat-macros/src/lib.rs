@@ -15,7 +15,7 @@ use proc_macro::TokenStream;
 ///
 /// The task's name is the function's name, without the `r#` of a raw identifier, unless
 /// `name = "…"` gives another; it has only ASCII letters, digits, `_` and `-`. The database stores
-/// it with every run and pause, and a schedule without `.named(…)` takes it, overrides included,
+/// it with every run and pause, and a schedule's name starts with it, overrides included,
 /// so renaming the function renames the task: its pauses and overrides stop applying, runs queued
 /// under the old name are never started, and its history no longer counts for its conditions. To
 /// rename the function and keep the task, pin the old name with `#[task(name = "old_name")]`.

@@ -6,8 +6,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::Outcome;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::Done;
+use downbeat::rpc::methods;
 use downbeat::testing::TestRun;
 use downbeat_e2e::Text;
 use downbeat_e2e::program_steps::*;
@@ -112,7 +111,7 @@ async fn a_cancel_stops_a_step_with_sigterm_and_leaves_none_of_its_group() {
     // The shell sets its trap before it writes the file.
     let pids: Vec<u32> =
         std::fs::read_to_string(&pids_file).unwrap().split_whitespace().map(|pid| pid.parse().unwrap()).collect();
-    rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
+    rpc.call(methods::RunsCancel { id: run }).await;
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "cancelled", "{}", done.reason);
@@ -205,7 +204,7 @@ async fn a_step_called_after_the_run_was_asked_to_stop_starts_nothing() {
 
     let run = rpc.start_task_with("step_after_stop", input(&Text { text: dir.display().to_string() })).await.run_id();
     until_run(&database.pool, run, "function_started_at IS NOT NULL").await;
-    rpc.call::<Done>(Request::RunsCancel { id: run, preview: false }).await;
+    rpc.call(methods::RunsCancel { id: run }).await;
     let done = finished(&database.pool, run, SOON).await;
     let error = std::fs::read_to_string(dir.join("error")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);

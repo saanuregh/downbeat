@@ -22,7 +22,7 @@ async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Pr
     run.progress("asking the exchange");
     let count = market.exchange.prices_for(*date, run.now());
     if count == 0 {
-        return skip("the exchange has published nothing yet");
+        return not_ready("the exchange has published nothing yet");
     }
     Ok(Prices { date: *date, count, digest: format!("{:x}", u64::from(count) * 2_654_435_761), fetched_at: run.now().to_string() })
 }
@@ -37,7 +37,7 @@ async fn build_candles(run: Run, prices: Prices) -> TaskResult<Candles> {
         run.progress(format!("{built} of {} candles", prices.count));
         run.checkpoint(&built).await?;
         if run.asked_to_stop() {
-            return Err(TaskError::msg("stopped on request"));
+            return fail("stopped on request");
         }
     }
     Ok(Candles { date: prices.date, rows: built })

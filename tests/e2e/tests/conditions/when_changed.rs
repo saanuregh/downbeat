@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done};
 use downbeat_e2e::Text;
 use downbeat_e2e::condition_tasks::*;
@@ -120,7 +120,7 @@ async fn a_start_a_retry_and_a_backfill_run_whatever_the_parents_handed_over() {
     assert_eq!((done.started_by.as_str(), done.status.as_str()), ("client", "succeeded"), "{}", done.reason);
 
     let request = BackfillRequest::new("rebuilds_when_changed", date(FIRST_DAY), date(FIRST_DAY)).input(json!(fixed()));
-    let backfill: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let backfill: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = backfill.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
     let backfilled: (String,) = sqlx::query_as(

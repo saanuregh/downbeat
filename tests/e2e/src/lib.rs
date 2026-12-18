@@ -110,17 +110,17 @@ pub async fn empty(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-/// Fails for good when `Run::retries_so_far` is not one less than its count of calls.
+/// Fails for good when `Run::attempt` is not its count of calls.
 #[task]
 pub async fn flaky(run: Run, input: Flaky) -> TaskResult<u32> {
     let calls: u32 =
         std::fs::read_to_string(&input.counter).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0) + 1;
     std::fs::write(&input.counter, calls.to_string())?;
-    if run.retries_so_far() != calls - 1 {
-        return fail_without_retry(format!("call {calls} saw {} retries so far", run.retries_so_far()));
+    if run.attempt() != calls {
+        return fail_without_retry(format!("call {calls} saw {} retries so far", run.attempt() - 1));
     }
     if calls <= input.fail_times {
-        return Err(TaskError::msg(format!("call {calls} fails on purpose")));
+        return fail(format!("call {calls} fails on purpose"));
     }
     Ok(calls)
 }
@@ -305,7 +305,7 @@ pub async fn exits(run: Run, plan: ExitPlan) -> TaskResult<()> {
 /// Always fails; its output type is `Text`, for a test that marks a failed run as succeeded.
 #[task]
 pub async fn fails_with_a_text_output(_run: Run) -> TaskResult<Text> {
-    Err(TaskError::msg("told to fail"))
+    fail("told to fail")
 }
 
 #[task]
@@ -530,6 +530,7 @@ fn failures(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(per_account).one_at_a_time_per("account");
     pipeline.task(exits);
     pipeline.task(fails_with_a_text_output);
+    pipeline.task(fails_with_a_serde_only_output);
     pipeline.task(times_out_with_a_helper).timeout(1.seconds());
     pipeline.task(panics_while_prepared).accepts(tested_then_panics).retries(1).retry_after(1.seconds()).retry_on([
         Failure::Error,

@@ -4,7 +4,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::Done;
 use downbeat_e2e::{Text, *};
 use serde_json::json;
@@ -82,7 +82,7 @@ async fn after_a_retry_only_children_that_have_not_run_follow() {
     assert_eq!(counted.status, "succeeded", "{counted:?}");
     let chain = chain_of(&database, parent).await;
 
-    let _: Done = rpc.call(Request::RunsRetry { id: parent, preview: false }).await;
+    let _: Done = rpc.call(methods::RunsRetry { id: parent }).await;
     eventually(
         &database.pool,
         &format!(
@@ -149,7 +149,7 @@ async fn a_child_is_created_only_when_its_parent_succeeds() {
 
     database.hold("ends_as_told").await;
     let cancelled = rpc.start("ends_as_told", &Text { text: "cancel".into() }).send().await.unwrap().run_id();
-    rpc.client.call_as::<Done>(Request::RunsCancel { id: cancelled, preview: false }).await.unwrap();
+    rpc.client.call(methods::RunsCancel { id: cancelled }).await.unwrap();
     let cancelled = finished(pool, cancelled, SOON).await;
     assert_eq!(cancelled.status, "cancelled", "{}", cancelled.reason);
     assert_eq!(children(cancelled.chain_id).await, 0, "a cancelled parent: no child");

@@ -25,7 +25,7 @@ fn touchy_text<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 #[task]
 pub async fn touchy_output(_run: Run, input: Text) -> TaskResult<Touchy> {
     if input.text == "fail" {
-        return Err(TaskError::msg("told to fail"));
+        return fail("told to fail");
     }
     Ok(Touchy { text: input.text })
 }
@@ -109,12 +109,12 @@ pub async fn tells_secrets(run: Run) -> TaskResult<()> {
 pub async fn cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
     run.until_asked_to_stop().await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::msg(error.to_string()))?;
+    std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::from(error.to_string()))?;
     Ok(())
 }
 
 /// The same as `cleans_up_slowly`, for a program step. Its grace is longer than the test
-/// product's `stop_within`, so `check` warns about it.
+/// product's `shutdown_within`, so `check` warns about it.
 #[task]
 pub async fn program_cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
     run.run_program(
@@ -131,7 +131,7 @@ pub async fn program_cleans_up_slowly(run: Run, input: Text) -> TaskResult<()> {
 pub async fn cleans_up_for_long(run: Run, input: Text) -> TaskResult<()> {
     run.until_asked_to_stop().await;
     tokio::time::sleep(Duration::from_secs(8)).await;
-    std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::msg(error.to_string()))?;
+    std::fs::write(&input.text, "cleaned up").map_err(|error| TaskError::from(error.to_string()))?;
     Ok(())
 }
 
@@ -242,7 +242,7 @@ pub async fn names_a_huge_program(run: Run) -> TaskResult<()> {
 pub async fn says_too_much(run: Run, input: Text) -> TaskResult<()> {
     run.progress("p".repeat(OVER_A_MESSAGE));
     if input.text == "fail" {
-        return Err(TaskError::msg("e".repeat(OVER_A_MESSAGE)));
+        return fail("e".repeat(OVER_A_MESSAGE));
     }
     Ok(())
 }

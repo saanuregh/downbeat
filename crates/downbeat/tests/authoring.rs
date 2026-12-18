@@ -121,8 +121,8 @@ fn end_of_day(pipeline: &mut Pipeline<Market>) {
         .retries(2)
         .retry_after(30.seconds()..=10.minutes())
         .schedule(every(30.minutes()))
-        .schedule(daily_at(time!("07:30")).named("morning"))
-        .schedule(daily_at(time!("19:00")).named("evening").on(every_day));
+        .schedule(daily_at(time!("07:30")).label("morning"))
+        .schedule(daily_at(time!("19:00")).label("evening").on(every_day));
     pipeline
         .task(bhav_candles)
         .accepts(has_files)
@@ -163,10 +163,10 @@ fn pre_market(pipeline: &mut Pipeline<Market>, refresh_at: Time) {
         .queue(HEAVY)
         .keep_chains_at_most(20)
         .schedule(daily_at(refresh_at))
-        .schedule(daily_at(time!("12:00")).named("token_refresh_noon").on(every_day))
-        .schedule(every(6.hours()).named("token_refresh_often").on(every_day))
-        .schedule(daily_at(time!("17:00")).named("token_refresh_at_close"))
-        .schedule(daily_at([time!("17:05"), time!("18:05")]).named("token_refresh_after_close"));
+        .schedule(daily_at(time!("12:00")).label("noon").on(every_day))
+        .schedule(every(6.hours()).label("often").on(every_day))
+        .schedule(daily_at(time!("17:00")).label("at_close"))
+        .schedule(daily_at([time!("17:05"), time!("18:05")]).label("after_close"));
     pipeline
         .task(broker_statement)
         .dates(nse_dates)
@@ -241,17 +241,14 @@ fn definition() -> Definition<Market> {
 
 /// The definition, with the token refreshed at this time: a value its pipeline captures.
 fn definition_refreshing_at(refresh_at: Time) -> Definition<Market> {
-    let mut definition = Definition::new("Asia/Kolkata", || async {
-        Ok::<_, std::convert::Infallible>(Market { exchange: Exchange { files: vec!["a".into()] } })
-    });
-    definition.pipeline("end_of_day", end_of_day);
-    definition.pipeline("pre_market", move |pipeline| pre_market(pipeline, refresh_at));
-    definition.pipeline("archives", archives);
-    // A callback that cannot fail returns nothing; one that can returns a `Result`.
-    definition.on_event(|delivery: downbeat::EventDelivery| async move {
-        let _ = delivery.event;
-    });
-    definition
+    Definition::with_state("Asia/Kolkata", || async { Market { exchange: Exchange { files: vec!["a".into()] } } })
+        .pipeline("end_of_day", end_of_day)
+        .pipeline("pre_market", move |pipeline| pre_market(pipeline, refresh_at))
+        .pipeline("archives", archives)
+        // A callback that cannot fail returns nothing; one that can returns a `Result`.
+        .on_event(|delivery: downbeat::EventDelivery| async move {
+            let _ = delivery.event;
+        })
 }
 
 #[test]
@@ -286,7 +283,8 @@ fn a_link_is_described_with_its_words() {
 fn a_pipeline_closure_uses_what_it_captures() {
     let schedules = downbeat::testing::Schedules::of(definition_refreshing_at(time!("06:15"))).unwrap();
     let day = downbeat::date!("2026-11-20");
-    let times: Vec<_> = schedules.on("token_refresh", day).unwrap().iter().map(downbeat::Occurrence::local).collect();
+    let times: Vec<_> =
+        schedules.on("token_refresh", day).unwrap().iter().map(downbeat::testing::Occurrence::local).collect();
     assert_eq!(times, [day.at(6, 15, 0, 0)]);
 }
 
@@ -294,7 +292,7 @@ fn a_pipeline_closure_uses_what_it_captures() {
 fn an_on_event_closure_may_capture_values() {
     let alerts_channel = String::from("#markets");
     let mut definition = definition();
-    definition.on_event(move |delivery: downbeat::EventDelivery| {
+    definition = definition.on_event(move |delivery: downbeat::EventDelivery| {
         let channel = alerts_channel.clone();
         async move {
             let _ = (channel, delivery.event);
@@ -306,7 +304,7 @@ fn an_on_event_closure_may_capture_values() {
 #[tokio::test]
 async fn a_task_function_can_be_called_directly() {
     let day = downbeat::date!("2026-11-20");
-    let run = TestRun::new(bhav_archive).date(day).with_state(Market { exchange: Exchange { files: vec![] } });
+    let run = TestRun::new(bhav_archive).for_date(day).with_state(Market { exchange: Exchange { files: vec![] } });
     let outcome = bhav_archive.test(&run).await;
     assert_eq!(outcome, Outcome::Skipped("the exchange has not published yet".into()));
     assert_eq!(run.progress_lines(), ["downloading"]);
@@ -316,11 +314,27 @@ async fn a_task_function_can_be_called_directly() {
 async fn a_test_run_records_what_the_function_warned_about() {
     let day = downbeat::date!("2026-11-20");
     let run = TestRun::new(bhav_archive)
-        .date(day)
+        .for_date(day)
         .with_state(Market { exchange: Exchange { files: vec!["a".into(), String::new()] } });
     let outcome = bhav_archive.test(&run).await;
     assert!(matches!(outcome, Outcome::Succeeded(_)), "a run that warns still succeeds: {outcome:?}");
     assert_eq!(run.warnings(), ["the exchange listed an empty file; it is left out"]);
+}
+
+#[task]
+async fn reports_its_attempt(run: Run) -> TaskResult<()> {
+    run.progress(format!("attempt {}", run.attempt()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_counts_its_attempts_from_one() {
+    let first = TestRun::new(reports_its_attempt);
+    reports_its_attempt.test(&first).await;
+    let third = TestRun::new(reports_its_attempt).attempt(3);
+    reports_its_attempt.test(&third).await;
+    assert_eq!(first.progress_lines(), ["attempt 1"]);
+    assert_eq!(third.progress_lines(), ["attempt 3"]);
 }
 
 #[test]
@@ -339,7 +353,8 @@ fn a_finished_run_can_be_made_up_for_a_callback_test() {
 fn limits_come_from_the_pipeline_entry() {
     // The pipeline entry's setters write the task's limits, which check prints under the task.
     let printed = downbeat::testing::check(definition()).unwrap().pipelines;
-    assert!(printed.contains("    queue heavy\n    timeout 3h\n  snapshot_candles\n"), "{printed}");
+    let bhav_candles_tail = "    queue heavy\n    timeout 3h\n    then: eod_report and day_report (with bhav_archive)\n  snapshot_candles\n";
+    assert!(printed.contains(bhav_candles_tail), "{printed}");
     assert!(printed.contains("    queue heavy\n    keep at most 20 chains\n"), "{printed}");
 }
 
@@ -367,14 +382,14 @@ fn not_compared_fields_do_not_change_identity() {
 #[tokio::test]
 async fn a_dated_task_is_tested_on_a_date() {
     let day = downbeat::date!("2026-11-20");
-    let outcome = broker_statement.test(&TestRun::new(broker_statement).date(day), 7).await;
+    let outcome = broker_statement.test(&TestRun::new(broker_statement).for_date(day), 7).await;
     assert_eq!(outcome, Outcome::Succeeded("broker 7 on 2026-11-20".into()));
 }
 
 #[tokio::test]
 async fn a_dated_task_runs_its_program_for_its_date() {
     let day = downbeat::date!("2026-11-20");
-    let run = TestRun::new(export_statement).date(day).program_ending(Outcome::Succeeded(()));
+    let run = TestRun::new(export_statement).for_date(day).program_ending(Outcome::Succeeded(()));
     assert_eq!(export_statement.test(&run, 7).await, Outcome::Succeeded(()));
     assert_eq!(run.programs()[0].args(), ["7", "2026-11-20"]);
 }
@@ -388,9 +403,9 @@ fn the_schedule_test_kit_says_which_date_a_run_is_for() {
     let date = schedules.date_for("broker_statement", &morning[0]).unwrap();
     assert_eq!(date, Some(date!("2026-11-21")), "the valid date before Monday: Sunday is off");
 
-    let archive = schedules.on("morning", monday).unwrap();
+    let archive = schedules.on("bhav_archive_morning", monday).unwrap();
     assert_eq!(
-        schedules.date_for("morning", &archive[0]).unwrap(),
+        schedules.date_for("bhav_archive_morning", &archive[0]).unwrap(),
         Some(monday),
         "with no rule, the occurrence's date"
     );
@@ -412,4 +427,61 @@ fn daily_at_takes_one_time_or_a_list() {
 
     assert_eq!(local_times("token_refresh_at_close"), ["17:00"]);
     assert_eq!(local_times("token_refresh_after_close"), ["17:05", "18:05"]);
+}
+
+#[test]
+fn a_definition_is_one_expression() {
+    let definition = Definition::new("UTC")
+        .settings(Settings { poll: 2.seconds(), ..Settings::DEFAULT })
+        .migrations(downbeat::Migrations::Manual)
+        .pipeline("maintenance", |pipeline| {
+            pipeline.task(token_refresh).schedule(daily_at(time!("06:00")));
+        })
+        .on_event(|_delivery: downbeat::EventDelivery| async {})
+        .log_link("https://logs.example/{run_id}")
+        .pass_env(["PATH"])
+        .pass_secret_env(["API_TOKEN"]);
+    assert_eq!(format!("{definition:?}"), r#"Definition { zone: "UTC", state: "()", pipelines: ["maintenance"], .. }"#);
+    downbeat::testing::check(definition).unwrap();
+}
+
+#[task]
+async fn read_limit(_run: Run, limit: &u32) -> TaskResult<u32> {
+    Ok(*limit)
+}
+
+/// Runs `read_limit` once in `simulator` and returns the run's status and reason.
+async fn run_read_limit(simulator: &mut downbeat::testing::Simulator) -> (RunStatus, String) {
+    let run_id = simulator.start(read_limit, ()).await.unwrap().run_id();
+    simulator.run_until_idle().await;
+    let run = simulator.run(run_id).unwrap();
+    (run.status, run.reason)
+}
+
+#[tokio::test]
+async fn with_state_takes_a_state_or_a_result_of_one() {
+    let start = downbeat::date!("2026-11-23").to_datetime(time!("09:00"));
+    let in_the_pipeline = |pipeline: &mut Pipeline<u32>| {
+        pipeline.task(read_limit).retries(0);
+    };
+
+    let limit = 7_u32;
+    let returns_the_state = Definition::with_state("UTC", move || async move { limit }).pipeline("p", in_the_pipeline);
+    let mut simulator = downbeat::testing::Simulator::of(returns_the_state, start).unwrap();
+    assert_eq!(run_read_limit(&mut simulator).await.0, RunStatus::Succeeded);
+
+    let builds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = std::sync::Arc::clone(&builds);
+    let returns_a_result = Definition::with_state("UTC", move || {
+        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        async move { if first { Err("the database is down") } else { Ok(limit) } }
+    })
+    .pipeline("p", in_the_pipeline);
+    let mut simulator = downbeat::testing::Simulator::of(returns_a_result, start).unwrap();
+    assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 0, "building the simulator does not build the state");
+    let (status, reason) = run_read_limit(&mut simulator).await;
+    assert_eq!(status, RunStatus::Failed);
+    assert!(reason.contains("the database is down"), "{reason:?}");
+    assert_eq!(run_read_limit(&mut simulator).await.0, RunStatus::Succeeded, "the next call builds it again");
+    assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

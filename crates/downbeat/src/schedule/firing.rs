@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use super::CompiledSchedule;
 use super::plan::{self, NextRun, ScheduleOverride};
+use super::{CompiledSchedule, catch_up};
 use crate::registry::Registry;
 use crate::store::audit::StoredEvent;
 
@@ -16,8 +16,8 @@ use crate::store::audit::StoredEvent;
 /// later.
 pub(crate) const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 
-/// When an active schedule has no occurrence within the 370-day look-ahead (e.g. a Feb 29 date or
-/// a dormant `.instead_on` replacement), re-check once a day instead of storing `NULL` forever.
+/// When an active schedule has no occurrence within the 370-day look-ahead (e.g. a Feb 29 date, or
+/// an `.on` rule false on every date), re-check once a day instead of storing `NULL` forever.
 pub(crate) const RECHECK_WHEN_NONE: Duration = Duration::from_hours(24);
 
 /// What firing a schedule at a time comes to.
@@ -105,9 +105,9 @@ pub(crate) fn fire(
         Ok(_) => {}
     }
     let caught_up = if paused {
-        plan::CaughtUp::default()
+        catch_up::CaughtUp::default()
     } else {
-        match plan::catch_up_between(registry, schedule, overrides, watermark, now) {
+        match catch_up::catch_up_between(registry, schedule, overrides, watermark, now) {
             Ok(caught_up) => caught_up,
             Err(error) => return Fired::could_not_fire(watermark, now, error),
         }

@@ -71,14 +71,20 @@ pub(crate) async fn pause(
     Ok(Acted::done(format!("Paused {until_text}."), None, None))
 }
 
-/// Ends a target's pause.
+/// Ends a target's pause. A schedule's pause is ended even when this build no longer has the
+/// schedule, so a pause left by a removed schedule can be cleared; with no such pause stored, the
+/// unknown name is refused as before.
 pub(crate) async fn resume(ops: &Operations, actor: &Actor, kind: PauseKind, name: &str) -> Result<Done, Error> {
-    known_target(ops, kind, name)?;
+    let unknown = match known_target(ops, kind, name) {
+        Ok(()) => None,
+        Err(error) if kind == PauseKind::Schedule => Some(error),
+        Err(error) => return Err(error),
+    };
     let kind_word = kind.as_str();
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     if !pauses::resume(&mut transaction, kind, name).await? {
-        return Err(not_paused(kind_word, name));
+        return Err(unknown.unwrap_or_else(|| not_paused(kind_word, name)));
     }
     audit::record(
         &mut transaction,

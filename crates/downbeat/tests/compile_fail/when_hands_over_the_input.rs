@@ -16,8 +16,8 @@ fn has_text(report: &String) -> bool {
 }
 
 fn definition() -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("prices", |pipeline| {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("prices", |pipeline| {
         pipeline.task(bse_report);
         pipeline.task(rollup).after(bse_report.when(has_text));
     });

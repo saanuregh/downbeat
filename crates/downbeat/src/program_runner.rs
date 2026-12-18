@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::process::{self, Group, Launch, Process, Spawner};
 use crate::task::{
-    EXIT_NOT_READY, EXIT_SKIP, ProgramEnv, ProgramSpec, Run, TaskEnding, TaskError, TaskResult, env_names,
+    EXIT_NOT_READY, EXIT_SKIP, ProgramEnv, ProgramSpec, Run, TaskEnding, TaskError, TaskResult, env_names, fail,
 };
 
 /// How much of a failed program's standard error is kept.
@@ -113,7 +113,7 @@ fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &Run) -> Command {
     command
         .envs(&spec.env)
         .env(env_names::RUN_ID, run.id.to_string())
-        .env(env_names::ATTEMPT, (run.retries_so_far + 1).to_string())
+        .env(env_names::ATTEMPT, run.attempt.to_string())
         .env(env_names::DRY_RUN, if run.dry_run { "1" } else { "0" })
         .env(env_names::DATE, run.for_date.to_string());
     if let Some(dir) = &spec.dir {
@@ -297,7 +297,7 @@ fn step_spawner() -> &'static Spawner {
 /// standard output and error are redacted.
 pub(crate) async fn run_step(run: &Run, spec: ProgramSpec, env: &ProgramEnv, time_to_stop: Duration) -> TaskResult<()> {
     if run.asked_to_stop() {
-        return Err(TaskError::msg(format!("{} was not started: the run was asked to stop", spec.program)));
+        return fail(format!("{} was not started: the run was asked to stop", spec.program));
     }
     let redaction = Redaction::of(&spec, env);
     match run_started_step(run, &spec, env, redaction, time_to_stop).await? {
@@ -326,7 +326,7 @@ async fn run_started_step(
         Ok(running) => running,
         Err(error) => return Err(not_started(spec, env, &error)),
     };
-    let stopped = || TaskError::msg(format!("{} was stopped: the run was asked to stop", spec.program));
+    let stopped = || TaskError::from(format!("{} was stopped: the run was asked to stop", spec.program));
     // The stop is looked at first: another step of the same run may have sent this program SIGTERM
     // already, and its exit must not read as a failure of its own.
     tokio::select! {
@@ -377,7 +377,7 @@ fn not_started(spec: &ProgramSpec, env: &ProgramEnv, error: &std::io::Error) -> 
     } else {
         ""
     };
-    TaskError::msg(format!("the program could not be started ({}: {error}){hint}", spec.program))
+    TaskError::from(format!("the program could not be started ({}: {error}){hint}", spec.program))
 }
 
 #[cfg(test)]

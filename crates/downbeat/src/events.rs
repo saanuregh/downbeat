@@ -3,6 +3,27 @@
 //!
 //! Both are delivered from the database by the server role, at least once. Each delivery
 //! carries an id that a callback which pages someone should pass on as its de-duplication key.
+//!
+//! # What needs attention
+//!
+//! [`Event::needs_attention`] is the one answer to "should someone be told?". A dry run never
+//! needs attention.
+//!
+//! | What happened | Needs attention |
+//! | --- | --- |
+//! | A run failed, its retries spent or `fail_without_retry` | Yes |
+//! | A not-ready call began at or after the entry's `ready_by` (the run fails) | Yes |
+//! | A run expired: past its `start_within`, `start_by`, `finish_by` or its schedule's window, while it waited for its time, for another task (`.waits_for`), or as not ready | Yes, unless its entry or schedule says `.expire_quietly()`; an `every` schedule's runs always expire quietly |
+//! | A run succeeded with warnings (`run.warn`) | Yes, unless a person marked it as succeeded |
+//! | A run succeeded, was skipped (by a rule, `skip`, `replaced` by a newer hand-over, or a need or wait no backfill can meet) or was cancelled | No |
+//! | A worker stopped responding while a function ran ([`Event::WorkerLost`]) | Yes |
+//! | A task has not succeeded within its `expect_success_every` ([`Event::TaskOverdue`]) | Yes; [`Event::TaskRecovered`] closes it |
+//! | A schedule cannot fire ([`Event::ScheduleFailed`]) | Yes |
+//! | Occurrences were dropped after an outage ([`Event::OccurrencesDropped`]) | Yes, unless the schedule's runs expire quietly |
+//! | A worker could not reach the database for longer than a lease ([`Event::DatabaseUnreachable`]) | Yes |
+//!
+//! A run that waits, whether for its date's time, as not ready, or for another task, sends nothing
+//! until it ends.
 
 use crate::rpc::types::{RunStatus, RunView};
 use jiff::Timestamp;

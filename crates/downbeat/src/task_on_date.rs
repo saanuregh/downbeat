@@ -8,14 +8,15 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::dates::Window;
+use crate::describe::clock_times;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::plan::own_rules_off;
-use crate::schedule::{CompiledSchedule, ScheduleRole, TimeFn};
+use crate::schedule::plan::{own_rules_off, special_times};
+use crate::schedule::{CompiledSchedule, TimeFn, Times};
 use crate::units::format_duration;
 use crate::zone::IanaZone;
 
 /// What `tasks <task> --date <date>` prints: whether the date is one of the task's, its window,
-/// what starts it, what it then starts, and how a try runs. `input` is the run's input when the
+/// what starts it, what it waits for, what it then starts, and how a try runs. `input` is the run's input when the
 /// caller gave one; a function that reads it says so without one. A function that fails or
 /// panics prints its error and the rest is still printed.
 pub(crate) fn describe(registry: &Registry, task: &RegisteredTask, date: Date, input: Option<&Value>) -> String {
@@ -35,6 +36,13 @@ pub(crate) fn describe(registry: &Registry, task: &RegisteredTask, date: Date, i
         text.push_str("\nStarted by:\n");
         for line in started_by(registry, task, date) {
             writeln!(text, "  {line}").ok();
+        }
+
+        if !task.waits.is_empty() {
+            text.push_str("\nWaits for:\n");
+            for line in waits_for(registry, task, date) {
+                writeln!(text, "  {line}").ok();
+            }
         }
 
         text.push_str("\nThen starts:\n");
@@ -133,25 +141,18 @@ fn started_by(registry: &Registry, task: &RegisteredTask, date: Date) -> Vec<Str
     lines
 }
 
-/// A schedule on `date`: its input, whether its own rules let it run on the date when the schedule
-/// fires for its own date ([`own_rules_off`]: its `.on` rule, then its replacements, as firing
-/// decides), and its own time functions resolved for the date with its input.
+/// A schedule on `date`: its input, then, when the schedule fires for its own date, whether its
+/// `.on` rule lets it run on the date ([`own_rules_off`]) and the times an `.instead_on` rule gives
+/// it ([`special_times`]), as firing plans the date, then its own time functions resolved for the
+/// date with its input.
 fn schedule_on(compiled: &CompiledSchedule, date: Date) -> Vec<String> {
     let mut lines = Vec::new();
     if !compiled.input.is_null() {
         lines.push(format!("with input {}", compiled.input));
     }
     if compiled.date_picker.is_none() {
-        let runs_on = match &compiled.role {
-            ScheduleRole::Replacement { instead_on } => Some(instead_on.name),
-            ScheduleRole::Usual { .. } => None,
-        };
-        match own_rules_off(compiled, date) {
-            Ok(Some((reason, _))) => lines.push(reason),
-            Ok(None) => {
-                let rules = compiled.on.as_ref().map(|on| on.name).into_iter().chain(runs_on);
-                lines.extend(rules.map(|rule| format!("{date} is one of {rule}")));
-            }
+        match day_lines(compiled, date) {
+            Ok(day) => lines.extend(day),
             Err(error) => lines.push(error),
         }
     }
@@ -162,17 +163,45 @@ fn schedule_on(compiled: &CompiledSchedule, date: Date) -> Vec<String> {
     lines
 }
 
+/// Whether the schedule's `.on` rule lets it run on `date`, and the times one of its `.instead_on`
+/// rules gives the date: `2026-11-09 is one of late_close_days: at 19:45 instead of 16:00`.
+fn day_lines(compiled: &CompiledSchedule, date: Date) -> Result<Vec<String>, String> {
+    if let Some((reason, _)) = own_rules_off(compiled, date)? {
+        return Ok(vec![reason]);
+    }
+    let mut lines: Vec<String> = compiled.on.iter().map(|on| format!("{date} is one of {}", on.name)).collect();
+    if let (Some(special), Times::DailyAt(own)) = (special_times(compiled, date)?, &compiled.times) {
+        let (rule, times, own) = (special.rule.name, clock_times(&special.times), clock_times(own));
+        lines.push(format!("{date} is one of {rule}: at {times} instead of {own}"));
+    }
+    Ok(lines)
+}
+
+/// Each task the task waits for, and whether that wait holds on `date` without a success: when the
+/// awaited task is off, or `date` is not one of its dates, as the decision reads them.
+fn waits_for(registry: &Registry, task: &RegisteredTask, date: Date) -> Vec<String> {
+    let line = |awaited: &str| {
+        let Some(awaited_task) = registry.task(awaited) else {
+            return format!("{awaited}: not in this build");
+        };
+        if let Some(reason) = awaited_task.off() {
+            return format!("{awaited}: holds, {}", crate::reasons::off(awaited, reason));
+        }
+        match awaited_task.date_off_by(date, None) {
+            Ok(Some(rule)) => format!("{awaited}: holds, {}", crate::reasons::not_one_of(date, rule)),
+            Ok(None) => format!("{awaited} to succeed for {date}"),
+            Err(error) => format!("{awaited}: {error}"),
+        }
+    };
+    task.waits.iter().map(|wait| line(wait.task)).collect()
+}
+
 /// The tasks linked after this one, each with its link's words, then every task further on.
 fn then_starts(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
     let name = task.spec.name;
     let followers = registry.children.get(name).map_or(&[][..], Vec::as_slice);
-    let mut lines: Vec<String> = followers
-        .iter()
-        .filter_map(|follower| registry.task(follower))
-        .filter_map(|follower| {
-            let link = follower.links.iter().find(|link| link.parents.contains(&name))?;
-            Some(format!("{}: {}", follower.spec.name, crate::describe::link(link)))
-        })
+    let mut lines: Vec<String> = crate::describe::followers(registry, task)
+        .map(|(follower, link)| format!("{}: {}", follower.spec.name, crate::describe::link(link)))
         .collect();
     let further: Vec<&str> =
         registry.reachable_from(name).into_iter().skip(1).filter(|reached| !followers.contains(reached)).collect();

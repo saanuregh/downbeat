@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::task::{Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, TaskEnding, TaskError, TaskResult};
+use crate::task::{Outcome, ProgramSpec, Run, RunLink, SupportsDryRun, Task, TaskEnding, TaskError, TaskResult, fail};
 use crate::zone::IanaZone;
 
 /// A run for a task's test: make it for the task, give it to the task's generated
@@ -21,12 +21,12 @@ use crate::zone::IanaZone;
 /// clock in UTC, never cancelled. Each `.test` call with the same `TestRun` adds to the same
 /// records.
 ///
-/// `J` is the task it tests, given to [`TestRun::new`]. The run is for [`TestRun::date`], or its
+/// `J` is the task it tests, given to [`TestRun::new`]. The run is for [`TestRun::for_date`], or its
 /// today without one. `S` is the state the function is given, set with [`TestRun::with_state`];
 /// `()` without one. The test of a task that takes `&S` takes only a `TestRun` holding an `S`, so leaving
 /// the state out does not compile.
 pub struct TestRun<J, S = ()> {
-    retries_so_far: u32,
+    attempt: u32,
     due_at: Timestamp,
     for_date: Option<Date>,
     dry_run: bool,
@@ -43,7 +43,7 @@ impl<J: Task, S> std::fmt::Debug for TestRun<J, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TestRun")
             .field("task", &J::NAME)
-            .field("retries_so_far", &self.retries_so_far)
+            .field("attempt", &self.attempt)
             .field("due_at", &self.due_at)
             .field("for_date", &self.for_date)
             .field("dry_run", &self.dry_run)
@@ -58,12 +58,12 @@ impl<J: Task, S> std::fmt::Debug for TestRun<J, S> {
 }
 
 impl<J: Task> TestRun<J> {
-    /// A run of `task` on its first try, for its today, due now, on the real clock in UTC, never
+    /// A run of `task` on its first attempt, for its today, due now, on the real clock in UTC, never
     /// cancelled.
     pub fn new(task: J) -> Self {
         let _ = task;
         TestRun {
-            retries_so_far: 0,
+            attempt: 1,
             due_at: Timestamp::now(),
             for_date: None,
             dry_run: false,
@@ -81,7 +81,7 @@ impl<J: Task> TestRun<J> {
     /// built in production. A task that takes `&S` is tested only with it.
     pub fn with_state<S>(self, state: S) -> TestRun<J, S> {
         TestRun {
-            retries_so_far: self.retries_so_far,
+            attempt: self.attempt,
             due_at: self.due_at,
             for_date: self.for_date,
             dry_run: self.dry_run,
@@ -118,7 +118,7 @@ impl<J: Task, S> TestRun<J, S> {
     /// For this date, which a function that takes `date: ForDate` gets. Without it, the run is for
     /// [`Run::today`].
     #[must_use]
-    pub fn date(mut self, date: Date) -> Self {
+    pub fn for_date(mut self, date: Date) -> Self {
         self.for_date = Some(date);
         self
     }
@@ -126,13 +126,13 @@ impl<J: Task, S> TestRun<J, S> {
     /// Due at this instant, which [`Run::due_at`] returns. It does not set [`Run::now`]; see
     /// [`TestRun::clock_at`].
     #[must_use]
-    pub fn due(mut self, at: Timestamp) -> Self {
+    pub fn due_at(mut self, at: Timestamp) -> Self {
         self.due_at = at;
         self
     }
 
     /// With its clock stopped at this instant: [`Run::now`] returns it and [`Run::today`] its
-    /// date. It does not set [`Run::due_at`]; see [`TestRun::due`].
+    /// date. It does not set [`Run::due_at`]; see [`TestRun::due_at`].
     #[must_use]
     pub fn clock_at(mut self, at: Timestamp) -> Self {
         self.clock = Some(at);
@@ -162,11 +162,10 @@ impl<J: Task, S> TestRun<J, S> {
         self
     }
 
-    /// After this many retries, as [`Run::retries_so_far`](crate::Run::retries_so_far) counts
-    /// them: 0 is the first try.
+    /// On this attempt, as [`Run::attempt`](crate::Run::attempt) counts them: 1 is the first.
     #[must_use]
-    pub fn retries_so_far(mut self, retries: u32) -> Self {
-        self.retries_so_far = retries;
+    pub fn attempt(mut self, attempt: u32) -> Self {
+        self.attempt = attempt;
         self
     }
 
@@ -237,8 +236,8 @@ impl<J: Task, S> TestRun<J, S> {
         &self.state
     }
 
-    /// The date the run is for: the one given with [`TestRun::date`], else its today.
-    pub(crate) fn for_date(&self) -> Date {
+    /// The date the run is for: the one given with [`TestRun::for_date`], else its today.
+    pub(crate) fn date_of_run(&self) -> Date {
         self.for_date.unwrap_or_else(|| self.zone.date(self.clock.unwrap_or_else(Timestamp::now)))
     }
 
@@ -253,9 +252,9 @@ impl<J: Task, S> TestRun<J, S> {
         Run {
             id: Uuid::nil(),
             task: J::NAME,
-            retries_so_far: self.retries_so_far,
+            attempt: self.attempt,
             due_at: self.due_at,
-            for_date: self.for_date(),
+            for_date: self.date_of_run(),
             dry_run: self.dry_run,
             zone: self.zone.clone(),
             clock: self.clock,
@@ -318,16 +317,16 @@ impl RunLink for Records {
     ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>> {
         // As in production, a cancelled run starts nothing, so nothing is recorded.
         let ending = if run.asked_to_stop() {
-            Err(TaskError::msg(format!("{} was not started: the run was asked to stop", program.program)))
+            fail(format!("{} was not started: the run was asked to stop", program.program))
         } else {
             let given = lock(&self.program_endings).pop_front();
             let given = given.or_else(|| self.on_program.as_ref().map(|handler| lock(handler)(&program)));
             let ending = match given {
-                None => Err(TaskError::msg(format!(
+                None => fail(format!(
                     "a test run does not start programs; give the ending of {} with TestRun::program_ending or \
                      Simulator::on_program",
                     program.program
-                ))),
+                )),
                 Some(outcome) => apply_program_outcome(run, outcome),
             };
             lock(&self.programs).push(program);
@@ -349,7 +348,7 @@ fn apply_program_outcome(run: &Run, outcome: Outcome<()>) -> TaskResult<()> {
         }
         Outcome::Stopped(reason) => {
             run.cancelled.cancel();
-            Err(TaskError::msg(reason))
+            fail(reason)
         }
     }
 }

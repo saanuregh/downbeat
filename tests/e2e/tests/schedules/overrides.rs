@@ -8,7 +8,7 @@ use std::time::Duration;
 use downbeat::rpc::types::{
     BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideRequest, OverrideView, Page, PageRequest,
 };
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, methods};
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -17,17 +17,17 @@ use support::{Database, SOON, date, eventually, utc_at, utc_date};
 
 /// Saves an override; answers its new ids.
 async fn add_override(rpc: &Rpc, request: &OverrideRequest) -> Vec<i64> {
-    rpc.call::<Done>(Request::OverridesAdd { request: request.clone(), preview: false }).await.ids
+    rpc.call(methods::OverridesAdd { request: request.clone() }).await.ids
 }
 
 /// A page of overrides, of one date or all.
 async fn overrides(rpc: &Rpc, date: Option<Date>, limit: Option<u32>, cursor: Option<String>) -> Page<OverrideView> {
-    rpc.call(Request::OverridesList { date, page: PageRequest { limit, cursor } }).await
+    rpc.call(methods::OverridesList { date, page: PageRequest { limit, cursor } }).await
 }
 
 /// A page of backfills, of one task or all.
-fn backfills_call(task: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Request {
-    Request::BackfillsList { task: task.map(str::to_owned), page: PageRequest { limit, cursor } }
+fn backfills_call(task: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> methods::BackfillsList {
+    methods::BackfillsList { task: task.map(str::to_owned), page: PageRequest { limit, cursor } }
 }
 
 async fn backfills(rpc: &Rpc, task: Option<&str>, limit: Option<u32>, cursor: Option<String>) -> Page<BackfillView> {
@@ -36,14 +36,14 @@ async fn backfills(rpc: &Rpc, task: Option<&str>, limit: Option<u32>, cursor: Op
 
 /// Starts a backfill.
 async fn start_backfill(rpc: &Rpc, request: BackfillRequest) {
-    let _: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let _: Done = rpc.call(methods::BackfillsStart { request }).await;
 }
 
 fn request(schedule: &str, date: Date, note: &str) -> OverrideRequest {
     OverrideRequest::new([schedule], date, note)
 }
 
-/// The first 31st whose 09:00, the first time of `three_times_on_the_31st`, is still to come.
+/// The first 31st whose 09:00, the first time of `on_the_31st_three_times_on_the_31st`, is still to come.
 fn next_31st_after(after: Timestamp) -> Date {
     std::iter::successors(Some(utc_date(after)), |day| day.tomorrow().ok())
         .find(|day| day.day() == 31 && utc_at(*day, Time::new(9, 0, 0, 0).unwrap()) > after)
@@ -59,20 +59,20 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
         calendar
             .entries
             .iter()
-            .filter(|entry| entry.schedule == "three_times_on_the_31st")
+            .filter(|entry| entry.schedule == "on_the_31st_three_times_on_the_31st")
             .map(|entry| TimeZone::UTC.to_datetime(entry.at).strftime("%H:%M").to_string())
             .collect()
     };
-    let normal = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
+    let normal = rpc.call(methods::CalendarGet { date: Some(day) }).await;
     assert_eq!(times(&normal), ["09:00", "09:30", "10:00"]);
 
-    add_override(&rpc, &request("three_times_on_the_31st", day, "exchange holiday")).await;
-    let off = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(day) }).await;
+    add_override(&rpc, &request("on_the_31st_three_times_on_the_31st", day, "exchange holiday")).await;
+    let off = rpc.call(methods::CalendarGet { date: Some(day) }).await;
     assert!(times(&off).is_empty(), "{:?}", off.entries);
     let reasons: Vec<_> = off
         .days_off
         .iter()
-        .filter(|row| row.schedule == "three_times_on_the_31st")
+        .filter(|row| row.schedule == "on_the_31st_three_times_on_the_31st")
         .map(|row| row.reason.as_str())
         .collect();
     assert_eq!(reasons, ["exchange holiday (dated override)"]);
@@ -83,15 +83,16 @@ async fn an_override_is_refused_without_a_note_or_a_schedule() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-07");
-    let refused = [request("never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, "n")];
+    let refused =
+        [request("never_on_the_clock_never_fires", day, " "), OverrideRequest::new([] as [&str; 0], day, "n")];
     for refused in &refused {
-        rpc.refused(Request::OverridesAdd { request: refused.clone(), preview: false }).await;
+        rpc.refused(methods::OverridesAdd { request: refused.clone() }).await;
     }
     let saved: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override").fetch_one(&database.pool).await.unwrap();
     assert_eq!(saved, 0);
 
-    add_override(&rpc, &request("never_fires", day, "a test")).await;
+    add_override(&rpc, &request("never_on_the_clock_never_fires", day, "a test")).await;
 }
 
 #[tokio::test]
@@ -99,11 +100,11 @@ async fn a_second_override_for_the_same_schedule_and_date_replaces_the_first() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-07");
-    add_override(&rpc, &request("never_fires", day, "first")).await;
-    add_override(&rpc, &request("never_fires", day, "second")).await;
+    add_override(&rpc, &request("never_on_the_clock_never_fires", day, "first")).await;
+    add_override(&rpc, &request("never_on_the_clock_never_fires", day, "second")).await;
 
     let overrides = overrides(&rpc, None, None, None).await.items;
-    let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_fires").collect();
+    let saved: Vec<_> = overrides.iter().filter(|row| row.schedule == "never_on_the_clock_never_fires").collect();
     assert_eq!(saved.len(), 1, "{overrides:?}");
     assert_eq!(saved[0].note, "second");
     assert_eq!(saved[0].date, day);
@@ -118,7 +119,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     let next_due_is = |at: Timestamp| {
         format!(
             "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state
-                             WHERE schedule = 'three_times_on_the_31st' AND next_due_at = '{at}'::timestamptz)"
+                             WHERE schedule = 'on_the_31st_three_times_on_the_31st' AND next_due_at = '{at}'::timestamptz)"
         )
     };
     let first = next_31st_after(Timestamp::now());
@@ -126,7 +127,7 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     eventually(pool, &next_due_is(first_time), SOON).await;
     let put_off = || async {
         sqlx::query(
-            "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 day' WHERE schedule = 'three_times_on_the_31st'",
+            "UPDATE downbeat.schedule_state SET next_due_at = now() + interval '1 day' WHERE schedule = 'on_the_31st_three_times_on_the_31st'",
         )
         .execute(pool)
         .await
@@ -134,13 +135,13 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     };
     put_off().await;
 
-    let saved = add_override(&rpc, &request("three_times_on_the_31st", first, "a test")).await;
+    let saved = add_override(&rpc, &request("on_the_31st_three_times_on_the_31st", first, "a test")).await;
     let second_time = utc_at(next_31st_after(first_time), Time::new(9, 0, 0, 0).unwrap());
     eventually(pool, &next_due_is(second_time), Duration::from_secs(5)).await;
 
     put_off().await;
     assert_eq!(saved.len(), 1, "{saved:?}");
-    let _: Done = rpc.call(Request::OverridesRemove { id: saved[0] }).await;
+    let _: Done = rpc.call(methods::OverridesRemove { id: saved[0] }).await;
     eventually(pool, &next_due_is(first_time), Duration::from_secs(5)).await;
 }
 
@@ -190,12 +191,16 @@ async fn the_calendar_lists_a_schedule_whose_dates_rule_fails_as_off_and_shows_t
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-31");
     // One failing dates rule does not fail the calendar.
-    let calendar: CalendarDay = rpc.call(Request::CalendarGet { date: Some(day) }).await;
+    let calendar: CalendarDay = rpc.call(methods::CalendarGet { date: Some(day) }).await;
 
-    let off = calendar.days_off.iter().find(|off| off.schedule == "dates_rule_panics").expect("dates_rule_panics");
+    let off = calendar
+        .days_off
+        .iter()
+        .find(|off| off.schedule == "on_a_panicking_rule_dates_rule_panics")
+        .expect("on_a_panicking_rule_dates_rule_panics");
     assert!(off.reason.starts_with("Its day could not be planned"), "{}", off.reason);
     assert!(
-        calendar.entries.iter().any(|entry| entry.schedule == "three_times_on_the_31st"),
+        calendar.entries.iter().any(|entry| entry.schedule == "on_the_31st_three_times_on_the_31st"),
         "other schedules still show"
     );
 }
@@ -211,11 +216,11 @@ async fn overrides_of_unknown_schedules_do_not_crowd_out_the_list() {
     .execute(&database.pool)
     .await
     .unwrap();
-    add_override(&rpc, &request("never_fires", date("2030-01-07"), "a test")).await;
+    add_override(&rpc, &request("never_on_the_clock_never_fires", date("2030-01-07"), "a test")).await;
 
     let overrides = overrides(&rpc, None, None, None).await.items;
     let schedules: Vec<&str> = overrides.iter().map(|row| row.schedule.as_str()).collect();
-    assert_eq!(schedules, ["never_fires"]);
+    assert_eq!(schedules, ["never_on_the_clock_never_fires"]);
 }
 
 #[tokio::test]
@@ -224,7 +229,7 @@ async fn a_task_filter_finds_its_backfills_behind_many_others() {
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     sqlx::query(
         "INSERT INTO downbeat.backfill (task_name, schedule, from_date, to_date, reached, state, created_by, created_at)
-         SELECT task, 'never_fires', current_date, current_date, current_date, 'done', 'test', now() - make_interval(secs => n)
+         SELECT task, 'never_on_the_clock_never_fires', current_date, current_date, current_date, 'done', 'test', now() - make_interval(secs => n)
            FROM (SELECT 'on_the_clock' AS task, 1000 AS n
                  UNION ALL SELECT 'someone_else', n FROM generate_series(0, 199) AS n) AS rows",
     )
@@ -243,15 +248,15 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     sqlx::query(
         "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES
-           ('never_fires', '2030-01-09', 'n', 't'), ('never_fires', '2030-01-08', 'n', 't'),
-           ('missed_at_three', '2030-01-08', 'n', 't'), ('never_fires', '2030-01-07', 'n', 't')",
+           ('never_on_the_clock_never_fires', '2030-01-09', 'n', 't'), ('never_on_the_clock_never_fires', '2030-01-08', 'n', 't'),
+           ('never_on_the_clock_missed_at_three', '2030-01-08', 'n', 't'), ('never_on_the_clock_never_fires', '2030-01-07', 'n', 't')",
     )
     .execute(&database.pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO downbeat.backfill (task_name, schedule, from_date, to_date, reached, state, created_by)
-         SELECT CASE WHEN n % 2 = 0 THEN 'on_the_clock' ELSE 'someone_else' END, 'never_fires',
+         SELECT CASE WHEN n % 2 = 0 THEN 'on_the_clock' ELSE 'someone_else' END, 'never_on_the_clock_never_fires',
                 current_date, current_date, current_date, 'done', 'test'
            FROM generate_series(1, 5) AS n ORDER BY n",
     )
@@ -265,17 +270,17 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
     let listed: Vec<(String, String)> =
         [first.items, second.items].concat().into_iter().map(|row| (row.date.to_string(), row.schedule)).collect();
     let expected = [
-        ("2030-01-07", "never_fires"),
-        ("2030-01-08", "missed_at_three"),
-        ("2030-01-08", "never_fires"),
-        ("2030-01-09", "never_fires"),
+        ("2030-01-07", "never_on_the_clock_never_fires"),
+        ("2030-01-08", "never_on_the_clock_missed_at_three"),
+        ("2030-01-08", "never_on_the_clock_never_fires"),
+        ("2030-01-09", "never_on_the_clock_never_fires"),
     ];
     assert_eq!(listed, expected.map(|(date, schedule)| (date.to_owned(), schedule.to_owned())));
     assert_eq!(second.next_cursor, None);
     let date = downbeat::date!("2030-01-08");
     let one_day = overrides(&rpc, Some(date), None, None).await;
     let schedules: Vec<&str> = one_day.items.iter().map(|row| row.schedule.as_str()).collect();
-    assert_eq!(schedules, ["missed_at_three", "never_fires"]);
+    assert_eq!(schedules, ["never_on_the_clock_missed_at_three", "never_on_the_clock_never_fires"]);
 
     let first = backfills(&rpc, None, two, None).await;
     let second = backfills(&rpc, None, two, Some(first.next_cursor.clone().unwrap())).await;
@@ -295,7 +300,11 @@ async fn backfills_and_overrides_come_a_page_at_a_time() {
 async fn an_override_for_several_schedules_answers_every_id() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    let both = OverrideRequest::new(["missed_at_three", "never_fires"], date("2030-01-07"), "two at once");
+    let both = OverrideRequest::new(
+        ["never_on_the_clock_missed_at_three", "never_on_the_clock_never_fires"],
+        date("2030-01-07"),
+        "two at once",
+    );
 
     let ids = add_override(&rpc, &both).await;
 

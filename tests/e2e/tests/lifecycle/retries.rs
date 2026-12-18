@@ -4,8 +4,7 @@
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::Done;
+use downbeat::rpc::methods;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
 use support::rpc::local_rpc;
@@ -71,7 +70,7 @@ async fn check_now_makes_a_run_backing_off_due_at_once() {
     until_run(&database.pool, run, "queued_because = 'backing_off'").await;
 
     // Its `retry_after` is a minute, so only "check now" calls it again this soon.
-    rpc.client.call_as::<Done>(Request::RunsCheckNow { id: run }).await.unwrap();
+    rpc.client.call(methods::RunsCheckNow { id: run }).await.unwrap();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.calls, 2, "the second attempt ran at once");

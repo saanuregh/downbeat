@@ -5,8 +5,7 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::InAppClient;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::Done;
+use downbeat::rpc::methods;
 use downbeat_e2e::runtime_tasks::checkpoints_marks_then_waits;
 use downbeat_e2e::*;
 use support::rpc::{input, local_rpc};
@@ -21,7 +20,7 @@ async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
 
     let started = rpc.start_task_with("stops_when_asked", input(&Text { text: marker.display().to_string() })).await;
     until_run(&database.pool, started.run_id(), "calls > 0").await;
-    rpc.call::<Done>(Request::RunsCancel { id: started.run_id(), preview: false }).await;
+    rpc.call(methods::RunsCancel { id: started.run_id() }).await;
 
     let done = finished(&database.pool, started.run_id(), SOON).await;
     let asked = marker.exists();

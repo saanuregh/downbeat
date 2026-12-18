@@ -13,7 +13,7 @@ fn decide_pure_uses_passed_now_for_not_ready_and_call_ended_at() {
     let fixed_now = fixed_start + jiff::SignedDuration::from_secs(3);
     let env = DecisionEnv { worker: "w-1", build: "test@1", zone: &UTC, now: fixed_now };
     let mut limits = limits_with(2, &[Failure::Error]);
-    limits.if_not_ready_wait = Duration::from_secs(120).into();
+    limits.if_not_ready_wait = Duration::from_secs(120);
     let decision = decide_pure(
         env,
         &limits,
@@ -102,7 +102,7 @@ fn limits_with(retries: u16, retry_on: &[Failure]) -> Limits {
     limits.retries = retries;
     limits.retry_on = Some(FailureSet::of(retry_on));
     limits.retry_after = Some(Backoff::from(Duration::from_secs(5)));
-    limits.if_not_ready_wait = Duration::from_secs(12).into();
+    limits.if_not_ready_wait = Duration::from_secs(12);
     limits
 }
 

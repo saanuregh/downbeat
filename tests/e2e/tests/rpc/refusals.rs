@@ -7,24 +7,24 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest, StartRequest, Started, TaskView};
-use downbeat::rpc::{Client, Code, Request};
+use downbeat::rpc::{Client, Code, methods};
 use downbeat_e2e::FINISHED_DIR;
 use serde_json::{Value, json};
 use support::rpc::{Rpc, keyed_rpc, refusal};
 use support::{Database, SOON, finished};
 use uuid::Uuid;
 
-fn start(name: &str, request: StartRequest) -> Request {
-    Request::TasksStart { name: name.into(), request, idempotency_key: None, preview: false }
+fn start(name: &str, request: StartRequest) -> methods::TasksStart {
+    methods::TasksStart { name: name.into(), request, idempotency_key: None }
 }
 
 async fn started(rpc: &Rpc, name: &str, input: Value) -> Uuid {
-    rpc.call::<Started>(start(name, StartRequest::new(input))).await.run_id()
+    rpc.call(start(name, StartRequest::new(input))).await.run_id()
 }
 
-fn mark_succeeded(id: Uuid, output: Value) -> Request {
+fn mark_succeeded(id: Uuid, output: Value) -> methods::RunsMarkSucceeded {
     let request = MarkSucceededRequest::new("by hand").output(output);
-    Request::RunsMarkSucceeded { id, request, preview: false }
+    methods::RunsMarkSucceeded { id, request }
 }
 
 // Every application error has JSON-RPC code -32000; the word in `data.code` says which it is.
@@ -71,14 +71,14 @@ async fn a_stored_word_outside_its_set_reads_as_unknown() {
     let rpc = keyed_rpc(&database).await;
     let run = started(&rpc, "panics", Value::Null).await;
     assert_eq!(finished(&database.pool, run, SOON).await.status, "failed");
-    rpc.call::<Value>(Request::RunsGet { id: run }).await;
+    rpc.call(methods::RunsGet { id: run }).await;
     sqlx::query("UPDATE downbeat.run SET failed_because = 'melted' WHERE run_id = $1")
         .bind(run)
         .execute(&database.pool)
         .await
         .unwrap();
     // A newer server may have written a word this one does not know: the run still reads.
-    let view: Value = rpc.call(Request::RunsGet { id: run }).await;
+    let view = serde_json::to_value(rpc.call(methods::RunsGet { id: run }).await).unwrap();
     assert_eq!(view["failed_because"], "unknown");
 }
 
@@ -112,7 +112,7 @@ async fn every_refused_request_is_logged() {
 
     let (impostor_key, _) = support::rpc::new_key();
     let impostor = Client::new(&base, impostor_key);
-    assert!(impostor.call(Request::TasksList {}).await.is_err(), "an unlisted key is refused");
+    assert!(impostor.call(methods::TasksList {}).await.is_err(), "an unlisted key is refused");
     let unkeyed = reqwest::Client::new()
         .post(format!("{base}/rpc"))
         .header("content-type", "application/json")
@@ -122,7 +122,7 @@ async fn every_refused_request_is_logged() {
         .unwrap();
     assert_eq!(unkeyed.status(), 401, "no key is refused");
     let reader = Client::new(&base, key);
-    let tasks: Vec<TaskView> = reader.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<TaskView> = reader.call(methods::TasksList {}).await.unwrap();
     assert!(!tasks.is_empty());
 
     let refused_with = |text: &str, reason: &str| {
@@ -152,11 +152,10 @@ async fn every_refused_request_is_logged() {
 async fn a_value_that_cannot_be_stored_is_refused_before_it_reaches_the_database() {
     let database = Database::fresh().await;
     let rpc = keyed_rpc(&database).await;
-    let keyed = |key: String| Request::TasksStart {
+    let keyed = |key: String| methods::TasksStart {
         name: "echo".into(),
         request: StartRequest::new(json!({ "text": "x" })),
         idempotency_key: Some(key),
-        preview: false,
     };
     let nul_input = start("echo", StartRequest::new(json!({ "text": "a\0b" })));
     for request in [keyed("k".repeat(256)), keyed("a\0b".into()), nul_input] {

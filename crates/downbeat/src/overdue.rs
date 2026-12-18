@@ -292,10 +292,8 @@ fn any_schedule_runs_on_date(
     date: Date,
 ) -> Result<bool, String> {
     for schedule in active {
-        let (plan, _) = plan::plan_for(registry, schedule, overrides, date)?;
-        if plan != DayPlan::Normal {
-            continue;
-        }
+        // A date that fires, at its own times or its special ones, is not off.
+        let (plan @ DayPlan::Fires(_), _) = plan::plan_for(registry, schedule, overrides, date)? else { continue };
         let Some(first) = schedule.occurrences_after(date, &plan, None).next() else { continue };
         if plan::decide(registry, schedule, &first)?.runs() {
             return Ok(true);
@@ -375,12 +373,12 @@ mod tests {
     #[test]
     fn daily_report_respects_weekends_holidays_overrides_and_stays_monotonic_on_friday_failure() {
         let zone = "Asia/Kolkata";
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", |p| {
+        let mut def = Definition::new(zone);
+        def = def.pipeline("p", |p| {
             p.task(ReportTask)
                 .dates(weekdays)
                 .expect_success_every(26.hours())
-                .schedule(daily_at(Time::new(16, 0, 0, 0).unwrap()).named("daily_report"));
+                .schedule(daily_at(Time::new(16, 0, 0, 0).unwrap()));
         });
         let registry = Registry::build(def).unwrap();
         let none = HashSet::new();
@@ -420,12 +418,12 @@ mod tests {
         let zone = "Asia/Kolkata";
         let times =
             [Time::new(9, 15, 0, 0).unwrap(), Time::new(9, 45, 0, 0).unwrap(), Time::new(15, 15, 0, 0).unwrap()];
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", move |p| {
+        let mut def = Definition::new(zone);
+        def = def.pipeline("p", move |p| {
             p.task(ReportTask)
                 .dates(weekdays)
                 .expect_success_every(1.hours())
-                .schedule(daily_at(times).named("fetch_prices"));
+                .schedule(daily_at(times).label("fetch_prices"));
         });
         let registry = Registry::build(def).unwrap();
         let none = HashSet::new();
@@ -442,11 +440,11 @@ mod tests {
     #[test]
     fn weekly_and_multi_year_budgets_do_not_clamp_or_double_count() {
         let zone = "UTC";
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", |p| {
+        let mut def = Definition::new(zone);
+        def = def.pipeline("p", |p| {
             p.task(ReportTask)
                 .expect_success_every(8.days())
-                .schedule(daily_at(Time::new(9, 0, 0, 0).unwrap()).named("weekly").on(mondays));
+                .schedule(daily_at(Time::new(9, 0, 0, 0).unwrap()).label("weekly").on(mondays));
         });
         let registry = Registry::build(def).unwrap();
         let none = HashSet::new();
@@ -463,34 +461,45 @@ mod tests {
     }
 
     #[test]
-    fn late_close_replacement_grants_longest_call_slack() {
+    fn a_special_day_is_not_a_day_off_for_the_overdue_watch() {
         let zone = "Asia/Kolkata";
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", |p| {
-            p.task(ReportTask)
-                .dates(weekdays)
-                .timeout(5.minutes())
-                .expect_success_every(26.hours())
-                .schedule(daily_at(Time::new(16, 0, 0, 0).unwrap()).named("usual"))
-                .instead_on(half_day_special, daily_at(Time::new(18, 0, 0, 0).unwrap()).named("late_close"));
-        });
-        let registry = Registry::build(def).unwrap();
-        let task = registry.task("daily_report").unwrap();
+        let late_close_at = |hour: i8| {
+            let mut def = Definition::new(zone);
+            def = def.pipeline("p", move |p| {
+                p.task(ReportTask).dates(weekdays).timeout(5.minutes()).expect_success_every(26.hours()).schedule(
+                    daily_at(Time::new(16, 0, 0, 0).unwrap())
+                        .instead_on(half_day_special, Time::new(hour, 0, 0, 0).unwrap()),
+                );
+            });
+            Registry::build(def).unwrap()
+        };
         let none = HashSet::new();
-
-        // Tue Nov 24 16:01 succeeded; Wed Nov 25 runs late at 18:00.
         let tue_ok = local(zone, 2026, 11, 24, 16, 1);
-        // At 18:02, `raw_deadline` (18:01) passed, but `longest_call` slack (5m + 10s stop grace) protects the running task.
-        assert!(!is_overdue(&registry, task, 26.hours(), tue_ok, local(zone, 2026, 11, 25, 18, 2), &[], &none, false));
+        let overdue_at = |registry: &Registry, day: i8, hour: i8, minute: i8| {
+            let task = registry.task("daily_report").unwrap();
+            is_overdue(registry, task, 26.hours(), tue_ok, local(zone, 2026, 11, day, hour, minute), &[], &none, false)
+        };
+
+        // Tue Nov 24 16:01 succeeded; Wed Nov 25 runs late at 18:00. At 18:02, `raw_deadline`
+        // (18:01) passed, but `longest_call` slack (5m + 10s stop grace) protects the running task.
+        let at_six = late_close_at(18);
+        assert!(!overdue_at(&at_six, 25, 18, 2));
         // By 18:06, slack has elapsed -> overdue.
-        assert!(is_overdue(&registry, task, 26.hours(), tue_ok, local(zone, 2026, 11, 25, 18, 6), &[], &none, false));
+        assert!(overdue_at(&at_six, 25, 18, 6));
+
+        // Wednesday runs at 20:00, after `raw_deadline`: a quiet gap within a day that fires, so
+        // the deadline is a full budget after 20:00. Counted as a day off, Wednesday would move the
+        // deadline to Thursday 14:01 instead.
+        let at_eight = late_close_at(20);
+        assert!(!overdue_at(&at_eight, 26, 15, 0));
+        assert!(overdue_at(&at_eight, 26, 22, 1));
     }
 
     #[test]
     fn unscheduled_undated_and_dated_tasks() {
         let zone = "UTC";
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", |p| {
+        let mut def = Definition::new(zone);
+        def = def.pipeline("p", |p| {
             p.task(ReportTask).dates(weekdays).expect_success_every(26.hours());
         });
         let registry = Registry::build(def).unwrap();
@@ -504,8 +513,8 @@ mod tests {
         assert!(is_overdue(&registry, task, 26.hours(), fri, local(zone, 2026, 11, 23, 18, 1), &[], &none, false));
 
         // Undated unscheduled task keeps pure wall-clock semantics.
-        let mut def_undated = Definition::without_state(zone);
-        def_undated.pipeline("p", |p| {
+        let mut def_undated = Definition::new(zone);
+        def_undated = def_undated.pipeline("p", |p| {
             p.task(ReportTask).expect_success_every(2.seconds());
         });
         let reg_undated = Registry::build(def_undated).unwrap();
@@ -536,12 +545,12 @@ mod tests {
     fn dst_off_day_uses_exact_utc_overlap() {
         // America/New_York springs forward on Sunday 2026-03-08 (23-hour Sunday).
         let zone = "America/New_York";
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", |p| {
+        let mut def = Definition::new(zone);
+        def = def.pipeline("p", |p| {
             p.task(ReportTask)
                 .dates(weekdays)
                 .expect_success_every(26.hours())
-                .schedule(daily_at(Time::new(16, 0, 0, 0).unwrap()).named("ny_report"));
+                .schedule(daily_at(Time::new(16, 0, 0, 0).unwrap()).label("ny_report"));
         });
         let registry = Registry::build(def).unwrap();
         let task = registry.task("daily_report").unwrap();
@@ -556,22 +565,22 @@ mod tests {
     #[test]
     fn every_schedule_with_one_of_two_paused_still_alerts() {
         let zone = "UTC";
-        let mut def = Definition::without_state(zone);
-        def.pipeline("p", |p| {
+        let mut def = Definition::new(zone);
+        def = def.pipeline("p", |p| {
             p.task(ReportTask)
                 .expect_success_every(10.minutes())
-                .schedule(every(5.minutes()).named("sched_a"))
-                .schedule(every(5.minutes()).named("sched_b"));
+                .schedule(every(5.minutes()).label("sched_a"))
+                .schedule(every(5.minutes()).label("sched_b"));
         });
         let registry = Registry::build(def).unwrap();
         let task = registry.task("daily_report").unwrap();
         let t0 = local(zone, 2026, 11, 23, 10, 0);
         let t1 = t0 + SignedDuration::from_mins(12);
 
-        let one_paused = HashSet::from(["sched_a"]);
+        let one_paused = HashSet::from(["daily_report_sched_a"]);
         assert!(is_overdue(&registry, task, 10.minutes(), t0, t1, &[], &one_paused, false));
 
-        let both_paused = HashSet::from(["sched_a", "sched_b"]);
+        let both_paused = HashSet::from(["daily_report_sched_a", "daily_report_sched_b"]);
         assert!(!is_overdue(&registry, task, 10.minutes(), t0, t1, &[], &both_paused, false));
     }
 }

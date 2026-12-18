@@ -10,9 +10,9 @@ use std::time::Duration;
 use downbeat::Event;
 use downbeat::InAppClient;
 use downbeat::measure;
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{BackfillRequest, BackfillState, Done};
-use downbeat::testing::{Pause, Schedules, SimRun, Simulator};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{BackfillRequest, BackfillState, Done, RunView};
+use downbeat::testing::{Pause, Schedules, Simulator};
 use downbeat_e2e::condition_tasks::{done_recently, needs_recent_success};
 use downbeat_e2e::scheduling_tasks::fails_on_its_day;
 use downbeat_e2e::{Number, ScheduleGroup, definition, definition_for, noop};
@@ -29,8 +29,8 @@ use super::firing::{due_only, events, fire, latest_mark};
 /// A run's status and reason, as both record them.
 type Ended = (String, String);
 
-fn simulated(run: &SimRun) -> Ended {
-    (run.status.to_string(), run.reason.clone().unwrap_or_default())
+fn simulated(run: RunView) -> Ended {
+    (run.status.to_string(), run.reason)
 }
 
 async fn engine_ended(pool: &PgPool, run: Uuid) -> Ended {
@@ -57,12 +57,12 @@ async fn catches_up_in_both(pool: &PgPool) {
     measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
     let latest = latest_mark().await;
     let watermark = latest - SignedDuration::from_mins(35);
-    due_only(pool, &["every_ten_minutes"], watermark).await;
+    due_only(pool, &["on_the_clock_every_ten_minutes"], watermark).await;
     fire(pool).await;
     let fired_at = Timestamp::now();
     let engine_runs: Vec<(Timestamp, Timestamp, String)> =
         sqlx::query_as::<_, (jiff_sqlx::Timestamp, jiff_sqlx::Timestamp, String)>(
-            "SELECT due_at, expires_at, status FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'every_ten_minutes'",
+            "SELECT due_at, expires_at, status FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'on_the_clock_every_ten_minutes'",
         )
         .fetch_all(pool)
         .await
@@ -70,9 +70,9 @@ async fn catches_up_in_both(pool: &PgPool) {
         .into_iter()
         .map(|(due, expires, status)| (due.to_jiff(), expires.to_jiff(), status))
         .collect();
-    let engine_dropped = events(pool, "every_ten_minutes", "occurrences_dropped").await;
+    let engine_dropped = events(pool, "on_the_clock_every_ten_minutes", "occurrences_dropped").await;
 
-    let mut sim = simulator_firing_only(ScheduleGroup::Firing, Some("every_ten_minutes"), watermark);
+    let mut sim = simulator_firing_only(ScheduleGroup::Firing, Some("on_the_clock_every_ten_minutes"), watermark);
     sim.set_workers_online(false);
     sim.set_server_online(false);
     sim.advance_to(fired_at).await;
@@ -81,15 +81,15 @@ async fn catches_up_in_both(pool: &PgPool) {
     let sim_runs: Vec<(Timestamp, Timestamp, String)> = sim
         .runs()
         .iter()
-        .filter(|run| run.schedule.as_deref() == Some("every_ten_minutes"))
-        .map(|run| (run.due_at, run.expires_at, run.status.to_string()))
+        .filter(|run| run.schedule.as_deref() == Some("on_the_clock_every_ten_minutes"))
+        .map(|run| (run.due_at, sim.record(run.run_id).unwrap().expires_at, run.status.to_string()))
         .collect();
     let sim_dropped: Vec<Value> = sim
         .events()
         .iter()
         .filter_map(|event| match &event.event {
             Event::OccurrencesDropped { schedule, count, at_least, quiet, first, last }
-                if schedule == "every_ten_minutes" =>
+                if schedule == "on_the_clock_every_ten_minutes" =>
             {
                 Some(json!({ "event": "occurrences_dropped", "schedule": schedule, "count": count,
                              "at_least": at_least, "quiet": quiet, "first": first, "last": last }))
@@ -127,7 +127,7 @@ async fn simulator_matches_the_engine() {
 
     let mut sim = simulator_firing_only(ScheduleGroup::Base, None, due_at.to_jiff());
     sim.set_workers_online(false);
-    let simulated_waiting = sim.start(noop, Number { n: 1 }).send().unwrap().run_id();
+    let simulated_waiting = sim.start(noop, Number { n: 1 }).await.unwrap().run_id();
     sim.advance_by(Duration::from_secs(86_401)).await;
     assert_eq!(simulated(sim.run(simulated_waiting).unwrap()), engine_expired, "the run past its start_within");
     sim.set_workers_online(true);
@@ -147,13 +147,13 @@ async fn simulator_matches_the_engine() {
     engine_needs.push(engine_ended(pool, unmet).await);
 
     let mut sim_needs = Vec::new();
-    for started in [sim.start(done_recently, ()).send(), sim.start(needs_recent_success, Number { n: 1 }).send()] {
+    for started in [sim.start(done_recently, ()).await, sim.start(needs_recent_success, Number { n: 1 }).await] {
         let run = started.unwrap().run_id();
         sim.run_until_idle().await;
         sim_needs.push(simulated(sim.run(run).unwrap()));
     }
     sim.advance_by(Duration::from_secs(10)).await;
-    let simulated_unmet = sim.start(needs_recent_success, Number { n: 2 }).send().unwrap().run_id();
+    let simulated_unmet = sim.start(needs_recent_success, Number { n: 2 }).await.unwrap().run_id();
     sim.run_until_idle().await;
     sim_needs.push(simulated(sim.run(simulated_unmet).unwrap()));
     assert_eq!(sim_needs, engine_needs, "done_recently, then the need met, then not met");
@@ -161,7 +161,7 @@ async fn simulator_matches_the_engine() {
     // A backfill over two of the task's dates stops at the first, whose run fails.
     let (from, to): (Date, Date) = ("2030-01-01".parse().unwrap(), "2030-03-31".parse().unwrap());
     let request = BackfillRequest::new("fails_on_its_day", from, to);
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let backfill = started.id.expect("a backfill's id");
     let stopped = format!("SELECT state <> 'running' FROM downbeat.backfill WHERE backfill_id = {backfill}");
     eventually(pool, &stopped, SOON).await;
@@ -178,7 +178,7 @@ async fn simulator_matches_the_engine() {
     .unwrap();
 
     sim.use_real(fails_on_its_day);
-    let simulated_backfill = sim.backfill(fails_on_its_day, from..=to).send().unwrap();
+    let simulated_backfill = sim.backfill(fails_on_its_day, from..=to).await.unwrap();
     let ended = sim
         .advance_until(|sim| sim.backfill_state(simulated_backfill) != BackfillState::Running, Duration::from_secs(60))
         .await;

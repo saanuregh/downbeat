@@ -5,10 +5,8 @@
 
 use crate::support;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{
-    Page, PauseKind, PauseRequest, QueueView, QueuedBecause, RunStatus, RunView, RunsQuery, ScheduleView, TaskView,
-};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{PauseKind, PauseRequest, QueuedBecause, RunStatus, RunView, RunsQuery, TaskView};
 use support::Database;
 use support::rpc::{Rpc, local_rpc_without_worker};
 use uuid::Uuid;
@@ -166,7 +164,7 @@ fn expect(
 
 /// Our runs in a page, in its order; the server may have started others meanwhile.
 async fn listed(rpc: &Rpc) -> Vec<RunView> {
-    let page = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().limit(200))).await;
+    let page = rpc.call(methods::RunsList(RunsQuery::new().limit(200))).await;
     page.items.into_iter().filter(|view| (1..=14).any(|n| view.run_id == id(n))).collect()
 }
 
@@ -256,7 +254,7 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
     let views = listed(&rpc).await;
     assert_eq!(views.iter().map(said).collect::<Vec<_>>(), expected());
     for view in &views {
-        let mut single = rpc.call::<RunView>(Request::RunsGet { id: view.run_id }).await;
+        let mut single = rpc.call(methods::RunsGet { id: view.run_id }).await;
         assert!(single.detail.take().is_some(), "the single-run view has its detail");
         single.reason = masked(&single.reason);
         let mut listed = view.clone();
@@ -264,14 +262,14 @@ async fn a_list_says_why_each_unfinished_run_waits_and_agrees_with_the_single_ru
         assert_eq!(single, listed, "the list and the single-run view agree on {}", view.run_id);
     }
 
-    let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
+    let queues = rpc.call(methods::QueuesList {}).await;
     let counts = |name: &str| queues.iter().find(|queue| queue.name == name).unwrap().queued_because.clone();
     assert_eq!(counts("quick"), [(QueuedBecause::Paused, 1)].into());
     assert_eq!(counts("nobody_serves"), [(QueuedBecause::NoFreeWorker, 1)].into());
 
     let request = PauseRequest::new("all stop").until_resumed();
     let _: downbeat::rpc::types::Done =
-        rpc.call(Request::PausesAdd { kind: PauseKind::All, name: None, request, preview: false }).await;
+        rpc.call(methods::PausesAdd { kind: PauseKind::All, name: None, request }).await;
     let everything = "Held: paused by local until resumed (all stop).";
     for view in listed(&rpc).await {
         if view.status == RunStatus::Queued {
@@ -309,10 +307,10 @@ async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_
     .unwrap();
     let rpc = local_rpc_without_worker(&database).await;
 
-    let schedules_before = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
-    let tasks = rpc.call::<Vec<TaskView>>(Request::TasksList {}).await;
-    let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
-    let schedules_after = rpc.call::<Vec<ScheduleView>>(Request::SchedulesList { task: None }).await;
+    let schedules_before = rpc.call(methods::SchedulesList { task: None }).await;
+    let tasks = rpc.call(methods::TasksList {}).await;
+    let queues = rpc.call(methods::QueuesList {}).await;
+    let schedules_after = rpc.call(methods::SchedulesList { task: None }).await;
 
     let task = |name: &str| tasks.iter().find(|task| task.name == name).unwrap();
     assert_eq!(task("noop").expected_seconds, Some(10));
@@ -324,7 +322,7 @@ async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_
     assert!(task("expected_often").overdue);
     assert_eq!(tasks.iter().filter(|task| task.overdue).count(), 1);
     for name in ["noop", "counts", "echo", "expected_often", "sleeps"] {
-        let single = rpc.call::<TaskView>(Request::TasksGet { name: name.into() }).await;
+        let single = rpc.call(methods::TasksGet { name: name.into() }).await;
         assert_eq!(
             &TaskView { recent_dates: Vec::new(), ..single },
             task(name),
@@ -343,7 +341,7 @@ async fn the_tasks_and_queues_lists_show_each_ones_history_schedules_and_queued_
         }
     }
 
-    let runs = rpc.call::<Page<RunView>>(Request::RunsList(RunsQuery::new().limit(200))).await.items;
+    let runs = rpc.call(methods::RunsList(RunsQuery::new().limit(200))).await.items;
     for queue in &queues {
         let waiting: Vec<&RunView> =
             runs.iter().filter(|run| run.queue == queue.name && run.status == RunStatus::Queued).collect();
@@ -368,7 +366,7 @@ async fn a_queue_counts_every_queued_run_and_gives_reasons_for_the_500_that_wait
     support::seed_queued(&database, "noop", 600).await;
     let rpc = local_rpc_without_worker(&database).await;
 
-    let queues = rpc.call::<Vec<QueueView>>(Request::QueuesList {}).await;
+    let queues = rpc.call(methods::QueuesList {}).await;
 
     let default = queues.iter().find(|queue| queue.name == "default").unwrap();
     assert_eq!(default.queued, 600);
@@ -382,20 +380,16 @@ async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
     let database = Database::fresh().await;
     let rpc = local_rpc_without_worker(&database).await;
     let task = "expected_but_never_fires";
-    assert!(
-        !rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await.overdue,
-        "its schedule was registered just now"
-    );
+    assert!(!rpc.call(methods::TasksGet { name: task.into() }).await.overdue, "its schedule was registered just now");
 
     // Age registered_at by 25 hours so a scheduled 03:00 UTC occurrence has passed without a success.
     sqlx::query("UPDATE downbeat.schedule_state SET registered_at = registered_at - interval '25 hours'")
         .execute(&database.pool)
         .await
         .unwrap();
-    let listed =
-        rpc.call::<Vec<TaskView>>(Request::TasksList {}).await.into_iter().find(|view| view.name == task).unwrap();
+    let listed = rpc.call(methods::TasksList {}).await.into_iter().find(|view| view.name == task).unwrap();
     assert!(listed.overdue, "a scheduled occurrence passed since its schedule was registered");
-    let single = rpc.call::<TaskView>(Request::TasksGet { name: task.into() }).await;
+    let single = rpc.call(methods::TasksGet { name: task.into() }).await;
     assert_eq!(
         TaskView { recent_dates: Vec::new(), ..single },
         listed,

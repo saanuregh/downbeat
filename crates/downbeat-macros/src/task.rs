@@ -92,6 +92,24 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
             type Input = #input_type;
             type Output = #output_type;
             const NAME: &'static str = #name;
+
+            // Method lookup on the type as written picks `DerivedOutput` when the output implements
+            // `TaskData`, and `SerdeOutput`, which answers nothing, otherwise.
+            fn output_shape() -> ::downbeat::Shape {
+                #[allow(unused_imports)]
+                use ::downbeat::__private::{DerivedOutput as _, SerdeOutput as _};
+                (&::downbeat::__private::OutputType::<#output_type>::new())
+                    .output_shape()
+                    .unwrap_or_else(::downbeat::__private::whole_shape::<Self>)
+            }
+
+            fn output_identity(output: &#output_type) -> ::downbeat::__private::Value {
+                #[allow(unused_imports)]
+                use ::downbeat::__private::{DerivedOutput as _, SerdeOutput as _};
+                (&::downbeat::__private::OutputType::<#output_type>::new())
+                    .output_identity(output)
+                    .unwrap_or_else(|| ::downbeat::__private::whole_identity::<Self>(output))
+            }
         }
 
         #parents
@@ -379,7 +397,7 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
                 let run = ::downbeat::__private::test_run(run);
                 let asked_to_stop = ::downbeat::__private::asked_to_stop(&run);
                 ::std::boxed::Box::pin(async move {
-                    ::downbeat::__private::test_call(#test_input_value, asked_to_stop, |#test_input_parameter| {
+                    ::downbeat::__private::test_call::<Self, _>(#test_input_value, asked_to_stop, |#test_input_parameter| {
                         Self::call(#run_argument #date_argument #dry_run_argument #test_input #state_argument)
                     })
                     .await
@@ -397,7 +415,7 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
                     #decode
                     #state_get
                     let output = Self::call(#run_argument #date_argument #dry_run_argument #input_argument #state_argument).await?;
-                    ::downbeat::__private::encode_output(&output)
+                    ::downbeat::__private::encode_output::<Self>(&output)
                 })
             }
 

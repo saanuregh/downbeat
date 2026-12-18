@@ -1,7 +1,7 @@
 //! Every console page, and the live section a page re-fetches, over a month of history: the time
 //! of one request and the statements it runs.
 
-use downbeat::rpc::Request;
+use downbeat::rpc::methods;
 use downbeat::rpc::types::{Page, RunView, RunsQuery, TaskView};
 
 use super::{HISTORY_DAYS, RUNS_A_DAY, measure_calls};
@@ -15,11 +15,11 @@ async fn console_pages_over_a_month_of_history() {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let tasks: Vec<TaskView> = rpc.client.call_as(Request::TasksList {}).await.unwrap();
+    let tasks: Vec<TaskView> = rpc.client.call(methods::TasksList {}).await.unwrap();
     let tasks: Vec<String> = tasks.into_iter().map(|task| task.name).collect();
     seed_history(&database, &tasks, HISTORY_DAYS, RUNS_A_DAY).await;
     let history = format!("{} runs of {} tasks over {HISTORY_DAYS} days", HISTORY_DAYS * RUNS_A_DAY, tasks.len());
-    let newest: Page<RunView> = rpc.client.call_as(Request::RunsList(RunsQuery::new().limit(1))).await.unwrap();
+    let newest: Page<RunView> = rpc.client.call(methods::RunsList(RunsQuery::new().limit(1))).await.unwrap();
     let run = &newest.items[0];
     let console = Console::new(&rpc.base);
 

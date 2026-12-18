@@ -14,7 +14,7 @@ use crate::testing::TestRun;
 /// [`Date`](jiff::civil::Date) it holds: `date.year()`, and `*date` for the date itself.
 ///
 /// Only the engine makes one. In a test, give the run a date with
-/// [`TestRun::date`](crate::testing::TestRun::date).
+/// [`TestRun::for_date`](crate::testing::TestRun::for_date).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ForDate(Date);
 
@@ -41,5 +41,5 @@ pub fn run_date(run: &Run) -> ForDate {
 /// The date of a task's run in a test, for the code `#[task]` generates.
 #[doc(hidden)]
 pub fn test_date<J: Task, S>(run: &TestRun<J, S>) -> ForDate {
-    ForDate(run.for_date())
+    ForDate(run.date_of_run())
 }

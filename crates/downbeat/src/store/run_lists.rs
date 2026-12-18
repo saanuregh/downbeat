@@ -33,8 +33,8 @@ pub(crate) struct RunFilters<'a> {
 /// The columns a list shows, with an empty call log, no error chain or standard error, and a stand-in
 /// for a checkpoint that says only whether there is one; and the database's time.
 const LISTED_COLUMNS: &str = "run_id, task_name, queue, priority, status, due_at, started_by, schedule, chain_id,
-    parents, input, input_hash, for_date, turn_key, dry_run, ignore_conditions, without_children, calls, failures,
-    interruptions, '[]'::jsonb AS call_log, actor, created_at, started_at, reason, run_at, timeout_override, fence,
+    parents, input, input_hash, for_date, turn_key, joins_queued_work, dry_run, ignore_conditions, without_children,
+    calls, failures, interruptions, '[]'::jsonb AS call_log, actor, created_at, started_at, reason, run_at, timeout_override, fence,
     lease_owner, function_started_at, queued_because, progress,
     CASE WHEN checkpoint IS NOT NULL THEN 'true'::jsonb END AS checkpoint, finished_at, skipped_because,
     failed_because, NULL::text[] AS error_chain, output, NULL::text AS stderr_tail, warnings, marked_by, marked_at,

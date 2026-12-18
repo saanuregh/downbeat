@@ -438,7 +438,7 @@ async fn seeded_chaos_operations_preserve_engine_invariants() {
                 // Best-effort cancel of a previously started run (may already have ended).
                 if !all_ids.is_empty() {
                     let target = all_ids[rng.range(all_ids.len())];
-                    let _ = rpc.client.call(downbeat::rpc::Request::RunsCancel { id: target, preview: false }).await;
+                    let _ = rpc.client.call(downbeat::rpc::methods::RunsCancel { id: target }).await;
                 }
             }
             5 => {

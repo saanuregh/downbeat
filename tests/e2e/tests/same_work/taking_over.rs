@@ -5,8 +5,8 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::rpc::Request;
-use downbeat::rpc::types::{CalendarDay, RunStatus};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::RunStatus;
 use downbeat::{InAppClient, measure};
 use downbeat_e2e::*;
 use jiff::civil::Time;
@@ -182,40 +182,45 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, _) = today_s_window();
 
-    fire_today(pool, "at_midnight_without_a_window").await;
+    fire_today(pool, "has_a_schedule_window_at_midnight_without_a_window").await;
     let (run, _, _, waits, expires_at) = the_window_run(pool).await;
     let a_day_from_now = Timestamp::now() + SignedDuration::from_hours(24);
     assert!(
         !waits && expires_at > Some(a_day_from_now - SignedDuration::from_mins(1)),
         "the first schedule's run may start now and has its task's whole start_within: {expires_at:?}"
     );
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
 
     let (taken, schedule, due_at, waits, kept_expiry) = the_window_run(pool).await;
     assert_eq!(taken, run, "the second schedule's occurrence joined the queued run");
-    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"), "the run is the later occurrence's");
+    assert_eq!(
+        schedule.as_deref(),
+        Some("has_a_schedule_window_starts_by_the_evening"),
+        "the run is the later occurrence's"
+    );
     assert_eq!(due_at, midnight);
     assert!(!waits, "it still may start now");
     assert_eq!(kept_expiry, expires_at, "take-over keeps the later expiry");
-    let earlier = ("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned());
+    let earlier =
+        ("has_a_schedule_window_at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned());
     assert_eq!(no_runs(pool).await, vec![earlier], "only the earlier occurrence made no run");
 
     // Finished, the run is on the calendar under the occurrence it now belongs to.
     assert_eq!(expire(pool, firing(), run).await.0, "expired");
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call::<CalendarDay>(Request::CalendarGet { date: Some(utc_date(midnight)) }).await;
+    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_date(midnight)) }).await;
     let became = |schedule: &str| {
         let entry = calendar.entries.iter().find(|entry| entry.schedule == schedule && entry.at == midnight);
         entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{schedule}: {calendar:?}"))
     };
-    let earlier = became("at_midnight_without_a_window");
+    let earlier = became("has_a_schedule_window_at_midnight_without_a_window");
     assert_eq!((earlier.run_id, earlier.status), (run, RunStatus::Skipped), "{earlier:?}");
     assert!(
-        earlier.reason.contains("starts_by_the_evening") && earlier.reason.contains("00:00"),
+        earlier.reason.contains("has_a_schedule_window_starts_by_the_evening") && earlier.reason.contains("00:00"),
         "the reason names the occurrence that took the run over: {}",
         earlier.reason
     );
-    let later = became("starts_by_the_evening");
+    let later = became("has_a_schedule_window_starts_by_the_evening");
     assert_eq!((later.run_id, later.status), (run, RunStatus::Expired), "{later:?}");
 }
 
@@ -229,20 +234,25 @@ async fn a_quiet_schedule_joins_a_loud_run_while_a_loud_schedule_takes_over_a_qu
     let (midnight, end_of_the_day) = today_s_window();
 
     // Quiet -> loud: loud takes over.
-    fire_today(pool, "starts_by_the_evening_quietly").await;
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening_quietly").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     let (run, schedule, ..) = the_window_run(pool).await;
-    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"));
+    assert_eq!(schedule.as_deref(), Some("has_a_schedule_window_starts_by_the_evening"));
     assert_eq!(
         no_runs(pool).await,
-        vec![("starts_by_the_evening_quietly".to_owned(), midnight, run, "taken_over".to_owned())]
+        vec![(
+            "has_a_schedule_window_starts_by_the_evening_quietly".to_owned(),
+            midnight,
+            run,
+            "taken_over".to_owned()
+        )]
     );
     assert_eq!(expire(pool, firing(), run).await, ("expired".to_owned(), false));
 
     sqlx::query("DELETE FROM downbeat.occurrence_without_run").execute(pool).await.unwrap();
 
     // Loud -> quiet: quiet joins instead, preserving the loud schedule, its due_at, and its expiry.
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     let (loud_run, _, loud_due_at, _, loud_expiry) = the_window_run(pool).await;
     assert_eq!((loud_due_at, loud_expiry), (midnight, Some(end_of_the_day)));
     // Move the loud run's due_at earlier so the quiet occurrence is strictly later.
@@ -254,15 +264,24 @@ async fn a_quiet_schedule_joins_a_loud_run_while_a_loud_schedule_takes_over_a_qu
         .await
         .unwrap();
 
-    fire_today(pool, "starts_by_the_evening_quietly").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening_quietly").await;
     let (kept_run, schedule, due_at, _, expires_at) = the_window_run(pool).await;
     assert_eq!(kept_run, loud_run);
-    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"), "loud schedule keeps ownership");
+    assert_eq!(
+        schedule.as_deref(),
+        Some("has_a_schedule_window_starts_by_the_evening"),
+        "loud schedule keeps ownership"
+    );
     assert_eq!(due_at, earlier_due, "loud schedule's due_at stays linked for the calendar");
     assert_eq!(expires_at, Some(end_of_the_day));
     assert_eq!(
         no_runs(pool).await,
-        vec![("starts_by_the_evening_quietly".to_owned(), midnight, loud_run, "joined".to_owned())]
+        vec![(
+            "has_a_schedule_window_starts_by_the_evening_quietly".to_owned(),
+            midnight,
+            loud_run,
+            "joined".to_owned()
+        )]
     );
     assert_eq!(expire(pool, firing(), loud_run).await, ("expired".to_owned(), false));
 }
@@ -283,12 +302,12 @@ async fn a_scheduled_occurrence_that_joins_a_person_s_run_merges_into_it() {
         .unwrap()
         .run_id();
 
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     let (run, schedule, due_at, _, expires_at) = the_window_run(pool).await;
     assert_eq!((run, schedule), (started, None), "the run stays the person's");
     assert!(expires_at > Some(Timestamp::now() + SignedDuration::from_hours(23)), "it keeps its own expiry");
     assert!(due_at > midnight, "it keeps the later due time, the start's: {due_at}");
-    let joined = ("starts_by_the_evening".to_owned(), midnight, run, "joined".to_owned());
+    let joined = ("has_a_schedule_window_starts_by_the_evening".to_owned(), midnight, run, "joined".to_owned());
     assert_eq!(no_runs(pool).await, vec![joined]);
 }
 
@@ -300,7 +319,7 @@ async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, _) = today_s_window();
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     let (run, ..) = the_window_run(pool).await;
     // As if the run were for an occurrence of 11:00, later than the one that joins it.
     let later = midnight + SignedDuration::from_hours(11);
@@ -311,14 +330,14 @@ async fn an_earlier_occurrence_joins_a_queued_run_without_taking_it_over() {
         .await
         .unwrap();
 
-    fire_today(pool, "at_midnight_without_a_window").await;
+    fire_today(pool, "has_a_schedule_window_at_midnight_without_a_window").await;
     let (joined, schedule, due_at, ..) = the_window_run(pool).await;
     assert_eq!(
         (joined, schedule.as_deref(), due_at),
-        (run, Some("starts_by_the_evening"), later),
+        (run, Some("has_a_schedule_window_starts_by_the_evening"), later),
         "the run keeps its schedule and its later due time"
     );
-    let joined = ("at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned());
+    let joined = ("has_a_schedule_window_at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned());
     assert_eq!(no_runs(pool).await, vec![joined]);
 }
 
@@ -340,12 +359,13 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, _) = today_s_window();
-    fire_today(pool, "at_midnight_without_a_window").await;
+    fire_today(pool, "has_a_schedule_window_at_midnight_without_a_window").await;
     let (run, ..) = the_window_run(pool).await;
 
     // Each firing pass locks the due schedules it fires, so the second pass gets only the schedule
     // this test holds until the first pass has locked the other and waits for the run.
-    let (one, other) = ("starts_by_the_evening", "starts_by_the_evening_quietly");
+    let (one, other) =
+        ("has_a_schedule_window_starts_by_the_evening", "has_a_schedule_window_starts_by_the_evening_quietly");
     due_today(pool, &[one, other]).await;
     let mut holds_the_run = pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1 FOR UPDATE")
@@ -380,7 +400,12 @@ async fn two_schedules_firing_at_once_take_over_the_run_one_after_the_other() {
     assert_eq!(schedule.as_deref(), Some(one), "loud schedule owns the run regardless of arrival order");
     let recorded = no_runs(pool).await;
     assert_eq!(recorded.len(), 2, "each other occurrence recorded once: {recorded:?}");
-    assert!(recorded.contains(&("at_midnight_without_a_window".to_owned(), midnight, run, "taken_over".to_owned())));
+    assert!(recorded.contains(&(
+        "has_a_schedule_window_at_midnight_without_a_window".to_owned(),
+        midnight,
+        run,
+        "taken_over".to_owned()
+    )));
     assert!(
         recorded.contains(&(other.to_owned(), midnight, run, "joined".to_owned()))
             || recorded.contains(&(other.to_owned(), midnight, run, "taken_over".to_owned())),
@@ -396,7 +421,7 @@ async fn a_manual_start_joining_a_scheduled_run_preserves_its_due_at() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, _) = today_s_window();
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     let (run, ..) = the_window_run(pool).await;
     let earlier_due = midnight - SignedDuration::from_mins(5);
     sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
@@ -417,7 +442,7 @@ async fn a_manual_start_joining_a_scheduled_run_preserves_its_due_at() {
 
     let (kept_run, schedule, due_at, ..) = the_window_run(pool).await;
     assert_eq!(kept_run, run);
-    assert_eq!(schedule.as_deref(), Some("starts_by_the_evening"));
+    assert_eq!(schedule.as_deref(), Some("has_a_schedule_window_starts_by_the_evening"));
     assert_eq!(due_at, earlier_due, "manual join must not overwrite a scheduled run's due_at");
 }
 
@@ -429,7 +454,7 @@ async fn a_scheduled_occurrence_that_joins_a_claimed_run_merges_into_it() {
     let pool = &database.pool;
     measure::register_schedules(pool, firing()).await.unwrap();
     let (midnight, _) = today_s_window();
-    fire_today(pool, "starts_by_the_evening").await;
+    fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     let (run, ..) = the_window_run(pool).await;
     let earlier_due = midnight - SignedDuration::from_mins(5);
     sqlx::query("UPDATE downbeat.run SET due_at = $2 WHERE run_id = $1")
@@ -441,15 +466,15 @@ async fn a_scheduled_occurrence_that_joins_a_claimed_run_merges_into_it() {
     let claimed = measure::claim(pool, "default", &["has_a_schedule_window".to_owned()]).await.unwrap();
     assert_eq!(claimed.map(|(id, _)| id), Some(run));
 
-    fire_today(pool, "at_midnight_without_a_window").await;
+    fire_today(pool, "has_a_schedule_window_at_midnight_without_a_window").await;
     let (joined, schedule, due_at, ..) = the_window_run(pool).await;
     assert_eq!(
         (joined, schedule.as_deref(), due_at),
-        (run, Some("starts_by_the_evening"), earlier_due),
+        (run, Some("has_a_schedule_window_starts_by_the_evening"), earlier_due),
         "a claimed run keeps both its schedule and its due_at"
     );
     assert_eq!(
         no_runs(pool).await,
-        vec![("at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned())]
+        vec![("has_a_schedule_window_at_midnight_without_a_window".to_owned(), midnight, run, "joined".to_owned())]
     );
 }

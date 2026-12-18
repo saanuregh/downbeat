@@ -1,7 +1,9 @@
 //! `Definition`: the complete description of one product's task system.
 
+use std::convert::Infallible;
 use std::fmt::Display;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,27 +51,26 @@ impl<S> std::fmt::Debug for Definition<S> {
 impl Definition {
     /// A definition whose schedules are written in this IANA time zone, such as `"Asia/Kolkata"` or
     /// `"UTC"`, and whose tasks take no state. There is no implicit UTC.
-    pub fn without_state(zone: &str) -> Self {
-        Definition::new(zone, || async { Ok::<_, std::convert::Infallible>(()) })
+    pub fn new(zone: &str) -> Self {
+        Definition::with_state(zone, || async {})
     }
 }
 
 impl<S: Send + Sync + 'static> Definition<S> {
     /// A definition whose schedules are written in this IANA time zone, such as `"Asia/Kolkata"` or
-    /// `"UTC"`, and whose tasks may take `&S`, built by `state`. There is no implicit UTC.
+    /// `"UTC"`, and whose tasks may take `&S`. There is no implicit UTC.
     ///
-    /// `state` runs lazily, at most once per process, when a task that takes the state is first
-    /// called there; never in the server, `check`, or a process that only builds the definition.
-    /// When it fails, that call fails as an error with its text, and the next call tries again.
-    pub fn new<F, Fut, E>(zone: &str, state: F) -> Self
+    /// `build` is an async function or closure that returns the state, or a `Result` of it. It runs
+    /// lazily, at most once per process, when a task that takes the state is first called there;
+    /// never in the server, `check`, or a process that only builds the definition. When it fails,
+    /// that call fails as an error with its text, and the next call tries again.
+    pub fn with_state<B, M>(zone: &str, build: B) -> Self
     where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<S, E>> + Send + 'static,
-        E: Display,
+        B: BuildsState<S, M>,
     {
         Definition {
             zone: zone.to_owned(),
-            state: Arc::new(LazyState::new(state)),
+            state: Arc::new(build.into_lazy_state()),
             pipelines: Vec::new(),
             on_event: None,
             log_link: None,
@@ -82,26 +83,33 @@ impl<S: Send + Sync + 'static> Definition<S> {
 
 impl<S> Definition<S> {
     /// The engine's timings, when the defaults do not fit.
-    pub fn settings(&mut self, settings: Settings) {
+    #[must_use]
+    pub fn settings(mut self, settings: Settings) -> Self {
         self.settings = settings;
+        self
     }
 
     /// Whether processes bring the `downbeat` schema up to date when they connect: automatically
     /// (the default), or only through a separate step, `<binary> migrate` or [`crate::migrate`].
-    pub fn migrations(&mut self, migrations: Migrations) {
+    #[must_use]
+    pub fn migrations(mut self, migrations: Migrations) -> Self {
         self.migrations = migrations;
+        self
     }
 
     /// A pipeline: a named group of tasks written in one function, or in a closure that captures
     /// what the product's deployment needs, such as which schedules it has.
-    pub fn pipeline(&mut self, name: &str, pipeline: impl Fn(&mut Pipeline<S>) + Send + Sync + 'static) {
+    #[must_use]
+    pub fn pipeline(mut self, name: &str, pipeline: impl Fn(&mut Pipeline<S>) + Send + Sync + 'static) -> Self {
         self.pipelines.push((name.to_owned(), Arc::new(pipeline)));
+        self
     }
 
     /// Called for every finished run and every event (a lost worker, an overdue task, dropped
     /// occurrences), at least once. The callback returns nothing, or a `Result` whose
     /// error is retried five minutes later.
-    pub fn on_event<F, Fut>(&mut self, callback: F)
+    #[must_use]
+    pub fn on_event<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(EventDelivery) -> Fut + Send + Sync + 'static,
         Fut: Future + Send + 'static,
@@ -111,31 +119,83 @@ impl<S> Definition<S> {
             let called = callback(delivery);
             Box::pin(async move { called.await.into_result() })
         }));
+        self
     }
 
     /// A link to the product's log system for each run, with `{run_id}` replaced.
-    pub fn log_link(&mut self, template: &str) {
+    #[must_use]
+    pub fn log_link(mut self, template: &str) -> Self {
         self.log_link = Some(template.to_owned());
+        self
     }
 
     /// Copy these variables from the worker's environment into every program a task runs, beside
     /// the names each program passes itself.
-    pub fn pass_env<I, N>(&mut self, names: I)
+    #[must_use]
+    pub fn pass_env<I, N>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = N>,
         N: Into<String>,
     {
         self.program_env.pass.extend(names.into_iter().map(Into::into));
+        self
     }
 
     /// The same as [`Definition::pass_env`], for variables whose values downbeat hides wherever a
     /// program's standard output and standard error go, as `Program::pass_secret_env` does.
-    pub fn pass_secret_env<I, N>(&mut self, names: I)
+    #[must_use]
+    pub fn pass_secret_env<I, N>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = N>,
         N: Into<String>,
     {
         self.program_env.secret.extend(names.into_iter().map(Into::into));
+        self
+    }
+}
+
+/// What [`Definition::with_state`] takes: an async function or closure that returns the state, or
+/// a `Result` of it. `M` tells the two shapes apart and is always inferred. Unexported, so no
+/// product implements or names it.
+#[doc(hidden)]
+pub trait BuildsState<S, M> {
+    /// The state's lazy holder, which runs this builder on first use.
+    fn into_lazy_state(self) -> LazyState<S>;
+}
+
+/// The marker of a builder that returns the state itself.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ReturnsState;
+
+/// The marker of a builder that returns a `Result` of the state, with its error type.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ReturnsResult<E>(PhantomData<E>);
+
+impl<S, F, Fut> BuildsState<S, ReturnsState> for F
+where
+    S: Send + Sync + 'static,
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = S> + Send + 'static,
+{
+    fn into_lazy_state(self) -> LazyState<S> {
+        LazyState::new(move || {
+            let building = self();
+            async move { Ok::<_, Infallible>(building.await) }
+        })
+    }
+}
+
+impl<S, E, F, Fut> BuildsState<S, ReturnsResult<E>> for F
+where
+    S: Send + Sync + 'static,
+    E: Display,
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<S, E>> + Send + 'static,
+{
+    fn into_lazy_state(self) -> LazyState<S> {
+        LazyState::new(self)
     }
 }
 
@@ -197,7 +257,7 @@ pub struct Settings {
     /// The time the platform allows between SIGTERM and SIGKILL. On shutdown a worker waits for
     /// functions to end on their own for what is left of it after `time_to_stop` and five seconds
     /// to release its runs.
-    pub stop_within: Duration,
+    pub shutdown_within: Duration,
     /// How often servers and workers look for work.
     pub poll: Duration,
     /// How often a server checks watched tasks for overdue runs.
@@ -220,7 +280,7 @@ impl Settings {
         heartbeat: Duration::from_secs(15),
         lease: Duration::from_secs(180),
         time_to_stop: Duration::from_secs(10),
-        stop_within: Duration::from_secs(30),
+        shutdown_within: Duration::from_secs(30),
         poll: Duration::from_secs(1),
         watch_every: Duration::from_secs(30),
         child_ready_within: Duration::from_secs(60),
@@ -247,18 +307,18 @@ impl Settings {
         lease.into_iter().chain(zero).collect()
     }
 
-    /// On shutdown, how long a worker waits for functions to end on their own: what `stop_within`
+    /// On shutdown, how long a worker waits for functions to end on their own: what `shutdown_within`
     /// leaves after `time_to_stop` and the release time.
     pub(crate) fn drain(&self) -> Duration {
-        self.stop_within.saturating_sub(self.time_to_stop + Self::RELEASE_TIME)
+        self.shutdown_within.saturating_sub(self.time_to_stop + Self::RELEASE_TIME)
     }
 
     /// Why a worker cannot start with these settings, if it cannot.
     pub(crate) fn shutdown_problem(&self) -> Option<String> {
         self.drain().is_zero().then(|| {
             format!(
-                "stop_within ({:?}) leaves no time to drain after time_to_stop ({:?}) and release ({:?})",
-                self.stop_within,
+                "shutdown_within ({:?}) leaves no time to drain after time_to_stop ({:?}) and release ({:?})",
+                self.shutdown_within,
                 self.time_to_stop,
                 Self::RELEASE_TIME
             )

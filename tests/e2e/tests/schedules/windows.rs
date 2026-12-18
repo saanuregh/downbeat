@@ -55,12 +55,12 @@ async fn a_run_past_its_schedule_s_start_by_expires_and_alerts_unless_that_sched
     let today = utc_today();
     let end_of_the_day = utc_at(today, Time::new(23, 59, 59, 0).unwrap());
 
-    let (run, due_at, expires_at) = fire_today(pool, "starts_by_the_evening").await;
+    let (run, due_at, expires_at) = fire_today(pool, "has_a_schedule_window_starts_by_the_evening").await;
     assert_eq!(due_at, utc_midnight(today), "due at the occurrence");
     assert_eq!(expires_at, Some(end_of_the_day), "the schedule's start_by is the run's expiry");
     assert_eq!(expire(pool, run).await, ("expired".to_owned(), false), "a missed start alerts");
 
-    let (run, _, expires_at) = fire_today(pool, "starts_by_the_evening_quietly").await;
+    let (run, _, expires_at) = fire_today(pool, "has_a_schedule_window_starts_by_the_evening_quietly").await;
     assert_eq!(expires_at, Some(end_of_the_day));
     assert_eq!(expire(pool, run).await, ("expired".to_owned(), true), "its schedule says .expire_quietly()");
 
@@ -75,17 +75,18 @@ async fn catching_up_stops_at_an_occurrence_past_its_schedule_s_start_by() {
     let database = registered().await;
     let pool = &database.pool;
     // Missed since yesterday: today's midnight occurrence had to start by a second after it.
-    due_only(pool, &["starts_by_midnight"], Timestamp::now() - SignedDuration::from_hours(24)).await;
+    due_only(pool, &["has_a_schedule_window_starts_by_midnight"], Timestamp::now() - SignedDuration::from_hours(24))
+        .await;
     fire(pool).await;
 
     let runs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'starts_by_midnight'",
+        "SELECT count(*) FROM downbeat.run WHERE finished_at IS NULL AND schedule = 'has_a_schedule_window_starts_by_midnight'",
     )
     .fetch_one(pool)
     .await
     .unwrap();
     assert_eq!(runs, 0, "its latest start has passed, so the occurrence makes no run");
-    let dropped = events(pool, "starts_by_midnight", "occurrences_dropped").await;
+    let dropped = events(pool, "has_a_schedule_window_starts_by_midnight", "occurrences_dropped").await;
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(dropped[0]["count"], 1, "{dropped:?}");
 }

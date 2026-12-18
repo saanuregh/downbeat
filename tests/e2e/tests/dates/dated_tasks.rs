@@ -6,7 +6,7 @@ use crate::support;
 
 use downbeat::measure;
 use downbeat::rpc::types::{BackfillRequest, Done, ErrorCode, Started};
-use downbeat::rpc::{Code, Request};
+use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::Text;
 use downbeat_e2e::{ScheduleGroup, definition_for};
 use jiff::Span;
@@ -38,7 +38,7 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_date_its_rule_choos
     let database = Database::fresh().await;
     let pool = &database.pool;
     measure::register_schedules(pool, definition_for(ScheduleGroup::Firing)).await.unwrap();
-    let schedules = ["dated_today", "dated_previous"];
+    let schedules = ["dated_clock_dated_today", "dated_clock_dated_previous"];
     sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
         .bind(&schedules[..])
         .execute(pool)
@@ -64,8 +64,8 @@ async fn a_scheduled_run_is_for_its_occurrence_s_date_or_the_date_its_rule_choos
     // before that.
     let previous = utc_today().checked_sub(Span::new().days(2)).unwrap();
     assert_eq!(runs.len(), 2, "the same input on two dates is not joined: {runs:?}");
-    assert_eq!((runs[0].0.as_str(), runs[0].1.to_jiff()), ("dated_previous", previous), "{runs:?}");
-    assert_eq!((runs[1].0.as_str(), runs[1].1.to_jiff()), ("dated_today", utc_today()), "{runs:?}");
+    assert_eq!((runs[0].0.as_str(), runs[0].1.to_jiff()), ("dated_clock_dated_previous", previous), "{runs:?}");
+    assert_eq!((runs[1].0.as_str(), runs[1].1.to_jiff()), ("dated_clock_dated_today", utc_today()), "{runs:?}");
     assert!(runs[0].2 && runs[1].2, "both are covered by the same-work rule, each for its own date: {runs:?}");
 }
 
@@ -173,11 +173,11 @@ async fn a_latest_date_only_task_skips_a_date_older_than_one_that_ran_and_refuse
     );
 
     let request = BackfillRequest::new("latest_only", yesterday, yesterday);
-    let refused = rpc.refused(Request::BackfillsStart { request, preview: false }).await;
+    let refused = rpc.refused(methods::BackfillsStart { request }).await;
     assert_eq!(refusal(&refused), BAD_REQUEST, "{refused}");
 
     let centuries = BackfillRequest::new("echo", date("2000-01-01"), date("2199-12-31")).input(json!({ "text": "x" }));
-    let refused = rpc.refused(Request::BackfillsStart { request: centuries, preview: true }).await;
+    let refused = rpc.refused(methods::BackfillsStart { request: centuries }.into_preview()).await;
     assert_eq!(refusal(&refused), BAD_REQUEST, "a range of two centuries: {refused}");
 }
 
@@ -215,7 +215,7 @@ async fn a_task_whose_function_takes_no_date_is_backfilled_one_date_at_a_time() 
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
     let request = BackfillRequest::new("echo", date("2030-01-03"), date("2030-01-04")).input(json!({ "text": "x" }));
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
@@ -238,7 +238,7 @@ async fn a_backfill_of_a_linked_child_runs_each_valid_date_in_order_with_the_inp
     let rpc = local_rpc(&database).await;
     let request =
         BackfillRequest::new("dated_child", date("2030-01-01"), date("2030-01-06")).input(json!({ "text": "x" }));
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
@@ -261,7 +261,7 @@ async fn a_follower_without_dates_backfills_every_date_its_parent_s_rule_turns_o
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
     let request = BackfillRequest::new("every_date_follower", date("2030-01-01"), date("2030-01-04"));
-    let started: Done = rpc.call(Request::BackfillsStart { request, preview: false }).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 

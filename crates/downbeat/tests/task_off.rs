@@ -28,8 +28,8 @@ fn backups(pipeline: &mut Pipeline) {
 
 /// A deployment where both are off; both being off, the need is fine.
 fn staging() -> Definition {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("backups", backups);
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("backups", backups);
     definition
 }
 
@@ -58,8 +58,8 @@ fn check_shows_an_off_task_and_skips_its_schedules_year_ahead() {
 
 #[test]
 fn a_task_that_is_on_cannot_need_an_off_task_done_within_a_time() {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("backups", |pipeline| {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("backups", |pipeline| {
         pipeline.task(backs_up).off_if(true, PRODUCTION_ONLY);
         pipeline.task(checks_backup).needs(backs_up.done_within(1.days()));
     });
@@ -74,8 +74,8 @@ fn a_task_that_is_on_cannot_need_an_off_task_done_within_a_time() {
 
 #[test]
 fn a_false_condition_leaves_the_task_on() {
-    let mut definition = Definition::without_state("UTC");
-    definition.pipeline("backups", |pipeline| {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("backups", |pipeline| {
         pipeline.task(backs_up).off_if(false, PRODUCTION_ONLY);
         pipeline.task(checks_backup).needs(backs_up.done_within(1.days()));
     });
