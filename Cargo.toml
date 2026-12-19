@@ -41,7 +41,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 syn = { version = "3", features = ["full", "extra-traits"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
-maud = { version = "0.27", features = ["axum"] }
+maud = { version = "0.28", features = ["axum"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
