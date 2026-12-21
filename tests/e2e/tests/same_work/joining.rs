@@ -10,8 +10,8 @@ use downbeat_e2e::*;
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use support::rpc::{fresh_local_rpc, input, local_rpc, local_rpc_in};
-use support::schedules::{fire_today, firing, register};
-use support::{Database, SOON, finished, utc_date, utc_today};
+use support::schedules::{calendar_run, fire_today, firing, register};
+use support::{Database, SOON, finished, utc_today};
 use uuid::Uuid;
 
 fn sha256(text: &str) -> String {
@@ -192,13 +192,7 @@ async fn a_joined_scheduled_request_shows_only_in_the_calendar_and_goes_after_tw
     assert!(delivered.is_empty(), "no finished run was delivered: {delivered:?}");
 
     let (due_at, _) = requests[0];
-    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_date(due_at)) }).await;
-    let entry = calendar
-        .entries
-        .iter()
-        .find(|entry| entry.schedule == "ticker" && entry.at == due_at)
-        .expect("the occurrence is on the calendar");
-    let run = entry.run.as_ref().expect("the calendar shows where the occurrence went");
+    let run = calendar_run(&rpc, "ticker", due_at).await;
     assert_eq!((run.run_id, run.status), (held, RunStatus::Queued), "{run:?}");
     assert!(run.reason.starts_with("Joined run "), "{run:?}");
 

@@ -6,13 +6,15 @@ use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, CalendarDay, Done, ErrorCode, OverrideRequest, OverrideView, Page, PageRequest,
+    BackfillRequest, BackfillView, CalendarEntry, Done, ErrorCode, OverrideRequest, OverrideView, Page, PageRequest,
+    ScheduleDayState,
 };
 use downbeat::rpc::{Code, methods};
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use support::rpc::{Rpc, local_rpc_in, refusal};
+use support::schedules::{occurrences, schedule_days};
 use support::{Database, SOON, date, eventually, utc_at, utc_date};
 
 /// Saves an override; answers its new ids.
@@ -55,25 +57,27 @@ async fn an_off_override_lists_the_date_as_a_day_off() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-31");
-    let times = |calendar: &CalendarDay| -> Vec<String> {
-        calendar
-            .entries
+    let times = |entries: &[CalendarEntry]| -> Vec<String> {
+        entries
             .iter()
             .filter(|entry| entry.schedule == "on_the_31st_three_times_on_the_31st")
             .map(|entry| TimeZone::UTC.to_datetime(entry.at).strftime("%H:%M").to_string())
             .collect()
     };
-    let normal = rpc.call(methods::CalendarGet { date: Some(day) }).await;
+    let normal = occurrences(&rpc, day, None).await;
     assert_eq!(times(&normal), ["09:00", "09:30", "10:00"]);
 
     add_override(&rpc, &request("on_the_31st_three_times_on_the_31st", day, "exchange holiday")).await;
-    let off = rpc.call(methods::CalendarGet { date: Some(day) }).await;
-    assert!(times(&off).is_empty(), "{:?}", off.entries);
-    let reasons: Vec<_> = off
-        .days_off
-        .iter()
+    let off = occurrences(&rpc, day, None).await;
+    assert!(times(&off).is_empty(), "{off:?}");
+    let reasons: Vec<_> = schedule_days(&rpc, day, 200)
+        .await
+        .into_iter()
         .filter(|row| row.schedule == "on_the_31st_three_times_on_the_31st")
-        .map(|row| row.reason.as_str())
+        .filter_map(|row| match row.day {
+            ScheduleDayState::Off { reason } => Some(reason),
+            _ => None,
+        })
         .collect();
     assert_eq!(reasons, ["exchange holiday (dated override)"]);
 }
@@ -191,16 +195,17 @@ async fn the_calendar_lists_a_schedule_whose_dates_rule_fails_as_off_and_shows_t
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let day = date("2030-01-31");
     // One failing dates rule does not fail the calendar.
-    let calendar: CalendarDay = rpc.call(methods::CalendarGet { date: Some(day) }).await;
+    let days = schedule_days(&rpc, day, 200).await;
 
-    let off = calendar
-        .days_off
+    let off = days
         .iter()
         .find(|off| off.schedule == "on_a_panicking_rule_dates_rule_panics")
         .expect("on_a_panicking_rule_dates_rule_panics");
-    assert!(off.reason.starts_with("Its day could not be planned"), "{}", off.reason);
+    let ScheduleDayState::Off { reason } = &off.day else { panic!("{off:?}") };
+    assert!(reason.starts_with("Its day could not be planned"), "{reason}");
+    let others = occurrences(&rpc, day, None).await;
     assert!(
-        calendar.entries.iter().any(|entry| entry.schedule == "on_the_31st_three_times_on_the_31st"),
+        others.iter().any(|entry| entry.schedule == "on_the_31st_three_times_on_the_31st"),
         "other schedules still show"
     );
 }

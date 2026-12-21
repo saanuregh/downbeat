@@ -6,7 +6,7 @@ use crate::support;
 
 use downbeat::InAppClient;
 use downbeat::rpc::methods;
-use downbeat::rpc::types::{CalendarDay, Report, StartRequest};
+use downbeat::rpc::types::{PageRequest, Report, StartRequest};
 use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::{definition, tells_today};
 use jiff::Timestamp;
@@ -89,7 +89,7 @@ async fn the_calendar_defaults_to_today_in_the_definitions_zone() {
     let rpc = in_zone(&database, ScheduleGroup::Base, zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
-        let day: CalendarDay = rpc.call(methods::CalendarGet { date: None }).await;
+        let day = rpc.call(methods::CalendarSchedules { date: None, page: PageRequest::new() }).await;
         if local_today(&database, zone).await != today {
             continue;
         }

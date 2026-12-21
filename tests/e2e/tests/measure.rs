@@ -9,9 +9,14 @@ use crate::support;
 
 use std::time::{Duration, Instant};
 
+use jiff::{SignedDuration, Timestamp};
+
 use downbeat::InAppClient;
 use downbeat::rpc::methods;
-use downbeat::rpc::types::{CalendarDay, Page, QueueView, RunStatus, RunView, RunsQuery, ScheduleView, TaskView};
+use downbeat::rpc::types::{
+    CalendarEntry, CalendarPage, Page, PageRequest, QueueView, RunStatus, RunView, RunsQuery, ScheduleDay,
+    ScheduleView, TaskView,
+};
 use downbeat_e2e::*;
 use support::rpc::{Rpc, local_rpc_with, local_rpc_without_worker};
 use support::{
@@ -200,15 +205,20 @@ async fn a_page_of_a_hundred_queued_runs() {
     .await;
 }
 
-/// The test product with `count` schedules every minute, every tenth paused, once the server has
-/// fired them all at start and is quiet.
-async fn with_measured_schedules(count: usize) -> (Database, Rpc) {
+/// The test product with `count` schedules every minute, every tenth paused, and `every_second`
+/// schedules every second, none paused, once the server has fired the every-minute ones at start
+/// and is quiet.
+async fn with_measured_schedules(count: usize, every_second: usize) -> (Database, Rpc) {
     let database = Database::fresh().await;
     let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
-    let schedules = count.to_string();
-    let rpc =
-        local_rpc_with(&database, &["server"], ScheduleGroup::Measured, &[("E2E_MEASURED_SCHEDULES", &schedules)])
-            .await;
+    let (schedules, every_second) = (count.to_string(), every_second.to_string());
+    let rpc = local_rpc_with(
+        &database,
+        &["server"],
+        ScheduleGroup::Measured,
+        &[("E2E_MEASURED_SCHEDULES", &schedules), ("E2E_MEASURED_EVERY_SECOND", &every_second)],
+    )
+    .await;
     // Written directly: one statement, rather than a call per pause.
     sqlx::query(
         "INSERT INTO downbeat.pause (kind, name, paused_by, note)
@@ -255,7 +265,7 @@ async fn measure_calls(database: &Database, name: &str, samples: usize, mut call
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_schedules_list() {
     for count in [100, 1000] {
-        let (database, rpc) = with_measured_schedules(count).await;
+        let (database, rpc) = with_measured_schedules(count, 0).await;
         let client = &rpc.client;
         measure_calls(&database, &format!("schedules.list, {count} schedules"), 200, async || {
             let list: Vec<ScheduleView> = client.call(methods::SchedulesList { task: None }).await.unwrap();
@@ -270,13 +280,18 @@ async fn the_schedules_list() {
 }
 
 /// A finished run for every minute of today so far of each of the first `count` every-minute
-/// schedules, as a day of firing leaves them.
-async fn seed_todays_occurrences(database: &Database, count: usize) {
+/// schedules, and for every second of today so far of the `every_second` every-second ones, as a
+/// day of firing leaves them.
+async fn seed_todays_occurrences(database: &Database, count: usize, every_second: usize) {
     sqlx::query(
         "WITH o AS MATERIALIZED (
               SELECT gen_random_uuid() AS chain_id, 'on_many_schedules_every_minute_' || n AS schedule, due
                 FROM generate_series(0, $1 - 1) AS n
-               CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 minute', interval '1 minute') AS due),
+               CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 minute', interval '1 minute') AS due
+              UNION ALL
+              SELECT gen_random_uuid(), 'on_many_schedules_every_second_' || n, due
+                FROM generate_series(0, $2 - 1) AS n
+               CROSS JOIN generate_series(date_trunc('day', now()), now() - interval '1 second', interval '1 second') AS due),
               c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
                     SELECT chain_id, 'measured', 'on_many_schedules', due FROM o)
          INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id,
@@ -286,25 +301,57 @@ async fn seed_todays_occurrences(database: &Database, count: usize) {
            FROM o",
     )
     .bind(i32::try_from(count).unwrap())
+    .bind(i32::try_from(every_second).unwrap())
     .execute(&database.pool)
     .await
     .unwrap();
     sqlx::query("ANALYZE downbeat.chain, downbeat.run").execute(&database.pool).await.unwrap();
 }
 
+/// The calendar's two reads at 10 and 100 every-minute schedules, each with one every-second
+/// schedule, today's runs and a month of history: the first page of `calendar.schedules`, of
+/// `calendar.occurrences`, and of the every-second schedule's occurrences a minute ago, late in its
+/// day. Each answer is checked to stay small, far under the client's limit on an answer.
 #[tokio::test]
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_calendar() {
     for (count, samples) in [(10, 200), (100, 50)] {
-        let (database, rpc) = with_measured_schedules(count).await;
+        let (database, rpc) = with_measured_schedules(count, 1).await;
         let client = &rpc.client;
         seed_history(&database, &["noop".to_owned()], HISTORY_DAYS, RUNS_A_DAY).await;
-        seed_todays_occurrences(&database, count).await;
+        seed_todays_occurrences(&database, count, 1).await;
         let today = support::utc_today();
-        let name = format!("calendar.get, {count} schedules every minute, today's runs and a month of history");
-        measure_calls(&database, &name, samples, async || {
-            let day: CalendarDay = client.call(methods::CalendarGet { date: Some(today) }).await.unwrap();
-            assert!(day.entries.len() >= count * 1440, "{}", day.entries.len());
+        let setting =
+            format!("{count} schedules every minute and one every second, today's runs and a month of history");
+        measure_calls(&database, &format!("calendar.schedules, first page, {setting}"), samples, async || {
+            let call = methods::CalendarSchedules { date: Some(today), page: PageRequest::new() };
+            let days: CalendarPage<ScheduleDay> = client.call(call).await.unwrap();
+            assert!(days.items.len() >= (count + 1).min(50), "{}", days.items.len());
+            assert!(serde_json::to_vec(&days).unwrap().len() < 1 << 20);
+        })
+        .await;
+        measure_calls(&database, &format!("calendar.occurrences, first page, {setting}"), samples, async || {
+            let call = methods::CalendarOccurrences {
+                date: Some(today),
+                schedule: None,
+                from: None,
+                page: PageRequest::new(),
+            };
+            let entries: CalendarPage<CalendarEntry> = client.call(call).await.unwrap();
+            assert_eq!(entries.items.len(), 50);
+        })
+        .await;
+        let a_minute_ago = Timestamp::now() - SignedDuration::from_mins(1);
+        let late = format!("calendar.occurrences, the every-second schedule a minute ago, {setting}");
+        measure_calls(&database, &late, samples, async || {
+            let call = methods::CalendarOccurrences {
+                date: Some(today),
+                schedule: Some("on_many_schedules_every_second_0".to_owned()),
+                from: Some(a_minute_ago),
+                page: PageRequest::new().limit(200),
+            };
+            let entries: CalendarPage<CalendarEntry> = client.call(call).await.unwrap();
+            assert!(entries.items.iter().take(55).all(|entry| entry.run.is_some()), "{entries:?}");
         })
         .await;
     }

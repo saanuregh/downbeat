@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::humanize;
-use crate::console::components::{Clock, data_table, heading, pager, path_segment};
+use crate::console::components::{CURSOR, Clock, data_table, heading, pager, path_segment};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::rpc::types::{AuditEntry, PageRequest};
 
@@ -58,7 +58,7 @@ async fn audit(ctx: PageCtx, query: Result<Query<AuditQuery>, QueryRejection>) -
                 }
             }
         }))
-        (pager(page.address(), next.as_deref()))
+        (pager(page.address(), CURSOR, next.as_deref()))
     })
 }
 

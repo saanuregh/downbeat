@@ -237,11 +237,16 @@ impl NoRunBecause {
         }
     }
 
+    const ALL: [NoRunBecause; 3] = [NoRunBecause::Joined, NoRunBecause::TakenOver, NoRunBecause::AlreadyDone];
+
     /// Reads a stored word; `None` for one a newer build wrote, which this build does not know.
     fn from_stored(word: &str) -> Option<Self> {
-        [NoRunBecause::Joined, NoRunBecause::TakenOver, NoRunBecause::AlreadyDone]
-            .into_iter()
-            .find(|because| because.as_str() == word)
+        Self::ALL.into_iter().find(|because| because.as_str() == word)
+    }
+
+    /// Every word this build knows, for a statement that leaves out the ones it does not.
+    pub(crate) fn known_words() -> Vec<&'static str> {
+        Self::ALL.map(Self::as_str).to_vec()
     }
 }
 
@@ -262,26 +267,24 @@ pub(crate) struct NoRun {
 type NoRunRow =
     (String, jiff_sqlx::Timestamp, Uuid, jiff_sqlx::Timestamp, String, Option<String>, Option<jiff_sqlx::Timestamp>);
 
-/// The requests of each schedule due between its first and last time that made no run, each run
-/// taken over with the occurrence it is now for. A row whose
-/// reason this build does not know, written by a newer one during a rolling deploy, is left out,
-/// so one new word never fails the calendar: its occurrence shows without what it became.
-pub(crate) async fn no_runs_between(
+/// The request of each of these occurrences, given as schedules and due times, pair by pair, that
+/// made no run, each run taken over with the occurrence it is now for. A row whose reason this
+/// build does not know, written by a newer one during a rolling deploy, is left out, so one new
+/// word never fails the calendar: its occurrence shows without what it became.
+pub(crate) async fn no_runs_at(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    firsts: &[Timestamp],
-    lasts: &[Timestamp],
+    due_ats: &[Timestamp],
 ) -> sqlx::Result<Vec<NoRun>> {
     let rows: Vec<NoRunRow> = sqlx::query_as(
         "SELECT o.schedule, o.due_at, o.run_id, o.recorded_at, o.skipped_because,
                 r.schedule, r.due_at
-           FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
-           JOIN downbeat.occurrence_without_run o ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at
+           FROM unnest($1::text[], $2::timestamptz[]) AS k(schedule, due_at)
+           JOIN downbeat.occurrence_without_run o ON o.schedule = k.schedule AND o.due_at = k.due_at
            LEFT JOIN downbeat.run r ON r.run_id = o.run_id AND o.skipped_because = 'taken_over'",
     )
     .bind(schedules)
-    .bind(pg_time::timestamps(firsts))
-    .bind(pg_time::timestamps(lasts))
+    .bind(pg_time::timestamps(due_ats))
     .fetch_all(executor)
     .await?;
     Ok(rows
