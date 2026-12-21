@@ -84,6 +84,12 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
         if query.cursor.is_some() { "No more occurrences on this date." } else { "No occurrences on this date." };
     let date_text = date.to_string();
     let all_schedules = day_address(date);
+    // The pagers name the date, so a page shown as today goes on with the same day after midnight,
+    // as its cursors do.
+    let address = match query.date {
+        Some(_) => page.address().to_owned(),
+        None => with_query(page.address(), DATE_FIELD, Some(&date_text)),
+    };
     page.ok(html! {
         (heading(clock, "Calendar", Some(subtitle.as_str())))
         (day_picker(date, today))
@@ -106,7 +112,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
                     }
                 }
             }))
-            (pager(page.address(), OVERRIDES_CURSOR, next_overrides.as_deref()))
+            (pager(&address, OVERRIDES_CURSOR, next_overrides.as_deref()))
         }
         @match each {
             Some(schedule) => {
@@ -140,7 +146,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
                 }))
             }
         }
-        (pager(page.address(), CURSOR, next_rows.as_deref()))
+        (pager(&address, CURSOR, next_rows.as_deref()))
         @if !schedules.is_empty() {
             (override_form(page.session(), date, &schedules))
         }

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use downbeat_e2e::ScheduleGroup;
 use scraper::Selector;
 use support::console::{Page, local_console_in};
-use support::{Database, fresh_local_console, local_console, seed_queued};
+use support::{Database, fresh_local_console, local_console, seed_queued, utc_today};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
@@ -119,6 +119,11 @@ async fn the_calendar_pages_its_schedules_occurrences_and_overrides() {
     assert!(second.text("occurrences-of").unwrap().starts_with(&format!("Occurrences of {every}")));
     let back = second.attribute("[data-test=pager-first]", "href");
     assert_eq!(back, Some(format!("/calendar?date=2030-01-07&schedule={every}")));
+    // Without a date the page shows today, and its pager keeps that date, so a page opened before
+    // midnight still continues the same day after it.
+    let today = console.page(&format!("/calendar?schedule={every}")).await;
+    let next = today.attribute("[data-test=pager-next]", "href").expect("144 occurrences need three pages");
+    assert!(next.contains(&format!("date={}", utc_today())) && next.contains("&cursor="), "{next}");
 
     let crowd: Vec<String> = (0..51).map(|index| format!("never_on_the_clock_crowd_{index:02}")).collect();
     let mut fields = vec![("date", "2030-01-07"), ("note", "exchange holiday")];

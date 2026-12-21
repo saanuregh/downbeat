@@ -428,8 +428,9 @@ pub(crate) struct OutcomeRow {
 /// came later (the request on a tie), as the calendar's `became` decides for one occurrence. A
 /// request that joined a run counts as that run's status, any other request as skipped, and a
 /// request whose reason this build does not know is left out, as [`schedules::no_runs_at`] leaves
-/// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them. Reads every outcome in the ranges, through the `run_schedule` index and the
-/// `occurrence_without_run` key, but answers at most one row per schedule and status.
+/// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them. Reads every
+/// outcome in the ranges, through the `run_schedule` index and the `occurrence_without_run` key,
+/// but answers at most one row per schedule and status.
 pub(crate) async fn outcomes_by_status(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
