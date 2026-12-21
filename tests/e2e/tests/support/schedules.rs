@@ -1,8 +1,13 @@
 //! Firing schedules one engine step at a time against a real database, with no app running: a test
 //! moves a schedule's watermark into the past to stand for missed time, then fires once.
 
+use std::collections::BTreeMap;
+
 use downbeat::measure;
-use downbeat::rpc::types::{CalendarDay, RunSummary};
+use downbeat::rpc::methods;
+use downbeat::rpc::types::{
+    CalendarEntry, OutcomeCount, PageRequest, RunStatus, RunSummary, ScheduleDay, ScheduleDayState,
+};
 use downbeat_e2e::{AppState, ScheduleGroup, definition_for};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -11,7 +16,8 @@ use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::Database;
+use super::rpc::Rpc;
+use super::{Database, utc_date};
 
 /// The test product with the schedules that fire all day, among them the three midnight schedules
 /// of `has_a_schedule_window`, which share its one kind of work for a date.
@@ -162,8 +168,93 @@ pub async fn fire_today(pool: &PgPool, schedule: &str) {
     fire(pool, ScheduleGroup::Firing).await;
 }
 
-/// The run the calendar shows for `schedule`'s occurrence at `at`.
-pub fn calendar_run(calendar: &CalendarDay, schedule: &str, at: Timestamp) -> RunSummary {
-    let entry = calendar.entries.iter().find(|entry| entry.schedule == schedule && entry.at == at);
-    entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{schedule}: {calendar:?}"))
+/// The run the calendar shows for `schedule`'s occurrence at `at`, on its UTC date.
+pub async fn calendar_run(rpc: &Rpc, schedule: &str, at: Timestamp) -> RunSummary {
+    let page = rpc
+        .call(methods::CalendarOccurrences {
+            date: Some(utc_date(at)),
+            schedule: Some(schedule.to_owned()),
+            from: Some(at),
+            page: PageRequest::new().limit(1),
+        })
+        .await;
+    let entry = page.items.first().filter(|entry| entry.at == at);
+    entry.and_then(|entry| entry.run.clone()).unwrap_or_else(|| panic!("{schedule} at {at}: {page:?}"))
+}
+
+/// Every occurrence on `date`, or only `schedule`'s, read page by page.
+pub async fn occurrences(rpc: &Rpc, date: Date, schedule: Option<&str>) -> Vec<CalendarEntry> {
+    let mut entries = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = rpc
+            .call(methods::CalendarOccurrences {
+                date: Some(date),
+                schedule: schedule.map(str::to_owned),
+                from: None,
+                page: PageRequest { limit: Some(200), cursor },
+            })
+            .await;
+        entries.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return entries,
+        }
+    }
+}
+
+/// Each schedule's day on `date`, read page by page.
+pub async fn schedule_days(rpc: &Rpc, date: Date, limit: u32) -> Vec<ScheduleDay> {
+    let mut days = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = rpc
+            .call(methods::CalendarSchedules { date: Some(date), page: PageRequest { limit: Some(limit), cursor } })
+            .await;
+        assert_eq!(page.date, date);
+        days.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return days,
+        }
+    }
+}
+
+/// Checks that `calendar.schedules` counts each of these schedules' occurrences on `date` as
+/// `calendar.occurrences` lists them: how many, the first and last, one count per status, the
+/// latest outcome, and those with none split at the server's now into no run and upcoming. What
+/// the schedules became must not change while it reads.
+pub async fn assert_each_day_tallies_its_occurrences(rpc: &Rpc, date: Date, schedules: &[&str]) {
+    let before = Timestamp::now();
+    let days = schedule_days(rpc, date, 200).await;
+    let after = Timestamp::now();
+    for name in schedules {
+        let day = days.iter().find(|day| day.schedule == *name).unwrap_or_else(|| panic!("{name}: {days:?}"));
+        let ScheduleDayState::Runs { occurrences: count, first, last, outcomes, no_run, upcoming, latest } = &day.day
+        else {
+            panic!("{name} fires on {date}: {day:?}")
+        };
+        let entries = occurrences(rpc, date, Some(name)).await;
+        let times: Vec<Timestamp> = entries.iter().map(|entry| entry.at).collect();
+        assert_eq!(
+            (usize::try_from(*count).unwrap(), Some(first), Some(last)),
+            (entries.len(), times.first(), times.last()),
+            "{name}"
+        );
+        let mut tally: BTreeMap<RunStatus, u32> = BTreeMap::new();
+        for run in entries.iter().filter_map(|entry| entry.run.as_ref()) {
+            *tally.entry(run.status).or_default() += 1;
+        }
+        let tally: Vec<OutcomeCount> =
+            tally.into_iter().map(|(status, count)| OutcomeCount { status, count }).collect();
+        assert_eq!(outcomes, &tally, "{name}: one count per status, in the statuses' order");
+        let none: Vec<Timestamp> = entries.iter().filter(|entry| entry.run.is_none()).map(|entry| entry.at).collect();
+        assert_eq!(usize::try_from(no_run + upcoming).unwrap(), none.len(), "{name}: {day:?}");
+        let surely_past = none.iter().filter(|at| **at <= before).count();
+        let maybe_past = none.iter().filter(|at| **at <= after).count();
+        let no_run = usize::try_from(*no_run).unwrap();
+        assert!((surely_past..=maybe_past).contains(&no_run), "{name}: {no_run} not in {surely_past}..={maybe_past}");
+        let newest = entries.iter().rev().find_map(|entry| entry.run.clone());
+        assert_eq!(latest, &newest, "{name}: the latest occurrence with an outcome");
+    }
 }

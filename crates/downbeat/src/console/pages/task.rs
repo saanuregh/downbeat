@@ -22,7 +22,8 @@ use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, with_query,
+    CURSOR, Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge,
+    with_query,
 };
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
@@ -125,7 +126,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                                 (backfill_row(clock, now, backfill))
                             }
                         }))
-                        (pager(page.address(), next_cursor.as_deref()))
+                        (pager(page.address(), CURSOR, next_cursor.as_deref()))
                     }
                 }))
 

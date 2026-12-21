@@ -4,7 +4,6 @@
 
 use crate::support;
 
-use downbeat::rpc::methods;
 use downbeat::rpc::types::RunStatus;
 use downbeat::{InAppClient, Started, measure};
 use downbeat_e2e::scheduling_tasks::waits_for_the_next_time;
@@ -17,7 +16,7 @@ use support::{App, Database, SOON, count_unfinished, finished, until_run, utc_at
 use uuid::Uuid;
 
 use super::taking_over::no_runs;
-use crate::support::schedules::{calendar_run, fire_today, firing};
+use crate::support::schedules::{assert_each_day_tallies_its_occurrences, calendar_run, fire_today, firing};
 
 /// A worker only, so the test fires the schedules itself, with the schedules of `firing`, where
 /// `waits_for_the_next_time` waits for its next scheduled time.
@@ -85,10 +84,11 @@ async fn the_next_scheduled_time_wakes_a_parked_run_which_then_succeeds() {
     );
 
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
-    let became = calendar_run(&calendar, "waits_for_the_next_time_second_look", second);
+    let became = calendar_run(&rpc, "waits_for_the_next_time_second_look", second).await;
     assert_eq!((became.run_id, became.status), (run, RunStatus::Succeeded), "{became:?}");
     assert_eq!(became.reason, ended.reason);
+    let looks = ["waits_for_the_next_time_first_look", "waits_for_the_next_time_second_look"];
+    assert_each_day_tallies_its_occurrences(&rpc, utc_today(), &looks).await;
 }
 
 // A person's start without options joins the parked run and wakes it; a deliberate one makes a run
@@ -158,9 +158,8 @@ async fn a_woken_call_still_not_ready_from_ready_by_fails_the_run() {
 
     // The calendar shows the time that woke it as the failure it became, which needs attention.
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
     let second = a_minute_past_midnight();
-    let became = calendar_run(&calendar, "waits_for_the_next_time_second_look", second);
+    let became = calendar_run(&rpc, "waits_for_the_next_time_second_look", second).await;
     assert_eq!((became.run_id, became.status, became.needs_attention), (run, RunStatus::Failed, true), "{became:?}");
 }
 

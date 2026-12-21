@@ -4,10 +4,10 @@
 
 use crate::support;
 
-use downbeat::rpc::methods;
 use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use support::rpc::{Rpc, local_rpc_in};
+use support::schedules::{assert_each_day_tallies_its_occurrences, occurrences};
 use support::{Database, SOON, eventually, finished, finished_in_chain, until_run, utc_today};
 use uuid::Uuid;
 
@@ -157,16 +157,16 @@ async fn an_occurrence_whose_work_is_done_makes_no_run_and_shows_already_done() 
         assert_eq!(made, 0, "{schedule}: the work was done, so the occurrence made no run");
     }
 
-    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_today()) }).await;
     for schedule in [READS_NO_DATE, READS_DATE] {
-        let entry = calendar
-            .entries
+        let entries = occurrences(&rpc, utc_today(), Some(schedule)).await;
+        let entry = entries
             .iter()
-            .find(|entry| entry.schedule == schedule && entry.run.is_some())
+            .find(|entry| entry.run.is_some())
             .unwrap_or_else(|| panic!("{schedule}'s occurrence is listed with what it became"));
         let run = entry.run.as_ref().unwrap();
         assert!(run.reason.starts_with("Skipped: already done by run"), "{schedule}: {}", run.reason);
     }
+    assert_each_day_tallies_its_occurrences(&rpc, utc_today(), &[READS_NO_DATE, READS_DATE]).await;
 }
 
 /// How many runs of `task` have finished.

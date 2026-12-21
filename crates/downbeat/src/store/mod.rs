@@ -24,7 +24,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    /// Connects, refuses a server older than Postgres 17, and brings the schema up to date, or
+    /// Connects, refuses a server older than Postgres 16, and brings the schema up to date, or
     /// with [`Migrations::Manual`] checks that it is.
     pub(crate) async fn connect(
         options: PgConnectOptions,
@@ -47,12 +47,10 @@ impl Store {
     }
 }
 
-/// The refusal of a server whose `server_version_num` is this, when it is older than Postgres 17:
-/// before it, a claim reads every queued run it must pass over instead of skipping them inside the
-/// index.
+/// The refusal of a server whose `server_version_num` is this, when it is older than Postgres 16.
 fn too_old(version_num: i32) -> Option<String> {
-    (version_num < 170_000)
-        .then(|| format!("the database runs Postgres {}; downbeat needs Postgres 17 or newer", version_num / 10_000))
+    (version_num < 160_000)
+        .then(|| format!("the database runs Postgres {}; downbeat needs Postgres 16 or newer", version_num / 10_000))
 }
 
 /// A pool of at most this many connections to the engine's database.
@@ -142,12 +140,13 @@ mod tests {
     use super::too_old;
 
     #[test]
-    fn too_old_refuses_before_17() {
+    fn too_old_refuses_before_16() {
         assert_eq!(
-            too_old(160_010).as_deref(),
-            Some("the database runs Postgres 16; downbeat needs Postgres 17 or newer")
+            too_old(150_020).as_deref(),
+            Some("the database runs Postgres 15; downbeat needs Postgres 16 or newer")
         );
-        assert_eq!(too_old(170_000), None);
+        assert_eq!(too_old(160_000), None);
+        assert_eq!(too_old(170_012), None);
         assert_eq!(too_old(180_007), None);
     }
 }

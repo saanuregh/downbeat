@@ -47,7 +47,7 @@ async fn list(ctx: PageCtx) -> PageResult {
         (live(page.address(), "runs", unfinished, html! {
             h2 { "Runs" (live_mark(unfinished)) }
             (run_table(page.clock(), &items, true, "No runs match these filters."))
-            (pager(page.address(), next_cursor.as_deref()))
+            (pager(page.address(), CURSOR, next_cursor.as_deref()))
         }))
     })
 }

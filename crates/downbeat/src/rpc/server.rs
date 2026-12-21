@@ -188,7 +188,12 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             acted::<methods::RunsMarkSucceeded>(runs::mark_succeeded(ops, actor, mode(preview), id, request).await)
         }
         Request::RunsCheckNow { id } => value::<methods::RunsCheckNow>(runs::check_now(ops, actor, id).await),
-        Request::CalendarGet { date } => value::<methods::CalendarGet>(calendar::calendar(ops, date).await),
+        Request::CalendarSchedules { date, page } => {
+            value::<methods::CalendarSchedules>(calendar::schedules(ops, date, &page).await)
+        }
+        Request::CalendarOccurrences { date, schedule, from, page } => value::<methods::CalendarOccurrences>(
+            calendar::occurrences(ops, date, schedule.as_deref(), from, &page).await,
+        ),
         Request::SchedulesList { task } => {
             value::<methods::SchedulesList>(schedules::schedules(ops, task.as_deref()).await)
         }

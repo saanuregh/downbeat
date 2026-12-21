@@ -27,7 +27,10 @@ pub use queries::{PageRequest, RunsQuery};
 pub use report::{DayReport, Report, ReportedRun, TaskReport};
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, StartRequest};
 pub use runs::{CallView, RunDetail, RunSummary, RunView, Started};
-pub use schedules::{CalendarDay, CalendarEntry, DayOff, OverrideView, ScheduleFailing, ScheduleView};
+pub use schedules::{
+    CalendarEntry, CalendarPage, OutcomeCount, OverrideView, ScheduleDay, ScheduleDayState, ScheduleFailing,
+    ScheduleView,
+};
 pub use tasks::{ChainNode, ChainSummary, ChainView, LinkView, PipelineNode, PipelineView, RecentDate, TaskView};
 
 /// One page of a list, and the cursor for the next.

@@ -2,7 +2,7 @@
 # Sourced by the tasks that need a database, and not a task itself (it is not executable): starts a
 # throwaway Postgres in a podman container, with its data in memory and its port on 127.0.0.1
 # only, removes it on exit, and exports DEV_PG_URL for its `postgres` database.
-# DEV_PG_IMAGE picks the Postgres image, such as docker.io/library/postgres:17.12 to test the oldest
+# DEV_PG_IMAGE picks the Postgres image, such as docker.io/library/postgres:16.16 to test the oldest
 # supported version.
 # DEV_PG_OPTIONS adds server settings, such as `-c max_connections=5000`; a later setting wins.
 # DEV_PG_ON_DISK, when set, keeps the data in a volume on disk instead, removed with the

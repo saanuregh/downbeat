@@ -5,7 +5,6 @@ use crate::support;
 
 use std::time::Duration;
 
-use downbeat::rpc::methods;
 use downbeat::rpc::types::RunStatus;
 use downbeat::{InAppClient, measure};
 use downbeat_e2e::*;
@@ -14,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use support::rpc::local_rpc_with;
-use support::schedules::{calendar_run, due_today, fire_today, firing};
+use support::schedules::{assert_each_day_tallies_its_occurrences, calendar_run, due_today, fire_today, firing};
 use support::{Database, utc_at, utc_date, utc_midnight, utc_today, waiting_for_a_lock};
 use uuid::Uuid;
 
@@ -179,17 +178,18 @@ async fn a_scheduled_occurrence_that_joins_another_schedule_s_queued_run_takes_i
     // Finished, the run is on the calendar under the occurrence it now belongs to.
     assert_eq!(expire(pool, firing(), run).await.0, "expired");
     let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
-    let calendar = rpc.call(methods::CalendarGet { date: Some(utc_date(midnight)) }).await;
-    let became = |schedule: &str| calendar_run(&calendar, schedule, midnight);
-    let earlier = became("has_a_schedule_window_at_midnight_without_a_window");
+    let earlier = calendar_run(&rpc, "has_a_schedule_window_at_midnight_without_a_window", midnight).await;
     assert_eq!((earlier.run_id, earlier.status), (run, RunStatus::Skipped), "{earlier:?}");
     assert!(
         earlier.reason.contains("has_a_schedule_window_starts_by_the_evening") && earlier.reason.contains("00:00"),
         "the reason names the occurrence that took the run over: {}",
         earlier.reason
     );
-    let later = became("has_a_schedule_window_starts_by_the_evening");
+    let later = calendar_run(&rpc, "has_a_schedule_window_starts_by_the_evening", midnight).await;
     assert_eq!((later.run_id, later.status), (run, RunStatus::Expired), "{later:?}");
+    let schedules =
+        ["has_a_schedule_window_at_midnight_without_a_window", "has_a_schedule_window_starts_by_the_evening"];
+    assert_each_day_tallies_its_occurrences(&rpc, utc_date(midnight), &schedules).await;
 }
 
 // A loud schedule may take over a quiet run, upgrading alerting, while a quiet schedule

@@ -3,10 +3,11 @@
 //! method's own type.
 
 use crate::types::{
-    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarDay, ChainView, Done, MarkSucceededRequest,
-    OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView, QueueView, Report,
-    RunView, RunsQuery, ScheduleView, StartRequest, Started, TaskView,
+    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarEntry, CalendarPage, ChainView, Done,
+    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView,
+    QueueView, Report, RunView, RunsQuery, ScheduleDay, ScheduleView, StartRequest, Started, TaskView,
 };
+use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -280,12 +281,34 @@ methods! {
         /// The waiting run's id.
         id: Uuid,
     } -> Done,
-    /// Every occurrence of every schedule on a date, default today.
-    "calendar.get" => CalendarGet {
+    /// Each schedule's day on a date, default today: what its occurrences became, or why it has
+    /// none. Schedules that fire come first, by first occurrence then name; those that do not
+    /// follow, by name.
+    "calendar.schedules" => CalendarSchedules {
         /// The date; default today, in the definition's zone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         date: Option<Date>,
-    } -> CalendarDay,
+        /// Which page: `limit` and `cursor`.
+        #[serde(flatten)]
+        page: PageRequest,
+    } -> CalendarPage<ScheduleDay>,
+    /// The occurrences on a date, default today, in time order then by schedule name, each with
+    /// what it became.
+    "calendar.occurrences" => CalendarOccurrences {
+        /// The date; default today, in the definition's zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<Date>,
+        /// Only this schedule's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule: Option<String>,
+        /// Only those at or after this time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Timestamp>,
+        /// Which page: `limit` and `cursor`. A cursor holds the date, `schedule` and `from` it was
+        /// made with; other values beside it are refused.
+        #[serde(flatten)]
+        page: PageRequest,
+    } -> CalendarPage<CalendarEntry>,
     /// Every schedule, or one task's.
     "schedules.list" => SchedulesList {
         /// Only this task's schedules.
@@ -481,6 +504,7 @@ mod tests {
         use crate::methods::*;
         let id = Uuid::from_u128(1);
         let date = jiff::civil::date(2026, 12, 18);
+        let at: Timestamp = "2026-12-18T09:30:00Z".parse().unwrap();
         let start = StartRequest::new(json!({ "day": "2026-12-18" })).priority(5);
         let mark = MarkSucceededRequest::new("fixed by hand").output(json!({ "rows": 3 }));
         let pause = PauseRequest::new("maintenance");
@@ -522,7 +546,11 @@ mod tests {
                 r#"{"method":"runs.mark_succeeded","params":{"id":"00000000-0000-0000-0000-000000000001","request":{"output":{"rows":3},"note":"fixed by hand"},"preview":true}}"#,
             ),
             call(RunsCheckNow { id }, r#"{"method":"runs.check_now","params":{"id":"00000000-0000-0000-0000-000000000001"}}"#),
-            call(CalendarGet { date: Some(date) }, r#"{"method":"calendar.get","params":{"date":"2026-12-18"}}"#),
+            call(CalendarSchedules { date: Some(date), page: PageRequest::new().limit(20) }, r#"{"method":"calendar.schedules","params":{"date":"2026-12-18","limit":20}}"#),
+            call(
+                CalendarOccurrences { date: None, schedule: Some("nightly".into()), from: Some(at), page: PageRequest::new().cursor("c") },
+                r#"{"method":"calendar.occurrences","params":{"schedule":"nightly","from":"2026-12-18T09:30:00Z","cursor":"c"}}"#,
+            ),
             call(SchedulesList { task: Some("report".into()) }, r#"{"method":"schedules.list","params":{"task":"report"}}"#),
             previewed(
                 SchedulesRunNow { name: "nightly".into(), request: StartRequest::default(), idempotency_key: None },

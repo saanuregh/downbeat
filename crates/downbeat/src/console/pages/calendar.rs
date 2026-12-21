@@ -1,12 +1,11 @@
-//! What runs on a date, and what ran: every occurrence of every schedule in time order, with days
-//! off, dated overrides and pauses, as tables. A schedule that fires
-//! more than once in the day is one row, counting what its occurrences became; `?schedule=` lists
-//! that schedule's occurrences one by one. Turning a date off for
-//! some schedules goes through the preview and confirm of
-//! [`act`](crate::console::forms::action::act); removing such an override, through the confirm of
-//! [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
+//! What runs on a date, and what ran: each schedule's day, a page at a time, as tables, with days
+//! off, dated overrides and pauses. A schedule that fires once shows its occurrence; one that fires
+//! more often is one row, counting what its occurrences became; `?schedule=` lists that schedule's
+//! occurrences one by one, a page at a time. Turning a date off for some schedules goes through the
+//! preview and confirm of [`act`](crate::console::forms::action::act); removing such an override,
+//! through the confirm of [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -20,15 +19,14 @@ use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::console::components::{
-    Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
+    CURSOR, Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
 };
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act, confirm_then_act};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::session::Session;
 use crate::console::{Console, PageCtx, PageResult, Section};
-use crate::operations::Error;
-use crate::operations::overrides;
-use crate::rpc::types::{CalendarEntry, OverrideRequest, PageRequest, RunStatus};
+use crate::operations::{Error, calendar, overrides};
+use crate::rpc::types::{CalendarEntry, OutcomeCount, OverrideRequest, PageRequest, ScheduleDay, ScheduleDayState};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router
@@ -41,11 +39,15 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 const DATE_FIELD: &str = "date";
 /// The field naming a schedule to turn off, once per schedule.
 const SCHEDULE_FIELD: &str = "schedule";
+/// The query parameter the overrides list reads its cursor from; the main list reads [`CURSOR`].
+const OVERRIDES_CURSOR: &str = "overrides_cursor";
 
 #[derive(Deserialize)]
 struct CalendarQuery {
     date: Option<Date>,
+    /// Where the list of schedules, or of the one schedule's occurrences, continues.
     cursor: Option<String>,
+    overrides_cursor: Option<String>,
     /// Lists this schedule's occurrences one by one.
     schedule: Option<String>,
 }
@@ -57,29 +59,41 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
     let today = page.zone().date(Timestamp::now());
     let date = query.date.unwrap_or(today);
     let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
-    let (day, overrides) = tokio::join!(
-        crate::operations::calendar::calendar(ops, Some(date)),
-        overrides::overrides(ops, Some(date), &listed)
-    );
-    let (day, overrides) = (day.map_err(|e| page.err(e))?, overrides.map_err(|e| page.err(e))?);
-    let (clock, now) = (page.clock(), Timestamp::now());
-    let schedules: BTreeSet<String> = day.entries.iter().map(|entry| entry.schedule.clone()).collect();
-    let each = query.schedule.clone();
-    let rows = match &each {
-        Some(schedule) => day.entries.into_iter().filter(|entry| entry.schedule == *schedule).map(Row::One).collect(),
-        None => group(day.entries, clock, date, now),
+    let overrides_listed = PageRequest { limit: None, cursor: query.overrides_cursor.clone() };
+    let each = query.schedule.as_deref();
+    let rows = async {
+        if let Some(schedule) = each {
+            let found = calendar::occurrences(ops, Some(date), Some(schedule), None, &listed).await?;
+            return Ok::<_, Error>((found.items.into_iter().map(Row::One).collect(), Vec::new(), found.next_cursor));
+        }
+        let found = calendar::schedules(ops, Some(date), &listed).await?;
+        let (rows, days_off) = rows_of(found.items, page.clock(), date);
+        Ok((rows, days_off, found.next_cursor))
     };
-    let days_off: Vec<(String, String)> = day.days_off.into_iter().map(|off| (off.schedule, off.reason)).collect();
+    let (rows, overrides) = tokio::join!(rows, overrides::overrides(ops, Some(date), &overrides_listed));
+    let ((rows, days_off, next_rows), overrides) =
+        (rows.map_err(|e| page.err(e))?, overrides.map_err(|e| page.err(e))?);
+    let (clock, now) = (page.clock(), Timestamp::now());
+    let schedules: BTreeSet<&str> = rows.iter().map(Row::schedule).collect();
     let next_overrides = overrides.next_cursor;
     let overrides: Vec<_> =
         overrides.items.into_iter().map(|item| (item.override_id, item.schedule, item.note, item.created_by)).collect();
-    let subtitle = format!("Every occurrence of every schedule on {date}");
+    let subtitle = format!("Each schedule's day on {date}");
+    // Schedules that are off come last, so a later page may hold only them.
+    let no_rows =
+        if query.cursor.is_some() { "No more occurrences on this date." } else { "No occurrences on this date." };
     let date_text = date.to_string();
     let all_schedules = day_address(date);
+    // The pagers name the date, so a page shown as today goes on with the same day after midnight,
+    // as its cursors do.
+    let address = match query.date {
+        Some(_) => page.address().to_owned(),
+        None => with_query(page.address(), DATE_FIELD, Some(&date_text)),
+    };
     page.ok(html! {
         (heading(clock, "Calendar", Some(subtitle.as_str())))
         (day_picker(date, today))
-        @if !overrides.is_empty() || query.cursor.is_some() {
+        @if !overrides.is_empty() || query.overrides_cursor.is_some() {
             h2 { "Overrides on this date" }
             (data_table("overrides", overrides.len(), "No more overrides.", html! {
                 tr { th { "Schedule" } th { "Why" } th { "By" } th {} }
@@ -98,9 +112,9 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
                     }
                 }
             }))
-            (pager(page.address(), next_overrides.as_deref()))
+            (pager(&address, OVERRIDES_CURSOR, next_overrides.as_deref()))
         }
-        @match &each {
+        @match each {
             Some(schedule) => {
                 h2 data-test="occurrences-of" {
                     "Occurrences of " (schedule) " · "
@@ -109,7 +123,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
             }
             None => { h2 { "Occurrences" } }
         }
-        (data_table("entries", rows.len(), "No occurrences on this date.", html! {
+        (data_table("entries", rows.len(), no_rows, html! {
             tr { th { "Time" } th { "Schedule" } th { "Task" } th { "What happened" } th { "Notes" } }
             @for row in &rows {
                 @match row {
@@ -126,16 +140,53 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
                 }
                 (data_table("days-off", days_off.len(), "", html! {
                     tr { th { "Schedule" } th { "Why" } }
-                    @for (schedule, reason) in days_off {
+                    @for (schedule, reason) in &days_off {
                         tr data-test="day-off" { td { (schedule) } td { (reason) } }
                     }
                 }))
             }
         }
+        (pager(&address, CURSOR, next_rows.as_deref()))
         @if !schedules.is_empty() {
             (override_form(page.session(), date, &schedules))
         }
     })
+}
+
+/// A page of schedules' days as rows in the list's order, a schedule that fires once as its
+/// occurrence and one that fires more often as one row; and the schedules that are off, with why.
+fn rows_of(days: Vec<ScheduleDay>, clock: Clock<'_>, date: Date) -> (Vec<Row>, Vec<(String, String)>) {
+    let mut rows = Vec::new();
+    let mut days_off = Vec::new();
+    for day in days {
+        match day.day {
+            ScheduleDayState::Runs { occurrences: 1, first, latest, .. } => rows.push(Row::One(CalendarEntry {
+                schedule: day.schedule,
+                task: day.task,
+                at: first,
+                paused: day.paused,
+                run: latest,
+            })),
+            ScheduleDayState::Runs { occurrences, first, last, outcomes, no_run, upcoming, latest } => {
+                rows.push(Row::Repeated(Repeated {
+                    schedule: day.schedule,
+                    task: day.task,
+                    count: occurrences,
+                    first: clock.short_on(first, date),
+                    last: clock.short_on(last, clock.date(first)),
+                    runs: outcomes,
+                    nothing: no_run,
+                    upcoming,
+                    last_run: latest.map(|run| run.run_id),
+                    paused: day.paused,
+                }));
+            }
+            ScheduleDayState::Off { reason } => days_off.push((day.schedule, reason)),
+            // A state this build does not know has nothing it can show.
+            ScheduleDayState::Unknown => {}
+        }
+    }
+    (rows, days_off)
 }
 
 /// One occurrence: when, and what it became.
@@ -181,9 +232,9 @@ fn repeated_row(repeated: &Repeated, date: Date) -> Markup {
             }
             td { a href=(format!("/tasks/{}", path_segment(&repeated.task))) { (repeated.task) } }
             td.text data-test="counts" {
-                @for (index, (status, count)) in repeated.runs.iter().enumerate() {
+                @for (index, OutcomeCount { status, count }) in repeated.runs.iter().enumerate() {
                     @if index > 0 { " · " }
-                    (status_badge(*status, Some(*count)))
+                    (status_badge(*status, Some(usize::try_from(*count).unwrap_or(usize::MAX))))
                 }
                 @if repeated.nothing > 0 {
                     @if runs_shown { " · " }
@@ -227,15 +278,15 @@ fn day_picker(date: Date, today: Date) -> Markup {
     }
 }
 
-/// The form that turns `date` off for some of the schedules that run on it.
-fn override_form(session: &Session, date: Date, schedules: &BTreeSet<String>) -> Markup {
+/// The form that turns `date` off for some of the schedules that run on it: those on this page.
+fn override_form(session: &Session, date: Date, schedules: &BTreeSet<&str>) -> Markup {
     let date_text = date.to_string();
     html! {
         h2 { "Turn this date off" }
         form.panel method="post" action="/calendar/overrides" data-test="override-form" {
             (csrf_field(session))
             input type="hidden" name=(DATE_FIELD) value=(date_text);
-            p.muted { "The chosen schedules have no runs on " (date_text) "." }
+            p.muted { "The chosen schedules have no runs on " (date_text) ". Schedules on this page:" }
             @for schedule in schedules {
                 label {
                     input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule);
@@ -257,76 +308,30 @@ enum Row {
     Repeated(Repeated),
 }
 
+impl Row {
+    fn schedule(&self) -> &str {
+        match self {
+            Row::One(entry) => &entry.schedule,
+            Row::Repeated(repeated) => &repeated.schedule,
+        }
+    }
+}
+
 /// A schedule's occurrences in the day, when it fires more than once.
 struct Repeated {
     schedule: String,
     task: String,
-    count: usize,
+    count: u32,
     first: String,
     /// The last time, its day named only when it is not the first's.
     last: String,
     /// How many occurrences became a run of each status, in the statuses' order.
-    runs: BTreeMap<RunStatus, usize>,
-    nothing: usize,
-    upcoming: usize,
+    runs: Vec<OutcomeCount>,
+    nothing: u32,
+    upcoming: u32,
     /// The latest occurrence's run.
     last_run: Option<uuid::Uuid>,
     paused: bool,
-}
-
-/// The day's occurrences as rows in time order: a schedule that fires once as its occurrence,
-/// one that fires more often as one row where it first fires.
-fn group(entries: Vec<CalendarEntry>, clock: Clock<'_>, date: Date, now: Timestamp) -> Vec<Row> {
-    let mut by_schedule: BTreeMap<String, Vec<CalendarEntry>> = BTreeMap::new();
-    let mut order = Vec::new();
-    for entry in entries {
-        if !by_schedule.contains_key(&entry.schedule) {
-            order.push(entry.schedule.clone());
-        }
-        by_schedule.entry(entry.schedule.clone()).or_default().push(entry);
-    }
-    order
-        .into_iter()
-        .filter_map(|schedule| by_schedule.remove(&schedule))
-        .map(|mut occurrences| {
-            if occurrences.len() == 1 {
-                Row::One(occurrences.remove(0))
-            } else {
-                Row::Repeated(Repeated::new(occurrences, clock, date, now))
-            }
-        })
-        .collect()
-}
-
-impl Repeated {
-    /// `occurrences` are in time order, at least two.
-    fn new(occurrences: Vec<CalendarEntry>, clock: Clock<'_>, date: Date, now: Timestamp) -> Repeated {
-        let (first_at, last_at) = (occurrences[0].at, occurrences[occurrences.len() - 1].at);
-        let mut repeated = Repeated {
-            schedule: occurrences[0].schedule.clone(),
-            task: occurrences[0].task.clone(),
-            count: occurrences.len(),
-            first: clock.short_on(first_at, date),
-            last: clock.short_on(last_at, clock.date(first_at)),
-            runs: BTreeMap::new(),
-            nothing: 0,
-            upcoming: 0,
-            last_run: None,
-            paused: false,
-        };
-        for occurrence in occurrences {
-            match occurrence.run {
-                Some(run) => {
-                    *repeated.runs.entry(run.status).or_default() += 1;
-                    repeated.last_run = Some(run.run_id);
-                }
-                None if occurrence.at > now => repeated.upcoming += 1,
-                None => repeated.nothing += 1,
-            }
-            repeated.paused |= occurrence.paused;
-        }
-        repeated
-    }
 }
 
 fn day_address(date: Date) -> String {

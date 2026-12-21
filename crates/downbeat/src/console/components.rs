@@ -73,19 +73,22 @@ pub(crate) fn data_table(test: &str, rows: usize, empty: &str, content: impl Ren
     }
 }
 
-/// Links through a list paged by cursor: back to its first page when this is a later one, and on
-/// to the page after `next_cursor`. Each keeps the page's other query parameters.
-pub(crate) fn pager(address: &str, next_cursor: Option<&str>) -> Markup {
-    let first = query_value(address, CURSOR).is_some().then(|| with_query(address, CURSOR, None));
-    let next = next_cursor.map(|cursor| with_query(address, CURSOR, Some(cursor)));
+/// Links through a list paged by cursor, read from the query parameter `param`: back to its first
+/// page when this is a later one, and on to the page after `next_cursor`. Each keeps the page's
+/// other query parameters. Only the list paged by [`CURSOR`] gets the ids the keyboard's `[` and `]`
+/// follow, so a page with two lists has them once.
+pub(crate) fn pager(address: &str, param: &str, next_cursor: Option<&str>) -> Markup {
+    let first = query_value(address, param).is_some().then(|| with_query(address, param, None));
+    let next = next_cursor.map(|cursor| with_query(address, param, Some(cursor)));
+    let keyed = param == CURSOR;
     html! {
         @if first.is_some() || next.is_some() {
             nav.pager data-test="pager" {
                 @if let Some(first) = first {
-                    a href=(first) id="pager-first" data-test="pager-first" { "← First page" }
+                    a href=(first) id=[keyed.then_some("pager-first")] data-test="pager-first" { "← First page" }
                 }
                 @if let Some(next) = next {
-                    a href=(next) id="pager-next" data-test="pager-next" { "Next page →" }
+                    a href=(next) id=[keyed.then_some("pager-next")] data-test="pager-next" { "Next page →" }
                 }
             }
         }
