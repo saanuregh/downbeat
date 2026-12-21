@@ -24,7 +24,7 @@ for all CLI commands and flags. The source of truth for environment variables is
 
 | Variable | Read by | Default | Purpose |
 | --- | --- | --- | --- |
-| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 17+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
+| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 16+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
 | `DOWNBEAT_DATABASE_PASSWORD` | `server`, `worker`, `migrate`, `health` | None | The database password, taken exactly as written (no URL-encoding), so it can come from an existing secret; a trailing newline counts as part of it. Read only from the environment. |
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
@@ -43,7 +43,11 @@ downbeat takes its Postgres settings only from these two variables:
   read is set: `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGHOSTADDR`, `PGPASSWORD`, `PGSSLMODE`,
   `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGAPPNAME`, `PGOPTIONS`, `PGPASSFILE`. `~/.pgpass` is
   never read.
-- A server older than Postgres 17 is refused when downbeat connects.
+- A server older than Postgres 16 is refused when downbeat connects. On Postgres 16 a claim reads
+  each queued run of a paused task, or of a task the claiming worker does not have, that is ahead
+  of the first run it can take; 17 and newer skip them inside the index. In a measurement, 200,000
+  such runs made a claim take about 50 ms on 16 instead of under 2 ms on 17. Use 17+ where such
+  backlogs grow large.
 
 ## Console and TLS
 

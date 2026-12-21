@@ -53,7 +53,7 @@ has one:
 - **Unit tests** beside the code (`#[cfg(test)]`) cover pure calculations and parsing with many
   edge cases.
 - [`tests/guide`](tests/guide) compiles every `rust` block in the READMEs and `docs/`.
-- `DEV_PG_IMAGE=docker.io/library/postgres:17.12` runs the tests on the oldest supported Postgres, as
+- `DEV_PG_IMAGE=docker.io/library/postgres:16.16` runs the tests on the oldest supported Postgres, as
   CI also does. `E2E_CHAOS_SEED` replays a failed chaos test.
 - Worktrees share one Cargo build directory, so run e2e suites one worktree at a time.
 
