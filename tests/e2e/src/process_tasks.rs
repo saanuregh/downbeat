@@ -265,6 +265,16 @@ pub async fn names_its_downbeat_variables(_run: Run) -> TaskResult<Text> {
     Ok(Text { text: names.join(",") })
 }
 
+/// Tries to connect an `InAppClient` to the database its input names, from inside its own run, and
+/// answers why it could not.
+#[task]
+pub async fn connects_an_in_app_client(_run: Run, input: Text) -> TaskResult<Text> {
+    match downbeat::InAppClient::connect(crate::definition, input.text.as_str()).await {
+        Ok(_) => fail_without_retry("connected an InAppClient inside a task"),
+        Err(error) => Ok(Text { text: error.to_string() }),
+    }
+}
+
 /// Writes a message its worker cannot read straight onto the child's socket, then waits for the
 /// worker to kill it.
 #[task]
@@ -283,6 +293,7 @@ pub async fn sends_a_broken_message(_run: Run) -> TaskResult<()> {
 pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_its_runtime);
     pipeline.task(names_its_downbeat_variables);
+    pipeline.task(connects_an_in_app_client);
     pipeline.task(touchy_output);
     pipeline.task(panics_when_tested).accepts(calm);
     pipeline.task(leaves_a_helper);

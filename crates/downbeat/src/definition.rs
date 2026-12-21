@@ -107,7 +107,8 @@ impl<S> Definition<S> {
 
     /// Called for every finished run and every event (a lost worker, an overdue task, dropped
     /// occurrences), at least once. The callback returns nothing, or a `Result` whose
-    /// error is retried five minutes later.
+    /// error is retried five minutes later. It reports and starts no task: what follows a run is
+    /// linked in its pipeline, where `check` and the console see it.
     #[must_use]
     pub fn on_event<F, Fut>(mut self, callback: F) -> Self
     where

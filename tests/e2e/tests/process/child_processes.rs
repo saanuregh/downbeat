@@ -177,6 +177,20 @@ async fn a_function_sees_only_allowed_downbeat_variables() {
     );
 }
 
+// A task never starts another task, so an InAppClient refuses to connect inside one, even to a
+// database it could reach.
+#[tokio::test]
+async fn a_function_cannot_connect_an_in_app_client() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
+    let run = client.start(connects_an_in_app_client, Text { text: database.url.clone() }).await.unwrap().run_id();
+    let ended = finished(&database.pool, run, SOON).await;
+    assert_eq!(ended.status, "succeeded", "{ended:?}");
+    let refusal = ended.output.as_ref().and_then(|output| output["text"].as_str()).unwrap_or_default();
+    assert!(refusal.contains("cannot connect inside a task"), "the refusal says why: {refusal}");
+}
+
 // 3.5: a child that exits with a status of its own while its function runs.
 #[tokio::test]
 async fn a_child_that_exits_by_itself_fails_the_run_as_a_crash() {
