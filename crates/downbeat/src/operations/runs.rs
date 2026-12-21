@@ -156,6 +156,12 @@ pub(crate) async fn run(ops: &Operations, id: Uuid) -> Result<RunView, Error> {
     Ok(RunView { detail, ..view })
 }
 
+/// The id of the newest run whose short id, as [`reasons::short`] writes it, is `short`.
+#[cfg(feature = "console")]
+pub(crate) async fn run_by_short_id(ops: &Operations, short: &str) -> Result<Uuid, Error> {
+    run_lists::by_short_id(&ops.pool, short).await?.ok_or_else(|| Error::NotFound(format!("there is no run {short}")))
+}
+
 /// Cancels an unfinished run; its `.after` children do not run.
 pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
     let run = find_run(ops, id).await?;

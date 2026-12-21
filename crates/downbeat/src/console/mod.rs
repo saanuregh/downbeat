@@ -96,6 +96,7 @@ fn router(state: Arc<Console>) -> Router {
     Router::new()
         .route("/assets/style.css", get(assets::style))
         .route("/assets/live.js", get(assets::live))
+        .route("/assets/keys.js", get(assets::keys))
         .route("/auth/sign-in", get(sign_in::login))
         .route("/auth/callback", get(sign_in::callback))
         .route("/auth/sign-out", post(sign_in::logout))
@@ -133,7 +134,7 @@ pub(crate) struct PageCtx {
 }
 
 impl PageCtx {
-    /// Binds this request to a top-bar [`Section`].
+    /// Binds this request to a sidebar [`Section`].
     pub(crate) fn section(self, section: Section) -> Page {
         Page { ctx: self, section }
     }
@@ -265,7 +266,7 @@ impl IntoResponse for PageError {
     }
 }
 
-/// One of the console's sections: what the top bar marks and the page title names.
+/// One of the console's sections: what the sidebar marks and the page title names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
     Overview,
@@ -279,7 +280,7 @@ pub(crate) enum Section {
 }
 
 impl Section {
-    /// Every section, in the top bar's order.
+    /// Every section, in the sidebar's order.
     pub(crate) const ALL: [Section; 8] = [
         Section::Overview,
         Section::Tasks,
@@ -301,6 +302,26 @@ impl Section {
             Section::Calendar => "Calendar",
             Section::Report => "Report",
             Section::Audit => "Audit",
+        }
+    }
+
+    /// Whether the sidebar leaves a gap before the section: what is happening (overview, tasks,
+    /// runs), how work is arranged (pipelines, queues, calendar), and what happened (report, audit).
+    pub(crate) fn starts_group(self) -> bool {
+        matches!(self, Section::Pipelines | Section::Report)
+    }
+
+    /// The key that goes to the section after `g`, as in GitHub and Linear (`keys.js`).
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Section::Overview => "o",
+            Section::Tasks => "t",
+            Section::Runs => "r",
+            Section::Pipelines => "p",
+            Section::Queues => "q",
+            Section::Calendar => "c",
+            Section::Report => "e",
+            Section::Audit => "a",
         }
     }
 

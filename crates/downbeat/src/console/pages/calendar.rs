@@ -79,15 +79,6 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
     page.ok(html! {
         (heading(clock, "Calendar", Some(subtitle.as_str())))
         (day_picker(date, today))
-        @if !days_off.is_empty() {
-            h2 { "Days off" }
-            (data_table("days-off", days_off.len(), "", html! {
-                tr { th { "Schedule" } th { "Why" } }
-                @for (schedule, reason) in days_off {
-                    tr data-test="day-off" { td { (schedule) } td { (reason) } }
-                }
-            }))
-        }
         @if !overrides.is_empty() || query.cursor.is_some() {
             h2 { "Overrides on this date" }
             (data_table("overrides", overrides.len(), "No more overrides.", html! {
@@ -127,6 +118,20 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
                 }
             }
         }))
+        @if !days_off.is_empty() {
+            // Folded, because on a weekend or holiday it lists most schedules and would bury the day.
+            details.fold {
+                summary {
+                    "Days off · " (days_off.len()) @if days_off.len() == 1 { " schedule" } @else { " schedules" }
+                }
+                (data_table("days-off", days_off.len(), "", html! {
+                    tr { th { "Schedule" } th { "Why" } }
+                    @for (schedule, reason) in days_off {
+                        tr data-test="day-off" { td { (schedule) } td { (reason) } }
+                    }
+                }))
+            }
+        }
         @if !schedules.is_empty() {
             (override_form(page.session(), date, &schedules))
         }
@@ -154,7 +159,7 @@ fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp
                 }
             }
             td.text {
-                @if entry.paused { span.badge.wait { "paused" } }
+                @if entry.paused { span.tag.wait { "paused" } }
             }
         }
     }
@@ -196,7 +201,7 @@ fn repeated_row(repeated: &Repeated, date: Date) -> Markup {
                 a href=(each) data-test="show-each" { "Show each" }
             }
             td.text {
-                @if repeated.paused { span.badge.wait { "paused" } }
+                @if repeated.paused { span.tag.wait { "paused" } }
             }
         }
     }

@@ -34,7 +34,7 @@ pub(crate) fn status_badge(status: RunStatus, count: Option<usize>) -> Markup {
     }
 }
 
-/// The colour a status shows in: a badge's class, and `tone-<it>` on a status card.
+/// The colour a status shows in, as its badge's class.
 pub(crate) fn tone(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Queued => "wait",
@@ -142,8 +142,8 @@ pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>)
                 link rel="stylesheet" href=(super::assets::style_url());
             }
             body {
-                header.top { span.brand { "downbeat" } }
-                main {
+                main.plain {
+                    div.brand { span.mark aria-hidden="true" {} "downbeat" }
                     h1 data-test="heading" { (title) }
                     p.panel data-test="message" { (message) }
                     @if let Some((href, label)) = link {

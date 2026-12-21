@@ -22,8 +22,7 @@ use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, tone,
-    with_query,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge, with_query,
 };
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
@@ -73,7 +72,6 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let show_backfills = !backfills.items.is_empty() || backfills_page.cursor.is_some();
     let next_cursor = backfills.next_cursor.clone();
     let everything = everything.map(|pause| everything_paused(&pause, clock));
-    let card = format!("status-card tone-{}", shown.last_run.as_ref().map_or("none", |last| tone(last.status)));
     let last_reason =
         shown.last_run.as_ref().filter(|last| says_more(last.status, &last.reason)).map(|last| last.reason.clone());
     page.ok(html! {
@@ -86,54 +84,59 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
         }
         (held_back(clock, &shown))
 
-        (live(page.address(), "task-activity", unfinished, html! {
-            div class=(card) {
-                div.reason {
-                    span.label { "Last run" }
-                    span data-test="last-run" {
-                        @match &shown.last_run {
-                            Some(last) => {
-                                (status_badge(last.status, None))
-                                " "
-                                a href=(format!("/runs/{}", last.run_id)) id="last-run-link" {
-                                    (clock.short(last.at, now))
+        div.detail {
+            div.detail-main {
+                (live(page.address(), "task-activity", unfinished, html! {
+                    div.status-card {
+                        div.reason {
+                            span.label { "Last run" }
+                            span data-test="last-run" {
+                                @match &shown.last_run {
+                                    Some(last) => {
+                                        (status_badge(last.status, None))
+                                        " "
+                                        a href=(format!("/runs/{}", last.run_id)) id="last-run-link" {
+                                            (clock.short(last.at, now))
+                                        }
+                                    }
+                                    None => { span.muted { "none yet" } }
                                 }
                             }
-                            None => { span.muted { "none yet" } }
+                            (live_mark(unfinished))
+                            @if let Some(reason) = last_reason {
+                                p data-test="last-reason" { (reason) }
+                            }
+                        }
+                        (task_actions(&page, &path, &shown))
+                    }
+                    h2 { "Recent runs" }
+                    (run_table(clock, &runs.items, false, "No runs yet."))
+                    p {
+                        a href=(with_query("/runs", "task", Some(&name))) id="all-runs" {
+                            "All runs of " (name.as_str()) " →"
                         }
                     }
-                    (live_mark(unfinished))
-                    @if let Some(reason) = last_reason {
-                        p data-test="last-reason" { (reason) }
-                    }
-                }
-                (task_actions(&page, &path, &shown))
-            }
-            (task_facts(clock, now, &shown, &schedules))
 
-            h2 { "Recent runs" }
-            (run_table(clock, &runs.items, false, "No runs yet."))
-            p {
-                a href=(with_query("/runs", "task", Some(&name))) id="all-runs" {
-                    "All runs of " (name.as_str()) " →"
-                }
-            }
-
-            @if show_backfills {
-                h2 { "Backfills" }
-                (data_table("backfills", backfills.items.len(), "No more backfills.", html! {
-                    tr { th { "Backfill" } th { "Dates" } th { "State" } th { "Reached" } th { "By" } th { "Started" } }
-                    @for backfill in &backfills.items {
-                        (backfill_row(clock, now, backfill))
+                    @if show_backfills {
+                        h2 { "Backfills" }
+                        (data_table("backfills", backfills.items.len(), "No more backfills.", html! {
+                            tr { th { "Backfill" } th { "Dates" } th { "State" } th { "Reached" } th { "By" } th { "Started" } }
+                            @for backfill in &backfills.items {
+                                (backfill_row(clock, now, backfill))
+                            }
+                        }))
+                        (pager(page.address(), next_cursor.as_deref()))
                     }
                 }))
-                (pager(page.address(), next_cursor.as_deref()))
-            }
-        }))
 
-        h2 { "Schedules" }
-        (schedule_table(&page, &path, &schedules, shown.off.is_some()))
-        (about(&shown))
+                h2 { "Schedules" }
+                (schedule_table(&page, &path, &schedules, shown.off.is_some()))
+            }
+            aside.detail-side {
+                (task_facts(clock, now, &shown, &schedules))
+                (about(&shown))
+            }
+        }
     })
 }
 
@@ -267,7 +270,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                     td {
                         span data-test="schedule-name" { (schedule.name.as_str()) }
                         @if let Some(pause) = &schedule.paused {
-                            " " span.badge.wait data-test="schedule-paused" { "paused" }
+                            " " span.tag.wait data-test="schedule-paused" { "paused" }
                             div.muted { (pause.note.as_str()) }
                         }
                         @if let Some(failing) = &schedule.failing {
@@ -275,7 +278,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                         }
                     }
                     td { (schedule.times.as_str()) }
-                    td {
+                    td.nowrap {
                         (schedule.next_occurrence.map_or_else(
                             || no_next(schedules, off).to_owned(),
                             |next| clock.short(next, now),
@@ -332,7 +335,7 @@ fn sentences(items: &[String], empty: &str) -> Markup {
         @if items.is_empty() {
             p.muted { (empty) }
         } @else {
-            ul {
+            ul.lines {
                 @for item in items {
                     li { (item.as_str()) }
                 }
@@ -358,15 +361,13 @@ fn shape(value: &Value) -> Markup {
         @match type_name {
             None => { p.muted { "Not described." } }
             Some(type_name) => {
-                p.mono { (type_name) }
-                @if !fields.is_empty() {
-                    ul {
-                        @for (name, type_name, description) in fields {
-                            li {
-                                span.mono { (name) } " " span.muted { (type_name) }
-                                @if let Some(description) = description {
-                                    div.hint { (description) }
-                                }
+                ul.lines {
+                    li.mono { (type_name) }
+                    @for (name, type_name, description) in fields {
+                        li {
+                            span.mono { (name) } " " span.muted { (type_name) }
+                            @if let Some(description) = description {
+                                div.hint { (description) }
                             }
                         }
                     }
