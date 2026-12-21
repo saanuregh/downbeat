@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::conditions::{HandOverStream, SameInput};
-use crate::rpc::types::DateState;
+use crate::rpc::types::{DateState, RunStatus};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::runs::RunRow;
-use super::{interval, pg_time};
+use super::{interval, pg_time, schedules};
 
 /// A success that says how fresh its task's work is, for `done_within`, `expect_success_every` and
 /// what pruning keeps: not a dry run, which does no work, nor a backfill's, which redoes a past date.
@@ -388,24 +388,85 @@ pub(crate) async fn latest_of_tasks(
     .await
 }
 
-/// The latest finished run of each occurrence of each schedule due between its first and last
-/// time.
-pub(crate) async fn of_occurrences(
+/// The latest finished run of each of these occurrences, given as schedules and due times, pair by
+/// pair, that has one. Only a run its schedule started counts: one started by hand with
+/// `schedules.run_now` names the schedule too, but is no occurrence.
+pub(crate) async fn of_occurrence_keys(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
-    firsts: &[Timestamp],
-    lasts: &[Timestamp],
+    due_ats: &[Timestamp],
 ) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (h.schedule, h.due_at) h.*
-           FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
-           JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
-                                  AND h.finished_at IS NOT NULL
+           FROM unnest($1::text[], $2::timestamptz[]) AS k(schedule, due_at)
+           JOIN downbeat.run h ON h.schedule = k.schedule AND h.due_at = k.due_at AND h.finished_at IS NOT NULL
+                                  AND h.started_by = 'schedule'
           ORDER BY h.schedule, h.due_at, h.finished_at DESC",
+    )
+    .bind(schedules)
+    .bind(pg_time::timestamps(due_ats))
+    .fetch_all(executor)
+    .await
+}
+
+/// How many occurrences of a schedule became a run of one status, as [`outcomes_by_status`] counts
+/// them.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct OutcomeRow {
+    pub(crate) schedule: String,
+    pub(crate) status: RunStatus,
+    pub(crate) count: i64,
+    /// How many of them are due after the `now` asked about.
+    pub(crate) later: i64,
+    /// The latest due time among them.
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) latest: Timestamp,
+}
+
+/// What the occurrences of each schedule due between its first and last time became, counted per
+/// status: an occurrence's latest finished run or the request of it that made no run, whichever
+/// came later (the request on a tie), as the calendar's `became` decides for one occurrence. A
+/// request that joined a run counts as that run's status, any other request as skipped, and a
+/// request whose reason this build does not know is left out, as [`schedules::no_runs_at`] leaves
+/// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them. Reads every outcome in the ranges, through the `run_schedule` index and the
+/// `occurrence_without_run` key, but answers at most one row per schedule and status.
+pub(crate) async fn outcomes_by_status(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    (firsts, lasts): (&[Timestamp], &[Timestamp]),
+    now: Timestamp,
+) -> sqlx::Result<Vec<OutcomeRow>> {
+    sqlx::query_as(
+        "WITH w AS (
+            SELECT * FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
+         ), ran AS (
+            SELECT DISTINCT ON (h.schedule, h.due_at) h.schedule, h.due_at, h.status, h.finished_at AS at, 0 AS request
+              FROM w JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
+                                         AND h.finished_at IS NOT NULL AND h.started_by = 'schedule'
+             ORDER BY h.schedule, h.due_at, h.finished_at DESC
+         ), requested AS (
+            SELECT o.schedule, o.due_at,
+                   CASE WHEN o.skipped_because = 'joined' THEN coalesce(j.status, 'skipped') ELSE 'skipped' END,
+                   o.recorded_at, 1
+              FROM w JOIN downbeat.occurrence_without_run o
+                       ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at
+              LEFT JOIN downbeat.run j ON j.run_id = o.run_id AND o.skipped_because = 'joined'
+             WHERE o.skipped_because = ANY($4)
+         ), became AS (
+            SELECT DISTINCT ON (schedule, due_at) schedule, due_at, status
+              FROM (SELECT * FROM ran UNION ALL SELECT * FROM requested) outcome
+             ORDER BY schedule, due_at, at DESC, request DESC
+         )
+         SELECT schedule, status, count(*) AS count, count(*) FILTER (WHERE due_at > $5) AS later,
+                max(due_at) AS latest
+           FROM became
+          GROUP BY schedule, status",
     )
     .bind(schedules)
     .bind(pg_time::timestamps(firsts))
     .bind(pg_time::timestamps(lasts))
+    .bind(schedules::NoRunBecause::known_words())
+    .bind(now.to_sqlx())
     .fetch_all(executor)
     .await
 }

@@ -7,14 +7,17 @@ use downbeat_e2e::ScheduleGroup;
 use downbeat_e2e::scheduling_tasks::is_odd_day;
 use std::time::Duration;
 
-use downbeat::rpc::methods;
-use downbeat::rpc::types::{PauseKind, RunStatus, ScheduleView};
+use downbeat::rpc::types::{
+    CalendarEntry, ErrorCode, PageRequest, PauseKind, RunStatus, ScheduleDay, ScheduleDayState, ScheduleView,
+};
+use downbeat::rpc::{Code, methods};
 use downbeat::testing::Schedules;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use serde_json::json;
-use support::rpc::local_rpc_in;
-use support::{App, Database, SOON, eventually, utc_at, utc_date};
+use support::rpc::{local_rpc_in, refusal};
+use support::schedules::{assert_each_day_tallies_its_occurrences, occurrences, schedule_days};
+use support::{App, Database, SOON, eventually, utc_at, utc_date, utc_midnight};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -199,26 +202,170 @@ async fn the_calendar_shows_each_occurrences_finished_run_and_whether_its_schedu
     let runs: Vec<(Uuid, Timestamp)> = runs.into_iter().map(|(id, due_at)| (id, due_at.to_jiff())).collect();
 
     let date = utc_date(runs[0].1);
-    let calendar = rpc.call(methods::CalendarGet { date: Some(date) }).await;
+    let ticker = rpc
+        .call(methods::CalendarOccurrences {
+            date: Some(date),
+            schedule: Some("ticker".into()),
+            from: Some(runs[0].1),
+            page: PageRequest::new().limit(200),
+        })
+        .await
+        .items;
 
     // Runs after midnight belong to the next day's calendar.
     for (run_id, due_at) in runs.iter().filter(|(_, due_at)| utc_date(*due_at) == date) {
-        let entry = calendar
-            .entries
-            .iter()
-            .find(|entry| entry.schedule == "ticker" && entry.at == *due_at)
-            .expect("the occurrence is on the calendar");
+        let entry = ticker.iter().find(|entry| entry.at == *due_at).expect("the occurrence is on the calendar");
         let shown = entry.run.as_ref().expect("a finished occurrence shows its run");
         assert_eq!((shown.run_id, shown.status), (*run_id, RunStatus::Succeeded), "{entry:?}");
     }
-    let ticker: Vec<_> = calendar.entries.iter().filter(|entry| entry.schedule == "ticker").collect();
-    assert!(ticker.iter().all(|entry| entry.paused), "every occurrence shows the pause");
+    assert!(ticker.iter().all(|entry| entry.schedule == "ticker" && entry.paused), "every occurrence shows the pause");
     let ids: Vec<Uuid> = runs.iter().map(|(run_id, _)| *run_id).collect();
-    let elsewhere = calendar.entries.iter().filter(|entry| entry.schedule != "ticker");
+    let mut elsewhere = Vec::new();
+    for day in schedule_days(&rpc, date, 200).await {
+        if day.schedule != "ticker" && matches!(day.day, ScheduleDayState::Runs { .. }) {
+            elsewhere.extend(occurrences(&rpc, date, Some(&day.schedule)).await);
+        }
+    }
     assert!(
-        elsewhere.filter_map(|entry| entry.run.as_ref()).all(|run| !ids.contains(&run.run_id)),
+        elsewhere.iter().filter_map(|entry| entry.run.as_ref()).all(|run| !ids.contains(&run.run_id)),
         "another schedule's occurrences do not show ticker's runs"
     );
+}
+
+/// The calendar pages occurrences in time order, then by schedule name, and its cursors hold the
+/// parameters they were made with; each schedule's day lists those that fire by first occurrence,
+/// then those that are off, and counts what its occurrences became as they are listed.
+#[tokio::test]
+async fn the_calendar_pages_occurrences_and_counts_them_per_schedule() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Ticker).await;
+    let finished = "SELECT count(*) >= 2 FROM downbeat.run WHERE finished_at IS NOT NULL AND schedule = 'ticker' AND status = 'succeeded'";
+    eventually(&database.pool, finished, SOON).await;
+    rpc.pause_until_resumed(PauseKind::Schedule, "ticker", "enough").await;
+    let quiet = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'ticker'
+                                     AND (finished_at IS NULL OR created_at > now() - interval '2 seconds'))";
+    eventually(&database.pool, quiet, SOON).await;
+    let first_due: jiff_sqlx::Timestamp =
+        sqlx::query_scalar("SELECT min(due_at) FROM downbeat.run WHERE schedule = 'ticker'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    let date = utc_date(first_due.to_jiff());
+
+    let from = utc_at(date, Time::new(8, 59, 59, 0).unwrap());
+    let calendar = |schedule: Option<&str>, from: Option<Timestamp>, limit: u32, cursor: Option<String>| {
+        methods::CalendarOccurrences {
+            date: Some(date),
+            schedule: schedule.map(str::to_owned),
+            from,
+            page: PageRequest { limit: Some(limit), cursor },
+        }
+    };
+    let key = |entry: &CalendarEntry| (entry.at, entry.schedule.clone());
+    let whole = rpc.call(calendar(None, Some(from), 200, None)).await;
+    let mut walked = Vec::new();
+    let mut cursor = None;
+    for _ in 0..10 {
+        let page = rpc.call(calendar(None, Some(from), 2, cursor)).await;
+        assert_eq!(page.items.len(), 2, "{page:?}");
+        walked.extend(page.items.iter().map(key));
+        cursor = page.next_cursor;
+    }
+    let expected: Vec<_> = whole.items.iter().take(20).map(key).collect();
+    assert_eq!(walked, expected, "pages of two walk the same list as one page");
+    let nine = utc_at(date, Time::new(9, 0, 0, 0).unwrap());
+    assert_eq!(
+        expected[..3],
+        [(from, "ticker".to_owned()), (nine, "report".to_owned()), (nine, "ticker".to_owned())],
+        "from is inclusive, and occurrences at one time follow their schedules' names"
+    );
+
+    let one = rpc.call(calendar(Some("ticker"), None, 1, None)).await;
+    let ticker_cursor = one.next_cursor.expect("ticker fires all day");
+    let mut other_date = calendar(Some("ticker"), None, 1, Some(ticker_cursor.clone()));
+    other_date.date = date.tomorrow().ok();
+    for (refused, why) in [
+        (calendar(None, None, 1, Some(ticker_cursor.clone())), "without its schedule"),
+        (calendar(Some("report"), None, 1, Some(ticker_cursor.clone())), "with another schedule"),
+        (calendar(Some("ticker"), Some(from), 1, Some(ticker_cursor.clone())), "with another from"),
+        (other_date, "on another date"),
+    ] {
+        let refused = rpc.refused(refused).await;
+        assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{why}: {refused}");
+    }
+    let unknown = rpc.refused(calendar(Some("no_such_schedule"), None, 1, None)).await;
+    assert_eq!(refusal(&unknown), (Code::Application, Some(ErrorCode::NotFound)), "{unknown}");
+
+    let days = schedule_days(&rpc, date, 200).await;
+    let names = |days: &[ScheduleDay]| -> Vec<String> { days.iter().map(|day| day.schedule.clone()).collect() };
+    assert_eq!(names(&schedule_days(&rpc, date, 2).await), names(&days), "pages of two walk the same list as one page");
+    let fires: Vec<(Timestamp, &str)> = days
+        .iter()
+        .map_while(|day| match &day.day {
+            ScheduleDayState::Runs { first, .. } => Some((*first, day.schedule.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(fires.is_sorted(), "by first occurrence, then name: {fires:?}");
+    assert_eq!(fires.first(), Some(&(utc_midnight(date), "ticker")));
+    let off: Vec<(&str, &str)> = days[fires.len()..]
+        .iter()
+        .map(|day| match &day.day {
+            ScheduleDayState::Off { reason } => (day.schedule.as_str(), reason.as_str()),
+            _ => panic!("the schedules that are off come last: {days:?}"),
+        })
+        .collect();
+    assert!(!off.is_empty() && off.is_sorted(), "by name: {off:?}");
+    assert!(off.iter().all(|(_, reason)| !reason.is_empty()), "each says why: {off:?}");
+    assert!(days[0].paused, "{:?}", days[0]);
+    start_ticker_by_hand_between_two_occurrences(&database).await;
+    let ran = record_requests_after_two_runs(&database).await;
+    assert_eq!(ran.len(), 2);
+    for (run_id, due_at) in ran {
+        let entries = rpc.call(calendar(Some("ticker"), Some(due_at.to_jiff()), 1, None)).await;
+        let run = entries.items[0].run.as_ref().expect("the occurrence has an outcome");
+        assert_eq!((run.run_id, run.status), (run_id, RunStatus::Skipped), "{entries:?}");
+    }
+    assert_each_day_tallies_its_occurrences(&rpc, date, &["ticker", "report"]).await;
+}
+
+/// A finished run started by hand that names `ticker`, between two of its occurrences: it is no
+/// occurrence.
+async fn start_ticker_by_hand_between_two_occurrences(database: &Database) {
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task, started_at)
+                    SELECT gen_random_uuid(), pipeline, first_task, now() FROM downbeat.chain
+                     WHERE chain_id = (SELECT chain_id FROM downbeat.run WHERE schedule = 'ticker' LIMIT 1)
+                    RETURNING chain_id)
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id,
+                                   created_at, calls, status, reason, started_at, finished_at, for_date)
+         SELECT gen_random_uuid(), r.task_name, r.queue, 0, r.due_at + interval '500 milliseconds', 'client',
+                'ticker', c.chain_id, now(), 1, 'failed', 'Failed.', now(), now(), r.for_date
+           FROM downbeat.run r, c
+          WHERE r.schedule = 'ticker' AND r.finished_at IS NOT NULL
+          ORDER BY r.due_at LIMIT 1",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+}
+
+/// A request that made no run recorded on each of `ticker`'s first two occurrences that finished
+/// a run: one a second after the run finished, one at the same instant. Each occurrence became
+/// the request. Answers each run's id and due time.
+async fn record_requests_after_two_runs(database: &Database) -> Vec<(Uuid, jiff_sqlx::Timestamp)> {
+    sqlx::query_as(
+        "INSERT INTO downbeat.occurrence_without_run (schedule, due_at, run_id, recorded_at, skipped_because)
+         SELECT schedule, due_at, run_id, finished_at + CASE WHEN n = 1 THEN interval '1 second' ELSE interval '0' END,
+                'already_done'
+           FROM (SELECT r.*, row_number() OVER (ORDER BY r.due_at) AS n FROM downbeat.run r
+                  WHERE r.schedule = 'ticker' AND r.started_by = 'schedule' AND r.finished_at IS NOT NULL) r
+          WHERE n <= 2
+         RETURNING run_id, due_at",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap()
 }
 
 /// The schedules list says which schedules cannot fire, with the latest error and since when, from

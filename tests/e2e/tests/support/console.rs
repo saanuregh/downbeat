@@ -14,10 +14,15 @@ use super::{App, Database, free_port};
 /// The server of the test product with a worker, serving the console in `DOWNBEAT_LOCAL` mode, and a
 /// console client for it.
 pub async fn local_console(database: &Database) -> (App, Console) {
+    local_console_in(database, ScheduleGroup::Base).await
+}
+
+/// The same, with this group's schedules too.
+pub async fn local_console_in(database: &Database, schedules: ScheduleGroup) -> (App, Console) {
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
     let env = [("DOWNBEAT_QUEUES", "default=2"), ("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", &listen)];
-    let app = App::with_env(database, &["server", "worker"], ScheduleGroup::Base, &env);
+    let app = App::with_env(database, &["server", "worker"], schedules, &env);
     let base = format!("http://{listen}");
     super::wait_until_up(&base).await;
     (app, Console::new(&base))

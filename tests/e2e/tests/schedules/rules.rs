@@ -6,11 +6,12 @@
 use crate::support;
 
 use downbeat::rpc::methods;
-use downbeat::rpc::types::{Done, OverrideRequest};
+use downbeat::rpc::types::{Done, OverrideRequest, ScheduleDayState};
 use downbeat_e2e::ScheduleGroup;
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 use support::rpc::{local_rpc, local_rpc_in, refusal_message};
+use support::schedules::{occurrences, schedule_days};
 use support::utc_midnight;
 
 #[tokio::test]
@@ -19,18 +20,13 @@ async fn the_calendar_shows_a_day_the_rule_skips_entirely_as_off_with_the_reason
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let day = downbeat::date!("2030-01-07");
-    let calendar = rpc.call(methods::CalendarGet { date: Some(day) }).await;
+    let days = schedule_days(&rpc, day, 200).await;
 
-    let off = calendar
-        .days_off
-        .iter()
-        .find(|off| off.schedule == "never_on_the_clock_rule_always_skips")
-        .expect("the day is off");
-    assert_eq!(off.reason, "2030-01-07 is not one of never_its_day");
-    assert!(
-        calendar.entries.iter().all(|entry| entry.schedule != "never_on_the_clock_rule_always_skips"),
-        "no occurrence is listed"
-    );
+    let off = days.iter().find(|off| off.schedule == "never_on_the_clock_rule_always_skips").expect("listed");
+    let reason = ScheduleDayState::Off { reason: "2030-01-07 is not one of never_its_day".into() };
+    assert_eq!(off.day, reason, "the day is off");
+    let entries = occurrences(&rpc, day, Some("never_on_the_clock_rule_always_skips")).await;
+    assert!(entries.is_empty(), "no occurrence is listed: {entries:?}");
 }
 
 #[tokio::test]
@@ -39,12 +35,12 @@ async fn a_special_day_has_one_calendar_entry() {
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let day = downbeat::date!("2030-01-31");
-    let calendar = rpc.call(methods::CalendarGet { date: Some(day) }).await;
-
     let entries: Vec<Timestamp> =
-        calendar.entries.iter().filter(|entry| entry.schedule == "special_on_the_31st").map(|entry| entry.at).collect();
+        occurrences(&rpc, day, Some("special_on_the_31st")).await.iter().map(|entry| entry.at).collect();
     assert_eq!(entries, [utc_midnight(day) + SignedDuration::from_hours(4)], "04:00 instead of 03:00");
-    assert!(calendar.days_off.iter().all(|off| off.schedule != "special_on_the_31st"), "{:?}", calendar.days_off);
+    let days = schedule_days(&rpc, day, 200).await;
+    let special = days.iter().find(|day| day.schedule == "special_on_the_31st").expect("listed");
+    assert!(matches!(special.day, ScheduleDayState::Runs { occurrences: 1, .. }), "{special:?}");
 }
 
 /// Saves overrides of `gone_weekly`, a schedule no test definition has, one for each day from

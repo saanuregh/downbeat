@@ -4,6 +4,7 @@ use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::codes::RunStatus;
 use super::operations::PauseView;
 use super::runs::RunSummary;
 
@@ -39,15 +40,73 @@ pub struct ScheduleFailing {
     pub error: String,
 }
 
-/// Every occurrence of every schedule on one date.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CalendarDay {
-    /// The date.
+/// A page of one date's calendar: [`ScheduleDay`]s from `calendar.schedules`, or
+/// [`CalendarEntry`]s from `calendar.occurrences`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalendarPage<T> {
+    /// The date asked for, or today in the definition's zone when none was.
     pub date: Date,
-    /// In time order.
-    pub entries: Vec<CalendarEntry>,
-    /// Schedules with no occurrences that day, and why.
-    pub days_off: Vec<DayOff>,
+    /// This page's items.
+    pub items: Vec<T>,
+    /// Pass as `cursor` for the next page; absent on the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One schedule's day on the calendar: what its occurrences became, or why it has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleDay {
+    /// The schedule's name.
+    pub schedule: String,
+    /// The task it starts.
+    pub task: String,
+    /// Whether the schedule is paused.
+    pub paused: bool,
+    /// Whether it fires on the date, written as `state` beside the fields of its state.
+    #[serde(flatten)]
+    pub day: ScheduleDayState,
+}
+
+/// Whether a schedule fires on a date, and what its occurrences became.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ScheduleDayState {
+    /// It fires on the date.
+    Runs {
+        /// How many times it fires on the date.
+        occurrences: u32,
+        /// Its first occurrence.
+        first: Timestamp,
+        /// Its last occurrence.
+        last: Timestamp,
+        /// What its occurrences became: one count per status, in the statuses' order, a status with
+        /// none left out. A start that joined another run counts as that run's status.
+        outcomes: Vec<OutcomeCount>,
+        /// Past occurrences that made no run and left no record of why.
+        no_run: u32,
+        /// Occurrences after now that have not run yet.
+        upcoming: u32,
+        /// What its latest occurrence with an outcome became.
+        latest: Option<RunSummary>,
+    },
+    /// None of its occurrences runs on the date.
+    Off {
+        /// Why, naming the rule or override that said so.
+        reason: String,
+    },
+    /// A state a newer server sent that this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// How many of a schedule's occurrences on a date became a run of one status.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeCount {
+    /// The status.
+    pub status: RunStatus,
+    /// How many occurrences.
+    pub count: u32,
 }
 
 /// One occurrence of a schedule on the calendar.
@@ -65,15 +124,6 @@ pub struct CalendarEntry {
     pub run: Option<RunSummary>,
 }
 
-/// A schedule with no occurrences on a date, and why.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DayOff {
-    /// The schedule's name.
-    pub schedule: String,
-    /// Why it has none that day.
-    pub reason: String,
-}
-
 /// A dated override: a schedule turned off on one date.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverrideView {
@@ -87,4 +137,42 @@ pub struct OverrideView {
     pub note: String,
     /// Who added it.
     pub created_by: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_schedule_day_reads_its_state_beside_its_fields_and_keeps_what_it_does_not_know() {
+        let runs = json!({
+            "schedule": "ticker", "task": "tick", "paused": false, "state": "runs",
+            "occurrences": 3, "first": "2026-12-21T00:00:00Z", "last": "2026-12-21T00:02:00Z",
+            "outcomes": [{ "status": "succeeded", "count": 1 }, { "status": "newer", "count": 2 }, { "status": "newest", "count": 4 }],
+            "no_run": 0, "upcoming": 0, "latest": null,
+        });
+        let day: ScheduleDay = serde_json::from_value(runs).unwrap();
+        let ScheduleDayState::Runs { outcomes, .. } = &day.day else { panic!("{day:?}") };
+        // Two statuses this version does not know each keep their count.
+        let counts: Vec<(RunStatus, u32)> = outcomes.iter().map(|outcome| (outcome.status, outcome.count)).collect();
+        assert_eq!(counts, [(RunStatus::Succeeded, 1), (RunStatus::Unknown, 2), (RunStatus::Unknown, 4)]);
+
+        let off = ScheduleDay {
+            schedule: "weekly".into(),
+            task: "report".into(),
+            paused: true,
+            day: ScheduleDayState::Off { reason: "holiday (dated override)".into() },
+        };
+        let written = serde_json::to_value(&off).unwrap();
+        assert_eq!(
+            written,
+            json!({ "schedule": "weekly", "task": "report", "paused": true, "state": "off", "reason": "holiday (dated override)" })
+        );
+        assert_eq!(serde_json::from_value::<ScheduleDay>(written).unwrap(), off);
+
+        let newer = json!({ "schedule": "s", "task": "t", "paused": false, "state": "later", "anything": 1 });
+        assert_eq!(serde_json::from_value::<ScheduleDay>(newer).unwrap().day, ScheduleDayState::Unknown);
+    }
 }

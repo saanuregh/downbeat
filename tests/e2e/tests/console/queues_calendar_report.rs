@@ -5,6 +5,11 @@
 
 use crate::support;
 
+use std::collections::BTreeSet;
+
+use downbeat_e2e::ScheduleGroup;
+use scraper::Selector;
+use support::console::{Page, local_console_in};
 use support::{Database, fresh_local_console, local_console, seed_queued};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
@@ -68,6 +73,11 @@ async fn the_calendar_report_and_audit_render() {
     let day = console.page("/calendar?date=2030-01-07").await;
     let schedules = day.texts("schedule");
     assert_eq!(schedules.iter().filter(|name| *name == "report").count(), 1, "one row for both times: {schedules:?}");
+    let distinct: BTreeSet<&String> = schedules.iter().collect();
+    assert_eq!(distinct.len(), schedules.len(), "one row per schedule: {schedules:?}");
+    let days_off = day.texts("day-off");
+    assert!(days_off.iter().any(|off| off.starts_with("switched_off_daily")), "the days-off fold: {days_off:?}");
+    assert!(day.text("pager").is_none(), "every schedule fits on one page");
     let each = "[data-test=show-each][href$=\"schedule=report\"]";
     assert_eq!(day.attribute(each, "href").as_deref(), Some("/calendar?date=2030-01-07&schedule=report"));
     assert!(day.texts("counts").iter().any(|counts| counts.starts_with("2 upcoming")), "{:?}", day.texts("counts"));
@@ -90,6 +100,56 @@ async fn the_calendar_report_and_audit_render() {
     assert_eq!(console.get("/report?days=31").await.status, 400, "the report covers at most 30 days");
 
     assert_eq!(console.page("/audit").await.text("audit").as_deref(), Some("Nothing recorded."));
+}
+
+/// With more schedules than a page holds, the calendar's list of schedules, one schedule's
+/// occurrences and the overrides each page; the keyboard's pager is the list of schedules'.
+#[tokio::test]
+async fn the_calendar_pages_its_schedules_occurrences_and_overrides() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console_in(&database, ScheduleGroup::Firing).await;
+    let every = "on_the_clock_every_ten_minutes";
+
+    let first = console.page(&format!("/calendar?date=2030-01-07&schedule={every}")).await;
+    assert_eq!(first.texts("schedule").len(), 50, "a page holds fifty occurrences");
+    let next = first.attribute("[data-test=pager-next]", "href").expect("144 occurrences need three pages");
+    assert!(next.contains(&format!("schedule={every}")) && next.contains("&cursor="), "{next}");
+    let second = console.page(&next).await;
+    assert_eq!(second.texts("schedule").len(), 50);
+    assert!(second.text("occurrences-of").unwrap().starts_with(&format!("Occurrences of {every}")));
+    let back = second.attribute("[data-test=pager-first]", "href");
+    assert_eq!(back, Some(format!("/calendar?date=2030-01-07&schedule={every}")));
+
+    let crowd: Vec<String> = (0..51).map(|index| format!("never_on_the_clock_crowd_{index:02}")).collect();
+    let mut fields = vec![("date", "2030-01-07"), ("note", "exchange holiday")];
+    fields.extend(crowd.iter().map(|schedule| ("schedule", schedule.as_str())));
+    console.act("/calendar/overrides", &fields).await;
+    let day = console.page("/calendar?date=2030-01-07").await;
+    assert_eq!(day.texts("override").len(), 50, "a page holds fifty overrides");
+    let pager_next = Selector::parse("#pager-next").unwrap();
+    let keyed: Vec<_> = day.html.select(&pager_next).filter_map(|link| link.value().attr("href")).collect();
+    assert_eq!(keyed.len(), 1, "one list owns the keyboard's pager: {keyed:?}");
+    assert!(keyed[0].contains("?date=2030-01-07&cursor="), "the list of schedules': {keyed:?}");
+    let more_overrides = day.attribute("[data-test=pager-next][href*=overrides_cursor]", "href");
+    let more_overrides = more_overrides.expect("the overrides page on their own cursor");
+    let later = console.page(&more_overrides).await;
+    assert_eq!(later.texts("override").len(), 1);
+    let rows = later.texts("entry").len();
+    assert_eq!(rows, day.texts("entry").len(), "the list of schedules stays on its first page");
+
+    let next = console.page(keyed[0]).await;
+    let listed = |page: &Page| -> Vec<String> {
+        let cells = Selector::parse("[data-test=entries] [data-test=schedule], [data-test=day-off] td:first-child");
+        page.html.select(&cells.unwrap()).map(|cell| cell.text().collect::<String>().trim().to_owned()).collect()
+    };
+    let (on_first, on_next) = (listed(&day), listed(&next));
+    assert_eq!(on_first.len(), 50, "a page holds fifty schedules: {on_first:?}");
+    assert!(!on_next.is_empty(), "the next page of schedules");
+    let shown: BTreeSet<&String> = on_first.iter().chain(&on_next).collect();
+    assert_eq!(shown.len(), on_first.len() + on_next.len(), "no schedule twice: {on_first:?} {on_next:?}");
+    // The schedules that are off come last, so this page holds only them.
+    assert_eq!(next.texts("entry").len(), 0, "{on_next:?}");
+    assert_eq!(next.text("entries").as_deref(), Some("No more occurrences on this date."));
 }
 
 #[tokio::test]
