@@ -48,6 +48,12 @@ downbeat takes its Postgres settings only from these two variables:
   of the first run it can take; 17 and newer skip them inside the index. In a measurement, 200,000
   such runs made a claim take about 50 ms on 16 instead of under 2 ms on 17. Use 17+ where such
   backlogs grow large.
+- Over TLS, downbeat offers the post-quantum `X25519MLKEM768` key exchange first and falls back to a
+  classical one. Postgres accepts it only from 18 on, built with OpenSSL 3.5 or newer, once
+  `ssl_groups` lists it, such as `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`; with an older
+  OpenSSL that setting stops the server from starting, and Postgres 16 and 17 cannot use it at all.
+  A product that turns on sqlx's `tls-rustls` feature or a `tls-rustls-ring*` one makes every
+  connection, downbeat's included, classical only.
 
 ## Console and TLS
 
