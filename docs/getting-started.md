@@ -15,7 +15,7 @@ Rust API, run `cargo doc --open` or read the [market example](../crates/downbeat
 
 ```toml
 [dependencies]
-downbeat = "0.5"
+downbeat = "0.6"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -153,7 +153,7 @@ which a product turns on for its tests only:
 
 ```toml
 [dev-dependencies]
-downbeat = { version = "0.5", features = ["testing"] }
+downbeat = { version = "0.6", features = ["testing"] }
 ```
 
 - `TestRun::new(my_task)` to call a task function in-process and assert on its result, progress,
