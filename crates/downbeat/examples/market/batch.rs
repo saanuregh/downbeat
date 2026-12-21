@@ -7,7 +7,7 @@
 use downbeat::prelude::*;
 
 use crate::accounts::Broker;
-use crate::{HEAVY, Market};
+use crate::{HEAVY, Market, exchange};
 
 /// Rebuilds the search index, on the heavy queue with an hour to finish, under a name of its own.
 #[task(name = "rebuild_index")]
@@ -54,10 +54,10 @@ pub(crate) async fn crashes_on_purpose() -> TaskResult<()> {
     std::process::abort();
 }
 
-/// Waits for the day's upload, which arrives two minutes after the run is due.
+/// Waits for the partner's upload, which the run asks for when it is due.
 #[task]
 pub(crate) async fn wait_for_upload(run: Run) -> TaskResult<()> {
-    if run.now() < run.due_at() + downbeat::jiff::SignedDuration::from_mins(2) {
+    if !exchange::upload_arrived(run.due_at(), run.now()) {
         return not_ready("the upload has not arrived");
     }
     run.progress("the upload has arrived");
