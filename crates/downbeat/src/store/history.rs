@@ -378,9 +378,15 @@ pub(crate) async fn latest_of_tasks(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[String],
 ) -> sqlx::Result<Vec<RunRow>> {
+    // Naming the tasks lets the planner estimate their rows from the names given, as in
+    // `waits_for_success`; estimating an average task instead, it walks every finished run newest
+    // first, the whole index for a task that has none. `IS TRUE` keeps the list out of the index
+    // condition, where each task's search handled the whole list: 30 times slower for 240 tasks.
     sqlx::query_as(
         "SELECT h.* FROM unnest($1::text[]) AS task(name)
-          CROSS JOIN LATERAL (SELECT * FROM downbeat.run WHERE task_name = task.name AND finished_at IS NOT NULL
+          CROSS JOIN LATERAL (SELECT * FROM downbeat.run
+                               WHERE task_name = task.name AND (task_name = ANY($1)) IS TRUE
+                                 AND finished_at IS NOT NULL
                                ORDER BY finished_at DESC LIMIT 1) h",
     )
     .bind(tasks)
