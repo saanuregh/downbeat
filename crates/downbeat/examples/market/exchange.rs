@@ -1,5 +1,5 @@
 //! The product's own code, which knows nothing of scheduling: the data its tasks pass along, the
-//! exchange it asks for prices, and the exchange's holidays.
+//! exchange it asks for prices, the exchange's holidays, and a partner's upload.
 
 use std::sync::LazyLock;
 
@@ -52,3 +52,9 @@ impl Exchange {
 /// The exchange's holidays: a calendar the app loads once, on first use. A real product would
 /// read it from a file or a service here.
 pub(crate) static HOLIDAYS: LazyLock<Vec<Date>> = LazyLock::new(|| vec![date!("2026-12-25")]);
+
+/// Whether the partner's upload, asked for at `asked_at`, has landed by `now`: here, a stand-in
+/// that lands two minutes after it is asked for. A real product would look for the file.
+pub(crate) fn upload_arrived(asked_at: Timestamp, now: Timestamp) -> bool {
+    now >= asked_at + downbeat::jiff::SignedDuration::from_mins(2)
+}
