@@ -398,6 +398,27 @@ async fn reads_over_a_month_of_history() {
     }
 }
 
+// The worst case for finding each task's latest run: a few busy tasks hold the history and most
+// tasks have none, as in a product with some every-minute tasks. A planner that assumes an average
+// task then walks every finished run for each task that has none, and the call outlives the RPC's
+// 30-second limit, so this fails instead of measuring.
+#[tokio::test]
+#[ignore = "a measurement, not a test: run it on purpose"]
+async fn the_tasks_list_when_few_tasks_hold_the_history() {
+    let database = Database::fresh().await;
+    let _ = sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements").execute(&database.pool).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let tasks: Vec<TaskView> = rpc.client.call(methods::TasksList {}).await.unwrap();
+    let busy: Vec<String> = tasks.iter().take(20).map(|task| task.name.clone()).collect();
+    seed_history(&database, &busy, HISTORY_DAYS, RUNS_A_DAY).await;
+    let runs = HISTORY_DAYS * RUNS_A_DAY;
+    let name = format!("tasks.list, {runs} runs of {} of {} tasks over {HISTORY_DAYS} days", busy.len(), tasks.len());
+    measure_calls(&database, &name, 50, async || {
+        rpc.client.call(methods::TasksList {}).await.unwrap();
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_queues_list_with_a_hundred_thousand_queued_runs() {
