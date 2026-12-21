@@ -57,7 +57,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>) {
 ## Quick start
 
 Requires Linux, the Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml), and
-[podman](https://podman.io) (or a running Postgres 17+).
+[podman](https://podman.io) (or a running Postgres 16+).
 
 With [mise](https://mise.jdx.dev) and podman (starts a throwaway Postgres and opens the console
 with no sign-in):

@@ -30,8 +30,9 @@ pub(crate) struct Claimed {
 /// Claims the most urgent due run in a queue that this worker can run, or nothing.
 ///
 /// The pauses are read once, not for each run: a paused queue ends the claim before the index is
-/// read, and the tasks it may take (its own, less the paused ones) are an index condition, so the
-/// runs of other tasks ahead of them are passed over inside the index. Runs waiting for a turn are
+/// read, and on Postgres 17 and newer the tasks it may take (its own, less the paused ones) are an
+/// index condition, so the runs of other tasks ahead of them are passed over inside the index;
+/// Postgres 16 reads each of those runs and then passes it over. Runs waiting for a turn are
 /// still read one by one: a run is passed over while another run holds its turn key, or while
 /// another try of its task with its input runs, whatever its date (the turn rule). A linked run not yet
 /// prepared has neither, so it is claimed and finds a taken turn when its function would start.

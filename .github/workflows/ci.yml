@@ -28,8 +28,18 @@ jobs:
       - name: Check
         run: mise-tasks/check
 
-  # The Rust tests on the oldest supported Postgres version.
-  test-postgres-17:
+  # The Rust tests on the oldest supported Postgres version, and on the oldest that skips a claim's
+  # paused and unserved runs inside the index.
+  test-postgres:
+    name: test-postgres-${{ matrix.major }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - major: 16
+            image: docker.io/library/postgres:16.16
+          - major: 17
+            image: docker.io/library/postgres:17.12
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,7 +49,7 @@ jobs:
 
       - name: Test
         env:
-          DEV_PG_IMAGE: docker.io/library/postgres:17.12
+          DEV_PG_IMAGE: ${{ matrix.image }}
         run: mise-tasks/test-rust --locked
 
   # Apart from the check, so a new advisory against a dependency does not hide other failures.

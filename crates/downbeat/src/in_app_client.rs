@@ -37,7 +37,7 @@ impl InAppClient {
     /// task is linked in its pipeline, where `check` and the console see it. When the definition
     /// has problems `check` would report; when the database is not a Postgres URL, gives its
     /// password twice, or a variable the database library would read (`PGHOST`, `PGPASSWORD`…) is
-    /// set; when it cannot be reached, runs a Postgres older than 17, or its `downbeat` schema
+    /// set; when it cannot be reached, runs a Postgres older than 16, or its `downbeat` schema
     /// cannot be brought up to date.
     pub async fn connect<S>(
         definition: fn() -> Definition<S>,
