@@ -66,6 +66,18 @@ pub(crate) async fn one(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sq
         .await
 }
 
+/// The newest run whose id ends in `short`, the eight characters people see. No index serves it, so
+/// it reads the whole table; it serves only a person typing an id, which does not earn an index.
+#[cfg(feature = "console")]
+pub(crate) async fn by_short_id(executor: impl sqlx::PgExecutor<'_>, short: &str) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT run_id FROM downbeat.run WHERE right(run_id::text, 8) = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(short)
+    .fetch_optional(executor)
+    .await
+}
+
 /// Up to `fetch` runs of one half, newest first, from before the `before` cursor.
 pub(crate) async fn page(
     executor: impl sqlx::PgExecutor<'_>,

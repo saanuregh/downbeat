@@ -126,14 +126,21 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     assert_eq!(page.text("reason").unwrap(), ended.reason);
     assert!(page.text("state").unwrap().starts_with("failed"), "{:?}", page.text("state"));
     assert!(page.text("live").is_none(), "a finished run does not refresh");
+    let short = &started.simple().to_string()[24..];
+    let found = console.get(&format!("/runs/{short}")).await;
+    assert_eq!(found.status, 303, "the short id people see leads to the run");
+    assert_eq!(found.headers["location"], format!("/runs/{started}").as_str());
+    let typed = console.get(&format!("/runs/{}", short.to_uppercase())).await;
+    assert_eq!(typed.headers["location"], format!("/runs/{started}").as_str(), "in capitals too");
+    assert_eq!(console.get("/runs/ffffffff").await.status, 404, "a short id of no run is not found");
     for action in ["retry", "restart", "mark-succeeded"] {
         assert!(page.text(action).is_some(), "a failed run offers {action}");
     }
     for action in ["cancel", "check-now"] {
         assert!(page.text(action).is_none(), "a failed run does not offer {action}");
     }
-    let card = page.attribute(".status-card", "class").unwrap();
-    assert!(card.contains("tone-bad"), "the card is edged in the failure colour: {card}");
+    let mark = page.attribute(".status-card [data-test=status]", "class").unwrap();
+    assert!(mark.split(' ').any(|class| class == "bad"), "the status block marks the failure: {mark}");
     assert!(page.text("Checkpoint").is_none(), "a run without a checkpoint does not say so");
     assert_eq!(page.text("output").as_deref(), Some("None"), "a failed run returned nothing");
     assert!(page.text("input").unwrap().contains("fail now"));

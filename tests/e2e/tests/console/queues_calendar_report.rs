@@ -153,7 +153,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     // Held by the pause, the run stays queued, so the section keeps refreshing itself.
     seed_queued(&database, "echo", 1).await;
     let fragment = console.refresh("/queues").await.text().await.unwrap();
-    assert!(!fragment.contains("<header"), "a partial refresh gets the page without its frame");
+    assert!(!fragment.contains(r#"data-test="sections""#), "a partial refresh gets the page without its frame");
     let fragment = scraper::Html::parse_fragment(&fragment);
     let section = scraper::Selector::parse("section[data-test=queues][data-live-url=\"/queues\"]").unwrap();
     assert!(fragment.select(&section).next().is_some(), "the live section refreshes while work waits");

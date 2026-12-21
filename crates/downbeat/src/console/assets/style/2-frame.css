@@ -1,0 +1,294 @@
+/* The frame: the sidebar and the page, a page outside the frame, and the command palette. */
+
+body.app {
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+aside.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-3);
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control);
+  padding: 0 var(--space-2);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+a.brand:hover {
+  text-decoration: none;
+}
+
+/* The mark: the beat itself, a square on the downbeat. */
+.brand .mark {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--text);
+}
+
+a.search {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--control);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  transition: border-color 150ms var(--ease);
+}
+
+a.search:hover {
+  text-decoration: none;
+  border-color: var(--muted);
+}
+
+aside.sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+aside.sidebar nav a {
+  display: flex;
+  align-items: center;
+  height: var(--control);
+  padding: 0 var(--space-2);
+  color: var(--text-2);
+  border-radius: var(--radius);
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+aside.sidebar nav a:hover {
+  text-decoration: none;
+  color: var(--text);
+  background: var(--sidebar-hover);
+}
+
+aside.sidebar nav a[data-group-start] {
+  margin-top: var(--space-3);
+}
+
+aside.sidebar nav a.current {
+  color: var(--text);
+  font-weight: 500;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+aside.sidebar .me {
+  margin-top: auto;
+  padding: var(--space-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+main {
+  width: 100%;
+  max-width: calc(var(--content) + 2 * var(--space-6));
+  padding: var(--space-6);
+}
+
+/* The page's heading: the title, the line under it, then the page. */
+.sub {
+  color: var(--muted);
+  margin: var(--space-1) 0 var(--space-5);
+}
+
+.live {
+  font-size: 12px;
+  color: var(--run);
+  font-weight: 400;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A page outside the frame, such as sign-in: one card in the middle. */
+main.plain {
+  max-width: 480px;
+  margin: 12vh auto 0;
+  padding: var(--space-5);
+}
+
+main.plain .brand {
+  padding: 0;
+  margin-bottom: var(--space-6);
+}
+
+main.plain h1 {
+  margin-bottom: var(--space-4);
+}
+
+main.plain .panel {
+  margin-bottom: var(--space-4);
+}
+
+/* The command palette (keys.js). */
+dialog.palette {
+  width: min(640px, calc(100vw - 2 * var(--space-4)));
+  margin: 12vh auto 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+dialog.palette[open] {
+  animation: palette-in 180ms var(--ease);
+}
+
+dialog.palette::backdrop {
+  background: var(--backdrop);
+}
+
+dialog.palette input {
+  width: 100%;
+  height: 52px;
+  padding: 0 var(--space-4);
+  font-size: 15px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+dialog.palette input:focus-visible {
+  box-shadow: none;
+}
+
+dialog.palette ul {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+}
+
+dialog.palette li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: 36px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+dialog.palette li[aria-selected="true"] {
+  background: var(--raised);
+}
+
+.palette-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-meta {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.palette-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+@keyframes palette-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* On a narrow screen the sidebar becomes a bar at the top, its sections wrapping onto more rows. */
+@media (max-width: 900px) {
+  body.app {
+    display: block;
+  }
+
+  aside.sidebar {
+    position: static;
+    height: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  aside.sidebar .brand {
+    padding: 0;
+  }
+
+  a.search {
+    margin-left: auto;
+    gap: var(--space-3);
+  }
+
+  aside.sidebar nav {
+    order: 3;
+    flex-basis: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  aside.sidebar nav a[data-group-start] {
+    margin-top: 0;
+  }
+
+  aside.sidebar .me {
+    order: 4;
+    flex-basis: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  main {
+    padding: var(--space-5) var(--space-4);
+  }
+}

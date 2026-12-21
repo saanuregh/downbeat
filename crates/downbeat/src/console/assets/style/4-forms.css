@@ -1,0 +1,271 @@
+/* Buttons and forms: buttons, fields, choices, filters, and a section's and a row's own buttons. */
+
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control);
+  padding: 0 var(--space-3);
+  font: 500 13px/1 var(--font);
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease), transform 120ms var(--ease);
+}
+
+button:hover,
+.button:hover {
+  background: var(--raised);
+  text-decoration: none;
+}
+
+button:active,
+.button:active {
+  transform: scale(0.98);
+}
+
+button.primary,
+.button.primary {
+  color: var(--bg);
+  background: var(--text);
+  border-color: var(--text);
+}
+
+button.primary:hover,
+.button.primary:hover {
+  background: var(--text-2);
+  border-color: var(--text-2);
+}
+
+button.danger {
+  color: var(--on-danger);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+button.danger:hover {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+}
+
+/* A destructive button beside the page's main ones, quieter than the confirm button. */
+button.danger-quiet {
+  color: var(--bad-text);
+}
+
+/* A button that reads as a link, such as "Sign out" in the sidebar. */
+button.link {
+  height: auto;
+  border: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text-2);
+  font: inherit;
+}
+
+button.link:hover {
+  background: none;
+  color: var(--text);
+  text-decoration: underline;
+}
+
+form.inline {
+  display: inline;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-4) 0;
+}
+
+label {
+  display: block;
+  font-weight: 500;
+  margin: var(--space-4) 0 var(--space-1);
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--control-edge);
+  border-radius: var(--radius);
+  transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+}
+
+input:not([type="checkbox"], [type="radio"]),
+select {
+  height: var(--control);
+  padding: 0 10px;
+}
+
+textarea {
+  padding: var(--space-2) 10px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+input[type="text"],
+textarea {
+  width: 100%;
+}
+
+input[type="checkbox"] {
+  width: auto;
+  margin-right: var(--space-1);
+  accent-color: var(--text);
+}
+
+fieldset.choices {
+  border: 0;
+  padding: 0;
+  margin: var(--space-4) 0 0;
+}
+
+fieldset.choices legend {
+  font-weight: 500;
+  padding: 0;
+  margin: 0 0 var(--space-1);
+}
+
+label.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 400;
+  margin: var(--space-1) 0;
+  cursor: pointer;
+}
+
+label.choice input[type="checkbox"] {
+  margin: 0;
+}
+
+input[aria-invalid="true"],
+select[aria-invalid="true"],
+textarea[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.field-error {
+  color: var(--bad-text);
+  font-size: 12px;
+  line-height: 16px;
+  margin-top: var(--space-1);
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  margin-top: var(--space-1);
+}
+
+/* A list's filters: one row of fields, the rarer ones folded away. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-5);
+}
+
+.filters label {
+  margin: 0 0 var(--space-1);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.filters .actions {
+  margin: 0;
+}
+
+/* The filters used less often, folded away until asked for or set. */
+.filters details {
+  flex-basis: 100%;
+}
+
+summary {
+  cursor: pointer;
+  width: max-content;
+}
+
+.filters details summary {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.filters details summary:hover {
+  color: var(--text);
+}
+
+/* A section folded away under its heading, such as the schedules a date leaves off. */
+.fold {
+  margin: var(--space-6) 0 var(--space-2);
+}
+
+.fold > summary {
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.fold > summary:hover {
+  color: var(--text-2);
+}
+
+.fold[open] > summary {
+  margin-bottom: var(--space-2);
+}
+
+.filters details .more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+/* A section's own buttons sit beside its heading. */
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-6) 0 var(--space-2);
+}
+
+.section-head h2,
+.section-head .actions {
+  margin: 0;
+}
+
+/* A row's own buttons sit on the row, at its end. */
+td .actions {
+  margin: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+td button,
+td .button {
+  height: 28px;
+}

@@ -1,0 +1,496 @@
+/* What pages show: boxes, tables, statuses, facts, stats, the status card, detail pages,
+   panels and messages. */
+
+/* Program output and big inputs scroll inside a box of at most about 24 lines, instead of
+   widening the page. */
+pre {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: var(--space-3) var(--space-4);
+  margin: 0;
+  overflow: auto;
+  max-height: 24rem;
+  line-height: 20px;
+}
+
+/* A reason cut to one line; the task's and run's pages show it whole. */
+.one-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 36ch;
+}
+
+/* Tables: a card of rows. */
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 10px var(--space-3);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th {
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+tr:last-child > td {
+  border-bottom: 0;
+}
+
+tr:has(> td) {
+  transition: background-color 120ms var(--ease);
+}
+
+tr:has(> td):hover {
+  background: var(--row-hover);
+}
+
+/* The row j and k moved to. */
+tr:has(> td):focus-within {
+  background: var(--row-focus);
+}
+
+/* The corner cells follow the table's rounded corners, so a tinted row stays inside them. */
+table > :first-child > tr:first-child > :first-child { border-top-left-radius: var(--radius-card); }
+table > :first-child > tr:first-child > :last-child { border-top-right-radius: var(--radius-card); }
+table > :last-child > tr:last-child > :first-child { border-bottom-left-radius: var(--radius-card); }
+table > :last-child > tr:last-child > :last-child { border-bottom-right-radius: var(--radius-card); }
+
+/* A link in a row reads as the row's own text, underlined when pointed at. */
+td a:not(.button) {
+  color: var(--text);
+}
+
+td a.mono {
+  color: var(--text-2);
+}
+
+/* Times and counts read as one value. */
+td.nowrap {
+  white-space: nowrap;
+}
+
+/* Long words in text cells (paths, URLs) wrap instead of widening the table. */
+td.text {
+  overflow-wrap: anywhere;
+}
+
+/* A very long task name breaks after its underscores (the page writes <wbr> there). */
+td.name {
+  max-width: 28ch;
+}
+
+/* A list's lead cell on one line: the name, its flags, then as much of the summary as fits. */
+td:has(> .lead) {
+  width: 100%;
+  max-width: 0;
+}
+
+td .lead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The name gives way only once the summary is gone, then breaks after its underscores. */
+td .lead > a {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+td .lead > .tag {
+  flex: none;
+}
+
+td .lead .summary {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A link on from a table, such as "All runs of …", sits just under it. */
+.table-wrap + p,
+.empty + p {
+  margin-top: var(--space-2);
+}
+
+/* A status: a mark, then its word. The mark's shape tells statuses apart without colour: a dot
+   for running and succeeded, a square for failed, a ring for queued and skipped, a bar for
+   cancelled and expired. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.badge::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.badge.ok { --tone: var(--ok); }
+.badge.run { --tone: var(--run); }
+.badge.bad { --tone: var(--bad); color: var(--bad-text); }
+.badge.bad::before { border-radius: 2px; }
+.badge.wait::before,
+.badge.skip::before { background: none; box-shadow: inset 0 0 0 1.5px var(--tone); }
+.badge.wait { --tone: var(--wait); }
+.badge.skip { --tone: var(--skip); }
+.badge.neutral { --tone: var(--neutral); }
+.badge.neutral::before { height: 3px; border-radius: 1px; }
+
+/* A flag on a row, such as "paused", "off", "slow" or "overdue": quiet text in a thin outline. */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+
+.tag.wait { color: var(--wait-text); }
+.tag.bad { color: var(--bad-text); }
+
+/* Facts and side lists: cards with one labelled value or item a line, in a detail page's side column. */
+.facts,
+.lines {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  padding: var(--space-1) var(--space-4);
+}
+
+.lines {
+  list-style: none;
+  margin: 0;
+}
+
+.fact,
+.lines > li {
+  margin: 0;
+  padding: var(--space-2) 0;
+}
+
+.fact + .fact,
+.lines > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.fact .k {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.fact .v,
+.lines > li {
+  overflow-wrap: anywhere;
+}
+
+/* A link among facts reads as the value, with a faint line under it to show it leads on. */
+.fact .v a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+
+.fact .v a:hover {
+  text-decoration-color: currentColor;
+}
+
+/* The stat row: how much is running, queued, needs attention and is paused. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+}
+
+.stat {
+  padding: var(--space-4) var(--space-5);
+  min-width: 0;
+}
+
+.stat + .stat {
+  border-left: 1px solid var(--line);
+}
+
+.stat .k {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.stat .v {
+  margin-top: var(--space-1);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat .v a.count {
+  color: var(--text);
+}
+
+.stat.alert .v a.count {
+  color: var(--bad-text);
+}
+
+/* The status block: the status, the reason and the buttons, read as part of the page's heading
+   and set off from the rest by a line under it. No box: the status mark carries the colour. */
+.status-card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-5);
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-bottom: var(--space-5);
+  margin-bottom: var(--space-5);
+  border-bottom: 1px solid var(--line);
+}
+
+.status-card .badge {
+  font-weight: 500;
+}
+
+.status-card .badge:not(.bad) {
+  color: var(--text);
+}
+
+.status-card .reason {
+  flex: 1 1 320px;
+  margin: 0;
+  min-width: 0;
+}
+
+.status-card .reason p {
+  margin: var(--space-2) 0 0;
+  font-size: 16px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+.status-card .reason p.muted {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.status-card .reason .label {
+  color: var(--muted);
+  margin-right: var(--space-2);
+}
+
+.status-card .live {
+  margin-left: var(--space-1);
+}
+
+.status-card .actions {
+  margin: 0;
+}
+
+/* A detail page: the main column, and its facts in a side column on wide screens. */
+.detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.detail-main > :first-child,
+.detail-side > :first-child {
+  margin-top: 0;
+}
+
+.detail-side h2 {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+  margin: var(--space-5) 0 var(--space-2);
+}
+
+/* An empty list says so in a quiet line where the table would be. */
+.empty {
+  color: var(--muted);
+  margin: 0 0 var(--space-3);
+}
+
+.pager {
+  display: flex;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+.pager a {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control);
+  padding: 0 var(--space-3);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pager a:hover {
+  text-decoration: none;
+  background: var(--raised);
+}
+
+/* Panels: the preview of an action, a refusal, a message. */
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  padding: var(--space-5);
+  max-width: 640px;
+  overflow-wrap: anywhere;
+}
+
+/* A panel's first heading or field sits at its top edge, after any hidden fields. */
+.panel > :first-child,
+.panel > form > :first-child,
+.panel > input[type="hidden"] + :not(input[type="hidden"]),
+.panel > form > input[type="hidden"] + :not(input[type="hidden"]) {
+  margin-top: 0;
+}
+
+.panel ul {
+  margin: var(--space-2) 0 var(--space-4);
+}
+
+/* A refusal leads with the failure's square. */
+.panel.failed > p:first-of-type {
+  position: relative;
+  padding-left: var(--space-5);
+}
+
+.panel.failed > p:first-of-type::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--bad);
+}
+
+/* A notice about the whole page (a pause, an "off", an overdue task): a grey chip led by the mark
+   of what it means, a ring for held back and a square for gone wrong. */
+.message {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-3) var(--space-2) 32px;
+  background: var(--raised);
+  border-radius: var(--radius);
+  margin: 0 0 var(--space-4);
+}
+
+.message::before {
+  content: "";
+  position: absolute;
+  left: var(--space-3);
+  top: 14px;
+  width: 8px;
+  height: 8px;
+}
+
+.message.paused::before {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--wait);
+}
+
+.message.bad::before {
+  border-radius: 2px;
+  background: var(--bad);
+}
+
+/* Below this the main column would be too narrow for its tables, so the facts go under it; a
+   run page's facts go above it instead, right under the status card. */
+@media (max-width: 1280px) {
+  .detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detail.side-first .detail-side {
+    order: -1;
+  }
+}
+
+@media (max-width: 900px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat:nth-child(3) {
+    border-left: 0;
+  }
+
+  .stat:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+
+  /* A table scrolls sideways: short cells stay on one line, and text cells wrap at a readable
+     width instead of growing each row tall. */
+  .table-wrap td {
+    white-space: nowrap;
+  }
+
+  .table-wrap td.text {
+    white-space: normal;
+    min-width: 16rem;
+  }
+}

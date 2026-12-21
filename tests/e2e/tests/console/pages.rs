@@ -96,6 +96,16 @@ async fn every_answer_carries_a_strict_content_policy() {
     let live_js = reqwest::get(format!("{}{script}", console.base)).await.unwrap();
     assert_eq!(live_js.headers()["cache-control"], "public, max-age=31536000, immutable");
     assert!(live_js.text().await.unwrap().contains("X-Downbeat-Partial"), "the console live-refresh script");
+    let keys = page.attribute("script[src^=\"/assets/keys.js?v=\"]", "src").unwrap();
+    let keys_js = reqwest::get(format!("{}{keys}", console.base)).await.unwrap();
+    assert_eq!(keys_js.headers()["cache-control"], "public, max-age=31536000, immutable");
+    assert!(keys_js.text().await.unwrap().contains("palette-items"), "the console keyboard script");
+    // Read as text: the parsed page keeps a template's content out of its tree.
+    let frame = reqwest::get(format!("{}/", console.base)).await.unwrap().text().await.unwrap();
+    assert!(
+        frame.contains(r#"<a href="/tasks/echo" data-kind="Task">echo</a>"#),
+        "the frame lists the definition's tasks for the command palette"
+    );
 }
 
 #[tokio::test]

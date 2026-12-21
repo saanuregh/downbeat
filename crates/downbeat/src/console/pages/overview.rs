@@ -117,14 +117,14 @@ async fn overview(ctx: PageCtx) -> PageResult {
 
 /// How much is running, queued, needing attention and paused, each linking to its list.
 fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> Markup {
-    let attention_class = if needing_attention == 0 { "fact" } else { "fact alert" };
+    let attention_class = if needing_attention == 0 { "stat" } else { "stat alert" };
     html! {
-        div.facts {
-            div.fact {
+        div.stats {
+            div.stat {
                 div.k { "Running" }
                 div.v { a.count href="/runs?status=running" id="running-count" data-test="running-count" { (running) } }
             }
-            div.fact {
+            div.stat {
                 div.k { "Queued" }
                 div.v { a.count href="/runs?status=queued" id="queued-count" data-test="queued-count" { (queued) } }
             }
@@ -132,7 +132,7 @@ fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> 
                 div.k { "Need attention" }
                 div.v { a.count href="#needs-attention" id="needs-attention-count" data-test="needs-attention-count" { (needing_attention) } }
             }
-            div.fact {
+            div.stat {
                 div.k { "Paused" }
                 div.v { a.count href="#paused" id="paused-count" data-test="paused-count" { (paused) } }
             }
@@ -156,7 +156,7 @@ fn running_table(clock: Clock<'_>, now: Timestamp, runs: &[RunView], more: bool)
                             (clock.short(started, now)) " · " (duration((now - started).as_secs()))
                         }
                         @if run.slow {
-                            " " span.badge.wait data-test="slow" { "slow" }
+                            " " span.tag.wait data-test="slow" { "slow" }
                         }
                     }
                     td { (run.progress.as_deref().unwrap_or("—")) }

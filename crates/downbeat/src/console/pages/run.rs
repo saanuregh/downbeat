@@ -15,7 +15,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, tone, took,
+    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, took,
 };
 use crate::console::session::{Session, random_token};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -31,6 +31,12 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 
 async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let page = ctx.section(Section::Runs);
+    // The short id people see and paste, such as "3f2a91c0", leads to the run's own address.
+    if raw.len() == 8 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let short = raw.to_ascii_lowercase();
+        let id = runs::run_by_short_id(page.ops(), &short).await.map_err(|error| page.err(error))?;
+        return Ok(Page::see_other(&format!("/runs/{id}")));
+    }
     let id: Uuid = page.parse_path(&raw)?;
     let view = runs::run(page.ops(), id).await.map_err(|error| page.err(error))?;
     let title = title(&view);
@@ -46,9 +52,9 @@ pub(super) fn title(view: &RunView) -> String {
     format!("{} · run {} · for {}", view.task, reasons::short(view.run_id), view.for_date)
 }
 
-/// The status card (the status, the reason, the progress and the buttons), then the facts and
-/// the detail. The reason already says why the run waits, was skipped or failed, so the card adds
-/// only what it does not say.
+/// The status card (the status, the reason, the progress and the buttons), then the detail beside
+/// the facts, which a narrow screen moves up under the card. The reason already says why the run
+/// waits, was skipped or failed, so the card adds only what it does not say.
 fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Markup {
     let tags: Vec<String> = [
         (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
@@ -59,14 +65,13 @@ fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Markup {
     .flatten()
     .collect();
     let tags = tags.join(" · ");
-    let card = format!("status-card tone-{}", tone(view.status));
     let facts = facts(view, page.clock());
     let chain_href = format!("/chains/{}", view.chain_id);
     let chain_label = reasons::short(view.chain_id);
     let pipeline = view.pipeline.clone().map(|name| (format!("/pipelines/{}", path_segment(&name)), name));
     let task_href = format!("/tasks/{}", path_segment(&view.task));
     html! {
-        div class=(card) {
+        div.status-card {
             div.reason {
                 span data-test="state" {
                     (status_badge(view.status, None))
@@ -80,26 +85,30 @@ fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Markup {
             }
             (run_actions(page.session(), view))
         }
-        div.facts data-test="facts" {
-            div.fact { div.k { "Task" } div.v { a href=(task_href) id="task-link" { (view.task.as_str()) } } }
-            div.fact {
-                div.k { "Chain" }
-                div.v.mono { a href=(chain_href) id="chain-link" data-test="chain-link" { (chain_label) } }
-            }
-            @if let Some((href, name)) = pipeline {
-                div.fact { div.k { "Pipeline" } div.v { a href=(href) id="pipeline-link" { (name) } } }
-            }
-            @for (label, value) in facts {
-                div.fact { div.k { (label) } div.v data-test=(label) { (value) } }
-            }
-            @if let Some(link) = &view.log_link {
-                div.fact {
-                    div.k { "Logs" }
-                    div.v { a href=(link.as_str()) id="logs-link" rel="noreferrer" { "Open logs" } }
+        div.detail.side-first {
+            div.detail-main { (run_detail(page.clock(), view)) }
+            aside.detail-side {
+                div.facts data-test="facts" {
+                    div.fact { div.k { "Task" } div.v { a href=(task_href) id="task-link" { (view.task.as_str()) } } }
+                    div.fact {
+                        div.k { "Chain" }
+                        div.v.mono { a href=(chain_href) id="chain-link" data-test="chain-link" { (chain_label) } }
+                    }
+                    @if let Some((href, name)) = pipeline {
+                        div.fact { div.k { "Pipeline" } div.v { a href=(href) id="pipeline-link" { (name) } } }
+                    }
+                    @for (label, value) in facts {
+                        div.fact { div.k { (label) } div.v data-test=(label) { (value) } }
+                    }
+                    @if let Some(link) = &view.log_link {
+                        div.fact {
+                            div.k { "Logs" }
+                            div.v { a href=(link.as_str()) id="logs-link" rel="noreferrer" { "Open logs" } }
+                        }
+                    }
                 }
             }
         }
-        (run_detail(page.clock(), view))
     }
 }
 
@@ -198,10 +207,10 @@ fn run_detail(clock: Clock<'_>, view: &RunView) -> Markup {
             h2 { "Input and output" }
             p.muted { "No input and no output." }
         } @else {
-            div.pair {
-                div { h2 { "Input" } (json_box(input.as_deref(), "input")) }
-                div { h2 { "Output" } (json_box(output.as_deref(), "output")) }
-            }
+            h2 { "Input" }
+            (json_box(input.as_deref(), "input"))
+            h2 { "Output" }
+            (json_box(output.as_deref(), "output"))
         }
         h2 { "Calls" }
         (data_table("calls", call_rows.len(), "The function has not been called yet.", html! {

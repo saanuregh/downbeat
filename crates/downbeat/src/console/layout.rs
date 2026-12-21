@@ -1,5 +1,5 @@
-//! The frame around every console page: the document head, the top bar with the sections and the
-//! signed-in person, and the error and not-found pages.
+//! The frame around every console page: the document head, the sidebar with the search, the
+//! sections and the signed-in person, and the error and not-found pages.
 //!
 //! A live-section refresh (`X-Downbeat-Partial: 1`) is answered with the page alone, without the
 //! frame: `live.js` picks its section's new copy out of it by `id` (see
@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Markup, html};
 
-use super::assets::{live_url, style_url};
-use super::components::{csrf_field, failure};
+use super::assets::{keys_url, live_url, style_url};
+use super::components::{csrf_field, failure, path_segment};
 use super::{PageCtx, PageErrorKind, Section};
 
 /// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
@@ -21,6 +21,7 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode,
     } else {
         let title = current.map_or_else(|| "downbeat".to_owned(), |section| format!("{} · downbeat", section.title()));
         let person = &ctx.session;
+        let registry = ctx.console.operations.registry();
         html! {
             (DOCTYPE)
             html lang="en" {
@@ -32,36 +33,56 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode,
                     title { (title) }
                     link rel="stylesheet" href=(style_url());
                     script src=(live_url()) defer {}
+                    script src=(keys_url()) defer {}
                 }
-                body {
-                    header.top {
-                        a.brand href="/" { "downbeat" }
-                        nav data-test="sections" {
+                body.app {
+                    aside.sidebar {
+                        a.brand href="/" { span.mark aria-hidden="true" {} "downbeat" }
+                        // Without the keyboard script, the task list is the way to find a task.
+                        a.search href="/tasks" data-palette data-test="search" {
+                            span { "Search" }
+                            kbd { "Ctrl K" }
+                        }
+                        nav data-test="sections" aria-label="Sections" {
                             @for section in Section::ALL {
                                 @let here = current == Some(section);
                                 a
                                     href=(section.path())
                                     class=[here.then_some("current")]
+                                    data-group-start=[section.starts_group().then_some("")]
                                     aria-current=[here.then_some("page")]
+                                    data-key=(section.key())
                                 {
                                     (section.title())
                                 }
                             }
                         }
-                        span.me data-test="person" {
-                            (person.email.as_str())
-                            @if person.signed_in {
-                                " · "
-                                form.inline method="post" action="/auth/sign-out" {
-                                    (csrf_field(person))
-                                    button.link data-test="sign-out" { "Sign out" }
+                        div.me {
+                            span data-test="person" {
+                                (person.email.as_str())
+                                @if person.signed_in {
+                                    " · "
+                                    form.inline method="post" action="/auth/sign-out" {
+                                        (csrf_field(person))
+                                        button.link data-test="sign-out" { "Sign out" }
+                                    }
+                                } @else {
+                                    " · local mode"
                                 }
-                            } @else {
-                                " · local mode"
                             }
                         }
                     }
                     main { (body) }
+                    // What the command palette offers besides the sections, from the definition
+                    // in memory; a template is never shown or run.
+                    template id="palette-items" {
+                        @for name in registry.tasks.keys() {
+                            a href=(format!("/tasks/{}", path_segment(name))) data-kind="Task" { (name) }
+                        }
+                        @for name in registry.pipelines.keys() {
+                            a href=(format!("/pipelines/{}", path_segment(name))) data-kind="Pipeline" { (name) }
+                        }
+                    }
                 }
             }
         }

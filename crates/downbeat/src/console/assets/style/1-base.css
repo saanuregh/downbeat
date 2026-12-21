@@ -1,0 +1,196 @@
+/* The console's stylesheet, served as one file joined from the files in this folder in their
+   numbered order (`assets.rs`). This one holds the tokens and the base elements. Spacing comes from
+   the --space scale, and every colour from the tokens below. */
+
+:root {
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --radius-s: 4px;
+  --radius: 8px;
+  --radius-card: 10px;
+  --radius-panel: 14px;
+  --control: 32px;
+  --sidebar: 232px;
+  --content: 1280px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Graphite: every surface, line and text is one neutral ramp. */
+  --bg: #fafafa;
+  --sidebar-bg: #f4f4f5;
+  --sidebar-hover: rgb(23 23 23 / 5%);
+  --surface: #ffffff;
+  --raised: #f4f4f5;
+  --row-hover: #f7f7f8;
+  --line: rgb(23 23 23 / 8%);
+  --line-strong: rgb(23 23 23 / 15%);
+  /* The edge of a field, which must stand out 3:1 from the surface. */
+  --control-edge: #8a8a8f;
+  --text: #171717;
+  --text-2: #525252;
+  --muted: #6b6b6b;
+  --shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-float: 0 16px 48px rgb(0 0 0 / 16%);
+
+  /* One accent, used rarely: focus, links in prose, the selected row. */
+  --accent: #2557d6;
+  --accent-soft: rgb(37 87 214 / 10%);
+  /* The table row j and k moved to; muted text on it stays 4.5:1. */
+  --row-focus: #edf1fc;
+  --backdrop: rgb(0 0 0 / 30%);
+
+  /* A run's status, in marks and edges; only failure colours its word. */
+  --ok: #15803d;
+  --bad: #dc2626;
+  --bad-text: #c81e1e;
+  --run: #2557d6;
+  --wait: #b45309;
+  --wait-text: #92400e;
+  --skip: #8a8a8a;
+  --neutral: #8a8a8a;
+  /* The fill of a destructive confirm button, under white text. */
+  --danger: #dc2626;
+  --danger-hover: #b91c1c;
+  --on-danger: #ffffff;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141415;
+    --sidebar-bg: #0f0f10;
+    --sidebar-hover: #1c1c1e;
+    --surface: #19191b;
+    --raised: #232325;
+    --row-hover: #1e1e20;
+    --line: rgb(237 237 237 / 8%);
+    --line-strong: rgb(237 237 237 / 14%);
+    --control-edge: #6e6e74;
+    --text: #ededed;
+    --text-2: #a1a1a6;
+    --muted: #8b8b91;
+    --shadow: none;
+    --shadow-float: 0 16px 48px rgb(0 0 0 / 50%);
+
+    --accent: #7aa2ff;
+    --accent-soft: rgb(122 162 255 / 14%);
+    --row-focus: #1d2232;
+    --backdrop: rgb(0 0 0 / 50%);
+
+    --ok: #4cc38a;
+    --bad: #e5484d;
+    --bad-text: #ff6b70;
+    --run: #7aa2ff;
+    --wait: #e0a43a;
+    --wait-text: #f2bf62;
+    --skip: #6f6f75;
+    --neutral: #6f6f75;
+    --danger: #cd2b31;
+    --danger-hover: #b91c1c;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/20px var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
+}
+
+h1 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  margin: var(--space-6) 0 var(--space-2);
+}
+
+p {
+  margin: 0 0 var(--space-3);
+}
+
+ul,
+ol {
+  margin: 0 0 var(--space-3);
+  padding-left: 20px;
+}
+
+li + li {
+  margin-top: var(--space-1);
+}
+
+b,
+strong {
+  font-weight: 500;
+}
+
+/* A date and time is read as one value, so it never breaks across lines. */
+time {
+  white-space: nowrap;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-1);
+  font: 11px/1 var(--font-mono);
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+}
+
+kbd + kbd {
+  margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -48,29 +48,32 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
             @for task in &shown {
                 tr data-test="task-row" {
                     td.text {
-                        a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task-name" {
-                            (breakable(&task.name))
-                        }
-                        @if let Some(off) = task.off.as_deref() {
-                            " " span.badge.wait data-test="off-badge" title=(off) { "off" }
-                        }
-                        @if task.paused.is_some() {
-                            " " span.badge.wait { "paused" }
-                        }
-                        @if task.overdue {
-                            " " span.badge.bad { "overdue" }
-                        }
-                        @if let Some(summary) = task.description.as_deref().and_then(|text| text.split("\n\n").next()) {
-                            div.muted.one-line title=(summary) { (summary) }
+                        // One line: the name, its flags, then as much of the summary as fits.
+                        div.lead {
+                            a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task-name" {
+                                (breakable(&task.name))
+                            }
+                            @if let Some(off) = task.off.as_deref() {
+                                " " span.tag.wait data-test="off-badge" title=(off) { "off" }
+                            }
+                            @if task.paused.is_some() {
+                                " " span.tag.wait { "paused" }
+                            }
+                            @if task.overdue {
+                                " " span.tag.bad { "overdue" }
+                            }
+                            @if let Some(summary) = task.description.as_deref().and_then(|text| text.split("\n\n").next()) {
+                                span.muted.summary title=(summary) { (summary) }
+                            }
                         }
                     }
-                    td.text {
+                    td.nowrap {
                         @match &task.last_run {
                             Some(last) => {
                                 (status_badge(last.status, None))
                                 " " (clock.short(last.at, now))
                                 @if says_more(last.status, &last.reason) {
-                                    div.muted.clamp-2 { (last.reason.as_str()) }
+                                    div.muted.one-line title=(last.reason.as_str()) { (last.reason.as_str()) }
                                 }
                             }
                             None => { span.muted { "Never ran" } }
