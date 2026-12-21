@@ -30,7 +30,7 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
 | `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL`. |
-| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats; an `InAppClient` opens up to 4 of its own. |
+| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 4 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
 | `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
 | `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and modification time | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit when hosts can get the same build with different file times. |
 | `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start` | None | The server to call and the key to call it with. |
@@ -67,8 +67,10 @@ console variables only to `server`.
 
 ## Health, shutdown, and migrations
 
-- **Health checks**: `server` exposes `GET /healthz` and `GET /readyz` on `DOWNBEAT_LISTEN`. For
-  workers, run `<binary> health` (succeeds when a local worker has heartbeated recently).
+- **Health checks**: `server` exposes `GET /healthz` and `GET /readyz` on `DOWNBEAT_LISTEN`.
+  `/readyz` checks the database through the listener's own connections, so it fails while RPC and
+  console requests hold them all: use it for readiness, and `/healthz` for liveness. For workers,
+  run `<binary> health` (succeeds when a local worker has heartbeated recently).
 - **Graceful shutdown and crashes**: on `SIGTERM`, workers stop claiming, wait for running tasks
   within `Settings::shutdown_within` minus `time_to_stop` minus 5 s, ask remaining tasks to stop
   (`run.asked_to_stop()`), kill their process groups after `time_to_stop`, and release unfinished

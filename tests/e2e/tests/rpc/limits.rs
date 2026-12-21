@@ -1,13 +1,15 @@
-//! The RPC's limits on what a caller may send: the body size, and an idempotency key that belongs
-//! to one caller and task.
+//! The RPC's limits on what a caller may send: the body size, an idempotency key that belongs to
+//! one caller and task, and the database connections its calls may hold.
 
 use crate::support;
 
+use downbeat::InAppClient;
 use downbeat::rpc::types::Started;
 use downbeat::rpc::{Client, methods};
+use downbeat_e2e::{ScheduleGroup, Text, definition, shout};
 use serde_json::json;
-use support::Database;
-use support::rpc::{fresh_keyed_rpc, input, keyed_rpc_with_api_keys, new_key};
+use support::rpc::{fresh_keyed_rpc, input, keyed_rpc_with_api_keys, local_rpc_with, new_key};
+use support::{Database, SOON, chain_of, finished, waiting_for_a_lock};
 
 #[tokio::test]
 async fn a_body_over_256_kib_is_too_large() {
@@ -171,4 +173,44 @@ async fn the_client_refuses_a_response_over_16_mib() {
         );
         let _ = server.await;
     }
+}
+
+// Calls that wait in the database hold only the listener's connections, so the worker still claims
+// and ends runs with the engine's.
+#[tokio::test]
+async fn api_calls_cannot_take_the_engines_connections() {
+    let database = Database::fresh().await;
+    let env = [("DOWNBEAT_QUEUES", "default=1"), ("DOWNBEAT_CONNECTIONS", "2")];
+    let rpc = local_rpc_with(&database, &["server", "worker"], ScheduleGroup::Base, &env).await;
+    let in_app = InAppClient::connect(definition, &database.url).await.unwrap();
+    database.hold("echo").await;
+    let held = rpc.start("echo", &Text { text: "to cancel".into() }).send().await.unwrap().run_id();
+    let mut lock = database.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.chain WHERE chain_id = $1 FOR UPDATE")
+        .bind(chain_of(&database, held).await)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+
+    let cancel = json!({ "jsonrpc": "2.0", "id": 1, "method": "runs.cancel", "params": { "id": held } }).to_string();
+    let cancels = futures_util::future::join_all((0..8).map(|_| rpc.post_as_caller(&cancel)));
+    let meanwhile = async {
+        // More calls than the engine has connections now wait for the chain's lock.
+        waiting_for_a_lock(&database.pool, 2).await;
+        let other = in_app.start(shout, Text { text: "still runs".into() }).await.unwrap().run_id();
+        let status = finished(&database.pool, other, SOON).await.status;
+        lock.rollback().await.unwrap();
+        status
+    };
+    let (answers, other) = tokio::join!(cancels, meanwhile);
+
+    assert_eq!(other, "succeeded");
+    assert!(answers.iter().all(|(status, _)| *status == 200), "{answers:?}");
+    let (cancelled, refused): (Vec<_>, Vec<_>) = answers.iter().partition(|(_, answer)| answer.get("result").is_some());
+    assert_eq!(cancelled.len(), 1, "{answers:?}");
+    for (_, answer) in refused {
+        let code = &answer["error"]["data"]["code"];
+        assert!(code == "conflict" || code == "database", "{answer}");
+    }
+    assert_eq!(finished(&database.pool, held, SOON).await.status, "cancelled");
 }
