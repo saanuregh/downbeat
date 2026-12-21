@@ -404,9 +404,10 @@ async fn serve<S>(
     });
     if let Some((local, console, config)) = listening {
         if let Some(config) = config {
+            let listener_pool = crate::store::open(common.database.clone(), crate::store::LISTENER_CONNECTIONS).await?;
             #[cfg(feature = "console")]
             let console = if local || console.is_some() {
-                let operations = crate::operations::Operations::new(store.pool.clone(), Arc::clone(&registry));
+                let operations = crate::operations::Operations::new(listener_pool.clone(), Arc::clone(&registry));
                 Some(crate::console::service(console, operations, registry.zone.clone()).await?)
             } else {
                 None
@@ -416,13 +417,8 @@ async fn serve<S>(
                 let _ = (local, console);
                 None
             };
-            let serving = crate::server::http::serve(
-                store.pool.clone(),
-                Arc::clone(&registry),
-                config,
-                console,
-                stop_server.clone(),
-            );
+            let serving =
+                crate::server::http::serve(listener_pool, Arc::clone(&registry), config, console, stop_server.clone());
             roles.spawn(serving);
         }
         let schedules = registry.schedules.keys().cloned().collect();

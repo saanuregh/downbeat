@@ -67,8 +67,8 @@ pub(crate) async fn open(options: PgConnectOptions, connections: u32) -> Result<
         .map_err(crate::Error::database)
 }
 
-/// The engine pool's size for a process with this many slots: eight for the reaper, the
-/// server and the API, and one for every two slots, at most 40. The pool keeps every
+/// The engine pool's size for a process with this many slots: eight for the reaper and the
+/// server, and one for every two slots, at most 40. The pool keeps every
 /// connection it opens while slots poll, so one per slot would hold a connection per slot for
 /// good; short runs measured no slower with half.
 pub(crate) fn engine_connections(slots: u32) -> u32 {
@@ -78,6 +78,11 @@ pub(crate) fn engine_connections(slots: u32) -> u32 {
 /// The size of a worker's own pool for heartbeats and checkpoints, which must never wait behind
 /// other statements, or a busy pool could let a held run's lease lapse.
 pub(crate) const LEASE_CONNECTIONS: u32 = 2;
+
+/// The size of the HTTP listener's own pool, which the RPC, the console and `/readyz` use, so
+/// however many requests wait on the database, the server's loops, the reaper and the worker keep
+/// the engine's connections.
+pub(crate) const LISTENER_CONNECTIONS: u32 = 4;
 
 /// "Now" by the database's clock, which every rule uses. Inside a transaction it
 /// is the transaction's start.
