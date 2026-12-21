@@ -51,8 +51,9 @@ pub enum Error {
         #[source]
         source: Option<serde_json::Error>,
     },
-    /// The start was refused for a reason the variants above do not name, such as a task that is
-    /// off in this deployment; nothing was created.
+    /// The start, or connecting, was refused for a reason the variants above do not name, such as
+    /// a task that is off in this deployment, or an [`crate::InAppClient`] connecting inside a
+    /// task; nothing was created.
     #[error("{0}")]
     Refused(String),
     /// A task's `dates` rule failed, so the date of its run could not be chosen.

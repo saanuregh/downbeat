@@ -114,6 +114,10 @@ println!("{}", started.run_id());
 
 `InAppClient` applies the same validation, deduplication, and audit rules as `tasks.start`.
 
+A task never starts another task: what follows it is linked in its pipeline (`.after(…)`), where
+`check` and the console see it. So `InAppClient::connect` refuses inside a task's process, and an
+`on_event` callback should report, not start tasks.
+
 `InAppClient::connect` and `downbeat::migrate` take the database's URL or a `downbeat::Postgres`,
 which keeps the password apart from the URL. They follow the rules for `DOWNBEAT_DATABASE_URL` and
 `DOWNBEAT_DATABASE_PASSWORD` in [Running and deploying](running.md#core-environment-variables)

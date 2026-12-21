@@ -13,7 +13,7 @@ use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::task::{Started, SupportsDryRun, Task};
-use crate::{Error, Postgres};
+use crate::{Error, Postgres, env};
 
 /// Starts tasks from inside the product's binary.
 #[derive(Clone)]
@@ -33,14 +33,23 @@ impl InAppClient {
     ///
     /// # Errors
     ///
-    /// When the definition has problems `check` would report; when the database is not a Postgres
-    /// URL, gives its password twice, or a variable the database library would read (`PGHOST`,
-    /// `PGPASSWORD`…) is set; when it cannot be reached, runs a Postgres older than 17, or its
-    /// `downbeat` schema cannot be brought up to date.
+    /// When called inside a task's process, because a task never starts another: what follows a
+    /// task is linked in its pipeline, where `check` and the console see it. When the definition
+    /// has problems `check` would report; when the database is not a Postgres URL, gives its
+    /// password twice, or a variable the database library would read (`PGHOST`, `PGPASSWORD`…) is
+    /// set; when it cannot be reached, runs a Postgres older than 17, or its `downbeat` schema
+    /// cannot be brought up to date.
     pub async fn connect<S>(
         definition: fn() -> Definition<S>,
         database: impl Into<Postgres>,
     ) -> Result<InAppClient, Error> {
+        if std::env::var_os(env::CHILD_FD).is_some() {
+            return Err(Error::Refused(
+                "InAppClient cannot connect inside a task: a task never starts another task; link what follows it in \
+                 its pipeline with `.after(…)` instead"
+                    .to_owned(),
+            ));
+        }
         let registry = Registry::build_or_explain(definition())?;
         let options = database.into().connect_options_here()?;
         let store = Store::connect(options, 4, registry.migrations).await?;
