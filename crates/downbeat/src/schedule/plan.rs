@@ -301,7 +301,8 @@ pub(crate) fn by_schedule(rows: Vec<ScheduleOverride>) -> HashMap<String, Vec<Sc
     grouped
 }
 
-/// A hash of a schedule's times, so a changed schedule starts again from now. It is written as it
+/// A hash of a schedule's times, so a changed schedule does not catch up on times it did not have:
+/// it starts again from its last registration (`store::schedules::register`). It is written as it
 /// was when `every` had an optional window and a schedule had weekdays and days of the month, so a
 /// stored hash still matches and a deploy does not start the schedule again. Each `.instead_on`
 /// rule's times follow, in the order written, only for a schedule that has one, so every other

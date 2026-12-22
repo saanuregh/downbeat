@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use downbeat::measure;
 use downbeat_e2e::scheduling_tasks::CROWD;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use support::schedules::{
     ago, close_to, due_only, events, fire, firing, latest_mark, register, registered, runs, seconds_from_now, state,
@@ -183,6 +183,32 @@ async fn a_schedule_whose_times_changed_starts_five_seconds_before_now_and_is_du
         close_to(seconds_from_now(pool, "never_on_the_clock_all_day_every", "next_due_at").await, 0.0),
         "startup registration revives null next_due_at"
     );
+}
+
+// As in a deploy that stops the old server first and changes the times: one of the new times falls
+// while no server runs.
+#[tokio::test]
+async fn a_changed_time_due_while_no_server_ran_fires_once() {
+    let database = registered(ScheduleGroup::Firing).await;
+    let pool = &database.pool;
+    let mark = latest_mark().await;
+    due_only(pool, &["on_the_clock_every_ten_minutes"], ago(60)).await;
+    sqlx::query("UPDATE downbeat.schedule_state SET times_hash = 'the old times', last_registered_at = $1")
+        .bind((mark - SignedDuration::from_secs(30)).to_sqlx())
+        .execute(pool)
+        .await
+        .unwrap();
+
+    register(pool, ScheduleGroup::Firing).await;
+    // Registering made every schedule due, and the one that fires every second would take over this run.
+    let watermark = state(pool, "on_the_clock_every_ten_minutes").await.0;
+    due_only(pool, &["on_the_clock_every_ten_minutes"], watermark).await;
+    fire(pool, ScheduleGroup::Firing).await;
+
+    let due: Vec<Timestamp> = runs(pool, "on_the_clock_every_ten_minutes").await.iter().map(|run| run.0).collect();
+    assert_eq!(due, [mark]);
+    let dropped = events(pool, "on_the_clock_every_ten_minutes", "occurrences_dropped").await;
+    assert!(dropped.is_empty(), "the times before the old server stopped were not this schedule's: {dropped:?}");
 }
 
 #[tokio::test]
