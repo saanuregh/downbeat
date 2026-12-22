@@ -37,6 +37,7 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
         assert_eq!(page.title(), format!("{section} · downbeat"), "{path}");
         assert!(page.text("heading").is_some_and(|heading| !heading.is_empty()), "{path} has a heading");
         assert!(page.text("subtitle").unwrap().ends_with("times in UTC"), "{path} names the zone of its times");
+        assert!(page.attribute("a.brand > svg.mark", "viewBox").is_some(), "{path} shows the logo");
         assert_eq!(page.attribute("nav a.current", "href").as_deref(), Some(section_path(section)), "{path}");
         assert_eq!(page.text("person").unwrap(), "local@localhost · local mode", "{path}");
         assert_eq!(page.headers["cache-control"], "no-store", "{path}");
@@ -71,7 +72,8 @@ async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
 #[tokio::test]
 async fn every_answer_carries_a_strict_content_policy() {
     let (_database, _app, console) = fresh_local_console().await;
-    for path in ["/", "/runs", "/nowhere", "/assets/style.css", "/auth/sign-in"] {
+    for path in ["/", "/runs", "/nowhere", "/assets/style.css", "/assets/favicon.svg", "/favicon.ico", "/auth/sign-in"]
+    {
         let answer = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

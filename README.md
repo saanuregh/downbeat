@@ -1,3 +1,5 @@
+<img src="crates/downbeat/src/console/assets/favicon.svg" alt="" width="72" height="72">
+
 # downbeat
 
 downbeat is a job scheduler for Rust products. You write tasks as typed async Rust functions, embed

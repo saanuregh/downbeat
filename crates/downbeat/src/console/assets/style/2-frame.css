@@ -34,12 +34,11 @@ a.brand:hover {
   text-decoration: none;
 }
 
-/* The mark: the beat itself, a square on the downbeat. */
+/* The logo (logo.svg), in the text's colour. At 16px the drum's edges fall on whole pixels. */
 .brand .mark {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  background: var(--text);
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 a.search {
