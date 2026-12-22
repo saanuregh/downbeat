@@ -378,16 +378,14 @@ pub(crate) async fn latest_of_tasks(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[String],
 ) -> sqlx::Result<Vec<RunRow>> {
-    // Naming the tasks lets the planner estimate their rows from the names given, as in
-    // `waits_for_success`; estimating an average task instead, it walks every finished run newest
-    // first, the whole index for a task that has none. `IS TRUE` keeps the list out of the index
-    // condition, where each task's search handled the whole list: 30 times slower for 240 tasks.
+    // Written as a range of one name, so that only `run_task` gives the rows in the order asked for.
+    // With `task_name = task.name` the planner may drop the name from the order and walk every
+    // finished run newest first instead, the whole index for a task that has none.
     sqlx::query_as(
         "SELECT h.* FROM unnest($1::text[]) AS task(name)
           CROSS JOIN LATERAL (SELECT * FROM downbeat.run
-                               WHERE task_name = task.name AND (task_name = ANY($1)) IS TRUE
-                                 AND finished_at IS NOT NULL
-                               ORDER BY finished_at DESC LIMIT 1) h",
+                               WHERE task_name >= task.name AND task_name <= task.name AND finished_at IS NOT NULL
+                               ORDER BY task_name, finished_at DESC LIMIT 1) h",
     )
     .bind(tasks)
     .fetch_all(executor)
@@ -443,14 +441,18 @@ pub(crate) async fn outcomes_by_status(
     (firsts, lasts): (&[Timestamp], &[Timestamp]),
     now: Timestamp,
 ) -> sqlx::Result<Vec<OutcomeRow>> {
+    // Each occurrence's latest run is picked inside its schedule's own read, which keeps that read on
+    // `run_schedule`: joined freely, for a page of schedules the planner may read the whole table.
     sqlx::query_as(
         "WITH w AS (
             SELECT * FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
          ), ran AS (
-            SELECT DISTINCT ON (h.schedule, h.due_at) h.schedule, h.due_at, h.status, h.finished_at AS at, 0 AS request
-              FROM w JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
-                                         AND h.finished_at IS NOT NULL AND h.started_by = 'schedule'
-             ORDER BY h.schedule, h.due_at, h.finished_at DESC
+            SELECT w.schedule, h.due_at, h.status, h.finished_at AS at, 0 AS request
+              FROM w CROSS JOIN LATERAL (
+                    SELECT DISTINCT ON (due_at) due_at, status, finished_at FROM downbeat.run
+                     WHERE schedule = w.schedule AND due_at BETWEEN w.first_at AND w.last_at
+                       AND finished_at IS NOT NULL AND started_by = 'schedule'
+                     ORDER BY due_at, finished_at DESC) h
          ), requested AS (
             SELECT o.schedule, o.due_at,
                    CASE WHEN o.skipped_because = 'joined' THEN coalesce(j.status, 'skipped') ELSE 'skipped' END,
