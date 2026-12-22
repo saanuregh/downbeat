@@ -421,7 +421,7 @@ async fn a_start_or_backfill_confirmed_twice_makes_one() {
 }
 
 #[tokio::test]
-async fn a_refused_start_or_pause_keeps_what_the_person_typed() {
+async fn a_refused_start_pause_or_backfill_keeps_what_the_person_typed() {
     let (database, _app, console) = fresh_local_console().await;
 
     let refused = console.preview("/tasks/echo/start", &[("input.text", "typed by hand"), ("dry_run", "true")]).await;
@@ -436,6 +436,14 @@ async fn a_refused_start_or_pause_keeps_what_the_person_typed() {
     assert_eq!(refused.attribute("[data-test=\"note\"]", "value").as_deref(), Some("disk work"));
     assert!(refused.attribute("[data-test=\"pause-form\"]", "action").is_some(), "the form again");
     assert_eq!(pause_count(&database.pool).await, 0);
+
+    let backwards = [("from", "2030-01-08"), ("to", "2030-01-07"), ("continue_on_failure", "true")];
+    let refused = console.preview("/tasks/dated/backfill", &backwards).await;
+    assert!(refused.text("refused").is_some());
+    let kept =
+        |field: &str| refused.attribute(&format!("[data-test=\"backfill-form\"] [data-test=\"{field}\"]"), "value");
+    assert_eq!((kept("from").as_deref(), kept("to").as_deref()), (Some("2030-01-08"), Some("2030-01-07")));
+    assert!(refused.attribute("input[name=\"continue_on_failure\"]", "checked").is_some());
 }
 
 #[tokio::test]

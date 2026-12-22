@@ -7,10 +7,13 @@ use crate::support;
 
 use std::collections::BTreeSet;
 
+use downbeat::rpc::methods;
+use downbeat::rpc::types::PageRequest;
 use downbeat_e2e::ScheduleGroup;
 use scraper::Selector;
 use support::console::{Page, local_console_in};
-use support::{Database, fresh_local_console, local_console, seed_queued, utc_today};
+use support::rpc::fresh_local_rpc;
+use support::{Console, Database, fresh_local_console, local_console, seed_queued, utc_today};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
@@ -157,6 +160,36 @@ async fn the_calendar_pages_its_schedules_occurrences_and_overrides() {
     assert_eq!(next.text("entries").as_deref(), Some("No more occurrences on this date."));
 }
 
+/// The schedules the page's override form offers.
+fn offered(page: &Page) -> Vec<String> {
+    let boxes = Selector::parse("[data-test=override-form] input[name=schedule]").unwrap();
+    page.html.select(&boxes).filter_map(|field| field.value().attr("value").map(str::to_owned)).collect()
+}
+
+#[tokio::test]
+async fn a_refused_override_from_a_later_page_offers_that_page_s_schedules_again() {
+    let (_database, rpc) = fresh_local_rpc().await;
+    let console = Console::new(&rpc.base);
+    let date = "2030-01-07";
+    let first_only =
+        methods::CalendarSchedules { date: Some(date.parse().unwrap()), page: PageRequest::new().limit(1) };
+    let first = rpc.call(first_only).await;
+    let cursor = first.next_cursor.expect("more schedules than one");
+    let mut after_first = offered(&console.page(&format!("/calendar?date={date}")).await);
+    after_first.retain(|schedule| *schedule != first.items[0].schedule);
+    assert!(!after_first.is_empty());
+
+    let later = console.page(&format!("/calendar?date={date}&cursor={cursor}")).await;
+    assert_eq!(offered(&later), after_first);
+    let carried = later.attribute("[data-test=override-form] input[name=cursor]", "value").expect("its cursor");
+    let refused =
+        console.preview("/calendar/overrides", &[("date", date), ("cursor", &carried), ("note", "holiday")]).await;
+
+    assert!(refused.text("refused").is_some(), "{}", refused.html.html());
+    assert_eq!(offered(&refused), after_first);
+    assert_eq!(refused.attribute("[data-test=back]", "href"), Some(format!("/calendar?date={date}")));
+}
+
 #[tokio::test]
 async fn the_audit_pages_by_cursor_newest_first() {
     let database = Database::fresh().await;
@@ -297,6 +330,16 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
     assert_eq!(unknown.status, 404);
     let no_schedule = console.preview("/calendar/overrides", &[("date", "2030-01-07"), ("note", "holiday")]).await;
     assert!(no_schedule.text("refused").unwrap().starts_with("Name at least one schedule"));
+    assert_eq!(
+        no_schedule.attribute("#override-note", "value").as_deref(),
+        Some("holiday"),
+        "the form again, as typed"
+    );
+    assert!(no_schedule.attribute("input[name=\"schedule\"][value=\"report\"]", "type").is_some(), "to choose from");
+    let no_note = [("date", "2030-01-07"), ("schedule", "report"), ("note", " ")];
+    let no_note = console.preview("/calendar/overrides", &no_note).await;
+    assert!(no_note.text("refused").is_some(), "{}", no_note.html.html());
+    assert!(no_note.attribute("input[name=\"schedule\"][value=\"report\"]", "checked").is_some(), "still chosen");
     assert_eq!(written(&database).await, before, "a refusal writes nothing");
 }
 
