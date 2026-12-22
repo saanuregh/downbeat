@@ -68,8 +68,8 @@ Setting `DOWNBEAT_CONSOLE_URL` enables the web console with OpenID Connect sign-
 - `DOWNBEAT_COOKIE_KEY` — 64 random bytes in base64 (`openssl rand -base64 64`), shared across all
   servers behind the same console URL.
 - `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in (optional
-  `DOWNBEAT_GROUPS_CLAIM`, by default `groups`; `DOWNBEAT_SESSION_IDLE_HOURS`, 12; and
-  `DOWNBEAT_SESSION_ABSOLUTE_HOURS`, 24, which is also how long someone removed at the provider may keep
+  `DOWNBEAT_GROUPS_CLAIM`, by default `groups`; `DOWNBEAT_SESSION_IDLE_HOURS`, 1; and
+  `DOWNBEAT_SESSION_ABSOLUTE_HOURS`, 3, which is also how long someone removed at the provider may keep
   access).
 
 Every sign-in asks the provider to show its account chooser (`prompt=select_account`), so a browser

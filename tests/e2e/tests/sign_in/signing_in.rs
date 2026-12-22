@@ -86,13 +86,13 @@ async fn a_live_refresh_does_not_renew_the_session_idle_timer() {
     let cookie = sign_in(&console.base).await.unwrap();
     let session = open(&console.cookie_key, &cookie).unwrap();
     let now = jiff::Timestamp::now().as_second();
-    let hour = 3600;
+    let minute = 60;
     let with = |issued_at: i64, last_used_at: i64| console.reseal(&session, issued_at, last_used_at);
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
 
     // A stale but still-valid session refreshed via X-Downbeat-Partial: 1 must succeed without
     // setting a renewed session cookie.
-    let stale = with(now - 12 * hour, now - 11 * hour);
+    let stale = with(now - 60 * minute, now - 50 * minute);
     let partial = Console::with_cookie(&console.base, &stale).refresh("/runs").await;
     assert_eq!(partial.status(), 200);
     assert!(
@@ -102,7 +102,7 @@ async fn a_live_refresh_does_not_renew_the_session_idle_timer() {
     );
 
     // An idle-expired session refreshed via X-Downbeat-Partial: 1 still gets X-Downbeat-Redirect.
-    let expired = with(now - 14 * hour, now - 13 * hour);
+    let expired = with(now - 80 * minute, now - 70 * minute);
     let partial_expired = Console::with_cookie(&console.base, &expired).refresh("/runs").await;
     assert_eq!(partial_expired.status(), 200);
     assert_eq!(partial_expired.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns");

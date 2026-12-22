@@ -130,13 +130,13 @@ async fn a_session_ends_when_idle_too_long_or_too_old() {
     let cookie = signed_in(&provider, base, "asha@example.com").await;
     let session = open(&console.cookie_key, &cookie).unwrap();
     let with = |issued_at: i64, last_used_at: i64| console.reseal(&session, issued_at, last_used_at);
-    let hour = 3600;
+    let minute = 60;
 
-    assert_eq!(overview(base, &with(now() - 14 * hour, now() - 13 * hour)).await.0, 303, "13 hours without use");
-    assert_eq!(overview(base, &with(now() - 25 * hour, now())).await.0, 303, "busy, but signed in 25 hours ago");
+    assert_eq!(overview(base, &with(now() - 80 * minute, now() - 70 * minute)).await.0, 303, "70 minutes without use");
+    assert_eq!(overview(base, &with(now() - 190 * minute, now())).await.0, 303, "busy, but signed in 190 minutes ago");
 
-    let (status, set) = overview(base, &with(now() - 12 * hour, now() - 11 * hour)).await;
-    assert_eq!(status, 200, "11 hours without use");
+    let (status, set) = overview(base, &with(now() - 170 * minute, now() - 50 * minute)).await;
+    assert_eq!(status, 200, "50 minutes without use, signed in 170 minutes ago");
     let [renewed] = set.as_slice() else { panic!("a stale session is sent again: {set:?}") };
     for attribute in ["HttpOnly", "SameSite=Lax", "Path=/"] {
         assert!(renewed.contains(attribute), "{attribute}: {renewed}");
@@ -144,7 +144,7 @@ async fn a_session_ends_when_idle_too_long_or_too_old() {
     let renewed = open(&console.cookie_key, renewed.split(';').next().unwrap()).unwrap();
     assert!((now() - renewed["last_used_at"].as_i64().unwrap()).abs() < 60, "{renewed}");
     assert!(
-        now() - renewed["issued_at"].as_i64().unwrap() >= 12 * hour,
+        now() - renewed["issued_at"].as_i64().unwrap() >= 170 * minute,
         "the absolute limit still counts from sign-in"
     );
 
