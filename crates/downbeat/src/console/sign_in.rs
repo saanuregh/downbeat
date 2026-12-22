@@ -2,8 +2,10 @@
 //!
 //! Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce` (RFC 9700). What
 //! the callback must check waits in the `__Host-downbeat_sign_in` cookie for ten minutes, encrypted
-//! like the session cookie. Whoever the provider vouches for, with a verified email in an allowed
-//! domain or a membership of an allowed group, may do everything in the console.
+//! like the session cookie. Every sign-in asks for the provider's account chooser
+//! (`prompt=select_account`), because without it a provider signs in a browser's only account
+//! without asking. Whoever the provider vouches for, with a verified email in an allowed domain or a
+//! membership of an allowed group, may do everything in the console.
 
 use std::sync::Arc;
 
@@ -13,7 +15,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
+use openidconnect::core::{
+    CoreAuthPrompt, CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata,
+};
 use openidconnect::{
     AuthorizationCode, ClientId, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce,
     PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
@@ -180,6 +184,7 @@ pub(super) async fn login(
         .authorize_url(CoreAuthenticationFlow::AuthorizationCode, CsrfToken::new_random, Nonce::new_random)
         .add_scope(Scope::new("email".to_owned()))
         .add_scope(Scope::new("profile".to_owned()))
+        .add_prompt(CoreAuthPrompt::SelectAccount)
         .set_pkce_challenge(challenge)
         .url();
     let pending = SignInCookie {
