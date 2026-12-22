@@ -4,6 +4,8 @@
 
 use sqlx::PgPool;
 
+use super::{ANSWER_WITHIN, answered};
+
 /// At most this many of each kind are read and listed: names, or overrides.
 const MOST_OF_EACH: i64 = 20;
 
@@ -11,7 +13,7 @@ const MOST_OF_EACH: i64 = 20;
 /// one during a rolling deploy may have those names, so it is only a warning; a failure to read
 /// them is logged too and stops nothing.
 pub(crate) async fn warn_about(pool: PgPool, tasks: Vec<String>, schedules: Vec<String>) {
-    match read(&pool, &tasks, &schedules).await {
+    match answered(ANSWER_WITHIN, read(&pool, &tasks, &schedules)).await {
         Ok(found) if found.is_empty() => {}
         Ok(found) => {
             let listed: Vec<String> = found.iter().map(|(what, name)| format!("{what} {name}")).collect();

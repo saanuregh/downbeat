@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::store::claim::{self, Held};
+use crate::store::{LEASE_ANSWER_WITHIN, answered};
 
 /// Why a held run must stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,10 +94,11 @@ async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: wa
         next_beat = Instant::now() + heartbeat;
         let sending = progress.lock().expect("lease progress").take();
         let sent = Instant::now();
-        // A heartbeat that hangs (a half-open connection) must not outlast the lease.
+        // Given up after a silence far shorter than the default lease, so others can still be sent, and
+        // never outlasting the lease, which a short one may spend on a single silent heartbeat.
         let within = length.saturating_sub(last_good_send.elapsed());
-        let sent_heartbeat =
-            tokio::time::timeout(within, claim::heartbeat(&pool, held, length, sending.as_deref())).await;
+        let heartbeat_sent = claim::heartbeat(&pool, held, length, sending.as_deref());
+        let sent_heartbeat = tokio::time::timeout(within, answered(LEASE_ANSWER_WITHIN, heartbeat_sent)).await;
         match sent_heartbeat {
             Ok(Ok(Some(cancel))) => {
                 last_good_send = sent;

@@ -93,6 +93,11 @@ console variables only to `server`.
   after `Settings::lease` (default 3 min) runs out. A run whose function had not started goes back to
   the queue. One whose function had started counts a failed attempt: it runs again while the task has
   `retries` left, and otherwise ends as failed. The default is no retries.
+- **Database failover**: servers and workers go on by themselves once they can connect again. When the
+  old host vanishes without closing its connections, what waited for its answer gives up after at most
+  75 s of silence and logs a warning. A running function goes on as long as a heartbeat gets through
+  within `Settings::lease`, but `run.checkpoint` returns an error after 10 s without an answer. An
+  `InAppClient` call has no time limit of its own: put one around it.
 - **systemd**: set `KillMode=mixed`, and `TimeoutStopSec` to at least `Settings::shutdown_within`, so only
   the worker gets SIGTERM and stops its runs itself. With the default `KillMode=control-group`, the
   programs that tasks started are stopped at once and their runs fail.

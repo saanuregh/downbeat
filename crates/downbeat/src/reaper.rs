@@ -19,6 +19,7 @@ use crate::store::audit::{self, StoredEvent};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::{self, Call};
 use crate::store::sweeps::{self, LostRow};
+use crate::store::{ANSWER_WITHIN, answered};
 use crate::task::{Failure, Limits};
 
 /// How often the sweeps run.
@@ -81,7 +82,7 @@ where
         let sweep = sweep();
         async {
             sweep.await;
-            Ok::<(), std::convert::Infallible>(())
+            Ok(())
         }
     };
     // Unlike a server loop, a sweep or a prune still running ends at once on stop.
@@ -107,12 +108,13 @@ pub(crate) struct SweepError {
 }
 
 /// One pass of the sweeps: every step runs, and within a step a run that cannot be handled is
-/// passed over, so one row that keeps failing holds up no other duty. Returns what failed.
+/// passed over, so one row that keeps failing holds up no other duty. A step the database leaves in
+/// silence fails by itself, so what failed before it is still returned.
 pub(crate) async fn sweep_once(pool: &PgPool, registry: &Registry) -> Vec<SweepError> {
     let mut sweep = Sweep { pool, registry, failed: Vec::new() };
-    let result = take_back_lost(&mut sweep).await;
+    let result = answered(ANSWER_WITHIN, take_back_lost(&mut sweep)).await;
     sweep.note("taking back runs of lost workers", result);
-    let result = expire(&mut sweep).await;
+    let result = answered(ANSWER_WITHIN, expire(&mut sweep)).await;
     sweep.note("expiring queued runs", result);
     sweep.failed
 }
@@ -373,7 +375,10 @@ mod tests {
             },
             || async {
                 prunes.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_mins(5)).await;
+                // A database that answers once a minute: a pass may be long, but not silent.
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_mins(1)).await;
+                }
                 Ok(())
             },
             stop.clone(),

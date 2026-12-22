@@ -15,6 +15,7 @@ use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::OkAfterStop;
 use crate::process::describe_exit;
 use crate::registry::{RegisteredTask, Registry};
+use crate::store::LEASE_ANSWER_WITHIN;
 use crate::store::runs::RunRow;
 
 /// How product code the worker runs on a blocking thread was cut short.
@@ -92,10 +93,6 @@ pub(super) async fn lease_lost(stop: &mut watch::Receiver<Option<StopReason>>) -
 fn run_may_be_someone_elses(reason: &StopReason) -> bool {
     matches!(reason, StopReason::Lost | StopReason::Unreachable)
 }
-
-/// How long a database call made for a running function may take, so the call loop keeps watching
-/// its deadline and the worker's shutdown.
-const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How one call ended.
 #[derive(Debug)]
@@ -267,7 +264,8 @@ async fn answer(
         FromChild::Progress { text, .. } => lease.progress(text),
         FromChild::Checkpoint { request, state } => {
             let stored = tokio::select! {
-                stored = tokio::time::timeout(ANSWER_WITHIN, lease.checkpoint(&state)) => stored,
+                // In all, not only in silence, so the call loop soon watches its deadline and the shutdown again.
+                stored = tokio::time::timeout(LEASE_ANSWER_WITHIN, lease.checkpoint(&state)) => stored,
                 reason = lease_lost(&mut stop) => return Err(reason),
             };
             let result = match stored {

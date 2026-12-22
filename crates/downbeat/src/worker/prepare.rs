@@ -30,6 +30,7 @@ use crate::store::claim::{self, Held};
 use crate::store::ending::Ending;
 use crate::store::history::{self, LastSuccess, NewerHandOver};
 use crate::store::runs::RunRow;
+use crate::store::{ANSWER_WITHIN, answered};
 use crate::task::Failure;
 
 /// Prepares the run. `Ok` carries the input to call the function with; `Err` what to do instead.
@@ -88,7 +89,8 @@ pub(crate) async fn prepare(
         && run.turn_key.as_deref() == Some(turn.as_str());
     if !unchanged {
         let held = Held { run_id: run.run_id, fence: run.fence };
-        match claim::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn).await {
+        let storing = claim::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn);
+        match answered(ANSWER_WITHIN, storing).await {
             Ok(true) => {}
             Ok(false) => return Err(Decision::Nothing),
             Err(error) => return Err(Decision::database(error)),
@@ -107,9 +109,8 @@ pub(crate) async fn prepare(
     };
     let now = clock.now();
     let history = StoreHistory(&context.pool);
-    let fate = conditions::decide(&context.registry, task, &run_facts, &prepared, now, &history)
-        .await
-        .map_err(Decision::database)?;
+    let deciding = conditions::decide(&context.registry, task, &run_facts, &prepared, now, &history);
+    let fate = answered(ANSWER_WITHIN, deciding).await.map_err(Decision::database)?;
     match fate {
         Fate::Go => Ok(prepared.input),
         fate => {
@@ -206,7 +207,8 @@ pub(super) fn cut_short(
 /// input hash, which names its stream of hand-overs.
 #[allow(clippy::result_large_err)]
 async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver, Decision> {
-    let parents = history::by_ids(&context.pool, &run.parents).await.map_err(Decision::database)?;
+    let reading = history::by_ids(&context.pool, &run.parents);
+    let parents = answered(ANSWER_WITHIN, reading).await.map_err(Decision::database)?;
     let mut handed = HandedOver { tasks: Vec::new(), outputs: Vec::new(), input_hashes: Vec::new() };
     for parent in parents {
         handed.tasks.push(parent.task_name);
