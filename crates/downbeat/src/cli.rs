@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::definition::Definition;
 use crate::env;
 use crate::registry::{RegisteredTask, Registry};
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::worker::Shutdown;
 
 /// The after-help of every command that reads settings.
@@ -404,7 +404,8 @@ async fn serve<S>(
     });
     if let Some((local, console, config)) = listening {
         if let Some(config) = config {
-            let listener_pool = crate::store::open(common.database.clone(), crate::store::LISTENER_CONNECTIONS).await?;
+            let listener_pool =
+                store::open(common.database.clone(), store::LISTENER_CONNECTIONS, store::ANSWER_WITHIN).await?;
             #[cfg(feature = "console")]
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(listener_pool.clone(), Arc::clone(&registry));
@@ -427,7 +428,7 @@ async fn serve<S>(
         roles.spawn(async move { Ok(server.await?) });
     }
     if let Some(queues) = queues {
-        let leases = crate::store::open(common.database.clone(), crate::store::LEASE_CONNECTIONS).await?;
+        let leases = store::open(common.database.clone(), store::LEASE_CONNECTIONS, store::LEASE_ANSWER_WITHIN).await?;
         let worker = crate::worker::serve(store.pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
         roles.spawn(async move { Ok(worker.await?) });
     }

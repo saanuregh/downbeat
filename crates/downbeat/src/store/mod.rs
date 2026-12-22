@@ -5,16 +5,18 @@
 //! caller may open the transaction and pass its connection in, so it chooses what commits together.
 //! Every transaction runs at READ COMMITTED, and every time comparison uses the database's `now()`.
 
+mod answered;
 mod migrate;
 
 use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgPool};
 
 use crate::definition::Migrations;
+pub(crate) use answered::answered;
 pub(crate) use migrate::migrate;
 
 /// The engine's connection to its database.
@@ -31,7 +33,7 @@ impl Store {
         connections: u32,
         migrations: Migrations,
     ) -> Result<Store, crate::Error> {
-        let pool = open(options, connections).await?;
+        let pool = open(options, connections, ANSWER_WITHIN).await?;
         let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
             .fetch_one(&pool)
             .await
@@ -53,19 +55,40 @@ fn too_old(version_num: i32) -> Option<String> {
         .then(|| format!("the database runs Postgres {}; downbeat needs Postgres 16 or newer", version_num / 10_000))
 }
 
-/// A pool of at most this many connections to the engine's database.
-pub(crate) async fn open(options: PgConnectOptions, connections: u32) -> Result<PgPool, crate::Error> {
+/// A pool of at most this many connections to the engine's database. A connection that comes back in the
+/// middle of a statement is kept until the statement ends, and closed once the database has sent
+/// nothing for `answer_within`, so one that will never answer does not keep its place in the pool.
+pub(crate) async fn open(
+    options: PgConnectOptions,
+    connections: u32,
+    answer_within: Duration,
+) -> Result<PgPool, crate::Error> {
+    let statement_timeout = format!("{}s", STATEMENT_TIMEOUT.as_secs());
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(10))
-        .connect_with(
-            options
-                .application_name("downbeat")
-                .options([("statement_timeout", "60s"), ("idle_in_transaction_session_timeout", "60s")]),
-        )
+        // sqlx pings a returned connection itself, with no limit; this runs before that.
+        .after_release(move |connection, _| {
+            Box::pin(async move { answered(answer_within, connection.ping()).await.map(|()| true) })
+        })
+        .connect_with(options.application_name("downbeat").options([
+            ("statement_timeout", statement_timeout.as_str()),
+            ("idle_in_transaction_session_timeout", "60s"),
+        ]))
         .await
         .map_err(crate::Error::database)
 }
+
+/// How long Postgres lets one statement run.
+const STATEMENT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the engine waits on a silent database before it gives up ([`answered`]). Longer than any
+/// statement may run, so a working database has answered or refused by then.
+pub(crate) const ANSWER_WITHIN: Duration = STATEMENT_TIMEOUT.saturating_add(Duration::from_secs(15));
+
+/// The same for what keeps a worker's runs its own: heartbeats, checkpoints and the worker's row. They
+/// write one row each, and are given up in time to be tried again within a lease of the default length.
+pub(crate) const LEASE_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 /// The engine pool's size for a process with this many slots: eight for the reaper and the
 /// server, and one for every two slots, at most 40. The pool keeps every

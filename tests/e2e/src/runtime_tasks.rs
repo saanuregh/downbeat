@@ -348,8 +348,20 @@ pub async fn expected_but_never_fires(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// Takes two seconds, so a test can act between a run's claim and its function.
+fn slowly(_input: &Number) -> bool {
+    std::thread::sleep(Duration::from_secs(2));
+    true
+}
+
+#[task]
+pub async fn accepts_slowly(_run: Run, _input: Number) -> TaskResult<()> {
+    Ok(())
+}
+
 pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
+    pipeline.task(accepts_slowly).accepts(slowly);
     pipeline.task(expected_but_never_fires).expect_success_every(2.seconds()).schedule(daily_at(time!("03:00")));
     // Fires at 03:00 only, which no test waits for; run now builds its input, which has a field the
     // decoder does not read back.

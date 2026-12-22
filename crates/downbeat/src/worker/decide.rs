@@ -18,6 +18,7 @@ use crate::store::audit::{self, StoredEvent};
 use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
+use crate::store::{ANSWER_WITHIN, answered};
 use crate::task::{Failure, Limits};
 use crate::zone::IanaZone;
 
@@ -413,17 +414,12 @@ async fn report_unreachable(
             () = stop.cancelled() => break,
             () = tokio::time::sleep(Duration::from_secs(10)) => {}
         }
-        if let Ok(mut connection) = pool.acquire().await
-            && audit::event(
-                &mut connection,
-                &StoredEvent::DatabaseUnreachable { worker: worker.clone() },
-                None,
-                None,
-                None,
-            )
-            .await
-            .is_ok()
-        {
+        let event = StoredEvent::DatabaseUnreachable { worker: worker.clone() };
+        let telling = async {
+            let mut connection = pool.acquire().await?;
+            audit::event(&mut connection, &event, None, None, None).await
+        };
+        if answered(ANSWER_WITHIN, telling).await.is_ok() {
             break;
         }
     }

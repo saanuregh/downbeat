@@ -9,6 +9,7 @@ mod database;
 mod process;
 pub mod rpc;
 pub mod schedules;
+pub mod vanishing;
 mod waiting;
 
 use std::process::{Command, ExitStatus, Stdio};

@@ -11,6 +11,7 @@ use crate::reasons;
 use crate::store::claim::{self, Held, Requeued};
 use crate::store::ending::{self, Ending};
 use crate::store::runs::RunRow;
+use crate::store::{ANSWER_WITHIN, answered};
 
 /// The wait before the first try again; each later wait doubles, up to [`LONGEST_WAIT`].
 const FIRST_WAIT: Duration = Duration::from_millis(250);
@@ -26,13 +27,15 @@ const GIVE_UP_AFTER_LEASES: u32 = 3;
 /// run changed hands changes nothing, and the ending is recorded once. A [`Decision::PutBack`] is
 /// tried once.
 pub(super) async fn record(context: &WorkerContext, run: &RunRow, mut decision: Decision, lease: &mut Lease) {
+    // At most a lease for each try, so a database gone silent uses up no more than one of them.
+    let answer_within = ANSWER_WITHIN.min(context.registry.settings.lease);
     let mut wait = FIRST_WAIT;
     let began = tokio::time::Instant::now();
     loop {
         let written = tokio::select! {
             // A write that landed raised the fence, so a heartbeat may report the run lost at the same moment.
             biased;
-            written = write_in_time(context, run, &decision) => written,
+            written = answered(answer_within, write(context, run, &decision)) => written,
             reason = lease_lost(&mut lease.stop) => return gave_up(context, run, &reason),
         };
         match written {
@@ -57,17 +60,6 @@ pub(super) async fn record(context: &WorkerContext, run: &RunRow, mut decision: 
             }
         }
     }
-}
-
-/// [`write`], failed once it has taken a whole lease: a connection whose server is gone may never
-/// answer, while the heartbeats, on connections of their own, keep the run held.
-async fn write_in_time(context: &WorkerContext, run: &RunRow, decision: &Decision) -> sqlx::Result<Option<Ending>> {
-    tokio::time::timeout(context.registry.settings.lease, write(context, run, decision)).await.unwrap_or_else(|_| {
-        Err(sqlx::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "the database did not answer in a lease",
-        )))
-    })
 }
 
 /// Writes the decision once: the cancel to record instead when a requeue found one asked for.

@@ -26,7 +26,7 @@ use crate::registry::{RegisteredTask, Registry};
 use crate::store::claim::{self, Claimed, Counts, FunctionStart, Held, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::RunRow;
-use crate::store::workers;
+use crate::store::{ANSWER_WITHIN, LEASE_ANSWER_WITHIN, answered, workers};
 #[cfg(feature = "testing")]
 pub(crate) use call::CallEnding;
 use child_handle::ChildHandle;
@@ -154,7 +154,7 @@ pub(crate) async fn serve(
     // lease lapses, and the reaper takes its run back.
     slots.shutdown().await;
     refresher.abort();
-    workers::remove(&pool, &context.id).await?;
+    answered(LEASE_ANSWER_WITHIN, workers::remove(&pool, &context.id)).await?;
     tracing::info!(worker = %context.id, "worker stopped");
     Ok(())
 }
@@ -183,7 +183,8 @@ fn queues_json(queues: &[(String, u32)]) -> serde_json::Value {
 }
 
 async fn register(context: &WorkerContext, queues: &[(String, u32)]) -> sqlx::Result<()> {
-    workers::seen(&context.pool, &context.id, &queues_json(queues), &context.build).await
+    let queues = queues_json(queues);
+    answered(ANSWER_WITHIN, workers::seen(&context.pool, &context.id, &queues, &context.build)).await
 }
 
 async fn refresh(context: Arc<WorkerContext>, queues: serde_json::Value) {
@@ -191,7 +192,8 @@ async fn refresh(context: Arc<WorkerContext>, queues: serde_json::Value) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(error) = workers::seen(&context.leases, &context.id, &queues, &context.build).await {
+        let seen = workers::seen(&context.leases, &context.id, &queues, &context.build);
+        if let Err(error) = answered(LEASE_ANSWER_WITHIN, seen).await {
             tracing::warn!(%error, "the worker's own heartbeat failed");
         }
     }
@@ -235,7 +237,8 @@ struct Claim {
 /// Claims a run from the queue, if one is due; a failure is logged and claims nothing.
 async fn claim_once(context: &WorkerContext, queue: &str) -> Option<Claim> {
     let sent = Instant::now();
-    match claim::claim(&context.pool, queue, &context.id, context.registry.settings.lease, &context.tasks).await {
+    let claiming = claim::claim(&context.pool, queue, &context.id, context.registry.settings.lease, &context.tasks);
+    match answered(ANSWER_WITHIN, claiming).await {
         Ok(claimed) => claimed.map(|claimed| Claim { claimed, sent }),
         Err(error) => {
             tracing::warn!(%error, queue, "claiming failed");
@@ -348,7 +351,8 @@ async fn drive(
 #[allow(clippy::result_large_err)] // As for `prepare`.
 async fn take_turn(context: &WorkerContext, run: &RunRow, task: &RegisteredTask) -> Result<(), Decision> {
     let held = Held { run_id: run.run_id, fence: run.fence };
-    match claim::function_started(&context.pool, held, context.registry.settings.lease).await {
+    let starting = claim::function_started(&context.pool, held, context.registry.settings.lease);
+    match answered(ANSWER_WITHIN, starting).await {
         Ok(FunctionStart::Started) => Ok(()),
         Ok(FunctionStart::TurnTaken) => Err(waiting_turn(task)),
         Ok(FunctionStart::Lost) => Err(Decision::Nothing),
