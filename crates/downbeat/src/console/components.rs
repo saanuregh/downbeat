@@ -5,7 +5,7 @@
 use axum::http::StatusCode;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use maud::{DOCTYPE, Markup, Render, html};
+use maud::{DOCTYPE, Markup, PreEscaped, Render, html};
 use url::form_urlencoded;
 
 use super::session::{CSRF_FIELD, Session};
@@ -132,6 +132,10 @@ pub(crate) fn csrf_field(session: &Session) -> Markup {
     }
 }
 
+/// The logo, a drum that is also a calendar page. Drawn into the page and not linked as an image, so
+/// it takes the colour of the text beside it.
+pub(crate) const LOGO: PreEscaped<&str> = PreEscaped(include_str!("assets/logo.svg"));
+
 /// A whole page outside the console's frame, for sign-in: a heading, a sentence, and a link on.
 pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>) -> Markup {
     let page_title = format!("{title} · downbeat");
@@ -142,11 +146,12 @@ pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>)
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (page_title) }
+                link rel="icon" type="image/svg+xml" href=(super::assets::favicon_url());
                 link rel="stylesheet" href=(super::assets::style_url());
             }
             body {
                 main.plain {
-                    div.brand { span.mark aria-hidden="true" {} "downbeat" }
+                    div.brand { (LOGO) "downbeat" }
                     h1 data-test="heading" { (title) }
                     p.panel data-test="message" { (message) }
                     @if let Some((href, label)) = link {

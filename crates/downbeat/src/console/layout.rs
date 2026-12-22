@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Markup, html};
 
-use super::assets::{keys_url, live_url, style_url};
-use super::components::{csrf_field, failure, path_segment};
+use super::assets::{favicon_url, keys_url, live_url, style_url};
+use super::components::{LOGO, csrf_field, failure, path_segment};
 use super::{PageCtx, PageErrorKind, Section};
 
 /// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
@@ -31,13 +31,14 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode,
                     // For scripts and tests that post a form they did not read from a page.
                     meta name="csrf-token" content=(person.csrf_token.as_str());
                     title { (title) }
+                    link rel="icon" type="image/svg+xml" href=(favicon_url());
                     link rel="stylesheet" href=(style_url());
                     script src=(live_url()) defer {}
                     script src=(keys_url()) defer {}
                 }
                 body.app {
                     aside.sidebar {
-                        a.brand href="/" { span.mark aria-hidden="true" {} "downbeat" }
+                        a.brand href="/" { (LOGO) "downbeat" }
                         // Without the keyboard script, the task list is the way to find a task.
                         a.search href="/tasks" data-palette data-test="search" {
                             span { "Search" }

@@ -87,6 +87,28 @@ async fn without_a_session_a_page_sends_the_browser_to_sign_in_and_back() {
 }
 
 #[tokio::test]
+async fn without_a_session_the_icon_and_logo_are_served() {
+    let database = Database::fresh().await;
+    let (_provider, console) = setup(&database, BY_DOMAIN).await;
+    let page = Console::new(&console.base).page("/auth/signed-out").await;
+    assert!(page.attribute(".brand > svg.mark", "viewBox").is_some(), "the logo");
+    let icon = page.attribute("link[rel=\"icon\"]", "href").unwrap();
+    assert!(icon.starts_with("/assets/favicon.svg?v="), "{icon}");
+
+    // Browsers ask for /favicon.ico by themselves: sent to sign in, that request would replace the
+    // sign-in cookie of one in progress.
+    for path in [icon.as_str(), "/favicon.ico"] {
+        let answer = reqwest::get(format!("{}{path}", console.base)).await.unwrap();
+        assert_eq!(answer.status(), 200, "{path}");
+        assert!(answer.url().as_str().ends_with(&icon), "{path} ends at {}", answer.url());
+        assert_eq!(answer.headers()["content-type"], "image/svg+xml", "{path}");
+        assert_eq!(answer.headers()["cache-control"], "public, max-age=31536000, immutable", "{path}");
+        assert!(set_cookies(&answer, SIGN_IN).is_empty(), "{path}");
+        assert!(answer.text().await.unwrap().starts_with("<svg"), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in() {
     let database = Database::fresh().await;
     let (_provider, console) = setup(&database, BY_DOMAIN).await;

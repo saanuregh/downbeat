@@ -3,8 +3,8 @@
 //! (people sign in with OpenID Connect) or `DOWNBEAT_LOCAL` (one stand-in person, this machine only).
 //!
 //! Pages live on an authenticated sub-router wrapped by [`session::signed_in`], so sign-in
-//! (`/auth/…`) and the assets (`/assets/…`) stay outside it. The [`security`] layer wraps everything
-//! the console answers.
+//! (`/auth/…`) and the assets (`/assets/…`, `/favicon.ico`) stay outside it. The [`security`] layer
+//! wraps everything the console answers.
 //!
 //! A page extracts [`PageCtx`], binds its [`Section`] with [`PageCtx::section`], reads what it
 //! shows through [`Page::ops`], and acts as [`Page::session`]'s actor. Each file in `pages/`
@@ -97,6 +97,8 @@ fn router(state: Arc<Console>) -> Router {
         .route("/assets/style.css", get(assets::style))
         .route("/assets/live.js", get(assets::live))
         .route("/assets/keys.js", get(assets::keys))
+        .route("/assets/favicon.svg", get(assets::favicon))
+        .route("/favicon.ico", get(assets::default_favicon))
         .route("/auth/sign-in", get(sign_in::login))
         .route("/auth/callback", get(sign_in::callback))
         .route("/auth/sign-out", post(sign_in::logout))
