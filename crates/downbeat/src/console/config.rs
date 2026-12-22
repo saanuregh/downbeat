@@ -163,8 +163,8 @@ impl Config {
             },
             client_secret,
             cookie_key,
-            session_idle: Duration::from_hours(args.session_idle_hours.unwrap_or(12)),
-            session_absolute: Duration::from_hours(args.session_absolute_hours.unwrap_or(24)),
+            session_idle: Duration::from_hours(args.session_idle_hours.unwrap_or(1)),
+            session_absolute: Duration::from_hours(args.session_absolute_hours.unwrap_or(3)),
             loopback_http,
         }))
     }
