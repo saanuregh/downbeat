@@ -87,7 +87,8 @@ macro_rules! start_setters {
             self
         }
 
-        /// A timeout for this run only, in place of the task's, in whole seconds (at least one).
+        /// A timeout for this run only, in place of the task's, in whole seconds (at least one);
+        /// `no_timeout` is for none.
         #[must_use]
         pub fn timeout(mut self, timeout: ::std::time::Duration) -> Self {
             let $this = &mut self;

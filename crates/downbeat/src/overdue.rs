@@ -223,7 +223,7 @@ fn scheduled_overdue(
             calendar_deadline
         }
     };
-    let slack = registry.longest_call(task, None).unwrap_or(Duration::ZERO).min(every / 2);
+    let slack = registry.longest_call(task, None).map_or(every / 2, |call| call.min(every / 2));
     Ok(now > deadline.max(crate::time::plus(first_due, slack)))
 }
 

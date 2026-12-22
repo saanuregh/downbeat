@@ -43,8 +43,9 @@ const DRY_RUN: &str = "dry_run";
 const WITHOUT_CHILDREN: &str = "without_children";
 const EVEN_IF_QUEUED: &str = "even_if_queued";
 const IGNORE_CONDITIONS: &str = "ignore_conditions";
-/// The field holding the form's idempotency key.
-const START_KEY: &str = "start_key";
+/// The field holding the idempotency key of the form, or of a schedule's "Run now", so a confirm posted
+/// twice starts one run.
+pub(super) const START_KEY: &str = "start_key";
 
 /// The options of a start as the form shows them.
 #[derive(Debug, Clone, Default)]
@@ -209,11 +210,13 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
         note: Note::Absent,
     };
     let request = StartRequest::default();
+    // The task page's button carries a new key, which the confirm form posts again.
+    let idempotency = fields.get(START_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
     act(
         &page,
         &action,
         &fields,
-        move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, None).await },
+        move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, idempotency).await },
         |started| format!("/runs/{}", started.run_id()),
     )
     .await

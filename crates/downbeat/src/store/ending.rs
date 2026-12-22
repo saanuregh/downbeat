@@ -195,17 +195,19 @@ macro_rules! finish_parts {
                        output = $10, stderr_tail = $11, warnings = $12, expired_quietly = $14,
                        lease_owner = NULL, lease_expires_at = NULL, function_started_at = NULL, queued_because = NULL,
                        progress = NULL, checkpoint = NULL, cancel_requested_by = NULL
-                 WHERE run_id = $1 AND fence = $2
+                 WHERE run_id = $1 AND fence = $2 AND ($5 <> 'expired' OR status = 'running' OR expires_at < now())
                 RETURNING *),
               waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)"
     };
 }
 
-/// Records the ending, or nothing when the fence has moved on. The raised fence makes every later
-/// write of the run's last holder, such as a heartbeat in flight, change nothing. With `delivered`,
-/// the product has an `on_event`, and the run waits for it in `run_delivery`. It wakes the runs of
-/// `waiters`, the tasks that wait for the run's task (`wake!`); with none, the statement is
-/// without that part, so an ending that wakes nothing costs nothing more.
+/// Records the ending, or nothing when the fence has moved on, or when a queued run is no longer
+/// past its expiry: a start that joins one moves its expiry ahead and leaves its fence. The raised
+/// fence makes every later write of the run's last holder, such as a heartbeat in flight, change
+/// nothing. With `delivered`, the product has an `on_event`, and the run waits for it in
+/// `run_delivery`. It wakes the runs of `waiters`, the tasks that wait for the run's task
+/// (`wake!`); with none, the statement is without that part, so an ending that wakes nothing costs
+/// nothing more.
 async fn finish(
     executor: impl sqlx::PgExecutor<'_>,
     run_id: Uuid,
@@ -316,16 +318,17 @@ pub(crate) async fn woken_runs(
 /// the chain was cancelled; a dry run creates only children that take `DryRun`. The caller holds
 /// the chain's lock. A chain holds one run of a child at most: `check` lets no task lead to the
 /// parents of two links of one child, so at most one of its links can be satisfied in a chain, and
-/// once per chain per child is once per chain per link.
+/// once per chain per child is once per chain per link. Returns how many it created.
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,
     ended: &RunRow,
     chain: LockedChain,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<usize> {
     if chain.cancelled {
-        return Ok(());
+        return Ok(0);
     }
+    let mut created = 0;
     for child in registry.children_created(&ended.task_name, ended.dry_run) {
         let child_name = child.spec.name;
         // A task is a parent in one link of a child at most, which `check` makes sure of.
@@ -350,13 +353,15 @@ pub(crate) async fn create_children(
             ..NewRun::new(child_name, limits, StartedBy::Link, place, ended.for_date)
         };
         create(connection, &run).await?;
+        created += 1;
     }
-    Ok(())
+    Ok(created)
 }
 
-/// How each of a link's parents last ended in a chain, in the link's order: `None` for a parent
-/// with a run there that has not ended, or with no run there. `None` overall when the child is in
-/// the chain already, finished or not. One statement, whatever the number of parents.
+/// How each of a link's parents last ended in a chain, or was last marked as succeeded, in the
+/// link's order: `None` for a parent with a run there that has not ended, or with no run there.
+/// `None` overall when the child is in the chain already, finished or not. One statement, whatever
+/// the number of parents.
 async fn parents_handing_over(
     connection: &mut PgConnection,
     child: &str,
@@ -372,7 +377,7 @@ async fn parents_handing_over(
                  WHERE task_name = p.task AND chain_id = $2 AND finished_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM downbeat.run
                                     WHERE task_name = p.task AND chain_id = $2 AND finished_at IS NULL)
-                 ORDER BY finished_at DESC LIMIT 1) latest ON true
+                 ORDER BY GREATEST(finished_at, marked_at) DESC LIMIT 1) latest ON true
           ORDER BY p.position",
     )
     .bind(child)

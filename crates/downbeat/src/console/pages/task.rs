@@ -25,6 +25,7 @@ use crate::console::components::{
     CURSOR, Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge,
     with_query,
 };
+use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
 use crate::rpc::types::{BackfillState, BackfillView, PageRequest, PauseKind, RunsQuery, ScheduleView, TaskView};
@@ -291,6 +292,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                             @if !off {
                                 form.inline method="post" action=(format!("{schedule_path}/run-now")) {
                                     (csrf_field(page.session()))
+                                    input type="hidden" name=(start::START_KEY) value=(random_token());
                                     button data-test="run-now" { "Run now…" }
                                 }
                             }

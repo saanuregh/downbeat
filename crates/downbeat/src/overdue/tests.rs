@@ -148,16 +148,17 @@ fn weekly_and_multi_year_budgets_do_not_clamp_or_double_count() {
 #[test]
 fn a_special_day_is_not_a_day_off_for_the_overdue_watch() {
     let zone = "Asia/Kolkata";
-    let late_close_at = |hour: i8| {
+    let late_close_with = |hour: i8, timeout: Duration| {
         let mut def = Definition::new(zone);
         def = def.pipeline("p", move |p| {
-            p.task(ReportTask).dates(weekdays).timeout(5.minutes()).expect_success_every(26.hours()).schedule(
+            p.task(ReportTask).dates(weekdays).timeout(timeout).expect_success_every(26.hours()).schedule(
                 daily_at(Time::new(16, 0, 0, 0).unwrap())
                     .instead_on(half_day_special, Time::new(hour, 0, 0, 0).unwrap()),
             );
         });
         Registry::build(def).unwrap()
     };
+    let late_close_at = |hour| late_close_with(hour, 5.minutes());
     let none = HashSet::new();
     let tue_ok = local(zone, 2026, 11, 24, 16, 1);
     let overdue_at = |registry: &Registry, day: i8, hour: i8, minute: i8| {
@@ -171,6 +172,10 @@ fn a_special_day_is_not_a_day_off_for_the_overdue_watch() {
     assert!(!overdue_at(&at_six, 25, 18, 2));
     // By 18:06, slack has elapsed -> overdue.
     assert!(overdue_at(&at_six, 25, 18, 6));
+    // A call with no timeout gets the most slack there is, half of `every`, not none.
+    let endless = late_close_with(18, Duration::MAX);
+    assert!(!overdue_at(&endless, 25, 18, 6));
+    assert!(overdue_at(&endless, 26, 7, 1));
 
     // Wednesday runs at 20:00, after `raw_deadline`: a quiet gap within a day that fires, so
     // the deadline is a full budget after 20:00. Counted as a day off, Wednesday would move the

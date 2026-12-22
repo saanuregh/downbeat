@@ -69,7 +69,7 @@ impl RegisteredTask {
         match timeout {
             Some(Timeout::Never) => None,
             Some(Timeout::After(timeout)) => Some(timeout),
-            None => Some(self.spec.limits.timeout),
+            None => self.spec.limits.time_limit(),
         }
     }
 

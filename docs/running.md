@@ -113,9 +113,10 @@ console variables only to `server`.
 - **Database privileges**: migrating an empty database needs `CREATE` on the database. Once the schema
   is up to date, a role needs only `USAGE` on the `downbeat` schema and `SELECT`, `INSERT`, `UPDATE`
   and `DELETE` on its tables.
-- **Retention**: finished runs are kept for each task's `keep_runs_for` (default 30 days), and those of
-  tasks no longer in the product for at least 90 days. A task's latest success is always kept. Audit
-  rows are kept a year, idempotency keys 7 days, and ended backfills and past overrides 30 days.
+- **Retention**: finished runs are kept for each task's `keep_runs_for` (default 30 days) after the last
+  run in their chain ends, and those of tasks no longer in the product for at least 90 days. A task's
+  latest success is always kept. Audit rows are kept a year, idempotency keys 7 days, and ended
+  backfills and past overrides 30 days.
 - **Observability**: workers log one `run ended` line for each run they end, with its id, task, status
   and duration. Attach `.on_event(callback)` to the definition for finished runs and engine events;
   `Event::needs_attention` says which should alert someone, and the table of what alerts is the

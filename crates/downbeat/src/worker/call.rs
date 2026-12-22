@@ -135,7 +135,7 @@ pub(crate) struct Limits {
 impl Limits {
     pub(crate) fn of(run: &RunRow, task: &RegisteredTask, registry: &Registry) -> Limits {
         let timeout = task.timeout(run.timeout_override());
-        Limits { deadline: timeout.map(|timeout| Instant::now() + timeout), time_to_stop: registry.time_to_stop(task) }
+        Limits { deadline: timeout.and_then(after), time_to_stop: registry.time_to_stop(task) }
     }
 
     /// The grace a stopped call gets: the task's, but at a shutdown no longer than the
@@ -147,6 +147,12 @@ impl Limits {
             self.time_to_stop
         }
     }
+}
+
+/// The time this long from now; `None`, never, for one past what the clock can hold, such as
+/// `Duration::MAX`.
+fn after(duration: Duration) -> Option<Instant> {
+    Instant::now().checked_add(duration)
 }
 
 async fn deadline(at: Option<Instant>) {
@@ -195,7 +201,7 @@ pub(crate) async fn function(
     // Ask the function to stop, give it the grace period, then kill its process group. A lease that
     // is lost meanwhile kills it at once, and nothing is recorded, as at any other time.
     let _ = child.send(&ToChild::Cancel).await;
-    let grace = Instant::now() + limits.grace(&stop, &context.registry);
+    let grace = after(limits.grace(&stop, &context.registry));
     // A checkpoint stored during the grace counts too, and so does the error the function stopped
     // with.
     let with_latest = |stop: CallEnding, has_checkpoint: bool, stopped_with: Option<String>| match stop {
@@ -235,7 +241,7 @@ pub(crate) async fn function(
                 kill_and_reap(child).await;
                 return (CallEnding::Stopped(reason), Vec::new());
             }
-            () = sleep_until(grace) => {
+            () = deadline(grace) => {
                 kill_and_reap(child).await;
                 return (with_latest(stop, has_checkpoint, None), Vec::new());
             }

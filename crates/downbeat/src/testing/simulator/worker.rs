@@ -22,7 +22,7 @@ use crate::rpc::types::{FailedBecause, PauseKind, QueuedBecause, RunStatus, Skip
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
 use crate::store::ending::Ending;
-use crate::store::runs::{NewRun, Place, Timeout};
+use crate::store::runs::{NewRun, Place};
 use crate::task::{Run, RunLink};
 use crate::testing::record::followers;
 use crate::testing::test_run::Records;
@@ -288,12 +288,7 @@ impl Simulator {
         } else {
             Duration::ZERO
         };
-        let effective_timeout = match self.runs[idx].timeout_override {
-            Some(Timeout::Never) => None,
-            Some(Timeout::After(d)) => Some(d),
-            None => Some(task.spec.limits.timeout),
-        };
-        let timed_out = effective_timeout.filter(|timeout| duration > *timeout);
+        let timed_out = task.timeout(self.runs[idx].timeout_override).filter(|timeout| duration > *timeout);
         let name = task.spec.name;
         let mut crash = || self.crashes.get_mut(task_name.as_str())?.pop_front();
         let cut_short = match timed_out {

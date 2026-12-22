@@ -7,9 +7,12 @@ use super::chains;
 
 use downbeat::{InAppClient, measure};
 use downbeat_e2e::{definition, *};
+use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
+use support::rpc::{fresh_local_rpc, input};
 use support::{
-    App, Database, SOON, age_every_chain, chain_of, eventually, finished, finished_chain, started_app, until_run,
+    ALL_DELIVERED, App, Database, SOON, age_ended_runs, age_every_chain, chain_of, eventually, finished,
+    finished_chain, started_app, until_run,
 };
 use uuid::Uuid;
 
@@ -330,4 +333,31 @@ async fn the_latest_success_outside_a_backfill_is_kept() {
     measure::prune(pool, definition()).await.unwrap();
 
     assert_eq!(chains(pool).await, vec![scheduled]);
+}
+
+// History is kept from a chain's end, not from when it was started, which may be long before.
+#[tokio::test]
+async fn a_run_started_a_month_ahead_that_just_failed_stays() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let later = Timestamp::now() + SignedDuration::from_hours(31 * 24);
+    let run = rpc.start_task_with("panics", input(()).wait_until(later)).await.run_id();
+    // 31 days pass.
+    sqlx::raw_sql(
+        "UPDATE downbeat.chain SET started_at = started_at - interval '31 days';
+         UPDATE downbeat.run SET created_at = created_at - interval '31 days', run_at = run_at - interval '31 days',
+                due_at = due_at - interval '31 days', expires_at = expires_at - interval '31 days'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(finished(&database.pool, run, SOON).await.status, "failed");
+    eventually(&database.pool, ALL_DELIVERED, SOON).await;
+    let runs_left = "SELECT count(*) FROM downbeat.run";
+
+    measure::prune(&database.pool, definition()).await.unwrap();
+    assert_eq!(count(&database.pool, runs_left).await, 1, "a failure of seconds ago stays in the history");
+
+    age_ended_runs(&database).await;
+    measure::prune(&database.pool, definition()).await.unwrap();
+    assert_eq!(count(&database.pool, runs_left).await, 0, "it goes once its end is old too");
 }

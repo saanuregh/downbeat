@@ -417,9 +417,10 @@ words! {
         Start => "start",
         /// A start that joined the same work, already queued.
         StartJoined => "start_joined",
-        /// Paused a schedule, task, queue or everything; `detail` holds the pause's `kind`.
+        /// Paused a schedule, task, queue or everything; `detail` holds the pause's `kind`, and a queue's name
+        /// as `queue`.
         Pause => "pause",
-        /// Ended a pause; `detail` holds its `kind`.
+        /// Ended a pause; `detail` holds its `kind`, and a queue's name as `queue`.
         Resume => "resume",
         /// Turned a date of a schedule off.
         AddOverride => "add_override",

@@ -1,5 +1,5 @@
-//! Running a loop on an interval in an engine process: the server's loops and the reaper's two
-//! clocks.
+//! Loops an engine process keeps going: those on an interval, which are the server's and the reaper's
+//! two clocks, and a worker's slots, which run until they are done.
 
 use std::future::Future;
 use std::time::Duration;
@@ -32,5 +32,55 @@ where
                 }
             }
         }
+    }
+}
+
+/// Runs `body` until it returns, and again after a pause each time it panics, until stopped, so a
+/// panic never ends what `what` names for good.
+pub(crate) async fn restarted<F, Fut>(pause: Duration, stop: CancellationToken, what: &str, mut body: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    while !stop.is_cancelled() {
+        let ran = crate::guard::guarded_async(what, async {
+            body().await;
+            Ok(())
+        });
+        let Err(error) = ran.await else { return };
+        tracing::error!(%error, "{what} stopped and starts again");
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {}
+            () = stop.cancelled() => return,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_body_starts_again_until_it_returns() {
+        let runs = AtomicU32::new(0);
+        restarted(Duration::from_secs(1), CancellationToken::new(), "a test", || async {
+            assert!(runs.fetch_add(1, Ordering::SeqCst) == 2, "the first two runs panic");
+        })
+        .await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_body_does_not_start_again_once_stopped() {
+        let (runs, stop) = (AtomicU32::new(0), CancellationToken::new());
+        restarted(Duration::from_secs(1), stop.clone(), "a test", || async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            stop.cancel();
+            panic!("as it stops");
+        })
+        .await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 }

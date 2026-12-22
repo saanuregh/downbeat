@@ -20,6 +20,7 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::periodic::restarted;
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
@@ -135,7 +136,14 @@ pub(crate) async fn serve(
     for (queue, count) in &queues {
         let polling = polling.entry(queue.as_str()).or_default();
         for _ in 0..*count {
-            slots.spawn(serve_slot(Arc::clone(&context), queue.clone(), Arc::clone(polling)));
+            let (context, queue, polling) = (Arc::clone(&context), queue.clone(), Arc::clone(polling));
+            // A run its slot held when it panicked is taken back once its lease ends, as from a lost worker.
+            slots.spawn(restarted(
+                context.registry.settings.poll,
+                context.shutdown.stop_claiming.clone(),
+                "a worker slot",
+                move || serve_slot(Arc::clone(&context), queue.clone(), Arc::clone(&polling)),
+            ));
         }
     }
 

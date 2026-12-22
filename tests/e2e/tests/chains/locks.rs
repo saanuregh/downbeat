@@ -118,7 +118,7 @@ async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
         .fetch_all(&database.pool)
         .await
         .unwrap();
-    // Every chain is past its retention, so pruning takes each as soon as it may.
+    // Every chain is past its retention once its run's end is too, so pruning takes each as soon as it may.
     support::age_every_chain(&database).await;
     let rpc = local_rpc(&database).await;
     database.release().await;
@@ -135,6 +135,7 @@ async fn endings_racing_chain_cancels_and_pruning_lose_no_run() {
     };
     let pruning = async {
         loop {
+            support::age_ended_runs(&database).await;
             downbeat::measure::prune(&database.pool, definition()).await.unwrap();
             let unfinished: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL)")

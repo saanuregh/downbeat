@@ -121,9 +121,9 @@ const LOCKING: &str = "FOR UPDATE OF c SKIP LOCKED";
 
 /// Removes the locked chains that may still go, and commits; returns how many chains went.
 ///
-/// This runs as a second statement, after the locks are held, so it sees the data afresh: a retry
-/// or a "mark as succeeded" that committed in a chain before its lock was taken is seen here, and
-/// one that comes later waits for the lock and then finds the chain gone.
+/// This runs as a second statement, after the locks are held, so it sees the data afresh: a retry, or
+/// a "mark as succeeded" that gave a task its latest success, that committed in a chain before its lock
+/// was taken is seen here, and one that comes later waits for the lock and then finds the chain gone.
 pub(crate) async fn remove_locked(mut transaction: Transaction<'_, Postgres>, locked: &[Uuid]) -> sqlx::Result<i64> {
     let remove = format!(
         "WITH gone AS (DELETE FROM downbeat.chain c WHERE c.chain_id = ANY($1) AND {PRUNABLE} RETURNING c.chain_id)
@@ -147,10 +147,11 @@ async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx
     Ok(count)
 }
 
-/// The first step of [`prune_older_than`]: locks one batch of chains older than the retention of
-/// their first task that may go, and returns them. A chain whose first task is not in `retention`
-/// is kept for the longest retention there is, and at least [`KEEP_UNKNOWN_TASKS_FOR`]. One statement serves
-/// every task, so a pass reads the chains once rather than once per task.
+/// The first step of [`prune_older_than`]: locks one batch of the chains that may go whose last run
+/// ended, or was marked as succeeded, longer ago than the retention of their first task, and returns
+/// them. A chain whose first task is not in `retention` is kept for the longest retention there is,
+/// and at least [`KEEP_UNKNOWN_TASKS_FOR`]. One statement serves every task, so a pass reads the
+/// chains once rather than once per task.
 pub(crate) async fn lock_older_than(
     transaction: &mut Transaction<'_, Postgres>,
     retention: &[(&str, Duration)],
@@ -158,7 +159,8 @@ pub(crate) async fn lock_older_than(
     let keep_unknown_for = retention.iter().map(|(_, keep_for)| *keep_for).fold(KEEP_UNKNOWN_TASKS_FOR, Duration::max);
     let (tasks, keep_for): (Vec<&str>, Vec<PgInterval>) =
         retention.iter().map(|(task, keep_for)| (*task, interval(*keep_for))).unzip();
-    // The old chains are found first, apart: left to join them with the tasks under the `LIMIT`,
+    // A chain is at least as old as its runs' ends, so the chains started long enough ago are the only
+    // ones to look into. They are found first, apart: left to join them with the tasks under the `LIMIT`,
     // the planner chose a loop over every task for each chain (37 s over 1,500,000 chains, against
     // 0.15 s). The shortest retention lets the scan pass over recent chains before the join.
     // The plan's estimated cost passes the threshold for compiling it, and compiling took longer
@@ -166,12 +168,14 @@ pub(crate) async fn lock_older_than(
     sqlx::query("SET LOCAL jit = off").execute(&mut **transaction).await?;
     let candidates = format!(
         "WITH old AS MATERIALIZED (
-             SELECT c.chain_id FROM downbeat.chain c
+             SELECT c.chain_id, COALESCE(kept.keep_for, $4) AS keep_for FROM downbeat.chain c
                LEFT JOIN unnest($1::text[], $2::interval[]) AS kept(task, keep_for) ON kept.task = c.first_task
               WHERE c.started_at < now() - COALESCE(kept.keep_for, $4)
                 AND c.started_at < now() - (SELECT LEAST(min(keep_for), $4) FROM unnest($2::interval[]) AS keep_for))
          SELECT c.chain_id FROM old JOIN downbeat.chain c ON c.chain_id = old.chain_id
           WHERE {PRUNABLE}
+            AND NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id
+                               AND GREATEST(r.finished_at, r.marked_at) >= now() - old.keep_for)
           LIMIT $3 {LOCKING}"
     );
     sqlx::query_scalar(AssertSqlSafe(candidates))

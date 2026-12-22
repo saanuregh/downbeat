@@ -64,7 +64,7 @@ pub(crate) async fn pause(
         task,
         None,
         schedule,
-        json!({ "kind": kind, "note": request.note, "until": request.until }),
+        json!({ "kind": kind, "queue": queue_of(kind, name), "note": request.note, "until": request.until }),
     )
     .await?;
     transaction.commit().await?;
@@ -93,11 +93,16 @@ pub(crate) async fn resume(ops: &Operations, actor: &Actor, kind: PauseKind, nam
         (kind == PauseKind::Task).then_some(name),
         None,
         (kind == PauseKind::Schedule).then_some(name),
-        json!({ "kind": kind }),
+        json!({ "kind": kind, "queue": queue_of(kind, name) }),
     )
     .await?;
     transaction.commit().await?;
     Ok(done("Resumed.", None, None))
+}
+
+/// The queue a pause names, for its audit entry; a task and a schedule have columns of their own there.
+fn queue_of(kind: PauseKind, name: &str) -> Option<&str> {
+    (kind == PauseKind::Queue).then_some(name)
 }
 
 fn not_paused(kind_word: &str, name: &str) -> Error {

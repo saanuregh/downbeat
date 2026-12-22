@@ -110,6 +110,20 @@ async fn an_idempotency_key_is_scoped_to_the_schedule() {
 }
 
 #[tokio::test]
+async fn a_run_now_sent_again_with_its_key_answers_the_first_run_after_the_rule_turned_off() {
+    const SCHEDULE: &str = "on_the_clock_until_told_off";
+    let database = Database::fresh().await;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+    let first = run_now_once(&rpc, SCHEDULE, "k").await;
+    assert!(matches!(first, Started::New(_)), "{first:?}");
+    std::fs::write(rpc.app.finished_dir.join("off"), "").unwrap();
+
+    let refused = rpc.refused(run_now_call(SCHEDULE, StartRequest::default())).await;
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Conflict)), "{refused}");
+    assert_eq!(run_now_once(&rpc, SCHEDULE, "k").await, Started::Repeated(first.run_id()));
+}
+
+#[tokio::test]
 async fn the_preview_says_when_the_schedule_is_paused() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;

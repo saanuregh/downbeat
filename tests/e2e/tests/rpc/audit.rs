@@ -3,7 +3,9 @@
 use crate::support;
 
 use downbeat::rpc::methods;
-use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PauseKind};
+use downbeat::rpc::types::{
+    AuditAction, BackfillRequest, Done, MarkSucceededRequest, OverrideRequest, PageRequest, PauseKind,
+};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{CALLER, Rpc, fresh_keyed_rpc, pause, resume, start_later, until_resumed};
@@ -96,4 +98,16 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 async fn every_change_is_audited_under_its_caller() {
     let (database, rpc) = fresh_keyed_rpc().await;
     audits_every_change(&database, &rpc, CALLER).await;
+}
+
+#[tokio::test]
+async fn a_queue_s_pause_and_resume_name_the_queue() {
+    let (_database, rpc) = fresh_keyed_rpc().await;
+    let _: Done = rpc.call(pause(PauseKind::Queue, Some("default"), until_resumed())).await;
+    let _: Done = rpc.call(resume(PauseKind::Queue, Some("default"))).await;
+
+    let page = rpc.call(methods::AuditList { page: PageRequest::new() }).await;
+
+    let queues: Vec<_> = page.items.iter().map(|entry| (entry.action, entry.detail["queue"].as_str())).collect();
+    assert_eq!(queues, [(AuditAction::Resume, Some("default")), (AuditAction::Pause, Some("default"))]);
 }

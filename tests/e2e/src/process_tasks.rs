@@ -290,6 +290,17 @@ pub async fn sends_a_broken_message(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// A week after the date.
+fn within_a_week(date: Date) -> civil::DateTime {
+    date.saturating_add(7.days()).at(0, 0, 0, 0)
+}
+
+/// Has a timeout that never comes, so it may start until its `finish_by` itself.
+#[task]
+pub async fn has_no_deadline(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(tells_its_runtime);
     pipeline.task(names_its_downbeat_variables);
@@ -313,4 +324,5 @@ pub(crate) fn process_rules_tasks(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(names_a_huge_program);
     pipeline.task(says_too_much);
     pipeline.task(sends_a_broken_message);
+    pipeline.task(has_no_deadline).timeout(Duration::MAX).retries(1).finish_by(within_a_week);
 }

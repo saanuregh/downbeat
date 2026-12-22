@@ -359,6 +359,12 @@ pub async fn accepts_slowly(_run: Run, _input: Number) -> TaskResult<()> {
     Ok(())
 }
 
+/// Its history is kept for an hour. An odd number fails.
+#[task]
+pub async fn kept_for_an_hour(_run: Run, input: Number) -> TaskResult<()> {
+    if input.n % 2 == 0 { Ok(()) } else { fail_without_retry("an odd number") }
+}
+
 pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(accepts_slowly).accepts(slowly);
@@ -446,4 +452,5 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(follows_success).after(ends_as_told);
     pipeline.task(returns_a_nul);
     pipeline.task(expected_often).expect_success_every(2.seconds());
+    pipeline.task(kept_for_an_hour).keep_runs_for(1.hours());
 }
