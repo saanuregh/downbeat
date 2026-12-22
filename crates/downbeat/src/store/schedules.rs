@@ -57,12 +57,14 @@ pub(crate) async fn register(
                 -- old watermark, which would also run the newest of them.
                 WHEN schedule_state.last_registered_at < now() - $6
                 THEN GREATEST(schedule_state.watermark, now())
-                -- Changed times start from now, less a few seconds, so an occurrence of the new
-                -- times due just before still fires. Builds that alternate during a rolling deploy
-                -- each start it again so, which can pass over an occurrence of the other build's
-                -- times that has not fired yet.
+                -- Changed times start from when a server last registered the schedule, so an
+                -- occurrence of the new times due between the old server's stop and this one's start
+                -- still fires, and at least a few seconds ago, for one due just before. Builds that
+                -- alternate during a rolling deploy each start it again so, and a build that fires it
+                -- by its own times can still pass over an occurrence of the other's.
                 WHEN schedule_state.times_hash <> excluded.times_hash
-                THEN GREATEST(schedule_state.watermark, now() - interval '5 seconds')
+                THEN GREATEST(schedule_state.watermark,
+                              LEAST(schedule_state.last_registered_at, now() - interval '5 seconds'))
                 ELSE schedule_state.watermark END,
             next_due_at = CASE
                 WHEN excluded.next_due_at IS NULL THEN NULL

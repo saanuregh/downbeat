@@ -14,7 +14,8 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `<binary> server worker` | Runs both roles in one process (useful for development or small deployments). |
 
 - Every role also runs the **reaper** (recovers lost leases, expires stale runs, prunes history).
-- You can run multiple servers and workers against one Postgres database with no leader election.
+- You can run multiple servers and workers of one version against one Postgres database with no leader
+  election; see "Deploying a new version" below for two versions.
 - Every command refuses to start if an unrecognized `DOWNBEAT_*` variable is set, so typos fail
   immediately. Do not use the `DOWNBEAT_` prefix for your own product variables.
 - If `definition()` varies by environment (e.g. `APP_ENV`), pass the same value to every `server`
@@ -110,6 +111,12 @@ console variables only to `server`.
   `.migrations(Migrations::Manual)` on the definition and run `<binary> migrate` before deploying.
   `InAppClient::connect` migrates by default too. A schema made by downbeat 0.2 or older cannot be
   upgraded, and is refused: drop the `downbeat` schema, which deletes its runs and history, and migrate again.
+- **Deploying a new version**: stop the old server before the new one starts (on ECS, a minimum healthy
+  percent of 0 and a maximum of 100). Due schedules wait and run late: each runs its newest missed
+  time, unless that time's latest start has passed. Servers of two versions running at once share the
+  schedules, so a deploy that changes a schedule's time or switches a task on can lose a run, and a
+  backfill the old version cannot run fails. Stop the old worker first too when a queue's slots must
+  not double.
 - **Database privileges**: migrating an empty database needs `CREATE` on the database. Once the schema
   is up to date, a role needs only `USAGE` on the `downbeat` schema and `SELECT`, `INSERT`, `UPDATE`
   and `DELETE` on its tables.
