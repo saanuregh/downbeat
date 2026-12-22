@@ -119,6 +119,8 @@ async fn jwks(State(provider): State<Provider>) -> Json<Value> {
 /// Signs in whoever is next at once, and sends the browser back with a code.
 async fn authorize(State(provider): State<Provider>, Query(query): Query<HashMap<String, String>>) -> Redirect {
     assert_eq!(query["code_challenge_method"], "S256", "the console must use PKCE with S256");
+    let prompt = query.get("prompt").map(String::as_str);
+    assert_eq!(prompt, Some("select_account"), "the console must ask the provider for its account chooser");
     let code = format!("code-{}", uuid::Uuid::new_v4());
     provider.pending.lock().unwrap().insert(code.clone(), (query["code_challenge"].clone(), query["nonce"].clone()));
     Redirect::to(&format!("{}?code={code}&state={}", query["redirect_uri"], query["state"]))

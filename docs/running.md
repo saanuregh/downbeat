@@ -65,6 +65,8 @@ Setting `DOWNBEAT_CONSOLE_URL` enables the web console with OpenID Connect sign-
 - `DOWNBEAT_CONSOLE_URL` — public HTTPS URL (redirect URI is `<url>/auth/callback`).
 - `DOWNBEAT_OIDC_ISSUER`, `DOWNBEAT_OIDC_CLIENT_ID`, `DOWNBEAT_OIDC_CLIENT_SECRET` — OIDC provider
   configuration (RS256 ID tokens required).
+- Every sign-in asks the provider to show its account chooser (`prompt=select_account`), so a
+  browser already signed in to the provider is not signed in to the console without asking.
 - `DOWNBEAT_COOKIE_KEY` — 64 random bytes in base64 (`openssl rand -base64 64`), shared across all
   servers behind the same console URL.
 - `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in (optional
