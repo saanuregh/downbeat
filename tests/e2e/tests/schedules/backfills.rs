@@ -10,7 +10,7 @@ use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, Done, Started};
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
-use support::rpc::{Rpc, input, local_rpc_in};
+use support::rpc::{Rpc, fresh_local_rpc, input, local_rpc_in};
 use support::{Database, SOON, date, eventually, finished};
 use uuid::Uuid;
 
@@ -327,4 +327,30 @@ async fn a_backfill_stops_at_a_past_date_still_not_ready_after_its_ready_by() {
     let (status, because, reason) = &ended[0];
     assert_eq!((status.as_str(), because.as_deref()), ("failed", Some("not_ready")), "{reason}");
     assert!(reason.starts_with("Still not ready at "), "{reason}");
+}
+
+#[tokio::test]
+async fn a_backfill_goes_on_after_a_date_s_failed_step_was_retried_to_success() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let pool = &database.pool;
+    // Keeps the date's chain unfinished until the retry is over.
+    database.hold("after_change").await;
+    let day = date("2030-01-01");
+    let request = BackfillRequest::new("echo", day, day).input(serde_json::json!({ "text": "day" }));
+    let backfill: Done = rpc.call(methods::BackfillsStart { request }).await;
+    eventually(pool, "SELECT count(*) = 3 FROM downbeat.run WHERE status = 'succeeded'", SOON).await;
+    let failed: Uuid = sqlx::query_scalar(
+        "UPDATE downbeat.run SET status = 'failed', failed_because = 'error' WHERE task_name = 'shout' RETURNING run_id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let again = rpc.retry(failed).await.unwrap();
+    assert_eq!(finished(pool, again, SOON).await.status, "succeeded");
+    database.release().await;
+
+    let id = backfill.id.expect("a backfill's id");
+    eventually(pool, &format!("SELECT state <> 'running' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
+    assert_eq!(backfill_state(pool, id).await, ("done".to_owned(), Some("Every date has run.".to_owned())));
 }

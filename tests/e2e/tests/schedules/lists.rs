@@ -374,19 +374,7 @@ async fn record_requests_after_two_runs(database: &Database) -> Vec<(Uuid, jiff_
 async fn the_schedules_list_shows_a_schedule_that_cannot_fire_until_it_fires_again() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
-    eventually(
-        &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.schedule_state WHERE schedule = 'on_a_panicking_rule_dates_rule_panics')",
-        SOON,
-    )
-    .await;
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 hour'
-          WHERE schedule = 'on_a_panicking_rule_dates_rule_panics'",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
+    // A new schedule is due at once, so the first pass fails, and the next is a minute away.
     let failed = "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE detail->>'event' = 'schedule_failed'
                                   AND schedule = 'on_a_panicking_rule_dates_rule_panics')";
     eventually(&database.pool, failed, SOON).await;

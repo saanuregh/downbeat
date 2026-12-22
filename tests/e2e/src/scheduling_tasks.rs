@@ -152,6 +152,11 @@ pub async fn waits_an_hour(_run: Run) -> TaskResult<()> {
     if told("ready") { Ok(()) } else { not_ready("the file is not there yet") }
 }
 
+/// `on_the_clock_until_told_off`'s rule: true until the test puts `off` beside its app's finished runs.
+fn until_told_off(_date: Date) -> bool {
+    !told("off")
+}
+
 pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
     let at_three = || daily_at(time!("03:00"));
     let midnight = || daily_at(time!("00:00"));
@@ -161,7 +166,8 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .schedule(schedules.when_in(FIRING, all_day().label("every_ten_minutes")))
         .schedule(schedules.when_in(FIRING, every(1.seconds()).label("every_second")))
         .schedule(schedules.when_in(FIRING, all_day().label("rule_panics").on(the_rule_panics)))
-        .schedule(schedules.when_in(FIRING, all_day().label("next_time_fails").on(loaded_until_tomorrow)));
+        .schedule(schedules.when_in(FIRING, all_day().label("next_time_fails").on(loaded_until_tomorrow)))
+        .schedule(schedules.when_in(RULES, at_three().label("until_told_off").on(until_told_off)));
     pipeline
         .task(on_the_31st)
         .dates(only_the_31st)

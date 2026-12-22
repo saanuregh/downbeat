@@ -201,7 +201,8 @@ impl<J: Task, P> Entry<'_, J, P> {
         self
     }
 
-    /// How long one call may run before it is asked to stop. Default: 5 minutes.
+    /// How long one call may run before it is asked to stop; `Duration::MAX` for no limit. Default: 5
+    /// minutes.
     pub fn timeout(self, timeout: Duration) -> Self {
         self.entry.note(".timeout");
         self.entry.task.limits.timeout = timeout;
@@ -284,7 +285,8 @@ impl<J: Task, P> Entry<'_, J, P> {
         self
     }
 
-    /// How long finished runs stay in the history. Default: 30 days.
+    /// How long finished runs stay in the history, counted from the end of the last run in their chain.
+    /// Default: 30 days.
     pub fn keep_runs_for(self, keep_for: Duration) -> Self {
         self.entry.note(".keep_runs_for");
         self.entry.task.limits.keep_runs_for = keep_for;

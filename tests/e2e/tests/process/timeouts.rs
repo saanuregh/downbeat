@@ -1,13 +1,14 @@
 //! A program step or a task function that runs past its timeout fails the run and takes every
-//! process it started with it.
+//! process it started with it; a timeout too long for the clock never comes.
 
 use crate::support;
 
 use std::time::Duration;
 
-use downbeat_e2e::process_tasks::function_times_out_with_a_helper;
+use downbeat::InAppClient;
+use downbeat_e2e::process_tasks::{function_times_out_with_a_helper, has_no_deadline};
 use downbeat_e2e::{Text, *};
-use support::{SOON, finished, started_app};
+use support::{App, Database, SOON, finished, started_app};
 
 #[tokio::test]
 async fn a_timed_out_program_leaves_no_helper_process_behind() {
@@ -58,4 +59,17 @@ async fn a_timed_out_function_leaves_no_helper_process_behind() {
         let _ = std::process::Command::new("kill").args(["-KILL", helper]).status();
     }
     assert!(!survived, "the helper {helper} outlived its function's timeout");
+}
+
+#[tokio::test]
+async fn a_timeout_longer_than_the_clock_can_hold_never_comes() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let one_slot = [("DOWNBEAT_QUEUES", "default=1")];
+    let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &one_slot);
+
+    let endless = client.start(has_no_deadline, ()).await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, endless, SOON).await.status, "succeeded");
+    let next = client.start(noop, Number { n: 1 }).await.unwrap().run_id();
+    assert_eq!(finished(&database.pool, next, SOON).await.status, "succeeded", "the one slot still serves");
 }

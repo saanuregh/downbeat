@@ -420,13 +420,15 @@ pub(crate) async fn take_back_for_retry(
     Ok(())
 }
 
-/// Asks the worker holding a run to stop it; seen at its next heartbeat.
+/// Asks the worker holding a run to stop it; seen at its next heartbeat. A request for the same work no
+/// longer joins the run, because it is about to end without doing it.
 pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, actor: &str) -> sqlx::Result<bool> {
-    let done = sqlx::query("UPDATE downbeat.run SET cancel_requested_by = $2 WHERE run_id = $1")
-        .bind(run_id)
-        .bind(actor)
-        .execute(connection)
-        .await?;
+    let done =
+        sqlx::query("UPDATE downbeat.run SET cancel_requested_by = $2, joins_queued_work = false WHERE run_id = $1")
+            .bind(run_id)
+            .bind(actor)
+            .execute(connection)
+            .await?;
     Ok(done.rows_affected() == 1)
 }
 

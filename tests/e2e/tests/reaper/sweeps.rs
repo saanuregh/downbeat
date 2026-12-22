@@ -457,3 +457,45 @@ async fn a_server_start_wakes_a_run_parked_for_a_next_scheduled_time_its_task_no
             .unwrap();
     assert!(still_waiting, "a wait for a duration is left alone");
 }
+
+// A sweep reads the expired runs, then ends them one by one; the trigger holds it at the first, so
+// the start lands in between.
+#[tokio::test]
+async fn a_start_that_joins_an_expired_run_during_a_sweep_keeps_it() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let same_work = || Text { text: "same work".into() };
+    let ended_first = client.start(shout, Text { text: "ended first".into() }).await.unwrap().run_id();
+    let joined = client.start(echo, same_work()).await.unwrap().run_id();
+    for run in [ended_first, joined] {
+        sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", run).await;
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+         CREATE TRIGGER slow BEFORE UPDATE ON downbeat.run FOR EACH ROW
+           WHEN (NEW.status = 'expired' AND NEW.task_name = 'shout') EXECUTE FUNCTION public.slow();",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
+    let start = async {
+        let sweeping = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())";
+        eventually(&database.pool, sweeping, SOON).await;
+        client.start(echo, same_work()).await.unwrap()
+    };
+
+    let (failed, started) = tokio::join!(engine.sweep(&database.pool), start);
+
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(started, downbeat::Started::Joined(joined));
+    let status = async |run: Uuid| {
+        sqlx::query_scalar::<_, String>("SELECT status FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(status(ended_first).await, "expired");
+    assert_eq!(status(joined).await, "queued", "the start moved its expiry ahead");
+}

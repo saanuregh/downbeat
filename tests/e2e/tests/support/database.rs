@@ -297,9 +297,20 @@ pub async fn insert_queued(database: &Database, task: &str, input: serde_json::V
     run_id
 }
 
-/// Moves every chain's start ten years back, far past any retention.
+/// Moves every chain's start and the end of its runs ten years back, far past any retention.
 pub async fn age_every_chain(database: &Database) {
     execute(database, "UPDATE downbeat.chain SET started_at = now() - interval '10 years'").await;
+    age_ended_runs(database).await;
+}
+
+/// Moves the end of every run that ended lately ten years back, keeping their order.
+pub async fn age_ended_runs(database: &Database) {
+    execute(
+        database,
+        "UPDATE downbeat.run SET finished_at = finished_at - interval '10 years', marked_at = marked_at - interval '10 years'
+          WHERE finished_at > now() - interval '1 year'",
+    )
+    .await;
 }
 
 /// Records an event with this `detail`, `age` old (an interval such as `2 days`), waiting to be

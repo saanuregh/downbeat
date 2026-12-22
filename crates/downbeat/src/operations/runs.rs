@@ -359,9 +359,11 @@ pub(crate) async fn mark_succeeded(
     )
     .await?;
     let updated = updated.ok_or_else(|| Error::Conflict("the run is no longer failed".to_owned()))?;
-    if !updated.without_children {
-        ending::create_children(&mut transaction, &ops.registry, &updated, chain).await?;
-    }
+    let created = if updated.without_children {
+        0
+    } else {
+        ending::create_children(&mut transaction, &ops.registry, &updated, chain).await?
+    };
     audit::record(
         &mut transaction,
         by,
@@ -373,10 +375,17 @@ pub(crate) async fn mark_succeeded(
     )
     .await?;
     transaction.commit().await?;
-    let said = if children.is_empty() {
-        "Marked as succeeded; nothing follows it."
-    } else {
-        "Marked as succeeded; what follows it has started."
+    let said = match (children.len(), created) {
+        (0, _) => "Marked as succeeded; nothing follows it.",
+        (_, 0) => {
+            "Marked as succeeded; nothing more has started: what follows it is in the chain already, waits for \
+             another run, or was cancelled with the chain."
+        }
+        (all, created) if created < all => {
+            "Marked as succeeded; part of what follows it has started. The rest is in the chain already or waits \
+             for another run."
+        }
+        _ => "Marked as succeeded; what follows it has started.",
     };
     Ok(Acted::done(said, Some(id), None))
 }

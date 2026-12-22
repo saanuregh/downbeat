@@ -9,7 +9,7 @@ use downbeat::{InAppClient, Started};
 use downbeat_e2e::*;
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
-use support::rpc::{fresh_local_rpc, input, local_rpc, local_rpc_in};
+use support::rpc::{fresh_local_rpc, input, local_rpc, local_rpc_in, local_rpc_with};
 use support::schedules::{calendar_run, fire_today, firing, register};
 use support::{Database, SOON, finished, utc_today};
 use uuid::Uuid;
@@ -284,4 +284,36 @@ async fn a_retry_or_an_even_if_queued_start_never_joins_queued_work() {
             .await
             .unwrap();
     assert_eq!(queued_runs, 3, "the queued run, the retry and the start");
+}
+
+// A worker sees the cancel at its next heartbeat and then gives the function its `time_to_stop`, so
+// the run stays unfinished for a while.
+#[tokio::test]
+async fn a_start_after_a_cancel_does_not_join_the_run_being_stopped() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_with(&database, &["server"], ScheduleGroup::Firing, &[]).await;
+    for (task, calls) in [("waits_for_the_next_time", 1), ("echo", 0)] {
+        let request = || match task {
+            "echo" => input(Text { text: "same work".into() }),
+            _ => input(()).for_date(utc_today()),
+        };
+        let stopping = rpc.start_task_with(task, request()).await.run_id();
+        // As its worker holds it: its function called, or its program still being prepared.
+        sqlx::query(
+            "UPDATE downbeat.run SET status = 'running', lease_owner = 'w', calls = $2,
+                    lease_expires_at = now() + interval '3 minutes',
+                    function_started_at = CASE WHEN $2 > 0 THEN now() END
+              WHERE run_id = $1",
+        )
+        .bind(stopping)
+        .bind(calls)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        let _: Done = rpc.call(methods::RunsCancel { id: stopping }).await;
+
+        let again = rpc.start_task_with(task, request()).await;
+
+        assert!(matches!(again, Started::New(_)), "{task}: {again:?} while {stopping} stops");
+    }
 }

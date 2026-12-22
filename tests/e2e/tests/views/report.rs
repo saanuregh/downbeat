@@ -6,7 +6,7 @@ use crate::support;
 use downbeat::Event;
 use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest};
 use downbeat::rpc::{Code, methods};
-use downbeat_e2e::Text;
+use downbeat_e2e::{Number, Text};
 use support::rpc::{fresh_local_rpc, input, refusal};
 use support::{Database, Ended, SOON, ended_yesterday, eventually, finished, seed_history};
 use uuid::Uuid;
@@ -179,62 +179,28 @@ async fn report_refuses_days_outside_one_to_thirty() {
 async fn the_report_counts_only_kept_history() {
     let (database, rpc) = fresh_local_rpc().await;
     let mut runs = Vec::new();
-    for text in ["a", "b", "c", "d"] {
-        runs.push(rpc.start_task_with("echo", input(&Text { text: text.into() })).await.run_id());
-    }
-    // One after the other: a second start while the first waits would join it.
-    for _ in 0..2 {
-        let run = rpc.start_task_with("panics", input(())).await.run_id();
+    for n in [1, 2, 3, 4] {
+        let run = rpc.start_task_with("kept_for_an_hour", input(&Number { n })).await.run_id();
         finished(&database.pool, run, SOON).await;
         runs.push(run);
     }
-    for run in &runs {
-        finished(&database.pool, *run, SOON).await;
-    }
-    // The links' runs (echo starts shout) end too, and every callback is delivered.
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL)
-            AND NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)",
-        SOON,
-    )
-    .await;
-    let everything: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM downbeat.run WHERE finished_at IS NOT NULL")
-        .fetch_all(&database.pool)
-        .await
-        .unwrap();
-    move_back(&database, &everything, 1).await;
+    eventually(&database.pool, support::ALL_DELIVERED, SOON).await;
+    move_back(&database, &runs, 1).await;
+    let yesterday = async || {
+        let report = rpc.call(methods::ReportGet { days: Some(7) }).await;
+        report
+            .tasks
+            .iter()
+            .find(|row| row.task == "kept_for_an_hour")
+            .map(|row| (row.days[5].succeeded, row.days[5].failed))
+    };
+    assert_eq!(yesterday().await, Some((2, 2)));
 
-    // Every chain is past its retention.
-    sqlx::query("UPDATE downbeat.chain SET started_at = now() - interval '10 years'")
+    sqlx::query("UPDATE downbeat.chain SET started_at = started_at - interval '1 day'")
         .execute(&database.pool)
         .await
         .unwrap();
     downbeat::measure::prune(&database.pool, downbeat_e2e::definition()).await.unwrap();
-    let kept = |task: &str, status: &str| {
-        let pool = database.pool.clone();
-        let (task, status) = (task.to_owned(), status.to_owned());
-        async move {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM downbeat.run
-                  WHERE finished_at IS NOT NULL AND task_name = $1 AND status = $2 AND NOT dry_run",
-            )
-            .bind(task)
-            .bind(status)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
-    let (echo_kept, panics_kept) = (kept("echo", "succeeded").await, kept("panics", "failed").await);
-    // A chain holding a task's latest success stays.
-    assert!(echo_kept < 4 && panics_kept < 2, "some runs were pruned: {echo_kept} echo, {panics_kept} panics");
 
-    let report = rpc.call(methods::ReportGet { days: Some(7) }).await;
-    let yesterday = |task: &str| {
-        let day = &report.tasks.iter().find(|row| row.task == task).unwrap().days[5];
-        (day.succeeded, day.failed)
-    };
-    assert_eq!(yesterday("echo").0, echo_kept);
-    assert_eq!(yesterday("panics").1, panics_kept);
+    assert_eq!(yesterday().await, Some((1, 0)), "only the task's latest success is kept");
 }

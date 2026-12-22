@@ -437,3 +437,21 @@ async fn a_refused_start_or_pause_keeps_what_the_person_typed() {
     assert!(refused.attribute("[data-test=\"pause-form\"]", "action").is_some(), "the form again");
     assert_eq!(pause_count(&database.pool).await, 0);
 }
+
+#[tokio::test]
+async fn run_now_confirmed_twice_from_one_page_makes_one_run() {
+    let (database, _app, console) = fresh_local_console().await;
+    let page = console.page("/tasks/report").await;
+    let path = format!("/tasks/report/schedules/{}/run-now", page.text("schedule-name").unwrap());
+    let key = page.attribute("input[name=\"start_key\"]", "value").expect("the run-now button carries a key");
+    let preview = console.preview(&path, &[("start_key", &key)]).await;
+    let kept = preview.attribute("input[name=\"start_key\"]", "value");
+    assert_eq!(kept.as_deref(), Some(key.as_str()), "the preview's form keeps the key");
+
+    console.act(&path, &[("start_key", &key)]).await;
+    let [(run, ..)] = runs_of(&database.pool, "report").await[..] else { panic!("one run") };
+    support::finished(&database.pool, run, support::SOON).await;
+    console.act(&path, &[("start_key", &key)]).await;
+
+    assert_eq!(runs_of(&database.pool, "report").await.len(), 1, "the second confirm starts nothing");
+}

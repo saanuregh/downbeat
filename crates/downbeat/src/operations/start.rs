@@ -50,16 +50,14 @@ pub(crate) async fn start(
     idempotency: Option<Idempotency>,
 ) -> Result<Acted<Started>, Error> {
     let found = task(&ops.registry, name)?;
+    // A caller's input is decoded strictly.
+    let checked = checked(actor, found, request.input.clone(), true, None, request, idempotency);
+    let checked = checked.map_err(|error| off_first(found, error))?;
+    if let Some(repeated) = repeated(ops, mode, &checked, &[]).await? {
+        return Ok(repeated);
+    }
     refuse_off(found)?;
-    let asked = Asked {
-        task: found,
-        input: request.input.clone(),
-        strict: true,
-        schedule: None,
-        for_date: request.for_date,
-        effects: Vec::new(),
-    };
-    start_asked(ops, actor, mode, asked, request, idempotency).await
+    start_checked(ops, mode, found, checked, Vec::new()).await
 }
 
 /// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
@@ -77,10 +75,19 @@ pub(crate) async fn start_schedule(
 ) -> Result<Acted<Started>, Error> {
     let schedule = known_schedule(&ops.registry, name)?;
     let found = task(&ops.registry, schedule.task)?;
-    refuse_off(found)?;
     if !request.input.is_null() {
-        return Err(Error::BadInput(format!("schedule {name} supplies the input; leave `input` out")));
+        let error = Error::BadInput(format!("schedule {name} supplies the input; leave `input` out"));
+        return Err(off_first(found, error));
     }
+    let input = schedule.input.clone();
+    let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
+    // A schedule's input is read as firing reads it.
+    let checked = checked(actor, found, input.clone(), false, Some(name), request, idempotency);
+    let checked = checked.map_err(|error| off_first(found, error))?;
+    if let Some(repeated) = repeated(ops, mode, &checked, &effects).await? {
+        return Ok(repeated);
+    }
+    refuse_off(found)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, &schedule.zone);
     let chosen = match plan::ask(schedule, found, &occurrence).map_err(Error::RuleFailed)? {
@@ -90,10 +97,8 @@ pub(crate) async fn start_schedule(
             return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name)));
         }
     };
-    let input = schedule.input.clone();
     // Run now is for the date the schedule would give an occurrence now, unless the request names
     // one. On a date the task does not have, it is for the task's latest date, as any start is.
-    let mut effects = vec![format!("Would take the input {input} from schedule {name}.")];
     let for_date = match request.for_date {
         Some(date) => date,
         None if found.has_date(chosen, Some(&input)).map_err(Error::RuleFailed)? => chosen,
@@ -118,42 +123,26 @@ pub(crate) async fn start_schedule(
             Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
         }
     }
-    let asked =
-        Asked { task: found, input, strict: false, schedule: Some(name.to_owned()), for_date: Some(for_date), effects };
-    start_asked(ops, actor, mode, asked, request, idempotency).await
+    start_checked(ops, mode, found, CheckedStart { for_date: Some(for_date), ..checked }, effects).await
 }
 
-/// A start once its task and input are known.
-struct Asked<'a> {
-    task: &'a RegisteredTask,
-    input: Value,
-    /// Whether the input is decoded strictly, as a caller's is; a schedule's is read as firing
-    /// reads it.
-    strict: bool,
-    /// The schedule that supplied the input, for a schedule run now.
-    schedule: Option<String>,
-    /// The date asked for, by the request or a schedule run now.
-    for_date: Option<Date>,
-    /// What a preview says before the start's own effects.
-    effects: Vec<String>,
-}
-
-async fn start_asked(
-    ops: &Operations,
+/// The start `request` asks for, once its input, options and key are known to be good, for the date the
+/// request names. `schedule` supplied the input, for a schedule run now.
+fn checked(
     actor: &Actor,
-    mode: Mode,
-    asked: Asked<'_>,
+    found: &RegisteredTask,
+    input: Value,
+    strict: bool,
+    schedule: Option<&str>,
     request: &StartRequest,
     idempotency: Option<Idempotency>,
-) -> Result<Acted<Started>, Error> {
-    let Asked { task: found, input, strict, schedule, for_date, mut effects } = asked;
+) -> Result<CheckedStart, Error> {
     let name = found.spec.name;
     let KeyedInput { input, hash: input_hash, turn_value } = found
         .spec
         .keyed(input, strict)
         .map_err(|error| Error::BadInput(format!("the input does not match {name}'s input type: {error}")))?;
     starting::refuse_dry_run(found, request.dry_run).map_err(Error::BadInput)?;
-    let options = StartOptions::from_request(request);
     if let Some(Idempotency { scope, key }) = &idempotency {
         starting::check_key(scope, key)?;
     }
@@ -161,36 +150,63 @@ async fn start_asked(
     // date compared is the one the request named, so a retry the next day is still the same request.
     let idempotency = idempotency.map(|Idempotency { scope, key }| StartKey {
         scope,
-        key: match &schedule {
+        key: match schedule {
             Some(schedule) => format!("schedule {schedule}: {key}"),
             None => key,
         },
         for_date: request.for_date,
     });
-    let request = CheckedStart {
+    Ok(CheckedStart {
         task: name.to_owned(),
         input,
         input_hash,
         turn_value,
-        options,
+        options: StartOptions::from_request(request),
         started_by: actor.started_by(),
         actor: Some(actor.audit_name().to_owned()),
         idempotency,
-        schedule,
-        for_date,
-    };
-    if mode == Mode::Preview {
-        if let Some(keyed) = request.keyed() {
-            match idempotency::earlier(&ops.pool, &keyed).await? {
-                Some(Earlier::Same(run_id)) => {
-                    effects.push(repeated_effect(run_id));
-                    return Ok(Acted::preview(effects, Vec::new()));
-                }
-                Some(Earlier::Different) => return Err(starting::key_used_for_another_request()),
-                None => {}
-            }
+        schedule: schedule.map(str::to_owned),
+        for_date: request.for_date,
+    })
+}
+
+/// That a task is off, when it is, rather than what else is wrong with a start of it.
+fn off_first(found: &RegisteredTask, error: Error) -> Error {
+    refuse_off(found).err().unwrap_or(error)
+}
+
+/// The answer to a start whose key an earlier start used: that start's run, or, previewed, that it would
+/// be, after `effects`. Asked before anything that may have changed since can refuse the start, such as
+/// the task being switched off or a rule about today, so a request sent again always learns its run.
+/// `None` when the start has no key, or a new one.
+async fn repeated(
+    ops: &Operations,
+    mode: Mode,
+    checked: &CheckedStart,
+    effects: &[String],
+) -> Result<Option<Acted<Started>>, Error> {
+    let Some(keyed) = checked.keyed() else { return Ok(None) };
+    match idempotency::earlier(&ops.pool, &keyed).await? {
+        Some(Earlier::Same(run_id)) if mode == Mode::Preview => {
+            let effects = [effects, &[repeated_effect(run_id)]].concat();
+            Ok(Some(Acted::preview(effects, Vec::new())))
         }
-        let CheckedStart { input, input_hash, options, .. } = request;
+        Some(Earlier::Same(run_id)) => Ok(Some(Acted::Done(Started::Repeated(run_id)))),
+        Some(Earlier::Different) => Err(starting::key_used_for_another_request()),
+        None => Ok(None),
+    }
+}
+
+/// Starts what [`checked`] checked, or, previewed, says what that would do, after `effects`.
+async fn start_checked(
+    ops: &Operations,
+    mode: Mode,
+    found: &RegisteredTask,
+    request: CheckedStart,
+    mut effects: Vec<String>,
+) -> Result<Acted<Started>, Error> {
+    if mode == Mode::Preview {
+        let CheckedStart { input, input_hash, options, for_date, .. } = request;
         let registry = &ops.registry;
         let now = Timestamp::now();
         let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;

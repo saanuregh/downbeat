@@ -107,12 +107,14 @@ pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) ->
     .await
 }
 
-/// How a chain's date failed, as `<task> <status>`, if any run in it failed, expired or was
-/// cancelled.
+/// How a finished chain's date failed, as `<task> <status>`, if the latest run of any of its tasks
+/// failed, expired or was cancelled. A run marked as succeeded counts from the marking.
 pub(crate) async fn failure_in_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
-        "SELECT task_name || ' ' || status FROM downbeat.run
-                  WHERE chain_id = $1 AND status IN ('failed', 'expired', 'cancelled') LIMIT 1",
+        "SELECT task_name || ' ' || status FROM (
+                SELECT DISTINCT ON (task_name) task_name, status FROM downbeat.run WHERE chain_id = $1
+                 ORDER BY task_name, GREATEST(finished_at, marked_at) DESC) latest
+          WHERE status IN ('failed', 'expired', 'cancelled') LIMIT 1",
     )
     .bind(chain_id)
     .fetch_optional(connection)

@@ -369,3 +369,27 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
     .unwrap();
     assert_eq!(children, 1, "only the run started with children gets one");
 }
+
+#[tokio::test]
+async fn marking_a_failure_after_its_retry_failed_too_starts_what_follows_once() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let first = rpc.start_task("panics", ()).await.run_id();
+    finished(&database.pool, first, SOON).await;
+    let second = rpc.retry(first).await.unwrap();
+    finished(&database.pool, second, SOON).await;
+    let mark = |id| methods::RunsMarkSucceeded { id, request: MarkSucceededRequest::new("fixed by hand") };
+    let following = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downbeat.run WHERE task_name = 'after_panics'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap()
+    };
+
+    let marked: Done = rpc.call(mark(first)).await;
+    assert!(marked.message.ends_with("what follows it has started."), "{}", marked.message);
+    assert_eq!(following().await, 1);
+
+    let marked: Done = rpc.call(mark(second)).await;
+    assert!(marked.message.contains("nothing more has started"), "{}", marked.message);
+    assert_eq!(following().await, 1, "what follows is in the chain already");
+}

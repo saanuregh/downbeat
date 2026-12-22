@@ -87,6 +87,11 @@ impl Limits {
         self.timeout
     }
 
+    /// The timeout; `None` for `Duration::MAX`, which asks for none.
+    pub(crate) fn time_limit(&self) -> Option<Duration> {
+        (self.timeout != Duration::MAX).then_some(self.timeout)
+    }
+
     /// How many more attempts a run gets after a failed one.
     pub fn retries(&self) -> u16 {
         self.retries
@@ -229,10 +234,16 @@ impl Limits {
     /// tries. Time spent waiting in the queue, for a turn or until ready, the time to stop and a
     /// shutdown's requeue, which spends no try, are not counted.
     pub(crate) fn longest_run(&self) -> String {
-        let each = format!("each try up to {}", format_duration(self.timeout));
         let waits: Vec<Duration> = (1..=u32::from(self.retries)).map(|retry| self.wait_before(retry)).collect();
-        let total = self.timeout.saturating_mul(self.tries()) + waits.iter().sum::<Duration>();
-        let total = format!("at most {} of work", format_duration(total));
+        let (each, total) = match self.time_limit() {
+            Some(timeout) => {
+                let worked = timeout.saturating_mul(self.tries());
+                let total = waits.iter().fold(worked, |total, wait| total.saturating_add(*wait));
+                let each = format!("each try up to {}", format_duration(timeout));
+                (each, format!("at most {} of work", format_duration(total)))
+            }
+            None => ("no timeout".to_owned(), "no limit on its work".to_owned()),
+        };
         let (Some(shortest), Some(longest)) = (waits.first(), waits.last()) else {
             return format!("{each}; no retry; {total}");
         };
@@ -274,7 +285,10 @@ impl Limits {
             lines.push(format!("priority {}", self.priority));
         }
         if self.timeout != default.timeout {
-            lines.push(format!("timeout {}", format_duration(self.timeout)));
+            lines.push(
+                self.time_limit()
+                    .map_or("no timeout".to_owned(), |timeout| format!("timeout {}", format_duration(timeout))),
+            );
         }
         if let Some(grace) = self.time_to_stop {
             lines.push(format!("time to stop {}", format_duration(grace)));
@@ -467,6 +481,18 @@ mod tests {
             three.longest_run(),
             "each try up to 2h; up to 3 tries on error, timeout, 1m to 2m apart; at most 6h3m of work"
         );
+    }
+
+    #[test]
+    fn a_timeout_without_end_is_no_timeout() {
+        let endless = Limits { retries: 1, timeout: Duration::MAX, ..Limits::DEFAULT };
+        assert_eq!(
+            endless.longest_run(),
+            "no timeout; up to 2 tries on error, timeout, crash, 30s apart; no limit on its work"
+        );
+        assert!(endless.describe().contains(&"no timeout".to_owned()), "{:?}", endless.describe());
+        let nearly = Limits { timeout: Duration::MAX.saturating_sub(Duration::from_secs(1)), ..endless };
+        assert!(nearly.longest_run().ends_with(&format!("at most {} of work", format_duration(Duration::MAX))));
     }
 
     #[test]
