@@ -2,7 +2,7 @@
 //! off, dated overrides and pauses. A schedule that fires once shows its occurrence; one that fires
 //! more often is one row, counting what its occurrences became; `?schedule=` lists that schedule's
 //! occurrences one by one, a page at a time. Turning a date off for some schedules goes through the
-//! preview and confirm of [`act`](crate::console::forms::action::act); removing such an override,
+//! preview and confirm of [`act_or_form`](crate::console::forms::action::act_or_form); removing such an override,
 //! through the confirm of [`confirm_then_act`](crate::console::forms::action::confirm_then_act).
 
 use std::collections::BTreeSet;
@@ -11,6 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
 use jiff::Timestamp;
@@ -21,10 +22,10 @@ use serde::Deserialize;
 use crate::console::components::{
     CURSOR, Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
 };
-use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act, confirm_then_act};
+use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act_or_form, confirm_then_act, refusal};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::session::Session;
-use crate::console::{Console, PageCtx, PageResult, Section};
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{Error, calendar, overrides};
 use crate::rpc::types::{CalendarEntry, OutcomeCount, OverrideRequest, PageRequest, ScheduleDay, ScheduleDayState};
 
@@ -84,6 +85,8 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
         if query.cursor.is_some() { "No more occurrences on this date." } else { "No occurrences on this date." };
     let date_text = date.to_string();
     let all_schedules = day_address(date);
+    // One schedule's occurrences page by a cursor of their own.
+    let schedules_cursor = query.cursor.as_deref().filter(|_| each.is_none());
     // The pagers name the date, so a page shown as today goes on with the same day after midnight,
     // as its cursors do.
     let address = match query.date {
@@ -148,7 +151,8 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
         }
         (pager(&address, CURSOR, next_rows.as_deref()))
         @if !schedules.is_empty() {
-            (override_form(page.session(), date, &schedules))
+            h2 { "Turn this date off" }
+            (override_form(page.session(), date, &schedules, schedules_cursor, &Fields::default(), None))
         }
     })
 }
@@ -278,25 +282,40 @@ fn day_picker(date: Date, today: Date) -> Markup {
     }
 }
 
-/// The form that turns `date` off for some of the schedules that run on it: those on this page.
-fn override_form(session: &Session, date: Date, schedules: &BTreeSet<&str>) -> Markup {
+/// The form that turns `date` off for some of the schedules that run on it: those on the page of the
+/// calendar at `cursor`. It is filled with what `typed` posted, and goes `back` when it is on a page
+/// of its own.
+fn override_form(
+    session: &Session,
+    date: Date,
+    schedules: &BTreeSet<&str>,
+    cursor: Option<&str>,
+    typed: &Fields,
+    back: Option<&str>,
+) -> Markup {
     let date_text = date.to_string();
+    let chosen: BTreeSet<&str> = typed.all(SCHEDULE_FIELD).collect();
     html! {
-        h2 { "Turn this date off" }
         form.panel method="post" action="/calendar/overrides" data-test="override-form" {
             (csrf_field(session))
             input type="hidden" name=(DATE_FIELD) value=(date_text);
+            @if let Some(cursor) = cursor {
+                input type="hidden" name=(CURSOR) value=(cursor);
+            }
             p.muted { "The chosen schedules have no runs on " (date_text) ". Schedules on this page:" }
             @for schedule in schedules {
                 label {
-                    input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule);
+                    input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule) checked[chosen.contains(schedule)];
                     (schedule)
                 }
             }
             label for="override-note" { "Why" }
-            input id="override-note" type="text" name=(NOTE_FIELD) required;
+            input id="override-note" type="text" name=(NOTE_FIELD) value=[typed.get(NOTE_FIELD)] required;
             div.actions {
                 button.primary data-test="override-preview" { "Preview the override" }
+                @if let Some(back) = back {
+                    a.button href=(back) data-test="back" { "Back" }
+                }
             }
         }
     }
@@ -343,12 +362,14 @@ fn back_to(fields: &Fields) -> String {
     fields.get(DATE_FIELD).and_then(parse_date).map_or_else(|| "/calendar".to_owned(), day_address)
 }
 
-async fn add_override(ctx: PageCtx, fields: Fields) -> Response {
+async fn add_override(ctx: PageCtx, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
+    let date = fields.get(DATE_FIELD).and_then(parse_date);
+    let date = date.ok_or_else(|| page.err(Error::BadInput("choose a date".to_owned())))?;
     let (ops, actor) = (page.ops(), page.session().actor());
-    let back = back_to(&fields);
+    let back = day_address(date);
     let schedules: Vec<String> = fields.all(SCHEDULE_FIELD).map(str::to_owned).collect();
-    let title = format!("Turn {} off?", fields.get(DATE_FIELD).unwrap_or("this date"));
+    let title = format!("Turn {date} off?");
     let subtitle = schedules.join(", ");
     let action = Action {
         title: &title,
@@ -358,14 +379,37 @@ async fn add_override(ctx: PageCtx, fields: Fields) -> Response {
         back: &back,
         note: Note::Required,
     };
-    let date = fields.get(DATE_FIELD).and_then(parse_date);
     let note = fields.get(NOTE_FIELD).unwrap_or_default().to_owned();
-    let run = move |mode| async move {
-        let date = date.ok_or_else(|| Error::BadInput("choose a date".to_owned()))?;
-        overrides::add_override(ops, &actor, mode, OverrideRequest::new(schedules, date, note)).await
-    };
+    let request = OverrideRequest::new(schedules, date, note);
+    let run = move |mode| async move { overrides::add_override(ops, &actor, mode, request).await };
+    let refill = |status, message: String| override_again(&page, date, &fields, status, message);
     let done = back.clone();
-    act(&page, &action, &fields, run, move |_| done).await
+    Ok(act_or_form(&page, &action, &fields, run, move |_| done, refill).await)
+}
+
+/// The override form again, on a page of its own, with what was posted and why it was refused.
+async fn override_again(page: &Page, date: Date, typed: &Fields, status: StatusCode, refused: String) -> Response {
+    let cursor = typed.get(CURSOR);
+    let listed = PageRequest { limit: None, cursor: cursor.map(str::to_owned) };
+    let days = match calendar::schedules(page.ops(), Some(date), &listed).await {
+        Ok(found) => found.items,
+        // The form still keeps what was typed, with the chosen schedules alone.
+        Err(error) => {
+            tracing::warn!(%error, "could not list the schedules for a refused override's form");
+            Vec::new()
+        }
+    };
+    let runs = days.iter().filter(|day| matches!(day.day, ScheduleDayState::Runs { .. }));
+    // A chosen schedule stays on the form whatever the list holds now.
+    let schedules: BTreeSet<&str> = runs.map(|day| day.schedule.as_str()).chain(typed.all(SCHEDULE_FIELD)).collect();
+    page.render(
+        status,
+        html! {
+            (heading(page.clock(), &format!("Turn {date} off"), None))
+            (refusal(&refused))
+            (override_form(page.session(), date, &schedules, cursor, typed, Some(&day_address(date))))
+        },
+    )
 }
 
 async fn remove_override(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {

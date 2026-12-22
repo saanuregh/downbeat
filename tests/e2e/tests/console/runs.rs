@@ -248,6 +248,7 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     let no_note = console.preview(&mark, &[("output.text", "fixed")]).await;
     assert_eq!(no_note.status, 400);
     assert!(no_note.text("refused").unwrap().starts_with("Marking a run as succeeded needs a note saying why"));
+    assert_eq!(no_note.attribute("#output-text", "value").as_deref(), Some("fixed"), "the form again, as typed");
 
     let fields = [("output.text", "fixed"), ("note", "repaired by hand")];
     let marked = preview_then_confirm(&database, &console, &mark, &fields).await;
@@ -279,6 +280,8 @@ async fn marking_a_serde_only_output_takes_json() {
     assert_eq!(typo.status, 422, "{}", typo.html.html());
     let refused = typo.text("refused").unwrap();
     assert!(refused.contains("unknown field(s): insrted"), "{refused}");
+    assert_eq!(typo.attribute("[data-test=\"note\"]", "value").as_deref(), Some("by hand"), "the form again, as typed");
+    assert_eq!(typo.text("output-json").as_deref(), Some(r#"{"inserted": 3, "insrted": 4}"#), "with its JSON");
 
     let fields = [("output_json", r#"{"inserted": 3}"#), ("note", "by hand")];
     let marked = preview_then_confirm(&database, &console, &mark, &fields).await;

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::title;
 use crate::console::components::{csrf_field, heading};
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act};
+use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act_or_form, refusal};
 use crate::console::forms::input::FieldErrors;
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -28,10 +28,7 @@ async fn mark_form(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let page = ctx.section(Section::Runs);
     let run: Uuid = page.parse_path(&raw)?;
     let (subtitle, form) = output_form_of(&page, run).await.map_err(|error| page.err(error))?;
-    page.ok(html! {
-        (heading(page.clock(), "Mark the run as succeeded?", Some(subtitle.as_str())))
-        (output_form(&page, run, &form, &FieldErrors::default(), ""))
-    })
+    page.ok(mark_page(&page, run, &subtitle, &form, &FieldErrors::default(), "", None))
 }
 
 async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
@@ -45,13 +42,8 @@ async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResu
         Ok(output) => output,
         Err(errors) => {
             let form = form.refilled(&fields);
-            return page.status(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                html! {
-                    (heading(page.clock(), "Mark the run as succeeded?", Some(subtitle.as_str())))
-                    (output_form(&page, run, &form, &errors, &note))
-                },
-            );
+            let shown = mark_page(&page, run, &subtitle, &form, &errors, &note, None);
+            return page.status(StatusCode::UNPROCESSABLE_ENTITY, shown);
         }
     };
     let back = format!("/runs/{run}");
@@ -64,10 +56,15 @@ async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResu
         back: &back,
         note: Note::Required,
     };
-    let request = MarkSucceededRequest::new(note).output(output);
+    let request = MarkSucceededRequest::new(note.clone()).output(output);
     let done = back.clone();
     let mark_succeeded = move |mode| async move { runs::mark_succeeded(ops, &actor, mode, run, request).await };
-    Ok(act(&page, &action, &fields, mark_succeeded, move |_| done).await)
+    let refill = |status, message: String| {
+        let form = form.refilled(&fields);
+        let shown = mark_page(&page, run, &subtitle, &form, &FieldErrors::default(), &note, Some(&message));
+        std::future::ready(page.render(status, shown))
+    };
+    Ok(act_or_form(&page, &action, &fields, mark_succeeded, move |_| done, refill).await)
 }
 
 /// The line naming the run, and the form for its task's output, filled from the run's output so
@@ -82,11 +79,25 @@ async fn output_form_of(page: &Page, run: Uuid) -> Result<(String, ShapeForm), E
     Ok((title(&view), ShapeForm::from_shape(Side::Output, task.spec.output_shape(), view.output.as_ref())))
 }
 
-fn output_form(page: &Page, run: Uuid, form: &ShapeForm, errors: &FieldErrors, note: &str) -> Markup {
+/// The page asking for the output and the note, filled with what was posted, under why it was
+/// `refused` when it was.
+fn mark_page(
+    page: &Page,
+    run: Uuid,
+    subtitle: &str,
+    form: &ShapeForm,
+    errors: &FieldErrors,
+    note: &str,
+    refused: Option<&str>,
+) -> Markup {
     let action = format!("/runs/{run}/mark-succeeded");
     let back = format!("/runs/{run}");
     let with_output = if form.is_empty() { "" } else { " with this output" };
     html! {
+        (heading(page.clock(), "Mark the run as succeeded?", Some(subtitle)))
+        @if let Some(refused) = refused {
+            (refusal(refused))
+        }
         form.panel method="post" action=(action) data-test="output-form" {
             (csrf_field(page.session()))
             p { "Records the run as succeeded" (with_output) "; what follows it then starts." }

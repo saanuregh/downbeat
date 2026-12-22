@@ -100,7 +100,8 @@ pub(crate) const CURSOR: &str = "cursor";
 
 /// A part of a page that shows unfinished work: while `unfinished`, `live.js` fetches the same
 /// page every five seconds and swaps in this section's new copy by `id`, which stops the refresh
-/// once nothing in it is unfinished. The layout answers such a request with the page alone,
+/// once nothing in it is unfinished; it waits while text of the section is selected, and keeps the
+/// focus of an element with an `id`. The layout answers such a request with the page alone,
 /// without its frame. `id` must be unique on the page; it is also the `data-test` hook.
 pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Render) -> Markup {
     html! {

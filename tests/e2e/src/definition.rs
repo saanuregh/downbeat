@@ -158,14 +158,22 @@ async fn write_delivery(dir: Option<&std::path::Path>, delivery: downbeat::Event
             return Err(std::io::Error::other("the test refuses this delivery"));
         }
         let view = serde_json::to_vec(finished).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(format!("{}.json", delivery.id)), view)?;
-        return std::fs::write(dir.join(&delivery.id), finished.status.as_str());
+        write_whole(dir, &format!("{}.json", delivery.id), &view)?;
+        return write_whole(dir, &delivery.id, finished.status.as_str().as_bytes());
     }
     let name = serde_json::to_value(&delivery.event)
         .ok()
         .and_then(|event| event["event"].as_str().map(str::to_owned))
         .unwrap_or_default();
-    std::fs::write(dir.join(format!("event-{}", delivery.id)), name)
+    write_whole(dir, &format!("event-{}", delivery.id), name.as_bytes())
+}
+
+/// Writes a file that appears with all it holds, so a test that waits for it never reads it empty.
+fn write_whole(dir: &std::path::Path, name: &str, contents: &[u8]) -> std::io::Result<()> {
+    // Named by process too, because two servers may deliver one event at once.
+    let partial = dir.join(format!("{name}.{}.partial", std::process::id()));
+    std::fs::write(&partial, contents)?;
+    std::fs::rename(partial, dir.join(name))
 }
 
 /// The test product, set to leave migrating to a separate step.

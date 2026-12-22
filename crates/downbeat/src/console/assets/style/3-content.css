@@ -427,6 +427,15 @@ td .lead .summary {
   background: var(--bad);
 }
 
+/* A refusal above the form it refused: as even inside as other panels, and apart from the form. */
+.panel.failed > p:last-child {
+  margin-bottom: 0;
+}
+
+.panel.failed + .panel {
+  margin-top: var(--space-4);
+}
+
 /* A notice about the whole page (a pause, an "off", an overdue task): a grey chip led by the mark
    of what it means, a ring for held back and a square for gone wrong. */
 .message {
