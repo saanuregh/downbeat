@@ -1,5 +1,4 @@
-//! A task's dates and window: a run's window for its date, read from the entry's time functions,
-//! helpers that ask a `dates` rule about dates the way the engine does, and
+//! A task's dates and window: a run's window for its date, read from the entry's time functions, and
 //! [`date!`](crate::date), a date checked when the code is built.
 
 use std::time::Duration;
@@ -156,14 +155,6 @@ pub(crate) enum CallAt {
     Go,
 }
 
-/// The latest date before `date` that `rule` is true for, looking back at most 31 days, as the
-/// engine does for a task's dates; `None` when it is true for none of them. A rule that takes the
-/// task's input is passed as a closure: `|date| sessions(date, &market)`.
-pub fn latest_open_before(rule: impl Fn(civil::Date) -> bool, date: civil::Date) -> Option<civil::Date> {
-    let Ok(found) = latest_on_or_before(date.yesterday().ok()?, |date| Ok::<_, std::convert::Infallible>(rule(date)));
-    found
-}
-
 /// Every calendar date from `start` onwards, stopping at `Date::MAX`.
 pub(crate) fn days_from(start: civil::Date) -> impl Iterator<Item = civil::Date> {
     std::iter::successors(Some(start), |date| date.tomorrow().ok())
@@ -239,11 +230,6 @@ mod tests {
     }
 
     use super::*;
-    use jiff::civil::Weekday;
-
-    fn weekdays(date: civil::Date) -> bool {
-        !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
-    }
 
     fn utc(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -349,17 +335,10 @@ mod tests {
     }
 
     #[test]
-    fn latest_open_before_looks_back_from_the_day_before_for_at_most_31_days() {
-        assert_eq!(latest_open_before(weekdays, crate::date!("2030-01-08")), Some(crate::date!("2030-01-07")));
-        assert_eq!(
-            latest_open_before(weekdays, crate::date!("2030-01-07")),
-            Some(crate::date!("2030-01-04")),
-            "a Monday's is the Friday before"
-        );
-        let new_year = |date: civil::Date| date == crate::date!("2030-01-01");
-        assert_eq!(latest_open_before(new_year, crate::date!("2030-02-02")), Some(crate::date!("2030-01-01")));
-        assert_eq!(latest_open_before(new_year, crate::date!("2030-02-03")), None, "32 days back is not looked at");
-        assert_eq!(latest_open_before(new_year, crate::date!("2030-01-01")), None, "the date itself is not before it");
+    fn the_latest_date_is_looked_for_at_most_31_days_back() {
+        let new_year = |date| Ok::<_, std::convert::Infallible>(date == crate::date!("2030-01-01"));
+        assert_eq!(latest_on_or_before(crate::date!("2030-02-01"), new_year), Ok(Some(crate::date!("2030-01-01"))));
+        assert_eq!(latest_on_or_before(crate::date!("2030-02-02"), new_year), Ok(None), "32 days back");
     }
 
     #[test]

@@ -537,7 +537,7 @@ fn fire_takes_a_handle_and_a_label() {
     assert_eq!(schedules.on((count_trades, "evening"), monday()).unwrap().len(), 1);
     let names = schedules.names();
     let stored = names.iter().find(|name| name.ends_with("_evening")).unwrap();
-    assert_eq!(schedules.input_of(stored), Ok(serde_json::Value::Null));
+    assert_eq!(schedules.on(stored.as_str(), monday()).unwrap().len(), 1, "the name it is stored under");
 
     let message = panic_text(|| {
         test.fire(ping, monday().to_datetime(time!("12:00")));

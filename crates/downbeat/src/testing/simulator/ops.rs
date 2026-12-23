@@ -101,12 +101,6 @@ impl<'a, T: TaskRef> SimStart<'a, T> {
         self
     }
 
-    /// Removes the task's call timeout for this run.
-    pub fn no_timeout(mut self) -> Self {
-        self.options.timeout = Some(Timeout::Never);
-        self
-    }
-
     /// Records the caller name on this manual start.
     pub fn actor(mut self, actor: impl Into<String>) -> Self {
         self.actor = Some(actor.into());
@@ -417,25 +411,6 @@ impl Simulator {
         } else {
             self.overrides.push(plan::ScheduleOverride { schedule: schedule.to_owned(), date, note });
         }
-        self.wake(schedule);
-        Ok(())
-    }
-
-    /// Removes a dated override for `schedule` on `date`, waking the schedule to recompute
-    /// `next_due_at`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SimError::UnknownSchedule`] if the definition has no such schedule.
-    ///
-    /// # Panics
-    ///
-    /// When `schedule` is a bare handle whose task has no schedule without a label.
-    pub fn remove_override(&mut self, schedule: impl ScheduleRef, date: Date) -> Result<(), SimError> {
-        let schedule = schedule_name_in(&self.registry, schedule);
-        let schedule = schedule.as_str();
-        self.known_schedule(schedule)?;
-        self.overrides.retain(|o| !(o.schedule == schedule && o.date == date));
         self.wake(schedule);
         Ok(())
     }

@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::civil::{Date, DateTime, Time};
 use serde_json::Value;
 
 use crate::task::TaskData;
@@ -141,11 +141,6 @@ impl Occurrence {
     /// The local date the occurrence belongs to.
     pub fn date(&self) -> Date {
         self.date
-    }
-
-    /// The weekday of the occurrence's local date.
-    pub fn weekday(&self) -> Weekday {
-        self.date.weekday()
     }
 
     /// The local date and time, in the definition's zone.

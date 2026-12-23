@@ -54,7 +54,7 @@ async fn report_counts_each_day() {
     let echo = &summary.tasks.iter().find(|task| task.task == "echo").unwrap().days;
     assert_eq!((echo[5].succeeded, echo[6].succeeded), (1, 2));
     assert_eq!(echo[6].failure_rate, Some(0.0));
-    assert!(echo[6].median_seconds.is_some() && echo[6].longest_seconds.is_some());
+    assert!(echo[6].median_seconds.is_some() && echo[6].p90_seconds.is_some());
     assert_eq!(echo[4].failure_rate, None, "a day without runs has no rate");
 
     let idle =

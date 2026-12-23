@@ -71,20 +71,6 @@ impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for TaskError {
 }
 
 impl TaskError {
-    /// How the run would end if the function returned this error, such as a program step's
-    /// `not_ready`, so task code can handle one ending and return the others. An error or a
-    /// program step's failure reads as `Failed` here; returned after the run was asked to stop, the
-    /// stop decides instead ([`Outcome::Stopped`]).
-    pub fn outcome(&self) -> Outcome<()> {
-        match &self.0 {
-            TaskEnding::Skip(reason) => Outcome::Skipped(reason.clone()),
-            TaskEnding::NotReady(reason) => Outcome::NotReady(reason.clone()),
-            TaskEnding::Fail(_) | TaskEnding::Error(_) | TaskEnding::BadInput(_) | TaskEnding::ProgramFailed { .. } => {
-                Outcome::Failed(self.message().to_owned())
-            }
-        }
-    }
-
     /// Whether a run asked to stop reads this as the stop's doing: an error, or a program step's
     /// failure. `fail_without_retry(…)` is the function's own decision.
     pub(crate) fn may_be_the_stop(&self) -> bool {
@@ -219,15 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn fail_carries_its_reason_and_an_error_tells_its_outcome() {
-        assert_eq!(Outcome::from(fail_without_retry::<()>("closed")), Outcome::Failed("closed".into()));
-        assert_eq!(fail_without_retry::<()>("closed").unwrap_err().outcome(), Outcome::Failed("closed".into()));
-        assert_eq!(not_ready::<()>("later").unwrap_err().outcome(), Outcome::NotReady("later".into()));
-        assert_eq!(skip::<()>("nothing").unwrap_err().outcome(), Outcome::Skipped("nothing".into()));
-        assert_eq!(TaskError::from("broke").outcome(), Outcome::Failed("broke".into()));
-    }
-
-    #[test]
     fn an_ending_keeps_an_errors_causes() {
         let error = || Wrapping(std::io::Error::other("disk full"));
         let said = "the ledger could not be read: disk full";
@@ -245,8 +222,6 @@ mod tests {
 
     #[test]
     fn fail_is_an_ordinary_failure() {
-        let error = fail::<()>("broke").unwrap_err();
-        assert_eq!(error.outcome(), Outcome::Failed("broke".into()));
-        assert!(error.may_be_the_stop());
+        assert!(fail::<()>("broke").unwrap_err().may_be_the_stop());
     }
 }

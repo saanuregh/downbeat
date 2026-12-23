@@ -325,8 +325,6 @@ pub struct SimNoRun {
     pub at: Timestamp,
     /// Why it made no run.
     pub because: SimNoRunBecause,
-    /// For [`SimNoRunBecause::TakenOver`], the `(schedule, due_at)` that took the run over.
-    pub taken_by: Option<(String, Timestamp)>,
 }
 
 /// An engine [`Event`] emitted at a simulated instant.

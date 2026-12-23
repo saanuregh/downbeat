@@ -18,7 +18,6 @@ pub(crate) struct DayRow {
     pub(crate) warned: i64,
     pub(crate) median_seconds: Option<f64>,
     pub(crate) p90_seconds: Option<f64>,
-    pub(crate) longest_seconds: Option<f64>,
 }
 
 /// Today in this zone, by the database's clock, like every other time rule.
@@ -40,8 +39,7 @@ pub(crate) async fn days(executor: impl sqlx::PgExecutor<'_>, zone: &str, first:
                 count(*) FILTER (WHERE status = 'expired' AND NOT expired_quietly) AS expired_needing_attention,
                 count(*) FILTER (WHERE status = 'succeeded' AND warnings IS NOT NULL AND marked_by IS NULL) AS warned,
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS median_seconds,
-                percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds,
-                max(seconds) FILTER (WHERE status = 'succeeded') AS longest_seconds
+                percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE status = 'succeeded') AS p90_seconds
            FROM (SELECT *, EXTRACT(EPOCH FROM finished_at - started_at)::float8 AS seconds FROM downbeat.run
                   WHERE finished_at >= $2::date::timestamp AT TIME ZONE $1
                     AND NOT dry_run) history

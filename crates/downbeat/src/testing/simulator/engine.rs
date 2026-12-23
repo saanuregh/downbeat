@@ -500,8 +500,7 @@ impl Simulator {
         (schedule, due_at): (String, Timestamp),
         run_id: Uuid,
         because: SimNoRunBecause,
-        taken_by: Option<(String, Timestamp)>,
     ) {
-        self.no_runs.push(SimNoRun { schedule, due_at, run_id, at: self.now, because, taken_by });
+        self.no_runs.push(SimNoRun { schedule, due_at, run_id, at: self.now, because });
     }
 }

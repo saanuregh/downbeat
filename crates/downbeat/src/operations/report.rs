@@ -63,7 +63,6 @@ fn day_report(date: Date, row: Option<&DayRow>) -> DayReport {
             failure_rate: None,
             median_seconds: None,
             p90_seconds: None,
-            longest_seconds: None,
         };
     };
     let decided = row.succeeded + row.failed;
@@ -81,6 +80,5 @@ fn day_report(date: Date, row: Option<&DayRow>) -> DayReport {
         failure_rate,
         median_seconds: row.median_seconds,
         p90_seconds: row.p90_seconds,
-        longest_seconds: row.longest_seconds,
     }
 }

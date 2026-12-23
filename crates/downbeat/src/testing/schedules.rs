@@ -124,11 +124,6 @@ impl Schedules {
             .map_err(ScheduleLookup::Failed)
     }
 
-    /// The input every run the schedule creates receives, as JSON: null without one.
-    pub fn input_of(&self, schedule: impl ScheduleRef) -> Result<Value, ScheduleLookup> {
-        Ok(self.schedule(schedule)?.input.clone())
-    }
-
     /// The date a run created for this occurrence would be for: the date the schedule picks with
     /// `.for_previous_date()` or `.for_latest_date()`, or the occurrence's own; `None` for an
     /// occurrence with no run.
@@ -261,7 +256,7 @@ pub struct Firing {
     pub task: String,
     /// When it fires.
     pub occurrence: Occurrence,
-    /// As [`Schedules::input_of`] gives it.
+    /// The input its run receives, as JSON: null without one.
     pub input: Value,
     /// The date its run is for, as [`Schedules::date_for`] gives it: the date the schedule picks,
     /// or the occurrence's own date; `None` when there is no run.

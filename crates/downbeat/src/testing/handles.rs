@@ -16,7 +16,6 @@ mod sealed {
     impl Sealed for &str {}
     impl<J: crate::task::Task> Sealed for (J, &str) {}
     impl Sealed for String {}
-    impl Sealed for &String {}
 }
 
 /// A task named in a test: its handle, or its name where the test cannot see the handle.
@@ -91,12 +90,6 @@ impl ScheduleRef for &str {
 }
 
 impl ScheduleRef for String {
-    fn schedule_name(&self) -> Cow<'_, str> {
-        Cow::Borrowed(self)
-    }
-}
-
-impl ScheduleRef for &String {
     fn schedule_name(&self) -> Cow<'_, str> {
         Cow::Borrowed(self)
     }
