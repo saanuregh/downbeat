@@ -6,6 +6,7 @@ mod firing;
 mod firing_failures;
 mod lists;
 mod overrides;
+mod retried;
 mod rules;
 mod run_now;
 mod schedule_state;

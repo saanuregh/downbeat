@@ -231,7 +231,16 @@ pub async fn assert_each_day_tallies_its_occurrences(rpc: &Rpc, date: Date, sche
     let after = Timestamp::now();
     for name in schedules {
         let day = days.iter().find(|day| day.schedule == *name).unwrap_or_else(|| panic!("{name}: {days:?}"));
-        let ScheduleDayState::Runs { occurrences: count, first, last, outcomes, no_run, upcoming, latest } = &day.day
+        let ScheduleDayState::Runs {
+            occurrences: count,
+            first,
+            last,
+            outcomes,
+            no_run,
+            upcoming,
+            latest,
+            latest_retried_by,
+        } = &day.day
         else {
             panic!("{name} fires on {date}: {day:?}")
         };
@@ -255,21 +264,22 @@ pub async fn assert_each_day_tallies_its_occurrences(rpc: &Rpc, date: Date, sche
         let maybe_past = none.iter().filter(|at| **at <= after).count();
         let no_run = usize::try_from(*no_run).unwrap();
         assert!((surely_past..=maybe_past).contains(&no_run), "{name}: {no_run} not in {surely_past}..={maybe_past}");
-        let newest = entries.iter().rev().find_map(|entry| entry.run.clone());
-        assert_eq!(latest, &newest, "{name}: the latest occurrence with an outcome");
+        let newest = entries.iter().rev().find(|entry| entry.run.is_some());
+        let newest = newest.map_or((None, None), |entry| (entry.run.as_ref(), entry.retried_by.as_ref()));
+        assert_eq!((latest.as_ref(), latest_retried_by.as_ref()), newest, "{name}: the latest with an outcome");
     }
 }
 
 /// Puts a run of `task` that `schedule` started for its occurrence at `due_at` straight into the table, in a
-/// chain of its own: queued, or with a finished status. Answers its id.
+/// chain of its own: queued, or with a finished status, made when it was due. Answers its id.
 pub async fn seed_occurrence(pool: &PgPool, schedule: &str, task: &str, due_at: Timestamp, status: RunStatus) -> Uuid {
     sqlx::query_scalar(
         "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
                     VALUES (gen_random_uuid(), 'clock', $2) RETURNING chain_id)
          INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, schedule, chain_id, for_date,
-                                   status, reason, started_at, finished_at)
+                                   created_at, status, reason, started_at, finished_at)
          SELECT gen_random_uuid(), $2, 'default', $3, 'schedule', $1, chain_id, ($3 AT TIME ZONE 'UTC')::date,
-                $4, CASE WHEN $4 <> 'queued' THEN initcap($4) || '.' END,
+                $3, $4, CASE WHEN $4 <> 'queued' THEN initcap($4) || '.' END,
                 CASE WHEN $4 <> 'queued' THEN $3 END, CASE WHEN $4 <> 'queued' THEN $3 + interval '1 minute' END
            FROM c
          RETURNING run_id",
@@ -296,6 +306,61 @@ pub async fn seed_follow_on(pool: &PgPool, after: Uuid, task: &str, status: RunS
     .bind(after)
     .bind(task)
     .bind(status.as_str())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Puts a run straight into the chain of the run `of`, of the same task and an hour after it was created: a
+/// retry `actor` made, queued or with a finished status. Answers its id.
+pub async fn seed_retry(pool: &PgPool, of: Uuid, actor: &str, status: RunStatus) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, actor, chain_id, for_date,
+                                   status, reason, created_at, started_at, finished_at)
+         SELECT gen_random_uuid(), task_name, queue, at, 'person', $2, chain_id, for_date,
+                $3, CASE WHEN $3 <> 'queued' THEN initcap($3) || '.' END, at,
+                CASE WHEN $3 <> 'queued' THEN at END, CASE WHEN $3 <> 'queued' THEN at + interval '1 minute' END
+           FROM (SELECT *, created_at + interval '1 hour' AS at FROM downbeat.run WHERE run_id = $1) retried
+         RETURNING run_id",
+    )
+    .bind(of)
+    .bind(actor)
+    .bind(status.as_str())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A finished run of `task` that no schedule started, to put straight into the table with [`seed_start`].
+#[derive(Clone, Copy)]
+pub struct Start<'a> {
+    pub task: &'a str,
+    /// The schedule it was a Run now of.
+    pub schedule: Option<&'a str>,
+    /// `person` or `client`.
+    pub by: &'a str,
+    pub dry_run: bool,
+    pub status: RunStatus,
+}
+
+/// Puts this run, made at `at` and finished a minute later, into a chain of its own. Answers its id.
+pub async fn seed_start(pool: &PgPool, start: Start<'_>, at: Timestamp) -> Uuid {
+    sqlx::query_scalar(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
+                    VALUES (gen_random_uuid(), 'clock', $1) RETURNING chain_id)
+         INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, actor, schedule, dry_run, chain_id,
+                                   for_date, status, reason, created_at, started_at, finished_at)
+         SELECT gen_random_uuid(), $1, 'default', $2, $3, 'asha@example.com', $4, $5, chain_id,
+                ($2 AT TIME ZONE 'UTC')::date, $6, initcap($6) || '.', $2, $2, $2 + interval '1 minute'
+           FROM c
+         RETURNING run_id",
+    )
+    .bind(start.task)
+    .bind(at.to_sqlx())
+    .bind(start.by)
+    .bind(start.schedule)
+    .bind(start.dry_run)
+    .bind(start.status.as_str())
     .fetch_one(pool)
     .await
     .unwrap()
