@@ -86,10 +86,6 @@
   --when: 164px;
   --now: 40%;
 
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow);
   overflow: clip;
 }
 
@@ -300,7 +296,6 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
 }
 
 .board .cell > a,
@@ -482,15 +477,10 @@
   }
 
   .board .rows td.now .cell {
-    flex-wrap: wrap;
     padding: 0;
   }
 
   /* Text takes more lines, so that the button stays on the status's and nothing said is cut off. */
-  .board .rows td.now .cell:not(:has(> .why)) {
-    flex-wrap: nowrap;
-  }
-
   .board .rows td.now .became {
     white-space: normal;
   }

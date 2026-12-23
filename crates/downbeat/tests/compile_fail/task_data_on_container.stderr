@@ -1,5 +1,0 @@
-error: #[task_data(not_compared)] belongs on a named field of a struct
- --> tests/compile_fail/task_data_on_container.rs:5:1
-  |
-5 | #[task_data(not_compared)]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^

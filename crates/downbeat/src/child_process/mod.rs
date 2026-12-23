@@ -305,11 +305,7 @@ pub(crate) fn cap_text(text: String) -> String {
 
 pub(crate) fn panic_message(join: tokio::task::JoinError) -> String {
     match join.try_into_panic() {
-        Ok(payload) => payload
-            .downcast_ref::<&str>()
-            .map(|text| (*text).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic with no message".to_owned()),
+        Ok(payload) => crate::guard::panic_text(&*payload).unwrap_or_else(|| "a panic with no message".to_owned()),
         Err(join) => join.to_string(),
     }
 }

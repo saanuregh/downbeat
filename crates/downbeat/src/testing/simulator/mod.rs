@@ -87,7 +87,6 @@ pub struct Simulator {
     has_watched_tasks: bool,
     overdue_lapses: HashMap<String, Timestamp>,
     next_id: u64,
-    next_seq: u64,
     next_backfill_id: i64,
 }
 
@@ -199,7 +198,6 @@ impl Simulator {
             has_watched_tasks,
             overdue_lapses: HashMap::new(),
             next_id: 1,
-            next_seq: 1,
             next_backfill_id: 1,
         })
     }
@@ -256,7 +254,7 @@ impl Simulator {
     /// the next call of `task`.
     pub fn crash_next(&mut self, task: impl TaskRef) {
         if let Some(name) = self.registered_name(task) {
-            self.queue_crash(name, 137);
+            self.crashes.entry(name).or_default().push_back(137);
         }
     }
 

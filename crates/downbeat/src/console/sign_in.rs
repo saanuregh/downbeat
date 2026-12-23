@@ -182,7 +182,7 @@ pub(super) async fn sign_in_page(
     let Some(provider) = provider(&console) else {
         return Redirect::to(&return_to).into_response();
     };
-    if session::current_session(&headers, &console.cookie_key, provider.config(), false).is_some() {
+    if session::current_session(&headers, provider.config(), false).is_some() {
         return Redirect::to(&return_to).into_response();
     }
     let host = provider.metadata.issuer().url().host_str().unwrap_or("identity provider");
@@ -226,7 +226,7 @@ pub(super) async fn login(
     };
     let config = provider.config();
     let name = sign_in_cookie(&pending.state);
-    let cookie = session::seal_header(&console.cookie_key, config, &name, &pending, SIGN_IN_LIFETIME);
+    let cookie = session::seal_header(config, &name, &pending, SIGN_IN_LIFETIME);
     let mut response = Redirect::to(url.as_str()).into_response();
     response.headers_mut().append(header::SET_COOKIE, cookie);
     let others = session::names_starting(&headers, config, SIGN_IN);
@@ -284,9 +284,9 @@ pub(super) async fn callback(
     let (signed_in, used) = match query {
         Ok(Query(query)) => {
             let name = query.state.as_deref().map(sign_in_cookie);
-            let pending = name.as_deref().and_then(|name| session::open(&headers, &console.cookie_key, config, name));
+            let pending = name.as_deref().and_then(|name| session::open(&headers, config, name));
             let used = name.filter(|_| pending.is_some());
-            (sign_in(&console, &headers, provider, &query, pending).await, used)
+            (sign_in(&headers, provider, &query, pending).await, used)
         }
         Err(error) => {
             let refusal = Refusal::logged(
@@ -313,7 +313,6 @@ pub(super) async fn callback(
 }
 
 async fn sign_in(
-    console: &Console,
     headers: &HeaderMap,
     provider: &Provider,
     query: &CallbackQuery,
@@ -401,11 +400,11 @@ async fn sign_in(
     }
     let started = now();
     // Signing in again, as a second window does, keeps the token, so the forms already open still post.
-    let csrf_token = session::current_session(headers, &console.cookie_key, config, false)
+    let csrf_token = session::current_session(headers, config, false)
         .filter(|(session, _)| session.email == email)
         .map_or_else(random_token, |(session, _)| session.csrf_token);
     let cookie = SessionCookie { email, csrf_token, issued_at: started, last_used_at: started };
-    let header = session::send_header(&console.cookie_key, config, &cookie);
+    let header = session::send_header(config, &cookie);
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
     Ok((pending.return_to, header))
 }
@@ -476,7 +475,7 @@ pub(super) async fn logout(State(console): State<Arc<Console>>, headers: HeaderM
         return Redirect::to("/").into_response();
     };
     let config = provider.config();
-    if let Some(session) = session::open::<SessionCookie>(&headers, &console.cookie_key, config, SESSION) {
+    if let Some(session) = session::open::<SessionCookie>(&headers, config, SESSION) {
         if !session::verify_csrf(fields.get(CSRF_FIELD), &session.csrf_token) {
             return (
                 StatusCode::FORBIDDEN,

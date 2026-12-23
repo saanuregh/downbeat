@@ -120,18 +120,15 @@ async fn health_fails_with_only_a_server() {
 async fn health_counts_only_workers_on_exactly_this_host() {
     let database = Database::fresh().await;
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_owned();
-    let insert = |worker_id: String| {
-        let pool = database.pool.clone();
-        async move {
-            sqlx::query("INSERT INTO downbeat.worker (worker_id, build) VALUES ($1, 'test')")
-                .bind(worker_id)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-    };
-    insert(format!("{host}-2-123-abcd")).await;
-    assert!(!health(&database), "a worker on another host");
-    insert(format!("{host}-125-cafe")).await;
-    assert!(health(&database), "a worker on this host");
+    for (worker, healthy, what) in [
+        (format!("{host}-2-123-abcd"), false, "a worker on another host"),
+        (format!("{host}-125-cafe"), true, "a worker on this host"),
+    ] {
+        sqlx::query("INSERT INTO downbeat.worker (worker_id, build) VALUES ($1, 'test')")
+            .bind(worker)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(health(&database), healthy, "{what}");
+    }
 }

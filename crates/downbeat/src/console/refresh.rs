@@ -65,7 +65,7 @@ impl Refresh {
                         option value=(choice.seconds()) selected[choice == self] { (choice.label()) }
                     }
                 }
-                div.said data-refresh-said data-test="refresh-said" {}
+                div.said data-refresh-said {}
             }
         }
     }

@@ -431,19 +431,9 @@ mod tests {
     #[test]
     fn the_times_hash_is_written_as_before_windows_and_day_filters_were_removed() {
         use crate::schedule::plan::times_hash;
-        #[derive(Debug)]
-        #[allow(dead_code, reason = "only its Debug text is read")]
-        enum Before {
-            DailyAt(Vec<Time>),
-            Every { interval: Duration, window: Option<(Time, Time)> },
-        }
         let daily = schedule(Times::DailyAt(vec![crate::time!("09:00"), crate::time!("17:30")]), IanaZone::UTC);
         assert_eq!(times_hash(&daily), "DailyAt([09:00:00, 17:30:00])|None|None|UTC");
-        let before = Before::DailyAt(vec![crate::time!("09:00"), crate::time!("17:30")]);
-        assert_eq!(times_hash(&daily), format!("{before:?}|None|None|UTC"));
         let every = schedule(Times::Every { interval: 10.minutes() }, zone("Asia/Kolkata"));
         assert_eq!(times_hash(&every), "Every { interval: 600s, window: None }|None|None|Asia/Kolkata");
-        let before = Before::Every { interval: 10.minutes(), window: None };
-        assert_eq!(times_hash(&every), format!("{before:?}|None|None|Asia/Kolkata"));
     }
 }

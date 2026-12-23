@@ -139,7 +139,7 @@ fn weekly_and_multi_year_budgets_do_not_clamp_or_double_count() {
     assert!(!check(&registry, 8.days(), mon1, local(zone, 2026, 11, 24, 8, 59), &[], &none));
     assert!(check(&registry, 8.days(), mon1, local(zone, 2026, 11, 24, 9, 1), &[], &none));
 
-    // A budget longer than MAX_LOOKBACK_DAYS (400d) still triggers once elapsed exceeds `every`.
+    // A budget longer than `plan::MOST_DAYS_AHEAD` (400d) still triggers once elapsed exceeds `every`.
     let since = local(zone, 2025, 1, 1, 9, 0);
     assert!(!check(&registry, 450.days(), since, since + SignedDuration::from_hours(449 * 24), &[], &none));
     assert!(check(&registry, 450.days(), since, since + SignedDuration::from_hours(460 * 24), &[], &none));

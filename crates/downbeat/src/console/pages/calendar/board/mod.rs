@@ -169,7 +169,7 @@ impl<'a> Board<'a> {
                     }
                 }
             }
-            (pager(&self.address(view), CURSOR, self.next_cursor.as_deref()))
+            (pager(&self.address(view), self.next_cursor.as_deref()))
         }
     }
 
@@ -204,7 +204,7 @@ impl<'a> Board<'a> {
                 }
                 div.actions {
                     span.muted data-ticked aria-live="polite" {}
-                    button form=(FORM) data-test="turn-off" { "Turn off…" }
+                    button form=(FORM) { "Turn off…" }
                 }
             }
         }
@@ -223,7 +223,7 @@ fn turn_off_form(
 ) -> Html {
     let elsewhere: Vec<&&str> = ticked.schedules.iter().filter(|schedule| !shown.contains(schedule)).collect();
     html! {
-        form id=(FORM) method="post" action="/calendar/overrides" data-test="override-form" {
+        form id=(FORM) method="post" action="/calendar/overrides" {
             (csrf_field(page.session()))
             input type="hidden" name=(DATE_FIELD) value=(date.to_string());
             (view.hidden(""))

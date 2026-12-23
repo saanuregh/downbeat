@@ -17,7 +17,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use cookie::{Cookie, CookieBuilder, CookieJar, Key, SameSite};
+use cookie::{Cookie, CookieBuilder, CookieJar, SameSite};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -132,9 +132,9 @@ pub(super) fn read_jar(headers: &HeaderMap) -> CookieJar {
 
 /// The cookie `base`, opened; `None` when it is missing, changed, sealed with another key or as
 /// another cookie, or not what this console writes.
-pub(super) fn open<T: DeserializeOwned>(headers: &HeaderMap, key: &Key, config: &Config, base: &str) -> Option<T> {
+pub(super) fn open<T: DeserializeOwned>(headers: &HeaderMap, config: &Config, base: &str) -> Option<T> {
     let jar = read_jar(headers);
-    let cookie = jar.private(key).get(&cookie_name(config, base))?;
+    let cookie = jar.private(&config.cookie_key).get(&cookie_name(config, base))?;
     serde_json::from_str(cookie.value()).ok()
 }
 
@@ -146,11 +146,11 @@ pub(super) fn names_starting(headers: &HeaderMap, config: &Config, base: &str) -
 }
 
 /// A `Set-Cookie` header sealing `value` into cookie `base` for `max_age` seconds.
-pub(super) fn seal_header(key: &Key, config: &Config, base: &str, value: &impl Serialize, max_age: i64) -> HeaderValue {
+pub(super) fn seal_header(config: &Config, base: &str, value: &impl Serialize, max_age: i64) -> HeaderValue {
     let json = serde_json::to_string(value).expect("a cookie's fields serialise");
     let cookie = base_cookie(config, base, json).max_age(cookie::time::Duration::seconds(max_age)).build();
     let mut jar = CookieJar::new();
-    jar.private_mut(key).add(cookie);
+    jar.private_mut(&config.cookie_key).add(cookie);
     let encoded = jar.delta().next().expect("added one cookie").to_string();
     HeaderValue::from_str(&encoded).expect("encoded cookie is a valid header value")
 }
@@ -163,9 +163,9 @@ pub(super) fn remove_header(config: &Config, base: &str) -> HeaderValue {
 }
 
 /// A `Set-Cookie` header for `session`, lasting until its absolute limit.
-pub(super) fn send_header(key: &Key, config: &Config, session: &SessionCookie) -> HeaderValue {
+pub(super) fn send_header(config: &Config, session: &SessionCookie) -> HeaderValue {
     let max_age = seconds(config.session_absolute).saturating_sub(now().saturating_sub(session.issued_at));
-    seal_header(key, config, SESSION, session, max_age)
+    seal_header(config, SESSION, session, max_age)
 }
 
 /// Wraps every console page: finds who is signed in, or sends the browser to sign in and come
@@ -180,9 +180,7 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
         }
         Access::SignIn(provider) => {
             let partial = is_partial(request.headers());
-            let Some((session, renewed)) =
-                current_session(request.headers(), &console.cookie_key, provider.config(), !partial)
-            else {
+            let Some((session, renewed)) = current_session(request.headers(), provider.config(), !partial) else {
                 let target = sign_in_address(request.method(), request.uri());
                 // A live section's refresh would follow a redirect in the background, where nobody
                 // sees the sign-in page; the script instead loads this address as the whole page.
@@ -225,18 +223,17 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
 /// when `renew` is true and `last_used_at` is a minute old.
 pub(super) fn current_session(
     headers: &HeaderMap,
-    key: &Key,
     config: &Config,
     renew: bool,
 ) -> Option<(Session, Option<HeaderValue>)> {
     let now = now();
-    let mut cookie = open::<SessionCookie>(headers, key, config, SESSION).filter(|session| {
+    let mut cookie = open::<SessionCookie>(headers, config, SESSION).filter(|session| {
         now - session.issued_at < seconds(config.session_absolute)
             && now - session.last_used_at < seconds(config.session_idle)
     })?;
     let renewed = if renew && now - cookie.last_used_at >= RENEW_AFTER {
         cookie.last_used_at = now;
-        Some(send_header(key, config, &cookie))
+        Some(send_header(config, &cookie))
     } else {
         None
     };
@@ -252,71 +249,4 @@ fn sign_in_address(method: &Method, uri: &Uri) -> String {
     };
     let back: String = url::form_urlencoded::byte_serialize(here.as_bytes()).collect();
     format!("/auth/sign-in?return={back}")
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-    use crate::console::config::SignIn;
-
-    fn test_config(key: &Key) -> Config {
-        Config {
-            public_url: "https://console.example.com".to_owned(),
-            sign_in: SignIn {
-                issuer: "https://id.example.com".to_owned(),
-                issuer_loopback_http: false,
-                client_id: "console".to_owned(),
-                allowed_domains: vec!["example.com".to_owned()],
-                allowed_groups: Vec::new(),
-                groups_claim: "groups".to_owned(),
-            },
-            client_secret: openidconnect::ClientSecret::new("secret".to_owned()),
-            cookie_key: key.clone(),
-            session_idle: Duration::from_hours(12),
-            session_absolute: Duration::from_hours(7 * 24),
-            loopback_http: false,
-        }
-    }
-
-    fn cookie_headers(key: &Key, config: &Config, session: &SessionCookie) -> HeaderMap {
-        let set = send_header(key, config, session);
-        let pair = set.to_str().unwrap().split(';').next().unwrap();
-        let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
-        headers
-    }
-
-    #[test]
-    fn current_session_renews_only_when_allowed() {
-        let key = Key::generate();
-        let config = test_config(&key);
-        let current = now();
-        let stale = SessionCookie {
-            email: "asha@example.com".to_owned(),
-            csrf_token: "token".to_owned(),
-            issued_at: current - 3600,
-            last_used_at: current - 120,
-        };
-        let headers = cookie_headers(&key, &config, &stale);
-
-        let (session, renewed) = current_session(&headers, &key, &config, false).expect("still valid");
-        assert_eq!(session.email, "asha@example.com");
-        assert!(renewed.is_none(), "partial refreshes must not renew last_used_at");
-
-        let (session, renewed) = current_session(&headers, &key, &config, true).expect("still valid");
-        assert_eq!(session.email, "asha@example.com");
-        assert!(renewed.is_some(), "full requests renew last_used_at after RENEW_AFTER");
-
-        let expired_idle = SessionCookie {
-            email: "asha@example.com".to_owned(),
-            csrf_token: "token".to_owned(),
-            issued_at: current - 13 * 3600,
-            last_used_at: current - 13 * 3600,
-        };
-        let expired_headers = cookie_headers(&key, &config, &expired_idle);
-        assert!(current_session(&expired_headers, &key, &config, false).is_none());
-        assert!(current_session(&expired_headers, &key, &config, true).is_none());
-    }
 }

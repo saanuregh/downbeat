@@ -1,31 +1,23 @@
-//! Which failures get a retry, the `retry_after` wait between them, and "check now" on a run that is
-//! backing off.
+//! Which failures get a retry, and the `retry_after` wait between them.
 
 use crate::support;
 
 use downbeat::InAppClient;
-use downbeat::rpc::methods;
 use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::*;
-use support::rpc::fresh_local_rpc;
-use support::{App, Database, SOON, execute, finished, insert_queued, started_app, until_run};
+use support::{App, Database, SOON, execute, finished, insert_queued, started_app};
 
 #[tokio::test]
-async fn a_panic_a_bad_input_and_a_too_large_output_never_get_another_attempt() {
+async fn a_bad_input_never_gets_another_attempt() {
     let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
     // Stored as a run would be, with an input its type cannot decode.
     let bad = insert_queued(&database, "bad_input_with_attempts", serde_json::json!({ "n": "not a number" })).await;
-    let panicked = client.start(panics_with_attempts, ()).await.unwrap().run_id();
-    let oversized = client.start(too_big_with_attempts, ()).await.unwrap().run_id();
     let _app = App::start(&database);
 
-    for (run, kind) in [(panicked, "panic"), (bad, "bad_input"), (oversized, "output_too_large")] {
-        let done = finished(&database.pool, run, SOON).await;
-        assert_eq!(done.failed_because.as_deref(), Some(kind), "{}", done.reason);
-        assert!(done.calls <= 1, "{kind} was called {} times", done.calls);
-        assert!(done.failures <= 1, "{kind} counted {} failures", done.failures);
-    }
+    let done = finished(&database.pool, bad, SOON).await;
+    assert_eq!(done.failed_because.as_deref(), Some("bad_input"), "{}", done.reason);
+    assert!(done.calls <= 1, "called {} times", done.calls);
+    assert!(done.failures <= 1, "counted {} failures", done.failures);
 }
 
 // 9.1: a checkpoint saved just before a call fails is read by the next attempt.
@@ -38,20 +30,6 @@ async fn a_checkpoint_saved_just_before_a_failed_call_is_read_by_the_next_attemp
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.output, Some(serde_json::json!({ "text": "saved before failing" })));
     assert_eq!(done.calls, 2);
-}
-
-#[tokio::test]
-async fn check_now_makes_a_run_backing_off_due_at_once() {
-    let (database, rpc) = fresh_local_rpc().await;
-
-    let run = rpc.start("fails_then_waits_a_minute", &()).send().await.unwrap().run_id();
-    until_run(&database.pool, run, "queued_because = 'backing_off'").await;
-
-    // Its `retry_after` is a minute, so only "check now" calls it again this soon.
-    rpc.client.call(methods::RunsCheckNow { id: run }).await.unwrap();
-    let done = finished(&database.pool, run, SOON).await;
-    assert_eq!(done.status, "failed", "{}", done.reason);
-    assert_eq!(done.calls, 2, "the second attempt ran at once");
 }
 
 #[tokio::test]

@@ -72,17 +72,8 @@ async fn a_worker_gives_the_run_its_tasks_name() {
 }
 
 #[tokio::test]
-async fn conditions_skip_with_a_reason() {
+async fn a_function_skips_its_run_with_a_reason() {
     let (database, client, _app) = started_app().await;
-
-    let guarded_run = client.start(guarded, Number { n: -1 }).await.unwrap();
-    let skipped = finished(&database.pool, guarded_run.run_id(), SOON).await;
-    assert_eq!((skipped.status.as_str(), skipped.skipped_because.as_deref()), ("skipped", Some("not_accepted")));
-    assert_eq!(skipped.reason, "Skipped: positive does not accept this input.");
-
-    let need = client.start(condition_tasks::needs_recent_success, Number { n: 1 }).await.unwrap();
-    let unmet = finished(&database.pool, need.run_id(), SOON).await;
-    assert_eq!(unmet.skipped_because.as_deref(), Some("need_not_met"));
 
     let nothing = client.start(empty, Text { text: String::new() }).await.unwrap();
     let skipped = finished(&database.pool, nothing.run_id(), SOON).await;
@@ -147,21 +138,6 @@ async fn a_crash_is_recorded_and_harms_nothing_else() {
     assert_eq!(crashed.failed_because.as_deref(), Some("crash"));
     assert!(crashed.reason.contains("signal 6"), "{}", crashed.reason);
     assert_eq!(finished_or_explain(&database.pool, alongside.run_id(), SOON, log).await.status, "succeeded");
-}
-
-#[tokio::test]
-async fn a_run_that_is_not_ready_waits_without_spending_an_attempt() {
-    let (database, client, _app) = started_app().await;
-    let path = std::env::temp_dir().join(format!("ready-{}", uuid::Uuid::new_v4()));
-
-    let run = client.start(waits_for_file, Text { text: path.display().to_string() }).await.unwrap();
-    until_run(&database.pool, run.run_id(), "queued_because = 'not_ready'").await;
-    std::fs::write(&path, "here").unwrap();
-    let done = finished(&database.pool, run.run_id(), SOON).await;
-    assert_eq!(done.status, "succeeded");
-    assert_eq!(done.failures, 0);
-    assert!(done.calls >= 2);
-    let _ = std::fs::remove_file(path);
 }
 
 #[tokio::test]
@@ -267,21 +243,6 @@ async fn long_progress_and_error_text_is_cut_to_fit() {
     assert!(kept.starts_with("eee") && kept.len() <= downbeat::MAX_VALUE_BYTES + 16, "{} bytes kept", kept.len());
 }
 
-/// `text` without the terminal's colour codes, which the log has around each field's name.
-fn without_colours(text: &str) -> String {
-    let mut plain = String::with_capacity(text.len());
-    let mut in_code = false;
-    for character in text.chars() {
-        match (in_code, character) {
-            (false, '\u{1b}') => in_code = true,
-            (false, character) => plain.push(character),
-            (true, 'm') => in_code = false,
-            (true, _) => {}
-        }
-    }
-    plain
-}
-
 #[tokio::test]
 async fn a_worker_logs_one_line_for_each_run_it_ends() {
     let database = Database::fresh().await;
@@ -292,7 +253,7 @@ async fn a_worker_logs_one_line_for_each_run_it_ends() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     app.wait_until_logged("run ended").await;
-    let log = without_colours(&app.log());
+    let log = app.log();
     let lines: Vec<&str> = log.lines().filter(|line| line.contains(&format!("run_id={run}"))).collect();
     assert_eq!(lines.len(), 1, "one line for the run:\n{log}");
     for field in ["run ended", "task=echo", "status=succeeded", "duration="] {

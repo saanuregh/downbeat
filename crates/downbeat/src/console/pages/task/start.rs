@@ -137,7 +137,8 @@ async fn start_form(
             None => (None, None),
         },
     };
-    let form = ShapeForm::input(&task, earlier.as_ref());
+    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
+    let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), earlier.as_ref());
     let options = Options::default();
     let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &random_token() };
     page.ok(start_page(&page, &task, &schedules, &shown, filled_from.as_deref(), None))
@@ -248,7 +249,7 @@ fn latest_date(task: &TaskView, today: Date) -> Option<String> {
 /// chosen (`4-forms.css`).
 fn date_choice(task: &TaskView, today: Date, another: Option<&str>, error: Option<FieldError>) -> Html {
     html! {
-        fieldset.choices data-test="date-choice" {
+        fieldset.choices {
             legend { "Run for" }
             label.choice {
                 input type="radio" name=(DATE_CHOICE) value=(LATEST) checked[another.is_none()] data-test="latest-date";
@@ -311,12 +312,7 @@ fn start_page(
                     p.hint {
                         "Fill in from a schedule: "
                         @for schedule in &fills {
-                            a
-                                href=(with_query(&format!("{path}/start"), "schedule", Some(schedule)))
-                                data-test="fill-from-schedule"
-                            {
-                                (schedule)
-                            }
+                            a href=(with_query(&format!("{path}/start"), "schedule", Some(schedule))) { (schedule) }
                             " "
                         }
                     }

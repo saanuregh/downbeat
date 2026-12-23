@@ -132,7 +132,7 @@ fn chain_body(page: &Page, view: &ChainView) -> Html {
             p.panel data-test="cancelled" { (cancelled) }
         }
         @if let Some(href) = cancel_href {
-            div.actions data-test="actions" {
+            div.actions {
                 form.inline method="post" action=(href) {
                     (csrf_field(page.session()))
                     button.danger-quiet id="cancel-chain" data-test="cancel-chain" { "Cancel the chain…" }
@@ -170,7 +170,7 @@ fn chain_body(page: &Page, view: &ChainView) -> Html {
                                 td {}
                             }
                         }
-                        td data-test="step-reason" { (step.reason) }
+                        td { (step.reason) }
                         td {
                             @if let Some(retry) = step.retry {
                                 form.inline method="post" action=(retry) {

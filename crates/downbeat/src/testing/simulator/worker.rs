@@ -18,10 +18,9 @@ use crate::evaluate;
 use crate::pipeline::LinkInput;
 use crate::reasons;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{FailedBecause, PauseKind, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
+use crate::rpc::types::{PauseKind, QueuedBecause, RunStatus, StartedBy};
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
-use crate::store::ending::Ending;
 use crate::store::runs::{NewRun, Place};
 use crate::task::{Run, RunLink};
 use crate::testing::record::followers;
@@ -107,7 +106,7 @@ impl Simulator {
         if ready.is_empty() {
             return false;
         }
-        ready.sort_by_key(|f| (f.finishes_at, self.runs[f.run_index].seq));
+        ready.sort_by_key(|f| (f.finishes_at, f.run_index));
         for flight in ready {
             let run_idx = flight.run_index;
             let Some(task) = self.registry.task(&self.runs[run_idx].task) else { continue };
@@ -203,7 +202,7 @@ impl Simulator {
             })
             .min_by_key(|&idx| {
                 let r = &self.runs[idx];
-                (std::cmp::Reverse(r.priority), r.run_at, r.seq)
+                (std::cmp::Reverse(r.priority), r.run_at, idx)
             });
 
         let Some(idx) = next_idx else {
@@ -221,21 +220,6 @@ impl Simulator {
 
     async fn prepare_or_check_retry(&mut self, idx: usize) -> Option<Value> {
         let task_name = self.runs[idx].task.clone();
-        let Some(task) = self.registry.task(&task_name) else {
-            self.runs[idx].status = RunStatus::Queued;
-            return None;
-        };
-        if let Some(reason) = task.off() {
-            self.end_run(
-                idx,
-                Ending::skipped(SkippedBecause::TaskSkipped, reasons::skipped_off(task.spec.name, reason)),
-            );
-            return None;
-        }
-        if !task.can_run(self.runs[idx].dry_run) {
-            self.end_run(idx, Ending::failed(FailedBecause::BadInput, reasons::cannot_dry_run(task.spec.name)));
-            return None;
-        }
         let chain_ignores = self.chains.get(&self.runs[idx].chain_id).is_some_and(|c| c.ignore_conditions);
         if self.runs[idx].calls > 0 {
             return self.check_retry_window(idx, &task_name, chain_ignores);

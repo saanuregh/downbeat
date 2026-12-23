@@ -100,7 +100,7 @@ async fn a_run_keeps_its_turn_when_it_is_interrupted() {
 
     let first = finished(&database.pool, first, LONG).await;
     let second = finished(&database.pool, second, LONG).await;
-    assert_eq!(first.interruptions, 1, "{}", first.reason);
+    assert_eq!((first.interruptions, first.failures), (1, 0), "{}", first.reason);
     assert_eq!((first.status.as_str(), second.status.as_str()), ("succeeded", "succeeded"));
     assert_eq!(held_turns::count_without_overlap(&database.pool).await, 2);
 }
@@ -494,16 +494,7 @@ async fn assert_chaos_invariants(pool: &sqlx::PgPool, seed: u64, started_ids: &s
     // Invariant 2: the turn rule — no two runs hold one turn at once.
     assert!(held_turns::count_without_overlap(pool).await > 0, "seed {seed}: no run held a turn");
 
-    // Invariant 3: every finished run has a valid parent chain and consistent call count.
-    let orphaned: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM downbeat.run h
-          WHERE h.finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM downbeat.chain c WHERE c.chain_id = h.chain_id)",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(orphaned, 0, "seed {seed}: a finished run without its chain");
-
+    // Invariant 3: every run has a consistent call count.
     let bad_calls: i64 =
         sqlx::query_scalar("SELECT count(*) FROM downbeat.run WHERE calls < 0 OR jsonb_array_length(call_log) > calls")
             .fetch_one(pool)

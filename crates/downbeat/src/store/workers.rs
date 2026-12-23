@@ -1,5 +1,5 @@
-//! Workers: each worker's row in `worker`, kept fresh every heartbeat, and the windows in which a
-//! worker counts as seen.
+//! Workers: each worker's row in `worker`, kept fresh every heartbeat, and the window in which a
+//! worker counts as running.
 
 use std::time::Duration;
 
@@ -12,15 +12,6 @@ use sqlx::PgPool;
 fn seen_running(heartbeat: Duration) -> Duration {
     heartbeat.saturating_mul(2).max(Duration::from_secs(60))
 }
-
-/// A worker not seen for this long is gone: pruning removes its row. A macro, not a constant, so the
-/// statement that uses it stays one literal text.
-macro_rules! seen_gone {
-    () => {
-        "interval '1 day'"
-    };
-}
-pub(crate) use seen_gone;
 
 /// A worker's row, for the queue views.
 pub(crate) type WorkerRow = (String, serde_json::Value, String, Timestamp);

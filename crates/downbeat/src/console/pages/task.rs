@@ -22,7 +22,7 @@ use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    CURSOR, Clock, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, with_query,
+    Clock, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, with_query,
 };
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -30,6 +30,7 @@ use crate::operations::{backfills, runs, schedules, tasks};
 use crate::rpc::types::{
     BackfillState, BackfillView, PageRequest, PauseKind, RunsQuery, ScheduleView, StartedBy, TaskView,
 };
+use crate::task::{Shape, TaskSpec};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = router.route("/tasks/{name}", get(task));
@@ -65,6 +66,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
         pause_of_everything(ops),
     )
     .map_err(|error| page.err(error))?;
+    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let (clock, now) = (page.clock(), Timestamp::now());
     let subtitle = subtitle(&shown);
     let path = task_path(&name);
@@ -89,7 +91,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                     div.status-card {
                         div.reason {
                             span.label { "Last run" }
-                            span data-test="last-run" {
+                            span {
                                 @match &shown.last_run {
                                     Some(last) => {
                                         (status_badge(last.status, None))
@@ -102,7 +104,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                                 }
                             }
                             @if let Some(reason) = last_reason {
-                                p data-test="last-reason" { (reason) }
+                                p { (reason) }
                             }
                         }
                         (task_actions(&page, &path, &shown))
@@ -129,7 +131,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                                 (backfill_row(&page, now, backfill))
                             }
                         }))
-                        (pager(page.address(), CURSOR, next_cursor.as_deref()))
+                        (pager(page.address(), next_cursor.as_deref()))
                     }
 
                     h2 { "Schedules" }
@@ -144,7 +146,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                 }
                 aside.detail-side {
                     (task_facts(clock, now, &shown, &schedules))
-                    (about(&shown))
+                    (about(&shown, &found.spec))
                 }
             }
         }))
@@ -180,16 +182,16 @@ fn task_facts(clock: Clock<'_>, now: Timestamp, shown: &TaskView, schedules: &[S
 }
 
 /// What starts the task, its limits, and its input and output.
-fn about(shown: &TaskView) -> Html {
+fn about(shown: &TaskView, spec: &TaskSpec) -> Html {
     html! {
         h2 { "What starts it" }
         (sentences(&shown.triggers, "Only a person or a program starts it."))
         h2 { "Limits" }
         (sentences(&shown.limits, "The defaults."))
         h2 { "Input" }
-        (shape(&shown.input_shape))
+        (shape(spec.input_shape()))
         h2 { "Output" }
-        (shape(&shown.output_shape))
+        (shape(spec.output_shape()))
     }
 }
 
@@ -212,7 +214,7 @@ fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Html {
     let on = shown.off.is_none();
     let can_backfill = on && !shown.latest_date_only;
     html! {
-        div.actions data-test="task-actions" {
+        div.actions {
             @if on {
                 a.button.primary href=(format!("{path}/start")) id="start" data-test="start" { "Start…" }
             }
@@ -308,10 +310,10 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                             @if schedule.paused.is_some() {
                                 form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Schedule, &schedule.name))) {
                                     (csrf_field(page.session()))
-                                    button id=(format!("resume-schedule-{}", path_segment(&schedule.name))) data-test="resume-schedule" { "Resume" }
+                                    button id=(format!("resume-schedule-{}", path_segment(&schedule.name))) { "Resume" }
                                 }
                             } @else {
-                                a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) id=(format!("pause-schedule-{}", path_segment(&schedule.name))) data-test="pause-schedule" {
+                                a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) id=(format!("pause-schedule-{}", path_segment(&schedule.name))) {
                                     "Pause…"
                                 }
                             }
@@ -368,31 +370,15 @@ fn sentences(items: &[String], empty: &str) -> Html {
 }
 
 /// A task's published input or output shape: its type and, for a struct, its fields.
-fn shape(value: &Value) -> Html {
-    let type_name = value.get("type_name").and_then(Value::as_str).map(str::to_owned);
-    let fields: Vec<(String, String, Option<String>)> = value
-        .get("fields")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|field| {
-            let text = |key: &str| field.get(key).and_then(Value::as_str).map(str::to_owned);
-            (text("name").unwrap_or_default(), text("type_name").unwrap_or_default(), text("description"))
-        })
-        .collect();
+fn shape(shape: &Shape) -> Html {
     html! {
-        @match type_name {
-            None => { p.muted { "Not described." } }
-            Some(type_name) => {
-                ul.lines {
-                    li.mono { (type_name) }
-                    @for (name, type_name, description) in fields {
-                        li {
-                            span.mono { (name) } " " span.muted { (type_name) }
-                            @if let Some(description) = description {
-                                div.hint { (description) }
-                            }
-                        }
+        ul.lines {
+            li.mono { (shape.type_name) }
+            @for field in &shape.fields {
+                li {
+                    span.mono { (field.name) } " " span.muted { (field.type_name) }
+                    @if let Some(description) = &field.description {
+                        div.hint { (description) }
                     }
                 }
             }

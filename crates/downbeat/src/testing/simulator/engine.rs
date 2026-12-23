@@ -345,10 +345,6 @@ impl Simulator {
         self.unblock_waiting_turns();
         true
     }
-
-    pub(super) fn queue_crash(&mut self, task: &'static str, exit_code: i32) {
-        self.crashes.entry(task).or_default().push_back(exit_code);
-    }
 }
 
 /// Creating runs in memory as `store::runs` creates them in Postgres.
@@ -380,8 +376,6 @@ impl Simulator {
                 (id, Vec::new())
             }
         };
-        let seq = self.next_seq;
-        self.next_seq += 1;
         let idx = self.runs.len();
         self.active_run_indices.push(idx);
         self.run_index_by_id.insert(run_id, idx);
@@ -426,7 +420,6 @@ impl Simulator {
             turn_key: new.turn_key,
             joins_queued_work: new.joins_queued_work,
             timeout_override: new.timeout_override,
-            seq,
             waiting_turn_blocked: false,
         });
         Created::New { run_id, chain_id }

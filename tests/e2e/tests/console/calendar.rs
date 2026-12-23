@@ -13,7 +13,7 @@ use scraper::Selector;
 use support::console::{Page, local_console_in};
 use support::rpc::{fresh_local_rpc, local_rpc_with, local_rpc_without_worker};
 use support::schedules::{seed_follow_on, seed_occurrence, turn_off};
-use support::{Console, Database, fresh_local_console, utc_at, utc_date, utc_today};
+use support::{Console, Database, fresh_local_console, snapshot, utc_at, utc_date, utc_today};
 
 const DAY: &str = "/calendar?date=2030-01-07";
 
@@ -28,14 +28,6 @@ pub(super) fn texts(page: &Page, selector: &str) -> Vec<String> {
 fn offered(page: &Page) -> Vec<String> {
     let boxes = Selector::parse("td.tick input[name=schedule]").unwrap();
     page.html.select(&boxes).filter_map(|field| field.value().attr("value").map(str::to_owned)).collect()
-}
-
-/// How many overrides are stored, and how many audit rows.
-async fn written(database: &Database) -> (i64, i64) {
-    sqlx::query_as("SELECT (SELECT count(*) FROM downbeat.schedule_override), (SELECT count(*) FROM downbeat.audit)")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap()
 }
 
 /// The newest audit row's actor and action.
@@ -267,7 +259,7 @@ async fn schedules_are_turned_off_and_back_on_from_the_board() {
     let (database, _app, console) = fresh_local_console().await;
     let fields = [("date", "2030-01-07"), ("find", "ed"), ("schedule", "report"), ("schedule", "dated")];
 
-    let before = written(&database).await;
+    let before = snapshot(&database).await;
     let preview = console.preview("/calendar/overrides", &fields).await;
     assert_eq!(preview.text("heading").as_deref(), Some("Turn 2 schedules off on 2030-01-07?"));
     let effects = texts(&preview, "[data-test=effects] li");
@@ -275,7 +267,7 @@ async fn schedules_are_turned_off_and_back_on_from_the_board() {
         ["report will not run on 2030-01-07, 2 times.", "dated will not run on 2030-01-07. 1 task starts after it."];
     assert_eq!(effects, expected);
     assert!(preview.attribute("#note", "required").is_some(), "the preview asks why");
-    assert_eq!(written(&database).await, before, "a preview writes nothing");
+    assert_eq!(snapshot(&database).await, before, "a preview writes nothing");
 
     let day = console.act("/calendar/overrides", &[&fields[..], &[("note", "exchange holiday")]].concat()).await;
     assert_eq!(day.attribute("[data-test=find]", "value").as_deref(), Some("ed"), "back to the same view");
@@ -331,7 +323,7 @@ async fn schedules_are_turned_off_and_back_on_from_the_board() {
 async fn a_refused_turn_off_keeps_what_was_ticked() {
     let (database, rpc) = fresh_local_rpc().await;
     let console = Console::new(&rpc.base);
-    let before = written(&database).await;
+    let before = snapshot(&database).await;
 
     let none = console.preview("/calendar/overrides", &[("date", "2030-01-07"), ("note", "holiday")]).await;
     assert_eq!(none.status, 400);
@@ -341,7 +333,7 @@ async fn a_refused_turn_off_keeps_what_was_ticked() {
     let no_note = console.preview("/calendar/overrides", &posted).await;
     assert_eq!(no_note.text("refused").as_deref(), Some("An override needs a note saying why"));
     assert!(no_note.attribute("[name=schedule][value=report]", "checked").is_some(), "still ticked");
-    assert_eq!(written(&database).await, before, "a refusal writes nothing");
+    assert_eq!(snapshot(&database).await, before, "a refusal writes nothing");
 
     // The day cannot be read from a cursor that is none, which stands for any failure to read it: what was
     // ticked and written stays, and the page does not say the day has no schedules.
@@ -359,7 +351,7 @@ async fn a_refused_turn_off_keeps_what_was_ticked() {
     let ticked = texts(&unread, "#turn-off label.choice:has(input[checked])");
     assert_eq!(ticked, ["report", "no_such_schedule"], "still ticked, with no rows to tick");
     assert_eq!(unread.attribute("#turn-off [name=note]", "value").as_deref(), Some("exchange holiday"));
-    assert_eq!(written(&database).await, before, "a refusal writes nothing");
+    assert_eq!(snapshot(&database).await, before, "a refusal writes nothing");
 
     // From a later page of the board, the same page again; a tick it has no row for has a box of its own.
     let first_only =

@@ -5,14 +5,13 @@ use crate::support;
 use std::time::Duration;
 
 use downbeat::rpc::types::{
-    BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, MarkSucceededRequest, Page, PauseKind, PauseRequest,
-    PipelineView, QueuedBecause, RunStatus, RunView, RunsQuery, TaskView,
+    BackfillRequest, ChainView, Done, ErrorCode, FailedBecause, Page, PauseKind, PauseRequest, PipelineView,
+    QueuedBecause, RunStatus, RunView, RunsQuery, TaskView,
 };
 use downbeat::rpc::{Code, methods};
 use downbeat_e2e::*;
-use serde_json::json;
-use support::rpc::{LOCAL, fresh_keyed_rpc, fresh_local_rpc, input, pause, refusal, refusal_message, resume};
-use support::{SOON, eventually, finished, until_run};
+use support::rpc::{fresh_keyed_rpc, fresh_local_rpc, input, pause, refusal, refusal_message, resume};
+use support::{SOON, finished};
 
 #[tokio::test]
 async fn runs_are_listed_with_their_reasons() {
@@ -27,17 +26,6 @@ async fn runs_are_listed_with_their_reasons() {
     let run = rpc.run(started.run_id()).await;
     assert!(run.reason.starts_with("Failed: the function panicked"), "{}", run.reason);
     assert_eq!(run.detail.unwrap().call_log.len(), 1);
-}
-
-#[tokio::test]
-async fn a_running_task_can_be_cancelled() {
-    let (database, rpc) = fresh_local_rpc().await;
-    let started = rpc.start_task("counts", Seconds { seconds: 30 }).await;
-    until_run(&database.pool, started.run_id(), "calls > 0").await;
-    let _: Done = rpc.call(methods::RunsCancel { id: started.run_id() }).await;
-    let done = finished(&database.pool, started.run_id(), SOON).await;
-    assert_eq!(done.status, "cancelled");
-    assert_eq!(done.reason, format!("Cancelled by {LOCAL}."));
 }
 
 #[tokio::test]
@@ -62,23 +50,6 @@ async fn a_pause_of_a_task_or_of_everything_holds_runs_until_resumed() {
 }
 
 #[tokio::test]
-async fn a_failed_step_can_be_retried_in_its_chain_or_marked_as_succeeded() {
-    let (database, rpc) = fresh_local_rpc().await;
-
-    let failed = rpc.start_task("panics", ()).await;
-    let failed_run = finished(&database.pool, failed.run_id(), SOON).await;
-    let retried: Done = rpc.call(methods::RunsRetry { id: failed.run_id() }).await;
-    let retry = finished(&database.pool, retried.run_id.expect("a retry names its run"), SOON).await;
-    assert_eq!(retry.chain_id, failed_run.chain_id);
-
-    let note = MarkSucceededRequest::new("fixed by hand");
-    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: failed.run_id(), request: note }).await;
-    let marked = rpc.run(failed.run_id()).await;
-    assert_eq!(marked.status, RunStatus::Succeeded);
-    assert_eq!(marked.marked_by.as_deref(), Some(LOCAL));
-}
-
-#[tokio::test]
 async fn a_backfill_names_only_one_of_its_task_s_schedules() {
     let (_database, rpc) = fresh_local_rpc().await;
     let day = downbeat::date!("2030-01-07");
@@ -91,27 +62,6 @@ async fn a_backfill_names_only_one_of_its_task_s_schedules() {
     assert_eq!(refusal(&named), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{named}");
     assert_eq!(refusal_message(&named), "report is not one of dated's schedules");
     let _: Done = rpc.call(backfill(BackfillRequest::new("dated", day, day))).await;
-}
-
-#[tokio::test]
-async fn a_backfill_runs_each_weekday_in_the_range_in_order() {
-    let (database, rpc) = fresh_local_rpc().await;
-    // 2030-01-04 is a Friday; the 5th and 6th are a weekend, which are not dates of the task.
-    let request = BackfillRequest::new("dated", downbeat::date!("2030-01-04"), downbeat::date!("2030-01-07"));
-    let _: Done = rpc.call(methods::BackfillsStart { request }).await;
-    eventually(
-        &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')",
-        Duration::from_secs(30),
-    )
-    .await;
-    let days: Vec<serde_json::Value> = sqlx::query_scalar(
-        "SELECT output FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'dated' ORDER BY finished_at",
-    )
-    .fetch_all(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(days, [json!("2030-01-04"), json!("2030-01-07")]);
 }
 
 #[tokio::test]

@@ -39,7 +39,7 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                     aside.sidebar {
                         a.brand href="/" { (LOGO) "downbeat" }
                         // Without the keyboard script, the task list is the way to find a task.
-                        a.search href="/tasks" data-palette data-test="search" {
+                        a.search href="/tasks" data-palette {
                             span { "Search" }
                             kbd { "Ctrl K" }
                         }

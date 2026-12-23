@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::process_tasks::{starts_a_mapped_link, *};
-use downbeat_e2e::runtime_tasks::{records_its_span, *};
+use downbeat_e2e::runtime_tasks::*;
 use downbeat_e2e::{Number, Text, child_pid, definition, leaves_a_thread, leaves_a_tokio_task, naps, *};
 use support::{App, Database, SOON, eventually, finished, finished_task, gone_within, running, started_app, until_run};
 use uuid::Uuid;
@@ -54,11 +54,12 @@ async fn an_idle_slot_has_no_child_until_it_claims_a_run() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(app.children(), Vec::<u32>::new(), "idle slots started child processes");
 
-    let run = client.start(child_pid, Number { n: 1 }).await.unwrap().run_id();
+    let run = client.start(child_and_parent, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
-    let child = u32::try_from(done.output.unwrap().as_u64().unwrap()).unwrap();
-    assert_ne!(child, app.pid(), "the function ran in a child");
+    let ran: Processes = serde_json::from_value(done.output.unwrap()).unwrap();
+    assert_ne!(ran.process, app.pid(), "the function did not run in the worker");
+    assert_eq!(ran.parent, app.pid(), "the function ran in the worker's child");
 
     let deadline = tokio::time::Instant::now() + SOON;
     while !app.children().is_empty() {
@@ -276,20 +277,6 @@ async fn every_process_is_started_from_one_dedicated_thread() {
     assert!(name.starts_with("downbeat-spawn"), "they were started from thread '{}'", name.trim());
 }
 
-// A function runs in a child of the worker, never in the worker's own process.
-#[tokio::test]
-async fn a_function_runs_in_a_child_of_the_worker() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=1")]);
-
-    let run = client.start(child_and_parent, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, run, SOON).await;
-    let ran: Processes = serde_json::from_value(done.output.unwrap()).unwrap();
-    assert_ne!(ran.process, app.pid(), "the function did not run in the worker");
-    assert_eq!(ran.parent, app.pid(), "the function ran in the worker's child");
-}
-
 // A link's adapter is called while the run is prepared, which happens in the worker.
 #[tokio::test]
 async fn a_link_adapter_runs_in_the_worker() {
@@ -310,23 +297,17 @@ async fn a_child_serves_one_run() {
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let _app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")]);
-    let base = std::env::temp_dir().join(format!("spans-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&base).unwrap();
 
     let mut runs = Vec::new();
     for n in 0..8 {
-        let file = base.join(n.to_string()).display().to_string();
-        runs.push(client.start(records_its_span, Text { text: file }).await.unwrap().run_id());
+        runs.push(client.start(child_pid, Number { n }).await.unwrap().run_id());
     }
+    let mut children = BTreeSet::new();
     for run in runs {
         let done = finished(&database.pool, run, SOON).await;
         assert_eq!(done.status, "succeeded", "{}", done.reason);
+        children.insert(done.output.unwrap().as_u64().unwrap());
     }
-    let children: BTreeSet<u32> = (0..8)
-        .map(|n| std::fs::read_to_string(base.join(n.to_string())).unwrap().split(' ').next().unwrap().parse().unwrap())
-        .collect();
-    std::fs::remove_dir_all(&base).unwrap();
-
     assert_eq!(children.len(), 8, "each of the eight runs had a child of its own: {children:?}");
 }
 
@@ -429,14 +410,7 @@ async fn a_message_the_worker_cannot_read_fails_the_run_saying_so() {
 async fn a_child_lives_through_a_sigterm_meant_for_its_worker() {
     let slot = OneSlot::start().await;
     let run = slot.client.start(naps, Number { n: 3000 }).await.unwrap().run_id();
-    eventually(
-        &slot.database.pool,
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{run}' AND calls > 0)"
-        ),
-        SOON,
-    )
-    .await;
+    until_run(&slot.database.pool, run, "calls > 0").await;
     let children = slot.app.children();
     assert!(!children.is_empty(), "the run has a child");
     for child in &children {

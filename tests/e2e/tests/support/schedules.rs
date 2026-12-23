@@ -148,25 +148,30 @@ pub fn close_to(seconds: Option<f64>, expected: f64) -> bool {
 /// Makes only these schedules due, as if they had missed the last day, so the next firing makes
 /// or joins today's midnight run.
 pub async fn due_today(pool: &PgPool, schedules: &[&str]) {
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = NULL WHERE schedule <> ALL($1)")
-        .bind(schedules)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE downbeat.schedule_state SET next_due_at = now(), watermark = now() - interval '1 day'
-          WHERE schedule = ANY($1)",
-    )
-    .bind(schedules)
-    .execute(pool)
-    .await
-    .unwrap();
+    due_only(pool, schedules, Timestamp::now() - SignedDuration::from_hours(24)).await;
 }
 
 /// Fires only `schedule` of the `Firing` group, for today's midnight occurrence.
 pub async fn fire_today(pool: &PgPool, schedule: &str) {
     due_today(pool, &[schedule]).await;
     fire(pool, ScheduleGroup::Firing).await;
+}
+
+/// Moves the run's expiry into the past, sweeps with this definition, and returns how it ended and
+/// whether quietly.
+pub async fn expire<S>(pool: &PgPool, definition: downbeat::Definition<S>, run: Uuid) -> (String, bool) {
+    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
+        .bind(run)
+        .execute(pool)
+        .await
+        .unwrap();
+    let engine = measure::Engine::new(definition).unwrap();
+    assert_eq!(engine.sweep(pool).await, Vec::<String>::new());
+    sqlx::query_as("SELECT status, expired_quietly FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
+        .bind(run)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 /// The run the calendar shows for `schedule`'s occurrence at `at`, on its UTC date.

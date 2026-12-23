@@ -41,6 +41,7 @@ fn an_off_tasks_schedules_never_run_and_say_why() {
     assert_eq!(firings.len(), 1, "{firings:?}");
     assert_eq!(firings[0].skipped.as_deref(), Some("backs_up is off in this deployment: backed up in production only"));
     assert!(schedules.on("backs_up", day).unwrap().is_empty());
+    assert_eq!(schedules.next_after("backs_up", firings[0].occurrence.at()).unwrap(), None);
 }
 
 #[test]

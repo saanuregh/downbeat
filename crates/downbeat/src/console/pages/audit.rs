@@ -15,11 +15,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::humanize;
-use crate::console::components::{CURSOR, Clock, data_table, heading, pager, path_segment};
+use crate::console::components::{Clock, data_table, heading, pager, path_segment};
 use crate::console::forms::parse_date;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, audit as entries};
-use crate::rpc::types::{AuditAction, AuditEntry, PageRequest};
+use crate::rpc::types::{AuditAction, PageRequest};
 use crate::schedule::times::resolve;
 use crate::store::audit::AuditFilters;
 use crate::zone::IanaZone;
@@ -88,34 +88,32 @@ async fn audit(ctx: PageCtx, query: Result<Query<AuditQuery>, QueryRejection>) -
     let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
     let found = entries::audit(page.ops(), &filters, &listed).await.map_err(|error| page.err(error))?;
     let clock = page.clock();
-    let rows: Vec<Row> = found.items.into_iter().map(|entry| Row::new(entry, clock)).collect();
-    let next = found.next_cursor;
     page.ok(html! {
         (heading(clock, "Audit", Some("Who did what to tasks on this server, newest first")))
         (filter_form(&query))
-        (data_table("audit", rows.len(), "Nothing recorded that these filters keep.", html! {
+        (data_table("audit", found.items.len(), "Nothing recorded that these filters keep.", html! {
             tr { th { "When" } th { "Who" } th { "Did" } th { "To" } th { "Detail" } }
-            @for row in rows {
-                tr data-test="audit-row" {
-                    td.nowrap { (row.at) }
-                    td data-test="actor" { (row.actor) }
-                    td data-test="action" { (row.action) }
+            @for entry in &found.items {
+                tr {
+                    td.nowrap { (clock.full(entry.at)) }
+                    td data-test="actor" { (entry.actor) }
+                    td data-test="action" { (humanize(entry.action.as_str())) }
                     td {
-                        @if let Some(task) = row.task {
-                            a href=(format!("/tasks/{}", path_segment(&task))) { (task) } " "
+                        @if let Some(task) = &entry.task {
+                            a href=(format!("/tasks/{}", path_segment(task))) { (task) } " "
                         }
-                        @if let Some(schedule) = row.schedule {
+                        @if let Some(schedule) = &entry.schedule {
                             span.muted { "schedule " (schedule) } " "
                         }
-                        @if let Some((href, label)) = row.run {
-                            a.mono.nowrap href=(href) { (label) }
+                        @if let Some(run) = entry.run_id {
+                            a.mono.nowrap href=(format!("/runs/{run}")) { "run " (crate::reasons::short(run)) }
                         }
                     }
-                    td data-test="detail" { (row.detail) }
+                    td data-test="detail" { (detail_text(&entry.detail, clock)) }
                 }
             }
         }))
-        (pager(page.address(), CURSOR, next.as_deref()))
+        (pager(page.address(), found.next_cursor.as_deref()))
     })
 }
 
@@ -124,7 +122,7 @@ fn filter_form(query: &AuditQuery) -> Html {
     let dates = [("from", "From", &query.from), ("to", "To", &query.to)];
     let action = written(query.action.as_ref());
     html! {
-        form.filters method="get" action="/audit" data-test="filters" {
+        form.filters method="get" action="/audit" {
             @for (name, label, value) in dates {
                 @let id = format!("filter-{name}");
                 div {
@@ -150,35 +148,9 @@ fn filter_form(query: &AuditQuery) -> Html {
                 input id="filter-task" name="task" size="11" value=(query.task.as_deref().unwrap_or_default());
             }
             div.actions {
-                button.primary data-test="apply" { "Apply" }
-                a.button href="/audit" data-test="clear" { "Clear" }
+                button.primary { "Apply" }
+                a.button href="/audit" { "Clear" }
             }
-        }
-    }
-}
-
-/// An audit entry as the table shows it.
-struct Row {
-    at: String,
-    actor: String,
-    action: String,
-    task: Option<String>,
-    schedule: Option<String>,
-    /// The run's address and its short id.
-    run: Option<(String, String)>,
-    detail: String,
-}
-
-impl Row {
-    fn new(entry: AuditEntry, clock: Clock<'_>) -> Row {
-        Row {
-            at: clock.full(entry.at),
-            actor: entry.actor,
-            action: humanize(entry.action.as_str()),
-            task: entry.task,
-            schedule: entry.schedule,
-            run: entry.run_id.map(|id| (format!("/runs/{id}"), format!("run {}", crate::reasons::short(id)))),
-            detail: detail_text(&entry.detail, clock),
         }
     }
 }

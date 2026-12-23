@@ -212,7 +212,7 @@ fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &
                     }
                     @if !false_conditions.is_empty() {
                         b { "These conditions are false now:" }
-                        ul data-test="false-conditions" {
+                        ul {
                             @for condition in false_conditions {
                                 li { (condition) }
                             }

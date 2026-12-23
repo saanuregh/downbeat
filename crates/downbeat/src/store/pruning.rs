@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 use super::history::{fresh_success, succeeded_at};
 use super::interval;
-use super::workers::seen_gone;
 use crate::registry::Registry;
 
 /// Chains removed per statement, so no statement holds its locks for long.
@@ -74,9 +73,8 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
         delete_batched(pool, sql, started).await?;
     }
     sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
-    sqlx::query(concat!("DELETE FROM downbeat.worker WHERE last_seen_at < now() - ", seen_gone!()))
-        .execute(pool)
-        .await?;
+    // A worker not seen for a day is gone.
+    sqlx::query("DELETE FROM downbeat.worker WHERE last_seen_at < now() - interval '1 day'").execute(pool).await?;
     Ok(())
 }
 

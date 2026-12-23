@@ -11,7 +11,6 @@ use crate::definition::Definition;
 use crate::operations::start::Idempotency;
 use crate::operations::{self, Acted, Actor, Mode, Operations};
 use crate::registry::Registry;
-use crate::store::Store;
 use crate::task::{Started, SupportsDryRun, Task};
 use crate::{Error, Postgres, env};
 
@@ -52,9 +51,9 @@ impl InAppClient {
         }
         let registry = Registry::build_or_explain(definition())?;
         let options = database.into().connect_options_here()?;
-        let store = Store::connect(options, 4, registry.migrations).await?;
+        let pool = crate::store::connect(options, 4, registry.migrations).await?;
         let registry = Arc::new(registry);
-        Ok(InAppClient { operations: Operations::new(store.pool, registry) })
+        Ok(InAppClient { operations: Operations::new(pool, registry) })
     }
 
     /// Start a task. Await the result, optionally after setting the start's options, such as

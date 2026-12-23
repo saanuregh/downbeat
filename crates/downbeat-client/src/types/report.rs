@@ -39,9 +39,7 @@ pub struct DayReport {
     pub cancelled: i64,
     /// How many runs expired.
     pub expired: i64,
-    /// Of the expired runs, those that did not expire quietly. Absent from servers before it was
-    /// added, which read as 0.
-    #[serde(default)]
+    /// Of the expired runs, those that did not expire quietly.
     pub expired_needing_attention: i64,
     /// Of the succeeded runs, those with warnings, unless a person marked them so.
     pub warned: i64,

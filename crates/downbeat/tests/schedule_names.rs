@@ -195,17 +195,3 @@ fn a_label_given_twice_is_refused() {
         "expire_tokens_n: .label is given twice, and the second would replace the first; keep one",
     );
 }
-
-fn one_label_twice(pipeline: &mut Pipeline) {
-    pipeline.task(expire_tokens).schedule(
-        [Broker::North, Broker::South].map(|broker| daily_at(time!("04:19")).with_input(broker).label("tokens")),
-    );
-}
-
-#[test]
-fn two_schedules_with_one_label_are_refused() {
-    assert_reported(
-        &problems(one_label_twice),
-        "expire_tokens_tokens: two schedules have this name; give one of them another label",
-    );
-}

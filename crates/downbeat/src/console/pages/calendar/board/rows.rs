@@ -7,8 +7,9 @@ use uuid::Uuid;
 
 use super::super::{ROW_FIELD, SCHEDULE_FIELD, Show, View, retry, row_id, run_result, why};
 use super::{Day, FORM, Line, Ticked, latest};
-use crate::console::components::{breakable, duration, path_segment, status_badge, with_query};
+use crate::console::components::{breakable, duration, status_badge, with_query};
 use crate::console::pages::runs::runs_of_day;
+use crate::console::pages::task::task_path;
 use crate::describe::link_words;
 use crate::registry::FollowOn;
 use crate::rpc::types::{RunStatus, ScheduleDayState};
@@ -132,10 +133,6 @@ fn joined(parts: &[Html]) -> Html {
             (part)
         }
     }
-}
-
-fn task_path(task: &str) -> String {
-    format!("/tasks/{}", path_segment(task))
 }
 
 /// A schedule's row, and under it the tasks that start after it.

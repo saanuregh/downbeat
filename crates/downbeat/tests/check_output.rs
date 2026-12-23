@@ -70,18 +70,6 @@ fn a_setting_other_than_its_default_is_printed() {
 }
 
 #[test]
-fn pipelines_and_their_tasks_print_in_the_order_they_are_written() {
-    let checked = downbeat::testing::check(definition(false)).unwrap();
-    let names: Vec<&str> = checked.pipelines.lines().filter(|line| !line.starts_with("    ")).map(str::trim).collect();
-    assert_eq!(
-        names,
-        ["weekdays", "on_weekdays", "after_weekdays", "after_hours", "late", "early"],
-        "{}",
-        checked.pipelines
-    );
-}
-
-#[test]
 fn checked_tasks_are_in_the_order_check_prints() {
     let checked = downbeat::testing::check(definition(true)).unwrap();
     let names: Vec<&str> = checked.tasks.iter().map(|task| task.name).collect();

@@ -9,7 +9,7 @@ use downbeat::rpc::types::{
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{CALLER, Rpc, fresh_keyed_rpc, pause, resume, start_later, until_resumed};
-use support::{Database, SOON, finished, until_run};
+use support::{Database, SOON, chain_of, finished, until_run};
 use uuid::Uuid;
 
 /// Does every kind of real change through `rpc`, checking after each that it wrote an audit row
@@ -62,11 +62,7 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
 
     let later = start_later(rpc, "echo", json!({ "text": format!("chain by {actor}") })).await;
     audited("start").await;
-    let chain: Uuid = sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
-        .bind(later)
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
+    let chain = chain_of(database, later).await;
     let _: Done = rpc.call(methods::ChainsCancel { id: chain }).await;
     audited("cancel_chain").await;
 

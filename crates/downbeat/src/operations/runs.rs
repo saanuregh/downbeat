@@ -402,14 +402,11 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Resu
     if !run.status.is_unfinished() {
         return Err(Error::Conflict("the run has already finished".to_owned()));
     }
-    let not_waiting =
-        || Error::Conflict("the run is not waiting on a check: it is running, or queued for another reason".to_owned());
-    if !runs::waits_on_a_check(&run) {
-        return Err(not_waiting());
-    }
     let mut transaction = ops.pool.begin().await?;
     if !runs::check_now(&mut *transaction, id).await? {
-        return Err(not_waiting());
+        return Err(Error::Conflict(
+            "the run is not waiting on a check: it is running, or queued for another reason".to_owned(),
+        ));
     }
     audit::record(
         &mut transaction,

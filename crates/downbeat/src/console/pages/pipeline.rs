@@ -30,8 +30,6 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
         steps.sort_by_key(|(task, _)| view.tasks.iter().position(|node| node.task == *task).unwrap_or(usize::MAX));
         steps
     };
-    let mut chains: Vec<_> = view.recent_chains.iter().collect();
-    chains.sort_by_key(|chain| std::cmp::Reverse(chain.started_at));
     page.titled(view.name.as_str()).ok(html! {
         (heading(clock, &view.name, Some("Each task's status is from the newest chain that ran it")))
         (live(page.address(), "pipeline", html! {
@@ -39,7 +37,7 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
             (data_table("pipeline-tasks", view.tasks.len(), "No tasks.", html! {
                 tr { th { "Task" } th { "Runs" } th { "Schedules" } th { "Latest status" } }
                 @for node in &view.tasks {
-                    tr data-test="pipeline-task" {
+                    tr {
                         td { a href=(format!("/tasks/{}", path_segment(&node.task))) id=(format!("task-{}", path_segment(&node.task))) data-test="task" { (node.task) } }
                         td data-test="link" {
                             @if node.links.is_empty() {
@@ -69,9 +67,9 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
                 }
             }))
             h2 { "Recent chains" }
-            (data_table("chains", chains.len(), "No chains yet.", html! {
+            (data_table("chains", view.recent_chains.len(), "No chains yet.", html! {
                 tr { th { "Began" } th { "First task" } th { "Tasks" } th { "Chain" } }
-                @for chain in &chains {
+                @for chain in &view.recent_chains {
                     tr data-test="chain" {
                         td { (clock.short(chain.started_at, now)) }
                         td { (chain.first_task) }

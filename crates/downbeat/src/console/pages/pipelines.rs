@@ -23,7 +23,7 @@ async fn pipelines(ctx: PageCtx) -> PageResult {
     let rows: Vec<_> = all
         .into_iter()
         .map(|pipeline| {
-            let began = pipeline.recent_chains.iter().map(|chain| chain.started_at).max();
+            let began = pipeline.recent_chains.first().map(|chain| chain.started_at);
             let counts = status_counts(&latest_statuses(&pipeline.recent_chains));
             (pipeline.name, pipeline.tasks.len(), began.map(|at| clock.short(at, now)), counts)
         })
@@ -48,12 +48,10 @@ async fn pipelines(ctx: PageCtx) -> PageResult {
     })
 }
 
-/// Each task's status in the newest chain that ran it.
+/// Each task's status in the newest of `chains`, newest first, that ran it.
 pub(super) fn latest_statuses(chains: &[ChainSummary]) -> BTreeMap<String, RunStatus> {
-    let mut newest_first: Vec<&ChainSummary> = chains.iter().collect();
-    newest_first.sort_by_key(|chain| std::cmp::Reverse(chain.started_at));
     let mut latest = BTreeMap::new();
-    for chain in newest_first {
+    for chain in chains {
         for (task, status) in &chain.statuses {
             latest.entry(task.clone()).or_insert(*status);
         }

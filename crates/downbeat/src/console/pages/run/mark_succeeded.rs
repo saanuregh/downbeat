@@ -45,7 +45,7 @@ async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResu
         Err(errors) => {
             let form = form.refilled(&fields);
             let shown = mark_page(&page, run, &subtitle, &form, &errors, &note, None);
-            return page.status(StatusCode::UNPROCESSABLE_ENTITY, shown);
+            return Ok(page.render(StatusCode::UNPROCESSABLE_ENTITY, shown));
         }
     };
     let title = format!("Mark run {} as succeeded?", crate::reasons::short(run));

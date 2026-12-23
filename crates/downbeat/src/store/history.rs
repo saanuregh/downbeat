@@ -12,7 +12,7 @@ use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::runs::RunRow;
+use super::runs::{self, RunRow};
 use super::{interval, pg_time, schedules};
 
 /// A success that says how fresh its task's work is, for `done_within`, `expect_success_every` and
@@ -265,11 +265,8 @@ pub(crate) async fn succeeded_within(pool: &PgPool, task: &str, within: Duration
 
 /// Finished runs by id, in the order asked for.
 pub(crate) async fn by_ids(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<RunRow>> {
-    let rows: Vec<RunRow> =
-        sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = ANY($1) AND finished_at IS NOT NULL")
-            .bind(ids)
-            .fetch_all(pool)
-            .await?;
+    let mut rows = runs::by_ids(pool, ids).await?;
+    rows.retain(|row| row.finished_at.is_some());
     Ok(ids.iter().filter_map(|id| rows.iter().find(|row| row.run_id == *id).cloned()).collect())
 }
 

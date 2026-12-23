@@ -3,8 +3,8 @@
 
 #![allow(dead_code, unused_imports, clippy::all, clippy::pedantic)]
 
+pub use downbeat::Started;
 pub use downbeat::prelude::*;
-pub use downbeat::{Event, Started};
 pub use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
@@ -20,11 +20,6 @@ pub struct Prices {
 pub struct Candles {
     pub date: Date,
     pub rows: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
-pub struct ReportRequest {
-    pub user_id: u64,
 }
 
 #[derive(Debug)]
@@ -54,28 +49,6 @@ pub fn trading_days(_date: Date) -> bool {
 
 pub fn definition() -> Definition<Market> {
     Definition::with_state("UTC", Market::connect)
-}
-
-pub mod alerts {
-    pub async fn page(_key: &str, _summary: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
-
-/// As in the market example.
-#[task]
-pub async fn fetch_prices(run: Run, date: ForDate, market: &Market) -> TaskResult<Prices> {
-    run.progress("asking the exchange");
-    let count = market.exchange.prices_for(*date, run.now());
-    if count == 0 {
-        return skip("the exchange has published nothing yet");
-    }
-    Ok(Prices { date: *date, count, digest: String::new(), fetched_at: String::new() })
-}
-
-#[task]
-pub async fn build_candles(_run: Run, prices: Prices) -> TaskResult<Candles> {
-    Ok(Candles { date: prices.date, rows: prices.count })
 }
 
 #[task]

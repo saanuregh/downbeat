@@ -244,11 +244,6 @@ impl Registry {
         task.timeout(timeout).map(|timeout| timeout.saturating_add(self.time_to_stop(task)))
     }
 
-    /// Shutdown keeps this long to release runs back to the queue.
-    pub(crate) fn release_time() -> std::time::Duration {
-        Settings::RELEASE_TIME
-    }
-
     pub(crate) fn task(&self, name: &str) -> Option<&RegisteredTask> {
         self.tasks.get(name)
     }

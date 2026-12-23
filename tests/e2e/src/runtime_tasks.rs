@@ -83,28 +83,10 @@ pub async fn exits_with_three(run: Run) -> TaskResult<()> {
     run.run_program(shell("exit 3")).await
 }
 
-/// Panics, though every retryable kind is listed and retries remain.
-#[task]
-pub async fn panics_with_attempts(_run: Run) -> TaskResult<()> {
-    panic!("this task panics on purpose");
-}
-
-/// Returns more than 64 KiB, though every retryable kind is listed and retries remain.
-#[task]
-pub async fn too_big_with_attempts(_run: Run) -> TaskResult<String> {
-    Ok("x".repeat(70 * 1024))
-}
-
 /// Takes a number; a test stores an input that does not decode.
 #[task]
 pub async fn bad_input_with_attempts(_run: Run, input: Number) -> TaskResult<Number> {
     Ok(input)
-}
-
-/// Always fails, and waits a minute before its retry.
-#[task]
-pub async fn fails_then_waits_a_minute(_run: Run) -> TaskResult<()> {
-    fail("fails on purpose")
 }
 
 /// A queue no worker in the tests serves.
@@ -177,15 +159,9 @@ pub async fn needs_a_rehearsed_task(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
-/// Skipped unless its number is positive; `after_may_skip` follows it with `.after`. Its schedule
-/// in the `Firing` group gives it zero.
+/// Skipped unless its number is positive. Its schedule in the `Firing` group gives it zero.
 #[task]
 pub async fn may_skip(_run: Run, input: Number) -> TaskResult<Number> {
-    Ok(input)
-}
-
-#[task]
-pub async fn after_may_skip(_run: Run, input: Number) -> TaskResult<Number> {
     Ok(input)
 }
 
@@ -307,17 +283,6 @@ pub async fn fails_for_good(_run: Run) -> TaskResult<()> {
     fail_without_retry("the account is closed")
 }
 
-/// Takes 300 ms and writes `<child pid> <start ns> <end ns>` to the file its input names.
-#[task]
-pub async fn records_its_span(_run: Run, input: Text) -> TaskResult<()> {
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let start = now();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let end = now();
-    std::fs::write(&input.text, format!("{} {start} {end}", std::process::id()))?;
-    Ok(())
-}
-
 /// Fails when its text starts with `fail`, is skipped when it starts with `skip`, and succeeds
 /// otherwise; `follows_success` follows it.
 #[task]
@@ -387,22 +352,11 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(checkpoints_too_much);
     pipeline.task(kills_itself).retries(1).retry_after(1.seconds());
     pipeline.task(exits_with_three).retries(1).retry_after(1.seconds());
-    pipeline.task(panics_with_attempts).retries(2).retry_after(1.seconds()).retry_on([
-        Failure::Error,
-        Failure::Timeout,
-        Failure::Crash,
-    ]);
-    pipeline.task(too_big_with_attempts).retries(2).retry_after(1.seconds()).retry_on([
-        Failure::Error,
-        Failure::Timeout,
-        Failure::Crash,
-    ]);
     pipeline.task(bad_input_with_attempts).retries(2).retry_after(1.seconds()).retry_on([
         Failure::Error,
         Failure::Timeout,
         Failure::Crash,
     ]);
-    pipeline.task(fails_then_waits_a_minute).retries(1).retry_after(1.minutes());
     pipeline.task(on_an_unserved_queue).queue(NOBODY_SERVES);
     pipeline.task(waits_its_turn_for_file).one_at_a_time_per("lane").if_not_ready_wait(1.seconds());
     pipeline.task(needed_first);
@@ -416,7 +370,6 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
     pipeline.task(may_skip).accepts(positive).schedule(
         schedules.when_in(&[ScheduleGroup::Firing], every(10.minutes()).label("zero").with_input(Number { n: 0 })),
     );
-    pipeline.task(after_may_skip).after(may_skip);
     pipeline.task(relays);
     pipeline
         .task(takes_turns_slowly)
@@ -447,7 +400,6 @@ pub(crate) fn runtime_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: 
         Failure::Timeout,
         Failure::Crash,
     ]);
-    pipeline.task(records_its_span);
     pipeline.task(ends_as_told);
     pipeline.task(follows_success).after(ends_as_told);
     pipeline.task(returns_a_nul);

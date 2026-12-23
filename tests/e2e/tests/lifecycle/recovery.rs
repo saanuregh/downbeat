@@ -1,4 +1,4 @@
-//! What happens when a worker dies or is shut down in the middle of a run.
+//! What happens when a worker dies or loses its run, and the worker's own row.
 
 use crate::support;
 
@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use downbeat::InAppClient;
 use downbeat_e2e::*;
-use support::{App, Database, LEASE, SOON, eventually, finished, started_app};
+use support::{App, Database, LEASE, SOON, eventually, finished, started_app, until_run};
 
 #[tokio::test]
 async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint() {
@@ -15,11 +15,7 @@ async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint
     let first = App::start(&database);
 
     let run = client.start(counts, Seconds { seconds: 6 }).await.unwrap();
-    let checkpointed = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{}' AND checkpoint IS NOT NULL)",
-        run.run_id()
-    );
-    eventually(&database.pool, &checkpointed, Duration::from_secs(20)).await;
+    until_run(&database.pool, run.run_id(), "checkpoint IS NOT NULL").await;
     first.kill();
     // A count no call reaches by itself, so only the stored checkpoint can give it.
     sqlx::query("UPDATE downbeat.run SET checkpoint = '100' WHERE run_id = $1")
@@ -33,32 +29,6 @@ async fn a_run_whose_worker_died_is_taken_back_and_continues_from_its_checkpoint
     assert_eq!(done.status, "succeeded", "{}", done.reason);
     assert_eq!(done.failures, 1, "the lost call is a failed attempt");
     assert_eq!(done.output, Some(serde_json::json!(100)), "the second call continued from the checkpoint");
-}
-
-#[tokio::test]
-async fn a_shutdown_releases_a_long_run_for_another_worker() {
-    let database = Database::fresh().await;
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let first = App::start(&database);
-
-    let run = client.start(counts, Seconds { seconds: 6 }).await.unwrap();
-    let checkpointed = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{}' AND checkpoint IS NOT NULL)",
-        run.run_id()
-    );
-    eventually(&database.pool, &checkpointed, Duration::from_secs(20)).await;
-    first.stop();
-
-    let released = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE run_id = '{}' AND status = 'queued' AND interruptions = 1)",
-        run.run_id()
-    );
-    eventually(&database.pool, &released, Duration::from_secs(5)).await;
-
-    let _second = App::start(&database);
-    let done = finished(&database.pool, run.run_id(), Duration::from_secs(30)).await;
-    assert_eq!(done.status, "succeeded", "{}", done.reason);
-    assert_eq!((done.interruptions, done.failures), (1, 0));
 }
 
 /// The child processes a worker started: those whose parent it is and that carry the child marker.
@@ -123,10 +93,7 @@ async fn a_worker_that_lost_its_fence_stops_and_writes_nothing_more() {
 
     let run = client.start(counts, Seconds { seconds: 12 }).await.unwrap();
     let id = run.run_id();
-    let checkpointed = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{id}' AND checkpoint IS NOT NULL)"
-    );
-    eventually(&database.pool, &checkpointed, Duration::from_secs(20)).await;
+    until_run(&database.pool, id, "checkpoint IS NOT NULL").await;
 
     // As if the reaper had given the run to someone else.
     sqlx::query("UPDATE downbeat.run SET fence = fence + 1 WHERE run_id = $1")

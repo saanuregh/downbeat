@@ -127,11 +127,7 @@ impl Simulator {
             let date = self.backfills[index].dates[next_index];
             self.backfills[index].next_index += 1;
             let backfill = &self.backfills[index];
-            let Some(task) = self.registry.task(backfill.task) else {
-                self.backfills[index].state = BackfillState::Failed;
-                acted = true;
-                continue;
-            };
+            let task = &self.registry.tasks[backfill.task];
             let new = NewRun {
                 schedule: backfill.schedule.clone(),
                 ..NewRun::of_work(task, backfill.work.clone(), StartedBy::Backfill, Some(backfill.id), date)

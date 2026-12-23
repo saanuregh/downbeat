@@ -36,10 +36,10 @@ async fn queues(ctx: PageCtx) -> PageResult {
                 @if everything.is_some() {
                     form.inline method="post" action=(format!("{everything_path}/resume")) {
                         (csrf_field(page.session()))
-                        button id="everything-resume" data-test="resume-everything" { "Resume everything" }
+                        button id="everything-resume" { "Resume everything" }
                     }
                 } @else {
-                    a.button href=(everything_path) id="everything-pause" data-test="pause-everything" { "Pause everything…" }
+                    a.button href=(everything_path) id="everything-pause" { "Pause everything…" }
                 }
             }
             @if let Some(everything) = everything {
@@ -87,14 +87,14 @@ async fn queues(ctx: PageCtx) -> PageResult {
                         @if counted < queue.queued {
                             p.muted data-test="reasons-of" { "Of the " (counted) " that have waited longest:" }
                         }
-                        ul data-test="queued-because" {
+                        ul {
                             @for (reason, count) in &queue.queued_because {
                                 li { b { (count) } " " (humanize(reason.as_str())) }
                             }
                         }
                     }
                     @if queue.workers.is_empty() {
-                        p.message.bad data-test="no-workers" { "No running worker serves this queue." }
+                        p.message.bad { "No running worker serves this queue." }
                     } @else {
                         (data_table("workers", queue.workers.len(), "", html! {
                             tr { th { "Worker" } th { "Slots" } th { "Build" } th { "Last seen" } }

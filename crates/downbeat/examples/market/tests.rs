@@ -152,20 +152,13 @@ async fn fetching_finds_more_prices_as_the_day_goes_on() {
 }
 
 #[test]
-fn each_deployment_s_definition_has_no_problems() {
-    for deployment in [Deployment::Production, Deployment::Dev] {
-        assert!(downbeat::testing::check(definition_for(deployment)).is_ok(), "{deployment:?}");
-    }
-}
-
-#[test]
 fn in_dev_prices_are_fetched_every_five_minutes_all_day() {
     let schedules = Schedules::of(definition_for(Deployment::Dev)).unwrap();
     assert_eq!(schedules.on("fetch_prices_dev", date(2026, 11, 23)).unwrap().len(), 288);
 }
 
 #[test]
-fn each_deployment_s_definition_has_no_warnings() {
+fn each_deployment_s_definition_has_no_problems_or_warnings() {
     for deployment in [Deployment::Production, Deployment::Dev] {
         let warnings = downbeat::testing::check(definition_for(deployment)).unwrap().warnings;
         assert!(warnings.is_empty(), "{deployment:?}: {warnings:#?}");

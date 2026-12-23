@@ -40,13 +40,9 @@ fn main() {
             let (items, statements) = split(&sample);
             writeln!(out, "// sample {}\n{items}", index + 1).unwrap();
             if !statements.trim().is_empty() {
-                // `definition` is a variable when a sample calls methods on it, and otherwise the
-                // product's describing function.
-                let definition =
-                    if statements.contains("definition.") { "mut definition: Definition<Market>, " } else { "" };
                 writeln!(
                     out,
-                    "async fn sample_{}(pipeline: &mut Pipeline<Market>, {definition}server: downbeat::rpc::Client, database_url: String, date: Date) -> anyhow::Result<()> {{\n    let _ = {{\n{statements}\n    }};\n    Ok(())\n}}",
+                    "async fn sample_{}(pipeline: &mut Pipeline<Market>, server: downbeat::rpc::Client, database_url: String, date: Date) -> anyhow::Result<()> {{\n    let _ = {{\n{statements}\n    }};\n    Ok(())\n}}",
                     index + 1
                 )
                 .unwrap();

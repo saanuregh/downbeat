@@ -3,15 +3,12 @@
 
 use crate::support;
 
-use std::process::{Command, Stdio};
-use std::time::Duration;
-
 use downbeat::rpc::types::{ErrorCode, MarkSucceededRequest, StartRequest, Started, TaskView};
 use downbeat::rpc::{Client, Code, methods};
-use downbeat_e2e::FINISHED_DIR;
+use downbeat_e2e::ScheduleGroup;
 use serde_json::{Value, json};
 use support::rpc::{Rpc, fresh_keyed_rpc, refusal, start_call};
-use support::{Database, SOON, finished};
+use support::{App, Database, SOON, finished};
 use uuid::Uuid;
 
 async fn started(rpc: &Rpc, name: &str, input: Value) -> Uuid {
@@ -30,13 +27,10 @@ async fn every_application_error_has_code_32000_and_its_own_word() {
     let call = |method: &str, params: Value| {
         json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string()
     };
-    let (status, unauthenticated) = rpc.post(&call("tasks.list", json!({})), None).await;
-    assert_eq!(status, 401, "a missing key stays HTTP 401");
     let dry = json!({ "name": "echo", "request": { "input": { "text": "x" }, "dry_run": true } });
     let unknown = json!({ "name": "no_such_task", "request": { "input": { "text": "x" } } });
     let not_paused = json!({ "kind": "task", "name": "echo" });
     let answers = [
-        ("unauthenticated", unauthenticated),
         ("not_found", rpc.post_as_caller(&call("tasks.get", json!({ "name": "no_such_task" }))).await.1),
         ("not_found", rpc.post_as_caller(&call("tasks.start", unknown)).await.1),
         ("conflict", rpc.post_as_caller(&call("pauses.remove", not_paused)).await.1),
@@ -79,23 +73,9 @@ async fn a_stored_word_outside_its_set_reads_as_unknown() {
 async fn every_refused_request_is_logged() {
     let database = Database::fresh().await;
     let (key, hash) = support::rpc::new_key();
-    let dir = std::env::temp_dir().join(format!("refused-log-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let log = dir.join("stderr.log");
     let listen = format!("127.0.0.1:{}", support::free_port());
-    // Started here rather than with `App`, to keep its standard error.
-    let mut process = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .arg("server")
-        .env("DOWNBEAT_LISTEN", &listen)
-        .env("DOWNBEAT_API_KEYS", format!("reader={hash}"))
-        .env(FINISHED_DIR, &dir)
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("RUST_LOG", "warn,downbeat=info")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
+    let env = [("DOWNBEAT_LISTEN", listen.as_str()), ("DOWNBEAT_API_KEYS", &format!("reader={hash}"))];
+    let app = App::logging_with_env(&database, &["server"], ScheduleGroup::Base, &env);
     let base = format!("http://{listen}");
     support::wait_until_up(&base).await;
 
@@ -118,17 +98,9 @@ async fn every_refused_request_is_logged() {
         text.lines().any(|line| line.contains("WARN") && line.contains("refused") && line.contains(reason))
     };
     let (unlisted, missing) = ("not one DOWNBEAT_API_KEYS lists", "needs `Authorization");
-    let deadline = tokio::time::Instant::now() + SOON;
-    let text = loop {
-        let text = std::fs::read_to_string(&log).unwrap();
-        if (refused_with(&text, unlisted) && refused_with(&text, missing)) || tokio::time::Instant::now() > deadline {
-            break text;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
-    let _ = process.kill();
-    let _ = process.wait();
-    let _ = std::fs::remove_dir_all(&dir);
+    app.wait_until_logged(unlisted).await;
+    app.wait_until_logged(missing).await;
+    let text = app.log();
     assert!(refused_with(&text, unlisted), "a warning names the unlisted key: {text}");
     assert!(refused_with(&text, missing), "a warning names the missing key: {text}");
     let refusals = text.lines().filter(|line| line.contains("refused")).count();

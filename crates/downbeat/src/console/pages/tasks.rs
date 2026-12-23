@@ -46,7 +46,7 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
         (live(page.address(), "tasks-list", data_table("tasks", shown.len(), empty, html! {
             tr { th { "Task" } th { "Last run" } th { "Next" } th { "Pipeline" } th { "Queue" } }
             @for task in &shown {
-                tr data-test="task-row" {
+                tr {
                     td.text {
                         // One line: the name, its flags, then as much of the summary as fits.
                         div.lead {
