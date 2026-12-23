@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 use uuid::Uuid;
 
 use crate::console::components::{csrf_field, data_table, heading, live, live_mark, path_segment, status_badge};
@@ -56,7 +56,7 @@ struct Step {
     retry: Option<String>,
 }
 
-fn chain_body(page: &Page, view: &ChainView, unfinished: bool) -> Markup {
+fn chain_body(page: &Page, view: &ChainView, unfinished: bool) -> Html {
     let clock = page.clock();
     let now = Timestamp::now();
     let cancelled = view.cancelled_at.map(|at| {

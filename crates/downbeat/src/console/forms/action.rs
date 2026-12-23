@@ -134,7 +134,7 @@ where
 }
 
 /// Why a form's action was refused, when it was, above the form shown again.
-pub(crate) fn refusal(message: Option<&str>) -> maud::Markup {
+pub(crate) fn refusal(message: Option<&str>) -> maud::Html {
     html! {
         @if let Some(message) = message {
             div.panel.failed data-test="refused" {

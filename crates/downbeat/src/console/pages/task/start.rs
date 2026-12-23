@@ -16,7 +16,7 @@ use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 
 use super::task_path;
@@ -238,7 +238,7 @@ fn start_page(
     shown: &Shown<'_>,
     filled_from: Option<&str>,
     refused: Option<&str>,
-) -> Markup {
+) -> Html {
     let Shown { form, errors, options, key } = *shown;
     let path = task_path(&task.name);
     let fills: Vec<&str> = if form.is_empty() {
@@ -328,7 +328,7 @@ fn start_page(
 }
 
 /// A checkbox posting `true`, with a line saying what it does.
-pub(super) fn check(name: &str, checked: bool, label: &str, hint: &str) -> Markup {
+pub(super) fn check(name: &str, checked: bool, label: &str, hint: &str) -> Html {
     let id = name.replace('_', "-");
     html! {
         label for=(id.as_str()) {

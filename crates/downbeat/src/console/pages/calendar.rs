@@ -16,7 +16,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 
 use crate::console::components::{
@@ -210,7 +210,7 @@ fn rows_of(days: Vec<ScheduleDay>, clock: Clock<'_>, date: Date) -> (Vec<Row>, V
 }
 
 /// One occurrence: when, and what it became.
-fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Markup {
+fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Html {
     html! {
         tr data-test="entry" {
             td.nowrap { (clock.short_on(entry.at, date)) }
@@ -238,7 +238,7 @@ fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp
 
 /// A schedule that fires more than once in the day, as one row: its first and last time, what
 /// its occurrences became counted in words, its latest run, and a link listing each occurrence.
-fn repeated_row(repeated: &Repeated, date: Date) -> Markup {
+fn repeated_row(repeated: &Repeated, date: Date) -> Html {
     let each = with_query(&day_address(date), SCHEDULE_FIELD, Some(&repeated.schedule));
     let times = format!("{} times", repeated.count);
     let runs_shown = !repeated.runs.is_empty();
@@ -279,7 +279,7 @@ fn repeated_row(repeated: &Repeated, date: Date) -> Markup {
 }
 
 /// Moves between days: the previous and next day, any date, and back to today.
-fn day_picker(date: Date, today: Date) -> Markup {
+fn day_picker(date: Date, today: Date) -> Html {
     let (previous, next, date_text) =
         (date.yesterday().unwrap_or(date), date.tomorrow().unwrap_or(date), date.to_string());
     html! {
@@ -308,7 +308,7 @@ fn override_form(
     cursor: Option<&str>,
     typed: &Fields,
     back: Option<&str>,
-) -> Markup {
+) -> Html {
     let date_text = date.to_string();
     let chosen: BTreeSet<&str> = typed.all(SCHEDULE_FIELD).collect();
     html! {

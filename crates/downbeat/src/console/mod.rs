@@ -29,7 +29,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use maud::Markup;
+use maud::Html;
 
 use crate::operations::Operations;
 use crate::zone::IanaZone;
@@ -206,18 +206,18 @@ impl Page {
 
     /// Renders `body` inside the console's shell with `200 OK`.
     #[allow(clippy::unnecessary_wraps)]
-    pub(crate) fn ok(&self, body: Markup) -> PageResult {
+    pub(crate) fn ok(&self, body: Html) -> PageResult {
         Ok(self.render(StatusCode::OK, body))
     }
 
     /// Renders `body` inside the console's shell with `status`.
     #[allow(clippy::unnecessary_wraps)]
-    pub(crate) fn status(&self, status: StatusCode, body: Markup) -> PageResult {
+    pub(crate) fn status(&self, status: StatusCode, body: Html) -> PageResult {
         Ok(self.render(status, body))
     }
 
     /// Renders `body` directly into a [`Response`] inside the console's shell.
-    pub(crate) fn render(&self, status: StatusCode, body: Markup) -> Response {
+    pub(crate) fn render(&self, status: StatusCode, body: Html) -> Response {
         let title = self.title.as_deref().unwrap_or_else(|| self.section.title());
         layout::shell(&self.ctx, Some(self.section), title, status, body)
     }

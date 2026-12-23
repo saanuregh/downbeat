@@ -7,7 +7,7 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use super::assets::{favicon_url, keys_url, live_url, style_url};
 use super::components::{LOGO, csrf_field, failure, path_segment};
@@ -15,13 +15,7 @@ use super::{PageCtx, PageErrorKind, Section};
 
 /// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
 /// `status`; `title` names the browser tab.
-pub(super) fn shell(
-    ctx: &PageCtx,
-    current: Option<Section>,
-    title: &str,
-    status: StatusCode,
-    body: Markup,
-) -> Response {
+pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status: StatusCode, body: Html) -> Response {
     let markup = if ctx.partial {
         body
     } else {

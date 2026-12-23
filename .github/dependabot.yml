@@ -5,8 +5,10 @@ updates:
     schedule:
       interval: weekly
     groups:
-      cargo:
+      # Patches only: one breaking release would hold back every update in its pull request.
+      cargo-patches:
         patterns: ["*"]
+        update-types: ["patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
