@@ -490,16 +490,21 @@ pub(crate) async fn latest_by_date(
     (first, last): (Date, Date),
     unfinished: i64,
 ) -> sqlx::Result<Vec<(Date, DateState, Uuid)>> {
+    // Each date's latest finished run is looked up alone, so a task that runs often does not have every
+    // run of the dates read.
     let rows: Vec<(jiff_sqlx::Date, DateState, Uuid)> = sqlx::query_as(
         "SELECT for_date, status, run_id FROM (
             (SELECT for_date, status, run_id, 0 AS finished, created_at AS at FROM downbeat.run
               WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND NOT dry_run AND finished_at IS NULL
               ORDER BY created_at DESC LIMIT $4)
             UNION ALL
-            (SELECT DISTINCT ON (for_date) for_date, status, run_id, 1, finished_at FROM downbeat.run
-              WHERE task_name = $1 AND for_date BETWEEN $2 AND $3 AND finished_at IS NOT NULL
-                AND status IN ('succeeded', 'failed', 'skipped') AND NOT dry_run
-              ORDER BY for_date, finished_at DESC)
+            (SELECT $2::date + day, latest.status, latest.run_id, 1, latest.finished_at
+               FROM generate_series(0, $3::date - $2::date) AS day
+              CROSS JOIN LATERAL (
+                    SELECT status, run_id, finished_at FROM downbeat.run
+                     WHERE task_name = $1 AND for_date = $2::date + day AND finished_at IS NOT NULL
+                       AND status IN ('succeeded', 'failed', 'skipped') AND NOT dry_run
+                     ORDER BY finished_at DESC LIMIT 1) latest)
          ) dated
          ORDER BY for_date, finished, at DESC",
     )

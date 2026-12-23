@@ -18,7 +18,7 @@ use super::{CompiledSchedule, DayPlan, Occurrence, SpecialTimes, Times};
 use crate::registry::{RegisteredTask, Registry};
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScheduleOverride {
     pub(crate) schedule: String,
     pub(crate) date: Date,

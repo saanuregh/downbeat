@@ -1,20 +1,20 @@
 //! Workers: each worker's row in `worker`, kept fresh every heartbeat, and the windows in which a
 //! worker counts as seen.
-//!
-//! The windows are macros, not constants, so each statement that uses one stays one literal text.
+
+use std::time::Duration;
 
 use jiff::Timestamp;
 use sqlx::PgPool;
 
 /// A worker seen this recently is running and serves its queues: the queue views and
-/// the `no_free_worker` reason count it.
-macro_rules! seen_running {
-    () => {
-        "interval '1 minute'"
-    };
+/// the `no_free_worker` reason count it. One late heartbeat does not hide a worker, however far
+/// apart its heartbeats are.
+fn seen_running(heartbeat: Duration) -> Duration {
+    heartbeat.saturating_mul(2).max(Duration::from_secs(60))
 }
 
-/// A worker not seen for this long is gone: pruning removes its row.
+/// A worker not seen for this long is gone: pruning removes its row. A macro, not a constant, so the
+/// statement that uses it stays one literal text.
 macro_rules! seen_gone {
     () => {
         "interval '1 day'"
@@ -52,7 +52,7 @@ pub(crate) async fn remove(pool: &PgPool, worker: &str) -> sqlx::Result<()> {
 pub(crate) async fn seen_on_host(
     executor: impl sqlx::PgExecutor<'_>,
     host: &str,
-    within: std::time::Duration,
+    within: Duration,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM downbeat.worker
@@ -65,12 +65,13 @@ pub(crate) async fn seen_on_host(
     .await
 }
 
-/// The running workers: id, queues with their slots, build, and when each was last seen.
-pub(crate) async fn running(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<WorkerRow>> {
-    let rows: Vec<(String, serde_json::Value, String, jiff_sqlx::Timestamp)> = sqlx::query_as(concat!(
-        "SELECT worker_id, queues, build, last_seen_at FROM downbeat.worker WHERE last_seen_at > now() - ",
-        seen_running!()
-    ))
+/// The running workers, which send a heartbeat every `heartbeat`: id, queues with their slots, build,
+/// and when each was last seen.
+pub(crate) async fn running(executor: impl sqlx::PgExecutor<'_>, heartbeat: Duration) -> sqlx::Result<Vec<WorkerRow>> {
+    let rows: Vec<(String, serde_json::Value, String, jiff_sqlx::Timestamp)> = sqlx::query_as(
+        "SELECT worker_id, queues, build, last_seen_at FROM downbeat.worker WHERE last_seen_at > now() - $1",
+    )
+    .bind(super::interval(seen_running(heartbeat)))
     .fetch_all(executor)
     .await?;
     Ok(rows
@@ -79,23 +80,34 @@ pub(crate) async fn running(executor: impl sqlx::PgExecutor<'_>) -> sqlx::Result
         .collect())
 }
 
-/// How many running workers serve each of these queues, and the database's now, read in the same
-/// statement.
+/// How many running workers, which send a heartbeat every `heartbeat`, serve each of these queues, and the
+/// database's now, read in the same statement.
 pub(crate) async fn serving(
     executor: impl sqlx::PgExecutor<'_>,
     queues: &[&str],
+    heartbeat: Duration,
 ) -> sqlx::Result<Vec<(String, i64, Timestamp)>> {
-    let rows: Vec<(String, i64, jiff_sqlx::Timestamp)> = sqlx::query_as(concat!(
+    let rows: Vec<(String, i64, jiff_sqlx::Timestamp)> = sqlx::query_as(
         "SELECT queue.name,
                 (SELECT count(*) FROM downbeat.worker
-                  WHERE queues ? queue.name AND last_seen_at > now() - ",
-        seen_running!(),
-        "),
+                  WHERE queues ? queue.name AND last_seen_at > now() - $2),
                 now()
-           FROM (SELECT DISTINCT name FROM unnest($1::text[]) AS name) queue"
-    ))
+           FROM (SELECT DISTINCT name FROM unnest($1::text[]) AS name) queue",
+    )
     .bind(queues)
+    .bind(super::interval(seen_running(heartbeat)))
     .fetch_all(executor)
     .await?;
     Ok(rows.into_iter().map(|(queue, count, now)| (queue, count, now.to_jiff())).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_is_seen_as_running_over_one_late_heartbeat() {
+        let window = |heartbeat| seen_running(Duration::from_secs(heartbeat)).as_secs();
+        assert_eq!([window(1), window(15), window(30), window(60), window(90)], [60, 60, 60, 120, 180]);
+    }
 }

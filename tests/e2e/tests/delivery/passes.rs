@@ -68,6 +68,30 @@ async fn a_stale_delivery_is_dropped_with_an_error_in_the_log() {
     );
 }
 
+/// Records this many finished runs whose delivery is due.
+async fn owed_runs(connection: &mut sqlx::PgConnection, count: usize) {
+    let chain = Uuid::new_v4();
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'basics', 'echo')")
+        .bind(chain)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    for _ in 0..count {
+        sqlx::query(
+            "WITH h AS (INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by,
+                    chain_id, created_at, status, reason, finished_at, for_date)
+             VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now(), 'succeeded', 'Succeeded.', now(),
+                     CURRENT_DATE) RETURNING run_id)
+             INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
+        )
+        .bind(Uuid::new_v4())
+        .bind(chain)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
+}
+
 /// Records a pending event; returns its id.
 async fn pending_event(executor: impl sqlx::PgExecutor<'_>) -> i64 {
     support::pending_event(
@@ -88,26 +112,7 @@ async fn an_event_is_delivered_before_a_backlog_of_slow_finished_runs() {
     // Each finished run's callback now takes three seconds, so a batch of twenty takes a minute.
     std::fs::write(app.finished_dir.join("slow"), "").unwrap();
     let mut together = pool.begin().await.unwrap();
-    let chain = Uuid::new_v4();
-    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'basics', 'echo')")
-        .bind(chain)
-        .execute(&mut *together)
-        .await
-        .unwrap();
-    for _ in 0..25 {
-        sqlx::query(
-            "WITH h AS (INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by,
-                    chain_id, created_at, status, reason, finished_at, for_date)
-             VALUES ($1, 'echo', 'default', 0, now(), 'person', $2, now(), 'succeeded', 'Succeeded.', now(),
-                     CURRENT_DATE) RETURNING run_id)
-             INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM h",
-        )
-        .bind(Uuid::new_v4())
-        .bind(chain)
-        .execute(&mut *together)
-        .await
-        .unwrap();
-    }
+    owed_runs(&mut together, 25).await;
     let event = pending_event(&mut *together).await;
     together.commit().await.unwrap();
 
@@ -219,4 +224,70 @@ async fn an_app_with_only_the_worker_role_delivers_no_callbacks() {
     .unwrap();
     assert!(run_pending && event_pending, "(run, event) pending: ({run_pending}, {event_pending})");
     assert_eq!(std::fs::read_dir(&app.finished_dir).unwrap().count(), 0, "no callback was called");
+}
+
+// A server that stops waits for the callback it is in, not for the rest of a slow batch, which the next
+// server tells at once.
+#[tokio::test]
+async fn a_server_that_stops_leaves_the_rest_of_its_batch_due() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let app = App::with(&database, &["server"], ScheduleGroup::Base);
+    // Each callback now takes three seconds, so a batch of twenty takes a minute.
+    std::fs::write(app.finished_dir.join("slow"), "").unwrap();
+    let mut together = pool.begin().await.unwrap();
+    owed_runs(&mut together, 25).await;
+    together.commit().await.unwrap();
+    let claimed = "SELECT count(*) = 20 FROM downbeat.run_delivery WHERE deliver_after > now()";
+    eventually(pool, claimed, SOON).await;
+
+    let began = std::time::Instant::now();
+    app.stop();
+    assert!(began.elapsed() < Duration::from_secs(12), "stopped after {:?}", began.elapsed());
+    let (owed, due): (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE deliver_after <= now()) FROM downbeat.run_delivery")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(owed, due, "nothing waits five minutes");
+    assert!((1..25).contains(&owed), "the run whose callback was running is told, and not again: {owed} left");
+}
+
+// A failed callback is tried again in five minutes. Told before the alert, a recovery would close one not
+// raised yet; told after the next alert, it would close that one, which is not raised again.
+#[tokio::test]
+async fn a_task_s_overdue_and_recovered_events_are_told_in_order() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let lapse = async |event: &str, task: &str| {
+        let detail = serde_json::json!({ "event": event, "task": task, "overdue_since": "2030-01-01T00:00:00Z" });
+        let id = support::pending_event(pool, detail, "0 seconds").await;
+        let named = sqlx::query("UPDATE downbeat.audit SET task_name = $2 WHERE audit_id = $1").bind(id).bind(task);
+        named.execute(pool).await.unwrap();
+        id
+    };
+    let alert = lapse("task_overdue", "echo").await;
+    let recovery = lapse("task_recovered", "echo").await;
+    lapse("task_recovered", "shout").await;
+    let owed = async || -> Vec<i64> {
+        let ids = sqlx::query_scalar("SELECT audit_id FROM downbeat.event_delivery ORDER BY audit_id");
+        ids.fetch_all(pool).await.unwrap()
+    };
+    let pass = async || downbeat::measure::deliver_callbacks(pool, definition()).await.unwrap();
+    let failed = "UPDATE downbeat.event_delivery SET deliver_after = now() + interval '5 minutes' WHERE audit_id = $1";
+    sqlx::query(failed).bind(alert).execute(pool).await.unwrap();
+
+    pass().await;
+    assert_eq!(owed().await, [alert, recovery], "only the other task's recovery is told");
+    sqlx::query("UPDATE downbeat.event_delivery SET deliver_after = now()").execute(pool).await.unwrap();
+    pass().await;
+    assert_eq!(owed().await, [recovery], "the alert first, even when both are due");
+    sqlx::query(failed).bind(recovery).execute(pool).await.unwrap();
+    let next_alert = lapse("task_overdue", "echo").await;
+    pass().await;
+    assert_eq!(owed().await, [recovery, next_alert], "the next alert waits for the recovery before it");
+    sqlx::query("UPDATE downbeat.event_delivery SET deliver_after = now()").execute(pool).await.unwrap();
+    pass().await;
+    pass().await;
+    assert!(owed().await.is_empty());
 }

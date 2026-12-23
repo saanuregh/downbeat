@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
+use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -22,7 +23,7 @@ use super::call::{Limits, Unfinished, in_worker};
 use super::lease::{Lease, StopReason};
 use super::{DbClock, Decision, WorkerContext};
 use crate::conditions::{self, Fate, HandOverStream, History, RunFacts, SameInput};
-use crate::evaluate::{self, HandedOver, NotEvaluated};
+use crate::evaluate::{self, Evaluated, HandedOver, NotEvaluated};
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::starting::turn_key;
@@ -96,23 +97,19 @@ pub(crate) async fn prepare(
             Err(error) => return Err(Decision::database(error)),
         }
     }
-    let run_facts = RunFacts {
-        run_id: run.run_id,
-        for_date: run.for_date,
-        started_by: run.started_by,
-        schedule: run.schedule.as_deref(),
-        has_actor: run.actor.is_some(),
-        ignore_conditions: run.ignore_conditions,
-        chain_ignores_conditions,
-        timeout: run.timeout_override(),
-        turn_key: &turn,
+    // The `dates` rules and window functions the conditions call are product code too.
+    // Their questions to the database are not the run's to pay for, so the wait outlasts the longest one.
+    let deciding = decide_conditions(context, run, chain_ignores_conditions, prepared, turn, clock.now());
+    let answered_by = deadline.and_then(|deadline| deadline.checked_add(ANSWER_WITHIN));
+    let (input, fate) = match in_worker(&what, lease, answered_by, &context.shutdown.stop_running, deciding).await {
+        Ok(decided) => decided.map_err(Decision::database)?,
+        Err(unfinished) => {
+            let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
+            return Err(cut_short(context, run, &facts, unfinished));
+        }
     };
-    let now = clock.now();
-    let history = StoreHistory(&context.pool);
-    let deciding = conditions::decide(&context.registry, task, &run_facts, &prepared, now, &history);
-    let fate = answered(ANSWER_WITHIN, deciding).await.map_err(Decision::database)?;
     match fate {
-        Fate::Go => Ok(prepared.input),
+        Fate::Go => Ok(input),
         fate => {
             let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
             let mut decision = facts.decide_fate(&context.registry, &run.task_name, run.schedule.as_deref(), fate);
@@ -124,6 +121,37 @@ pub(crate) async fn prepare(
             }
             Err(decision)
         }
+    }
+}
+
+/// The work of deciding a prepared run by its conditions, for [`in_worker`]: its input and its fate.
+fn decide_conditions(
+    context: &WorkerContext,
+    run: &RunRow,
+    chain_ignores_conditions: bool,
+    prepared: Evaluated,
+    turn: String,
+    now: Timestamp,
+) -> impl FnOnce() -> sqlx::Result<(Value, Fate)> + Send + 'static {
+    let (registry, pool, run) = (Arc::clone(&context.registry), context.pool.clone(), run.clone());
+    let runtime = tokio::runtime::Handle::current();
+    move || {
+        let task = registry.task(&run.task_name).expect("the task this run was prepared for");
+        let facts = RunFacts {
+            run_id: run.run_id,
+            for_date: run.for_date,
+            started_by: run.started_by,
+            schedule: run.schedule.as_deref(),
+            has_actor: run.actor.is_some(),
+            ignore_conditions: run.ignore_conditions,
+            chain_ignores_conditions,
+            timeout: run.timeout_override(),
+            turn_key: &turn,
+        };
+        let history = StoreHistory(&pool);
+        let deciding = conditions::decide(&registry, task, &facts, &prepared, now, &history);
+        let fate = runtime.block_on(answered(ANSWER_WITHIN, deciding))?;
+        Ok((prepared.input, fate))
     }
 }
 
@@ -223,19 +251,36 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
 /// run that has begun, which is not prepared again, because no call of a run may start after that
 /// time. Skipped when the run or its chain ignores conditions, as preparing skips the window.
 #[allow(clippy::result_large_err)] // As for `prepare`.
-pub(crate) fn check_latest_start_again(
+pub(crate) async fn check_latest_start_again(
     context: &WorkerContext,
     run: &RunRow,
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
     input: &Value,
+    lease: &mut Lease,
     clock: DbClock,
 ) -> Result<(), Decision> {
-    if run.ignore_conditions || chain_ignores_conditions {
+    let has_latest_start = task.spec.start_by.is_some() || task.spec.finish_by.is_some();
+    if !has_latest_start || run.ignore_conditions || chain_ignores_conditions {
         return Ok(());
     }
     let now = clock.now();
-    match conditions::check_latest_start(&context.registry, task, run.for_date, input, run.timeout_override(), now) {
+    let deadline = Limits::of(run, task, &context.registry).deadline;
+    let (registry, input) = (Arc::clone(&context.registry), input.clone());
+    let (name, for_date, timeout) = (run.task_name.clone(), run.for_date, run.timeout_override());
+    let what = format!("checking the latest start of a run of {name}");
+    let checking = move || {
+        let task = registry.task(&name).expect("the task this run is of");
+        conditions::check_latest_start(&registry, task, for_date, &input, timeout, now)
+    };
+    let checked = match in_worker(&what, lease, deadline, &context.shutdown.stop_running, checking).await {
+        Ok(checked) => checked,
+        Err(unfinished) => {
+            let facts = super::CallFacts::new(context, task, run, now, clock.now());
+            return Err(cut_short(context, run, &facts, unfinished));
+        }
+    };
+    match checked {
         Ok(Some(reason)) => {
             let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
             Err(Decision::End(Ending::expired(reason, quietly)))

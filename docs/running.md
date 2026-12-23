@@ -46,9 +46,9 @@ downbeat takes its Postgres settings only from these two variables:
   never read.
 - A server older than Postgres 16 is refused when downbeat connects. On Postgres 16 a claim reads
   each queued run of a paused task, or of a task the claiming worker does not have, that is ahead
-  of the first run it can take; 17 and newer skip them inside the index. In a measurement, 200,000
-  such runs made a claim take about 50 ms on 16 instead of under 2 ms on 17. Use 17+ where such
-  backlogs grow large.
+  of the first run it can take; 17 and newer skip them inside the index. In measurements, 200,000
+  such runs made a claim take from 50 ms to 1 s on 16, the more scattered on disk the slower, instead
+  of under 2 ms on 17. Use 17+ where such backlogs grow large.
 - Over TLS, downbeat offers the post-quantum `X25519MLKEM768` key exchange first and falls back to a
   classical one. Postgres accepts it only from 18 on, built with OpenSSL 3.5 or newer, once
   `ssl_groups` lists it, such as `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`; with an older
@@ -93,7 +93,10 @@ console variables only to `server`.
 - **Crashes**: when a worker dies (`SIGKILL` or OOM), the reaper takes its runs back about 15 seconds
   after `Settings::lease` (default 3 min) runs out. A run whose function had not started goes back to
   the queue. One whose function had started counts a failed attempt: it runs again while the task has
-  `retries` left, and otherwise ends as failed. The default is no retries.
+  `retries` left, and otherwise ends as failed. The default is no retries. A run's
+  process, and the program of a `run_program` step, die with the worker, but processes these started do
+  not: run workers in a container or a systemd unit, which stops everything in it, so none is left
+  beside the next try.
 - **Database failover**: servers and workers go on by themselves once they can connect again. When the
   old host vanishes without closing its connections, what waited for its answer gives up after at most
   75 s of silence and logs a warning. A running function goes on as long as a heartbeat gets through

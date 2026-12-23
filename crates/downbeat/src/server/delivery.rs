@@ -3,11 +3,13 @@
 //! comes round again; a row still owed a day after its run ended (or was marked as succeeded) or its
 //! event happened is dropped with a log line. Each pass takes the two sources a batch at a time in
 //! turn, events first, so an alert never waits behind a backlog of finished runs. No transaction
-//! is held open while the product's code runs.
+//! is held open while the product's code runs. A server that stops calls nothing more and leaves the rest
+//! of its batch due at once, for the next server.
 
 use std::time::Duration;
 
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 
 use crate::definition::OnEvent;
 use crate::events::{Event, EventDelivery};
@@ -30,16 +32,16 @@ async fn call_bounded(on_event: &OnEvent, delivery: EventDelivery) -> Result<(),
         .unwrap_or_else(|_| Err(format!("on_event took longer than {} s", CALL_LIMIT.as_secs())))
 }
 
-pub(crate) async fn deliver(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+pub(crate) async fn deliver(pool: &PgPool, registry: &Registry, stop: &CancellationToken) -> sqlx::Result<()> {
     let (mut events_left, mut runs_left) = (true, true);
     for _ in 0..MAX_BATCHES_PER_TICK {
         if events_left {
-            events_left = deliver_batch::<Events>(pool, registry).await?;
+            events_left = deliver_batch::<Events>(pool, registry, stop).await?;
         }
         if runs_left {
-            runs_left = deliver_batch::<FinishedRuns>(pool, registry).await?;
+            runs_left = deliver_batch::<FinishedRuns>(pool, registry, stop).await?;
         }
-        if !events_left && !runs_left {
+        if (!events_left && !runs_left) || stop.is_cancelled() {
             break;
         }
     }
@@ -50,8 +52,9 @@ pub(crate) async fn deliver(pool: &PgPool, registry: &Registry) -> sqlx::Result<
 /// measurements.
 #[cfg(feature = "measure")]
 pub(crate) async fn deliver_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    deliver_batch::<Events>(pool, registry).await?;
-    deliver_batch::<FinishedRuns>(pool, registry).await?;
+    let stop = CancellationToken::new();
+    deliver_batch::<Events>(pool, registry, &stop).await?;
+    deliver_batch::<FinishedRuns>(pool, registry, &stop).await?;
     Ok(())
 }
 
@@ -62,22 +65,27 @@ trait Deliver: Source {
 }
 
 /// Delivers at most one `BATCH` of rows; returns `true` when the batch was full and more may wait.
-async fn deliver_batch<S: Deliver>(pool: &PgPool, registry: &Registry) -> sqlx::Result<bool> {
+async fn deliver_batch<S: Deliver>(pool: &PgPool, registry: &Registry, stop: &CancellationToken) -> sqlx::Result<bool> {
     let Some(callback) = registry.on_event.as_ref() else {
         deliveries::clear_all::<S>(pool).await?;
         return Ok(false);
     };
     let rows = deliveries::claim::<S>(pool, BATCH).await?;
     let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) == BATCH;
-    let mut delivered = Vec::with_capacity(rows.len());
+    let (mut delivered, mut not_called) = (Vec::with_capacity(rows.len()), Vec::new());
     for row in rows {
         let key = S::key(&row);
-        if S::call(callback, registry, row).await {
+        if stop.is_cancelled() {
+            not_called.push(key);
+        } else if S::call(callback, registry, row).await {
             delivered.push(key);
         }
     }
     if !delivered.is_empty() {
         deliveries::clear_batch::<S>(pool, &delivered).await?;
+    }
+    if !not_called.is_empty() {
+        deliveries::put_back::<S>(pool, &not_called).await?;
     }
     Ok(full)
 }

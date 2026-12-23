@@ -271,3 +271,12 @@ async fn a_pause_on_a_removed_schedule_can_be_resumed() {
     assert_eq!(refusal(&again), (Code::Application, Some(ErrorCode::NotFound)), "{again}");
     assert_eq!(refusal_message(&again), unknown);
 }
+
+#[tokio::test]
+async fn a_pause_with_both_an_end_and_until_resumed_is_refused() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let request = PauseRequest::new("maintenance").until("2099-01-01T00:00:00Z".parse().unwrap()).until_resumed();
+    let refused = rpc.refused(pause(PauseKind::Task, Some("echo"), request)).await;
+    assert!(refused.to_string().contains("not both"), "{refused}");
+    assert_eq!(pause_rows(&database).await, 0);
+}

@@ -17,8 +17,9 @@ use crate::zone::IanaZone;
 /// for the task's dates. `M` tells the two shapes apart and is always inferred. The setter takes
 /// the named function, and shows its name wherever the rule has an effect. A rule that reads
 /// something loaded, such as a holiday calendar, keeps it in a `static` loaded before the
-/// definition is built: a rule must not block, because it runs on async threads, sometimes while a
-/// transaction holds a lock.
+/// definition is built: a rule must not block, because it is called on async threads and while a
+/// transaction holds a lock. A schedule whose rules have not answered within five seconds is reported as
+/// one that cannot fire, and fires late, once they answer.
 ///
 /// ```
 /// use downbeat::prelude::*;

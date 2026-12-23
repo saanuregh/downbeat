@@ -25,6 +25,8 @@ pub(crate) trait Source {
     const CLAIM: &'static str;
     /// Deletes a batch of waiting rows, by their keys (`= ANY($1)`).
     const CLEAR_BATCH: &'static str;
+    /// Makes a batch of claimed rows due again, by their keys (`= ANY($1)`).
+    const PUT_BACK: &'static str;
 
     fn key(row: &Self::Row) -> Self::Key;
 }
@@ -43,6 +45,12 @@ pub(crate) async fn claim<S: Source>(pool: &PgPool, limit: i64) -> sqlx::Result<
 /// Deletes a batch of waiting rows by their keys: they need no further delivery.
 pub(crate) async fn clear_batch<S: Source>(pool: &PgPool, keys: &[S::Key]) -> sqlx::Result<()> {
     sqlx::query(S::CLEAR_BATCH).bind(keys).execute(pool).await?;
+    Ok(())
+}
+
+/// Makes a batch of claimed rows due again by their keys: nothing was called for them.
+pub(crate) async fn put_back<S: Source>(pool: &PgPool, keys: &[S::Key]) -> sqlx::Result<()> {
+    sqlx::query(S::PUT_BACK).bind(keys).execute(pool).await?;
     Ok(())
 }
 
@@ -66,6 +74,7 @@ impl Source for FinishedRuns {
     // the row ahead, so a row still ahead is one nothing has touched since.
     const CLEAR_BATCH: &'static str =
         "DELETE FROM downbeat.run_delivery WHERE run_id = ANY($1) AND deliver_after > now()";
+    const PUT_BACK: &'static str = "UPDATE downbeat.run_delivery SET deliver_after = now() WHERE run_id = ANY($1)";
 
     fn key(row: &ClaimedRun) -> Uuid {
         row.row.run_id
@@ -96,14 +105,23 @@ impl Source for Events {
     type Row = EventRow;
     type Key = i64;
     const CLEAR_ALL: &'static str = "DELETE FROM downbeat.event_delivery";
-    const CLAIM: &'static str = "WITH due AS (
+    // A task's overdue and recovered events are told in order, each only once the ones before it are
+    // told or dropped: they share an alert, which the older one told last would leave open or closed wrongly.
+    const CLAIM: &'static str = "WITH lapses AS MATERIALIZED (
+            SELECT a.audit_id, row_number() OVER (PARTITION BY a.task_name ORDER BY a.audit_id) AS place
+              FROM downbeat.event_delivery owed JOIN downbeat.audit a ON a.audit_id = owed.audit_id
+             WHERE a.detail->>'event' IN ('task_overdue', 'task_recovered')),
+        due AS (
             UPDATE downbeat.event_delivery SET deliver_after = now() + interval '5 minutes'
-             WHERE audit_id IN (SELECT audit_id FROM downbeat.event_delivery WHERE deliver_after <= now()
+             WHERE audit_id IN (SELECT audit_id FROM downbeat.event_delivery
+                                 WHERE deliver_after <= now()
+                                   AND audit_id NOT IN (SELECT audit_id FROM lapses WHERE place > 1)
                                  ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
             RETURNING audit_id)
         SELECT a.audit_id, a.at, a.detail, a.at < now() - interval '1 day' AS stale
           FROM downbeat.audit a JOIN due ON due.audit_id = a.audit_id";
     const CLEAR_BATCH: &'static str = "DELETE FROM downbeat.event_delivery WHERE audit_id = ANY($1)";
+    const PUT_BACK: &'static str = "UPDATE downbeat.event_delivery SET deliver_after = now() WHERE audit_id = ANY($1)";
 
     fn key(row: &EventRow) -> i64 {
         row.audit_id

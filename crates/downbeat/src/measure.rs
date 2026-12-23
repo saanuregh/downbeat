@@ -2,6 +2,7 @@
 //! the measurement in `tests/e2e/tests/measure.rs` and by tests of single engine steps and query
 //! plans; not part of the public API.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::types::{QueuedBecause, RunStatus};
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 use crate::definition::Definition;
 use crate::registry::Registry;
+use crate::server::decisions::Decisions;
 use crate::store::claim::{self, Counts, Held, Requeue, Requeued};
 use crate::store::ending::{self, Ending};
 use crate::store::{report, runs};
@@ -30,7 +32,8 @@ pub async fn claim(
 /// Engine steps with the registry built once, as a running process holds it, so a measurement
 /// times the step and not the building of the registry.
 pub struct Engine {
-    registry: Registry,
+    registry: Arc<Registry>,
+    decisions: Decisions,
 }
 
 impl std::fmt::Debug for Engine {
@@ -41,13 +44,13 @@ impl std::fmt::Debug for Engine {
 
 impl Engine {
     pub fn new<S>(definition: Definition<S>) -> sqlx::Result<Engine> {
-        Ok(Engine { registry: registry(definition)? })
+        Ok(Engine { registry: Arc::new(registry(definition)?), decisions: Decisions::default() })
     }
 
     /// One pass of firing the due schedules, as the server runs it every `poll`.
     pub async fn fire_due(&self, pool: &PgPool) -> sqlx::Result<()> {
         let build = crate::worker::build_id();
-        crate::server::fire::fire_due(pool, &self.registry, &build).await
+        crate::server::fire::fire_due(pool, &self.registry, &self.decisions, &build).await
     }
 
     /// Ends a claimed run as succeeded, as a worker records a function that returned. False when
@@ -196,9 +199,7 @@ pub async fn register_schedules_as_build<S>(
 
 /// One pass of firing the definition's due schedules, as the server runs it every `poll`.
 pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
-    let registry = registry(definition)?;
-    let build = crate::worker::build_id();
-    crate::server::fire::fire_due(pool, &registry, &build).await
+    Engine::new(definition)?.fire_due(pool).await
 }
 
 /// What Postgres plans for each of the daily report's lists of runs between the two days in this

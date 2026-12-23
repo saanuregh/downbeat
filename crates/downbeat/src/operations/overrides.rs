@@ -56,9 +56,12 @@ pub(crate) async fn add_override(
         return Err(Error::BadRequest("name at least one schedule".to_owned()));
     }
     let mut effects = Vec::new();
-    let names: Vec<&str> = request.schedules.iter().map(String::as_str).collect();
+    // A name given twice is one schedule, whose rules are asked once.
+    let mut given = std::collections::HashSet::new();
+    let mut names: Vec<&str> = request.schedules.iter().map(String::as_str).collect();
+    names.retain(|name| given.insert(*name));
     let all_overrides = overrides::in_range(&ops.pool, &names, request.date, request.date).await?;
-    for name in &request.schedules {
+    for name in &names {
         let schedule = known_schedule(&ops.registry, name)?;
         let (before, _) =
             plan::plan_for(&ops.registry, schedule, &all_overrides, request.date).map_err(Error::RuleFailed)?;
@@ -69,13 +72,11 @@ pub(crate) async fn add_override(
     if mode == Mode::Preview {
         return Ok(Acted::preview(effects, Vec::new()));
     }
-    let mut schedule_names = request.schedules.clone();
-    schedule_names.sort_unstable();
-    schedule_names.dedup();
+    names.sort_unstable();
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let mut ids = Vec::new();
-    for name in &schedule_names {
+    for name in names {
         let id = overrides::save(&mut transaction, name, request.date, &request.note, by).await?;
         ids.push(id);
         // Saving an override marks the schedule due, so its next time is worked out again.

@@ -60,7 +60,7 @@ impl StartRequest {
 pub struct PauseRequest {
     /// Why, for the people who see the pause.
     pub note: String,
-    /// When the pause ends. Required unless `until_resumed`.
+    /// When the pause ends. Required unless `until_resumed`; refused beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
     /// Default `false`.
@@ -70,7 +70,7 @@ pub struct PauseRequest {
 
 impl PauseRequest {
     /// A pause with this note. Give it an end with [`PauseRequest::until`] or
-    /// [`PauseRequest::until_resumed`]; the server refuses one with neither.
+    /// [`PauseRequest::until_resumed`]; the server refuses one with neither or both.
     pub fn new(note: impl Into<String>) -> Self {
         PauseRequest { note: note.into(), until: None, until_resumed: false }
     }

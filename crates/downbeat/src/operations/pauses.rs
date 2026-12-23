@@ -27,6 +27,11 @@ pub(crate) async fn pause(
                 .to_owned(),
         ));
     }
+    if request.until.is_some() && request.until_resumed {
+        return Err(Error::BadRequest(
+            "give the pause either an end time with `until` or `until_resumed`, not both".to_owned(),
+        ));
+    }
     if let Some(until) = request.until
         && !crate::store::in_future(&ops.pool, until).await?
     {

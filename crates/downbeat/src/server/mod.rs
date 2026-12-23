@@ -2,6 +2,7 @@
 //! tasks, and serves the RPC.
 
 pub(crate) mod backfill;
+pub(crate) mod decisions;
 pub(crate) mod delivery;
 pub(crate) mod fire;
 mod health;
@@ -18,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::periodic::every;
 use crate::registry::Registry;
 use crate::store::{ANSWER_WITHIN, answered, runs};
+use decisions::Decisions;
 
 /// How often schedules are registered again, which keeps them from being treated as gone.
 const REGISTER_EVERY: Duration = Duration::from_secs(60);
@@ -42,10 +44,12 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
             })
         }),
         ("firing schedules", tick, |context| {
-            Box::pin(async move { fire::fire_due(&context.pool, &context.registry, &context.build).await })
+            Box::pin(async move {
+                fire::fire_due(&context.pool, &context.registry, &context.decisions, &context.build).await
+            })
         }),
         ("delivering to on_event", tick, |context| {
-            Box::pin(async move { delivery::deliver(&context.pool, &context.registry).await })
+            Box::pin(async move { delivery::deliver(&context.pool, &context.registry, &context.stop).await })
         }),
         ("driving backfills", tick, |context| {
             Box::pin(async move { backfill::drive(&context.pool, &context.registry).await })
@@ -54,7 +58,13 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
             Box::pin(async move { watch::watch_once(&context.pool, &context.registry).await })
         }),
     ];
-    let context = Arc::new(LoopContext { pool: pool.clone(), registry: Arc::clone(&registry), build });
+    let context = Arc::new(LoopContext {
+        pool: pool.clone(),
+        registry: Arc::clone(&registry),
+        build,
+        stop: stop.clone(),
+        decisions: Decisions::default(),
+    });
     let mut loops = tokio::task::JoinSet::new();
     for (what, period, step) in steps {
         let context = Arc::clone(&context);
@@ -87,6 +97,8 @@ struct LoopContext {
     pool: PgPool,
     registry: Arc<Registry>,
     build: String,
+    stop: CancellationToken,
+    decisions: Decisions,
 }
 
 type Step = fn(Arc<LoopContext>) -> BoxFuture<'static, sqlx::Result<()>>;

@@ -84,9 +84,10 @@ pub enum Event {
         /// The last dropped occurrence.
         last: Timestamp,
     },
-    /// Creating a schedule's run failed; it is tried again a minute later.
+    /// A schedule could not fire: a rule failed or has not answered, or its run could not be created. It is
+    /// tried again within a minute.
     ScheduleFailed {
-        /// The schedule whose run could not be created.
+        /// The schedule that could not fire.
         schedule: String,
         /// Why it failed.
         error: String,

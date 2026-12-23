@@ -17,7 +17,8 @@ const BATCH: i64 = 500;
 /// Rows removed per statement from each auxiliary table, keeping every delete well under the
 /// statement timeout.
 const AUX_BATCH: i64 = 5_000;
-/// How long one pass may keep deleting. Measured at about 7,500 chains a second, a pass
+/// How long one pass may keep deleting. Each batch looks through every chain old enough to go, so a
+/// long backlog goes slowest: measured at about 500 chains a second with 1,500,000 waiting. A pass still
 /// keeps up with far more than the tens of thousands of runs a day the engine is sized for, and
 /// whatever is left waits for the next pass.
 const PASS_BUDGET: Duration = Duration::from_secs(300);

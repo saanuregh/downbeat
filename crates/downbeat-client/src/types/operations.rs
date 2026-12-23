@@ -46,7 +46,7 @@ pub struct QueueView {
     pub queued_because: BTreeMap<QueuedBecause, i64>,
     /// How long its longest-waiting run has waited, in seconds; `None` when none waits.
     pub longest_wait_seconds: Option<i64>,
-    /// Workers seen in the last minute.
+    /// Workers seen in the last minute, or within two heartbeats when that is longer.
     pub workers: Vec<WorkerView>,
     /// The queue's pause, when it is paused.
     pub paused: Option<PauseView>,

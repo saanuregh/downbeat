@@ -63,6 +63,34 @@ fn loaded_until_tomorrow(date: Date) -> bool {
     true
 }
 
+static RULE_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keeps `takes_a_day_rule_waits`'s rule from answering until dropped, as a test that fails does too.
+#[derive(Debug)]
+pub struct HeldRule(());
+
+impl HeldRule {
+    #[must_use]
+    pub fn hold() -> HeldRule {
+        RULE_WAITS.store(true, std::sync::atomic::Ordering::SeqCst);
+        HeldRule(())
+    }
+}
+
+impl Drop for HeldRule {
+    fn drop(&mut self) {
+        RULE_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `takes_a_day_rule_waits`'s rule: true, once no [`HeldRule`] holds it.
+fn waits_while_told(_date: Date) -> bool {
+    while RULE_WAITS.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
 /// `on_the_clock_rule_panics`'s rule.
 fn the_rule_panics(_date: Date) -> bool {
     panic!("the rule panics on purpose")
@@ -139,6 +167,21 @@ pub async fn waits_for_the_next_time(_run: Run) -> TaskResult<()> {
     if told("ready") { Ok(()) } else { not_ready("the file is not there yet") }
 }
 
+/// `has_a_slow_date`'s rule: true, but answers only once the test's `slow_rule` is gone, or after two minutes.
+fn slow_while_told(_date: Date) -> bool {
+    let began = std::time::Instant::now();
+    while told("slow_rule") && began.elapsed() < 2.minutes() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+/// Has a dates rule a test makes slow, then a question to the database, and a second to run in.
+#[task]
+pub async fn has_a_slow_date(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 /// `waits_for_the_next_time`'s `ready_by`: the end of the day, or a second after midnight once the
 /// test puts `cut_off_passed` beside its app's finished runs.
 pub fn ready_by_unless_told(date: Date) -> civil::DateTime {
@@ -194,9 +237,11 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
     if RULES.contains(&schedules) {
         panicking.dates(panics_on_purpose);
     }
-    // Fires at 03:00 only, which no test waits for; its input is a date.
+    let waits = all_day().with_input(downbeat::date!("2030-01-08")).label("rule_waits").on(waits_while_told);
     pipeline
         .task(takes_a_day)
+        .schedule(schedules.when_in(FIRING, waits))
+        // Fires at 03:00 only, which no test waits for; its input is a date.
         .schedule(schedules.when_in(RULES, at_three().with_input(downbeat::date!("2030-01-07")).label("on_a_date")));
     // Each makes a run at midnight whose window the schedule sets: one sets none, and two must
     // start by the end of the day, one of them quietly.
@@ -224,6 +269,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .if_not_ready_wait(1.hours())
         .schedule(schedules.when_in(FIRING, midnight().label("first_hourly_look")))
         .schedule(schedules.when_in(FIRING, daily_at(time!("00:01")).label("second_hourly_look")));
+    pipeline.task(has_a_slow_date).dates(slow_while_told).latest_date_only().timeout(1.seconds());
     // Its task has only the 31sts, so a backfill over a range has few dates.
     pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
     pipeline

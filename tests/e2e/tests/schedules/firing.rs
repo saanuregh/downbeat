@@ -214,7 +214,7 @@ async fn a_changed_time_due_while_no_server_ran_fires_once() {
 #[tokio::test]
 async fn a_firing_pass_ends_even_when_firing_takes_longer_than_the_schedules_interval() {
     use std::sync::atomic::Ordering;
-    // Firing 60 schedules takes about 1.8 s, longer than their one-second interval, so the first
+    // Firing 60 schedules takes about 3 s, longer than their one-second interval, so the first
     // ones fired are due again before the pass reaches the last.
     downbeat_e2e::measured::SLOW_SCHEDULES.store(60, Ordering::Relaxed);
     let database = Database::fresh().await;

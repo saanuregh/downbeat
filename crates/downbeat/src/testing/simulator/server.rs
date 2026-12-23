@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
 
 use super::Simulator;
 use super::engine::ActiveBackfill;
@@ -13,6 +12,7 @@ use crate::events::Event;
 use crate::overdue;
 use crate::registry::RegisteredTask;
 use crate::rpc::types::{BackfillState, PauseKind, QueuedBecause, RunStatus, StartedBy};
+use crate::schedule::ScheduledRun;
 use crate::schedule::firing::{self, Fired};
 use crate::schedule::plan;
 use crate::store::runs::{Created, NewRun};
@@ -39,7 +39,7 @@ impl Simulator {
                 self.overrides.iter().filter(|o| o.schedule == name).cloned().collect();
             let fired = firing::fire(&self.registry, &schedule, &own_overrides, paused, watermark, self.now);
             let fired = match &fired.run {
-                Some((occurrence, for_date)) => match self.create_scheduled_run(&schedule, occurrence, *for_date) {
+                Some(run) => match self.create_scheduled_run(&schedule, run) {
                     Ok(()) => fired,
                     Err(error) => Fired::could_not_fire(watermark, self.now, error),
                 },
@@ -59,19 +59,18 @@ impl Simulator {
     fn create_scheduled_run(
         &mut self,
         schedule: &crate::schedule::CompiledSchedule,
-        occurrence: &crate::schedule::Occurrence,
-        for_date: Date,
+        run: &ScheduledRun,
     ) -> Result<(), String> {
         let task = self.registry.task_of(schedule)?;
         let work = task.spec.keyed(schedule.input.clone(), false)?;
-        let this = (schedule.name.clone(), occurrence.at);
+        let this = (schedule.name.clone(), run.occurrence.at);
         if schedule.unless_already_done
-            && let Some(by) = answered(self.successes.at(self.now).done_for(schedule.task, &work.hash, for_date))
+            && let Some(by) = answered(self.successes.at(self.now).done_for(schedule.task, &work.hash, run.for_date))
         {
             self.record_no_run(this, by, SimNoRunBecause::AlreadyDone, None);
             return Ok(());
         }
-        let new = NewRun::scheduled(&self.registry, schedule, occurrence, work, for_date)?;
+        let new = NewRun::scheduled(&self.registry, schedule, run, work)?;
         let Created::Joined { run_id, taken_from, .. } = self.enqueue_run(new) else { return Ok(()) };
         match taken_from.map(|earlier| (earlier.schedule, earlier.due_at)) {
             Some(earlier) if earlier == this => {}
