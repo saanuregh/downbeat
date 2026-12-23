@@ -245,16 +245,6 @@ pub(crate) fn summary(row: &RunRow) -> RunSummary {
     }
 }
 
-/// [`summary`], for any run: an unfinished one says only that it is queued or running, since why it waits
-/// costs more reads.
-pub(crate) fn brief(run: &RunRow) -> RunSummary {
-    if run.finished_at.is_some() {
-        summary(run)
-    } else {
-        RunSummary { reason: reasons::unfinished(run.status).to_owned(), ..summary(run) }
-    }
-}
-
 /// The facts of a finished run that say whether it needs attention.
 pub(crate) struct Finished<'a> {
     pub(crate) status: RunStatus,

@@ -1,17 +1,17 @@
 //! The board's rows: a pipeline's schedules, the times of each and what they became, the tasks that
 //! start after it, and those that are off.
 
-use jiff::civil::{Date, Time};
+use jiff::civil::Date;
 use maud::{Html, html};
 use uuid::Uuid;
 
 use super::super::{ROW_FIELD, SCHEDULE_FIELD, Show, View, retry, row_id, run_result, why};
 use super::{Day, FORM, Line, Ticked, latest};
-use crate::console::components::{breakable, duration, path_segment, short_name, status_badge, with_query};
+use crate::console::components::{breakable, duration, path_segment, status_badge, with_query};
+use crate::console::pages::runs::runs_of_day;
 use crate::describe::link_words;
 use crate::registry::FollowOn;
 use crate::rpc::types::{RunStatus, ScheduleDayState};
-use crate::schedule::times::resolve;
 use crate::store::chains::RunBeside;
 
 /// A pipeline's schedules: those that run or a person turned off as rows, then those a rule turns off,
@@ -214,7 +214,7 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             if others > 0 {
                 let badge = status_badge(outcome.status, Some(others));
                 parts.push(if outcome.status == RunStatus::Failed {
-                    html! { a href=(failures_path(&line.day.task, day)) data-test="failures" title="The task's failed runs that day" { (badge) } }
+                    html! { a href=(runs_of_day(day.zone, &line.day.task, RunStatus::Failed, day.date)) data-test="failures" title="The task's failed runs that day" { (badge) } }
                 } else {
                     badge
                 });
@@ -250,25 +250,17 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
     }
 }
 
+/// A person as a row names them: without their email's domain.
+fn short_name(who: &str) -> &str {
+    who.split('@').next().unwrap_or_default()
+}
+
 /// Retries this run of `what`, coming back to the row of `schedule`.
 fn retry_button(run: Uuid, schedule: &str, what: &str) -> Html {
     html! {
         button form=(FORM) formaction=(retry::address(run)) name=(ROW_FIELD) value=(schedule) data-test="retry"
             aria-label=(format!("Retry {what}…")) { "Retry…" }
     }
-}
-
-/// The task's failed runs of the day on the runs page, which has them by when they finished.
-fn failures_path(task: &str, day: Day<'_>) -> String {
-    let start_of = |date: Date| {
-        let start = resolve(day.zone, date.to_datetime(Time::MIN));
-        day.zone.local(start).strftime("%Y-%m-%dT%H:%M").to_string()
-    };
-    let path = with_query("/runs", "task", Some(task));
-    let path = with_query(&path, "status", Some(RunStatus::Failed.as_str()));
-    let path = with_query(&path, "from", Some(&start_of(day.date)));
-    let next = day.date.tomorrow().ok().map(start_of);
-    with_query(&path, "to", next.as_deref())
 }
 
 /// A task that starts after `schedule`'s: on what condition, and what it became.
