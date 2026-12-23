@@ -192,6 +192,22 @@ async fn a_run_started_without_children_starts_none_when_it_ends() {
 }
 
 #[tokio::test]
+async fn a_retry_preview_says_a_failed_run_was_already_retried() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let first = rpc.start_task("panics", ()).await.run_id();
+    finished(&database.pool, first, SOON).await;
+    let effects = rpc.retry_preview(first).await.unwrap().effects;
+    assert!(!effects.join(" ").contains("already retried"), "{effects:?}");
+
+    let retried = rpc.retry(first).await.unwrap();
+    finished(&database.pool, retried, SOON).await;
+    let effects = rpc.retry_preview(first).await.unwrap().effects;
+    assert_eq!(effects[0], format!("It was already retried by {}: failed.", support::rpc::LOCAL));
+    let effects = rpc.retry_preview(retried).await.unwrap().effects;
+    assert!(!effects.join(" ").contains("already retried"), "nobody retried the retry: {effects:?}");
+}
+
+#[tokio::test]
 async fn a_retry_is_refused_while_the_task_has_an_unfinished_run_in_the_chain() {
     let (database, rpc) = fresh_local_rpc().await;
     let first = rpc.start_task("panics", ()).await.run_id();

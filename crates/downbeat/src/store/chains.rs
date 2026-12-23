@@ -92,7 +92,8 @@ pub(crate) struct RunBeside {
     pub(crate) at: Timestamp,
 }
 
-/// Each task's latest run in the chain of each of these runs, an unfinished one first.
+/// Each task's latest run in the chain of each of these runs, an unfinished one first, and one that did no
+/// work last, so that a retry that was skipped, cancelled or expired hides no failure.
 #[cfg(feature = "console")]
 pub(crate) async fn runs_beside(executor: impl sqlx::PgExecutor<'_>, run_ids: &[Uuid]) -> sqlx::Result<Vec<RunBeside>> {
     sqlx::query_as(
@@ -100,7 +101,8 @@ pub(crate) async fn runs_beside(executor: impl sqlx::PgExecutor<'_>, run_ids: &[
                 asked.run_id AS beside, r.task_name, r.run_id, r.status, coalesce(r.finished_at, r.created_at) AS at
            FROM downbeat.run asked JOIN downbeat.run r ON r.chain_id = asked.chain_id
           WHERE asked.run_id = ANY($1)
-          ORDER BY asked.run_id, r.task_name, r.finished_at IS NULL DESC, coalesce(r.finished_at, r.created_at) DESC",
+          ORDER BY asked.run_id, r.task_name, r.status IN ('skipped', 'cancelled', 'expired'), r.finished_at IS NULL DESC,
+                   coalesce(r.finished_at, r.created_at) DESC",
     )
     .bind(run_ids)
     .fetch_all(executor)

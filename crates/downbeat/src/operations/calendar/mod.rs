@@ -6,8 +6,6 @@
 //! as does another for the schedules turned off on the date ([`ended_early`]), whatever the page.
 
 mod cursors;
-#[cfg(feature = "console")]
-pub(crate) mod manual;
 mod outcomes;
 
 use std::cmp::Reverse;

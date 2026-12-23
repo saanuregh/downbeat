@@ -1,7 +1,6 @@
 //! The board: a day's schedules under their pipelines, in the order the definition writes them. A row
 //! has the schedule's times, what they became, and the tasks that start after it, which open under
-//! it with what each became in the chain of the schedule's latest run. A run a person started shows beside
-//! its schedule and counts for nothing else. Schedules a rule turns off
+//! it with what each became in the chain of the schedule's latest run. Schedules a rule turns off
 //! are folded to one line a pipeline; one a person turned off keeps its row, with who did and why.
 //!
 //! The ticks and buttons belong to one form ([`turn_off_form`]) by its id, as a form cannot hold
@@ -22,11 +21,11 @@ use super::{DATE_FIELD, FIND_FIELD, SCHEDULE_FIELD, Show, View};
 use crate::console::Page;
 use crate::console::components::{CURSOR, Clock, csrf_field, pager, with_query};
 use crate::console::forms::action::NOTE_FIELD;
-use crate::operations::calendar::manual::{self, Manual};
 use crate::operations::{Error, Operations, calendar, chains, overrides};
 use crate::registry::FollowOn;
 use crate::rpc::types::{OverrideView, PageRequest, RunStatus, RunSummary, ScheduleDay, ScheduleDayState};
 use crate::store::chains::RunBeside;
+use crate::zone::IanaZone;
 
 /// The most schedules on one page of the board, and overrides read for them: the most a list answers.
 const MOST: u32 = 200;
@@ -57,8 +56,6 @@ struct Line<'a> {
     /// Set when a person turned the date off for it.
     turned_off: Option<OverrideView>,
     follow_ons: Vec<(FollowOn<'a>, Option<RunBeside>)>,
-    /// The runs a person started beside it, which are none of its occurrences.
-    manual: Option<Manual>,
 }
 
 impl<'a> Board<'a> {
@@ -70,11 +67,8 @@ impl<'a> Board<'a> {
         let leading: Vec<Uuid> =
             found.items.iter().filter(|day| leads_on(&day.task)).filter_map(|day| Some(latest(day)?.run_id)).collect();
         let names: Vec<&str> = found.items.iter().map(|day| day.schedule.as_str()).collect();
-        let (turned_off, runs, manual) = tokio::try_join!(
-            overrides::on_date(ops, date, &names),
-            chains::runs_beside(ops, &leading),
-            manual::on_date(ops, date)
-        )?;
+        let (turned_off, runs) =
+            tokio::try_join!(overrides::on_date(ops, date, &names), chains::runs_beside(ops, &leading))?;
         let mut turned_off: HashMap<String, OverrideView> =
             turned_off.into_iter().map(|item| (item.schedule.clone(), item)).collect();
         let mut beside: HashMap<Uuid, HashMap<String, RunBeside>> = HashMap::new();
@@ -98,13 +92,7 @@ impl<'a> Board<'a> {
                             (follow_on, run)
                         })
                         .collect();
-                    lines.push(Line {
-                        schedule,
-                        turned_off: turned_off.remove(schedule),
-                        day,
-                        follow_ons,
-                        manual: manual.get(schedule).copied(),
-                    });
+                    lines.push(Line { schedule, turned_off: turned_off.remove(schedule), day, follow_ons });
                 }
             }
             if !lines.is_empty() {
@@ -132,7 +120,7 @@ impl<'a> Board<'a> {
         let counts = Show::EACH.map(|show| (show, count(show)));
         let mut groups = found;
         for (_, lines) in &mut groups {
-            lines.retain(|line| line.is_shown(view.show));
+            lines.retain(|line| line.is_shown(view.show) || line.is_row_of(view));
         }
         groups.retain(|(_, lines)| !lines.is_empty());
         let shown: Vec<&str> = groups
@@ -147,6 +135,7 @@ impl<'a> Board<'a> {
             now: self.read_at,
             clock: page.clock(),
             address: &view.address(Some(self.date)),
+            zone: page.zone(),
         };
         html! {
             (self.bar(view, counts))
@@ -264,6 +253,7 @@ struct Day<'a> {
     clock: Clock<'a>,
     /// Its board as it is seen now.
     address: &'a str,
+    zone: &'a IanaZone,
 }
 
 impl Day<'_> {
@@ -294,6 +284,11 @@ impl Line<'_> {
             Show::Failed => self.failed(),
             Show::Off => !self.can_turn_off(),
         }
+    }
+
+    /// Whether it was just acted on, so that it stays in view.
+    fn is_row_of(&self, view: &View) -> bool {
+        view.row.as_deref() == Some(self.schedule)
     }
 
     /// Why a rule turns its date off, when one does and no person did.

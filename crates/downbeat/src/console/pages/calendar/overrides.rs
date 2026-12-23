@@ -58,8 +58,8 @@ async fn turn_off(ctx: PageCtx, fields: Fields) -> PageResult {
     Ok(act_or_form(&page, &action, &fields, run, move |_| day, board).await)
 }
 
-/// The board again, with what was ticked and why turning those off was `refused` when it was.
-async fn board_again(
+/// The board again, with what was ticked and why the action was `refused` when it was.
+pub(super) async fn board_again(
     page: &Page,
     date: Date,
     view: &View,
@@ -71,7 +71,7 @@ async fn board_again(
         Ok(board) => board,
         // The ticks and the note still stay on the page, to try again.
         Err(error) => {
-            tracing::warn!(%error, "could not read the calendar again for a refused override");
+            tracing::warn!(%error, "could not read the calendar again");
             Board::unread(date)
         }
     };

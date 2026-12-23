@@ -330,38 +330,3 @@ pub async fn seed_retry(pool: &PgPool, of: Uuid, actor: &str, status: RunStatus)
     .await
     .unwrap()
 }
-
-/// A finished run of `task` that no schedule started, to put straight into the table with [`seed_start`].
-#[derive(Clone, Copy)]
-pub struct Start<'a> {
-    pub task: &'a str,
-    /// The schedule it was a Run now of.
-    pub schedule: Option<&'a str>,
-    /// `person` or `client`.
-    pub by: &'a str,
-    pub dry_run: bool,
-    pub status: RunStatus,
-}
-
-/// Puts this run, made at `at` and finished a minute later, into a chain of its own. Answers its id.
-pub async fn seed_start(pool: &PgPool, start: Start<'_>, at: Timestamp) -> Uuid {
-    sqlx::query_scalar(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
-                    VALUES (gen_random_uuid(), 'clock', $1) RETURNING chain_id)
-         INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, actor, schedule, dry_run, chain_id,
-                                   for_date, status, reason, created_at, started_at, finished_at)
-         SELECT gen_random_uuid(), $1, 'default', $2, $3, 'asha@example.com', $4, $5, chain_id,
-                ($2 AT TIME ZONE 'UTC')::date, $6, initcap($6) || '.', $2, $2, $2 + interval '1 minute'
-           FROM c
-         RETURNING run_id",
-    )
-    .bind(start.task)
-    .bind(at.to_sqlx())
-    .bind(start.by)
-    .bind(start.schedule)
-    .bind(start.dry_run)
-    .bind(start.status.as_str())
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}

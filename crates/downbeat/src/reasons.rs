@@ -467,6 +467,12 @@ pub(crate) fn expired(
     format!("Expired: due at {}, not started by {} ({why}).", due.strftime(time), expires.strftime(time))
 }
 
+/// That a run was retried before, and what came of the latest retry.
+pub(crate) fn already_retried(by: Option<&str>, status: RunStatus) -> String {
+    let by = by.map_or_default(|who| format!(" by {who}"));
+    format!("It was already retried{by}: {status}.")
+}
+
 pub(crate) fn joined(run_id: Uuid) -> String {
     format!("Joined run {}, which was already queued or running for the same work.", short(run_id))
 }

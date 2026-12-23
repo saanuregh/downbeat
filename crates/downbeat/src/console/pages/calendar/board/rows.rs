@@ -1,16 +1,17 @@
 //! The board's rows: a pipeline's schedules, the times of each and what they became, the tasks that
-//! start after it, the runs a person started beside it, and those that are off.
+//! start after it, and those that are off.
 
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 use maud::{Html, html};
+use uuid::Uuid;
 
-use super::super::{MANUAL, SCHEDULE_FIELD, Show, View, run_result, why};
+use super::super::{ROW_FIELD, SCHEDULE_FIELD, Show, View, retry, row_id, run_result, why};
 use super::{Day, FORM, Line, Ticked, latest};
-use crate::console::components::{breakable, duration, path_segment, status_badge, with_query};
+use crate::console::components::{breakable, duration, path_segment, short_name, status_badge, with_query};
 use crate::describe::link_words;
-use crate::operations::calendar::manual::Manual;
 use crate::registry::FollowOn;
 use crate::rpc::types::{RunStatus, ScheduleDayState};
+use crate::schedule::times::resolve;
 use crate::store::chains::RunBeside;
 
 /// A pipeline's schedules: those that run or a person turned off as rows, then those a rule turns off,
@@ -32,13 +33,13 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
                 details.none open[narrowed] {
                     summary {
                         b { (pipeline) }
-                        span.muted { @if total > 1 { "all " (total) " " } "off · " (manual_folded(&off)) (why_off(&off, day.date)) }
+                        span.muted { @if total > 1 { "all " (total) " " } "off · " (why_off(&off, day.date)) }
                     }
-                    (off_table(&off, day))
+                    (off_table(&off))
                 }
             } @else {
                 input.tick type="checkbox" hidden data-ticks aria-label=(format!("Tick every schedule of {pipeline}"));
-                details open[narrowed || !view.folded] {
+                details open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
                     summary {
                         span.name {
                             b { (pipeline) }
@@ -49,12 +50,12 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
                     table.rows aria-label=(pipeline) {
                         (columns())
                         thead { tr { th { "Tick" } th { "Schedule" } th { "When" } th { "What happened" } } }
-                        @for line in &rows { (row(line, day, ticked, opens(line))) }
+                        @for line in &rows { (row(line, day, ticked, opens(line) || line.is_row_of(view))) }
                     }
                     @if !off.is_empty() {
                         details.off open[narrowed] {
-                            summary { (off.len()) " off · " (manual_folded(&off)) (why_off(&off, day.date)) }
-                            (off_table(&off, day))
+                            summary { (off.len()) " off · " (why_off(&off, day.date)) }
+                            (off_table(&off))
                         }
                     }
                 }
@@ -87,16 +88,13 @@ fn why_off(off: &[&Line<'_>], date: Date) -> String {
     }
 }
 
-fn off_table(off: &[&Line<'_>], day: Day<'_>) -> Html {
+fn off_table(off: &[&Line<'_>]) -> Html {
     html! {
         table aria-label="Schedules that are off" {
             @for line in off {
                 tr data-test="day-off" {
                     td.name { a href=(task_path(&line.day.task)) { (line.schedule) } }
-                    td.text {
-                        (line.off_by_rule().unwrap_or_default())
-                        @if line.manual.is_some() { " · " (manual_link(line, day)) }
-                    }
+                    td.text { (line.off_by_rule().unwrap_or_default()) }
                 }
             }
         }
@@ -144,7 +142,7 @@ fn task_path(task: &str) -> String {
 fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
     html! {
         tbody {
-            tr data-test="entry" {
+            tr id=(row_id(line.schedule)) data-test="entry" {
                 td.tick {
                     @if line.can_turn_off() {
                         input type="checkbox" form=(FORM) name=(SCHEDULE_FIELD) value=(line.schedule)
@@ -171,7 +169,7 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
                 td.now data-test="counts" { div.cell { (became(line, day)) } }
             }
             @for (follow_on, run) in &line.follow_ons {
-                (follow_on_row(follow_on, run.as_ref(), day))
+                (follow_on_row(line.schedule, follow_on, run.as_ref(), day))
             }
         }
     }
@@ -214,7 +212,12 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             let shown = u32::from(latest.as_ref().is_some_and(|run| run.status == outcome.status));
             let others = usize::try_from(outcome.count.saturating_sub(shown)).unwrap_or(usize::MAX);
             if others > 0 {
-                parts.push(status_badge(outcome.status, Some(others)));
+                let badge = status_badge(outcome.status, Some(others));
+                parts.push(if outcome.status == RunStatus::Failed {
+                    html! { a href=(failures_path(&line.day.task, day)) data-test="failures" title="The task's failed runs that day" { (badge) } }
+                } else {
+                    badge
+                });
             }
         }
         if *no_run > 0 {
@@ -239,46 +242,37 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             span.why.muted data-test="turned-off" title=(format!("{}, by {}", turned_off.note, turned_off.created_by)) {
                 (short_name(&turned_off.created_by)) ": " (turned_off.note)
             }
-        }
-        (manual_link(line, day))
-        @if let Some(turned_off) = &line.turned_off {
             button form=(FORM) formaction=(format!("/calendar/overrides/{}/remove", turned_off.override_id))
                 data-test="remove-override" aria-label=(format!("Turn back on {}…", line.schedule)) { "Turn back on…" }
+        } @else if let Some(failed) = latest(&line.day).filter(|run| run.status == RunStatus::Failed) {
+            (retry_button(failed.run_id, line.schedule, line.schedule))
         }
     }
 }
 
-/// A person as a row names them: without their email's domain.
-fn short_name(who: &str) -> &str {
-    who.split('@').next().unwrap_or_default()
-}
-
-/// How many runs a person started beside the schedule and what the latest became, leading to them; with the
-/// time when the schedule's own latest is no success, which tells whether they came after it.
-fn manual_link(line: &Line<'_>, day: Day<'_>) -> Html {
-    let Some(Manual { count, status, at }) = line.manual else { return html! {} };
-    let at = day.clock.short_on(at, day.date);
-    let own_succeeded = latest(&line.day).is_some_and(|run| run.status == RunStatus::Succeeded);
-    let address = with_query(day.address, SCHEDULE_FIELD, Some(line.schedule));
+/// Retries this run of `what`, coming back to the row of `schedule`.
+fn retry_button(run: Uuid, schedule: &str, what: &str) -> Html {
     html! {
-        a.manual href=(format!("{address}#{MANUAL}")) data-test="manual"
-            title=(format!("Started by a person: {count}, the latest {status} {at}"))
-        {
-            "+" (count) " manual " (status_badge(status, None))
-            @if !own_succeeded { " " (at) }
-        }
+        button form=(FORM) formaction=(retry::address(run)) name=(ROW_FIELD) value=(schedule) data-test="retry"
+            aria-label=(format!("Retry {what}…")) { "Retry…" }
     }
 }
 
-/// How many runs a person started beside these schedules, on the line that folds them: before the
-/// reasons, which may be long and be cut short.
-fn manual_folded(off: &[&Line<'_>]) -> Html {
-    let count: u32 = off.iter().filter_map(|line| line.manual).map(|manual| manual.count).sum();
-    html! { @if count > 0 { span.manual data-test="manual-folded" { "+" (count) " manual" } " · " } }
+/// The task's failed runs of the day on the runs page, which has them by when they finished.
+fn failures_path(task: &str, day: Day<'_>) -> String {
+    let start_of = |date: Date| {
+        let start = resolve(day.zone, date.to_datetime(Time::MIN));
+        day.zone.local(start).strftime("%Y-%m-%dT%H:%M").to_string()
+    };
+    let path = with_query("/runs", "task", Some(task));
+    let path = with_query(&path, "status", Some(RunStatus::Failed.as_str()));
+    let path = with_query(&path, "from", Some(&start_of(day.date)));
+    let next = day.date.tomorrow().ok().map(start_of);
+    with_query(&path, "to", next.as_deref())
 }
 
-/// A task that starts after the schedule's: on what condition, and what it became.
-fn follow_on_row(follow_on: &FollowOn<'_>, run: Option<&RunBeside>, day: Day<'_>) -> Html {
+/// A task that starts after `schedule`'s: on what condition, and what it became.
+fn follow_on_row(schedule: &str, follow_on: &FollowOn<'_>, run: Option<&RunBeside>, day: Day<'_>) -> Html {
     // Deeper ones keep the last indent, so a long chain does not push the names out of the column.
     let depth = format!("cell depth-{}", follow_on.depth.min(4));
     html! {
@@ -287,12 +281,19 @@ fn follow_on_row(follow_on: &FollowOn<'_>, run: Option<&RunBeside>, day: Day<'_>
             td.name { div class=(depth) { a href=(task_path(follow_on.task)) title=(follow_on.task) { (breakable(follow_on.task)) } } }
             td.when.muted { (link_words(follow_on.parent, follow_on.link)) }
             td.now {
-                @match run {
-                    Some(run) => {
-                        (status_badge(run.status, None))
-                        " " a href=(format!("/runs/{}", run.run_id)) { (day.clock.short_on(run.at, day.date)) }
+                div.cell {
+                    span.became {
+                        @match run {
+                            Some(run) => {
+                                (status_badge(run.status, None))
+                                " " a href=(format!("/runs/{}", run.run_id)) { (day.clock.short_on(run.at, day.date)) }
+                            }
+                            None => { span.muted { "not started" } }
+                        }
                     }
-                    None => { span.muted { "not started" } }
+                    @if let Some(failed) = run.filter(|run| run.status == RunStatus::Failed) {
+                        (retry_button(failed.run_id, schedule, follow_on.task))
+                    }
                 }
             }
         }

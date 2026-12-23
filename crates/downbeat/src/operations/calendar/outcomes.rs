@@ -82,7 +82,7 @@ pub(super) async fn what_became(
             // A start that was taken over or found its work done names another occurrence's run, whose
             // retry is not its own.
             let outcome = match retries.get(&run.run_id).filter(|_| may_be_retried(run.status)) {
-                Some(retry) => Outcome { run: summary(retry), retried_by: retry.actor.clone() },
+                Some(retry) => Outcome { run: views::brief(retry), retried_by: retry.actor.clone() },
                 None => Outcome { run, retried_by: None },
             };
             (key.clone(), outcome)
@@ -105,17 +105,6 @@ async fn retries_of(ops: &Operations, runs: impl Iterator<Item = &RunSummary>) -
     }
     let rows = history::latest_retries(&ops.pool, &ids).await?;
     Ok(rows.into_iter().map(|row| (row.retried, row.run)).collect())
-}
-
-/// A run in a few fields. An unfinished one says only that it is queued or running: why it waits costs
-/// more than the calendar spends.
-fn summary(run: &RunRow) -> RunSummary {
-    let summary = views::summary(run);
-    if run.finished_at.is_some() {
-        summary
-    } else {
-        RunSummary { reason: reasons::unfinished(run.status).to_owned(), ..summary }
-    }
 }
 
 /// The runs that occurrences joined, other than the occurrences' own runs already read, in one
@@ -148,7 +137,7 @@ fn became(
     joined: &HashMap<Uuid, &RunRow>,
     zone: &IanaZone,
 ) -> Option<RunSummary> {
-    let run = run.map(summary);
+    let run = run.map(views::brief);
     let no_run = no_run.map(|no_run| {
         let (status, reason) = match no_run.because {
             // A finished run says what it became, as an occurrence's own run does, whether it
