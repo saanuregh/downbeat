@@ -7,18 +7,20 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::get;
 use jiff::Timestamp;
+use jiff::civil::{Date, Time};
 use maud::{Html, html};
 use url::form_urlencoded;
 
 use super::humanize;
 use crate::console::components::{
-    CURSOR, Clock, breakable, data_table, heading, live, pager, path_segment, status_badge, took,
+    CURSOR, Clock, breakable, data_table, heading, live, pager, path_segment, status_badge, took, with_query,
 };
 use crate::console::forms::{parse_date, wall_time, wall_time_in_zone};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 use crate::reasons;
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, RunsQuery, SkippedBecause, StartedBy};
+use crate::schedule::times::resolve;
 use crate::zone::IanaZone;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -48,6 +50,19 @@ async fn list(ctx: PageCtx) -> PageResult {
             (pager(page.address(), CURSOR, next_cursor.as_deref()))
         }))
     })
+}
+
+/// The address of this page for a task's runs in `status` that finished on `date`.
+pub(super) fn runs_of_day(zone: &IanaZone, task: &str, status: RunStatus, date: Date) -> String {
+    let start_of = |date: Date| {
+        let start = resolve(zone, date.to_datetime(Time::MIN));
+        zone.local(start).strftime("%Y-%m-%dT%H:%M").to_string()
+    };
+    let path = with_query("/runs", "task", Some(task));
+    let path = with_query(&path, "status", Some(status.as_str()));
+    let path = with_query(&path, "from", Some(&start_of(date)));
+    let next = date.tomorrow().ok().map(start_of);
+    with_query(&path, "to", next.as_deref())
 }
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for.

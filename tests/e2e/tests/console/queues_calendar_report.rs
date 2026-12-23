@@ -3,9 +3,10 @@
 //! cursor, the queues refresh as a fragment, and each action previews without writing, applies on
 //! confirm in the person's name, and shows a refusal.
 
+use super::calendar::texts;
 use crate::support;
 
-use support::{Database, fresh_local_console, local_console, seed_queued, utc_today};
+use support::{Database, Ended, ended_yesterday, fresh_local_console, local_console, seed_queued, utc_today};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
@@ -66,14 +67,8 @@ async fn the_report_and_audit_render() {
     let (_database, _app, console) = fresh_local_console().await;
 
     let report = console.page("/report").await;
-    assert!(report.text("shown").unwrap().starts_with("0 of "), "no task ran yet: {:?}", report.text("shown"));
-    let every = console.page("/report?days=14&all=1").await;
-    assert!(!every.texts("report-task").is_empty(), "every task is listed on asking");
-    assert_eq!(every.attribute("[data-test=spans] [aria-current]", "href").as_deref(), Some("/report?all=1&days=14"));
-    assert!(every.text("failed-yesterday").is_some());
-    let expired = every.text("expired-yesterday");
-    assert_eq!(expired.as_deref(), Some("No expired run from yesterday that needs attention is in the history."));
-    assert_eq!(console.get("/report?days=31").await.status, 400, "the report covers at most 30 days");
+    assert_eq!(report.text("report").as_deref(), Some("No task ran in the last 14 days."));
+    assert!(report.text("fine").is_none(), "nothing to fold away");
 
     assert_eq!(
         console.page("/audit").await.text("audit").as_deref(),
@@ -277,20 +272,49 @@ async fn a_long_queue_says_its_reasons_are_of_the_longest_waiting() {
     assert_eq!(queues.texts("reasons-of"), ["Of the 500 that have waited longest:"], "{}", queues.html.html());
 }
 
+/// Only what the other pages do not have: how each task did over days, those with trouble in view and the
+/// others folded away.
 #[tokio::test]
-async fn the_report_says_each_day_in_words_without_a_pointer() {
+async fn the_report_shows_the_last_14_days_of_the_tasks_with_trouble() {
     let database = Database::fresh().await;
+    for ended in [
+        Ended { warned: true, ..Ended::new("echo", "succeeded") },
+        Ended::new("shout", "expired"),
+        Ended::new("single", "failed"),
+        Ended::new("single", "failed"),
+        Ended::new("single", "succeeded"),
+        Ended::new("panics", "failed"),
+        Ended::new("panics", "failed"),
+        Ended::new("panics", "failed"),
+        Ended::new("panics", "succeeded"),
+        Ended::new("panics", "succeeded"),
+        Ended::new("panics", "succeeded"),
+        Ended::new("noop", "succeeded"),
+        Ended { expired_quietly: true, ..Ended::new("both", "expired") },
+    ] {
+        ended_yesterday(&database.pool, ended).await;
+    }
     let (_app, console) = local_console(&database).await;
-    console.act("/tasks/echo/start", &[("input.text", "x")]).await;
-    support::eventually(
-        &database.pool,
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE status = 'succeeded')",
-        support::SOON,
-    )
-    .await;
+    let page = console.page("/report").await;
 
-    let report = console.page("/report").await;
-    let words = report.texts("report-days");
-    assert_eq!(words.len(), 1, "one fold");
-    assert!(words[0].contains(&format!("{}: 1 run (1 succeeded)", utc_today())), "{words:?}");
+    let of = |what: &str| texts(&page, &format!("[data-test=report] [data-test={what}]"));
+    assert_eq!(of("task"), ["single", "panics", "shout", "echo"], "those that fail most often first");
+    let trouble = ["Yesterday: 2 failed", "Yesterday: 3 failed", "Yesterday: 1 expired", "Yesterday: 1 warned"];
+    assert_eq!(of("trouble"), trouble);
+    assert_eq!(of("failed"), ["2 of 3 (67%)", "3 of 6 (50%)", "–", "0 of 1"]);
+    assert_eq!(of("time"), ["1s", "1s", "–", "1s"]);
+    assert_eq!(texts(&page, "[data-test=report] [data-test=days] > *").len(), 4 * 14, "a mark a day");
+    let day = |nth: u8| page.attribute(&format!("[data-test=days] > :nth-child({nth})"), "title").unwrap();
+    assert!(day(13).contains("3 runs (1 succeeded, 2 failed)"), "yesterday: {}", day(13));
+    assert!(day(14).ends_with("no runs"), "today is last: {}", day(14));
+
+    for (row, runs) in [(2, 2), (3, 3), (4, 1), (5, 1)] {
+        let link = |cell: &str| page.attribute(&format!("[data-test=report] tr:nth-child({row}) {cell} a"), "href");
+        let mark = link("[data-test=days]").unwrap();
+        assert_eq!(link("[data-test=trouble]").as_ref(), Some(&mark));
+        assert_eq!(console.page(&mark).await.texts("run-link").len(), runs, "that day's runs: {mark}");
+    }
+
+    assert_eq!(page.text("fine").as_deref(), Some("2 tasks without trouble"));
+    assert_eq!(texts(&page, "[data-test=report-fine] [data-test=task]"), ["both", "noop"], "and none that did not run");
 }

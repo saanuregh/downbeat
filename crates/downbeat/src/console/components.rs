@@ -35,11 +35,6 @@ pub(crate) fn status_badge(status: RunStatus, count: Option<usize>) -> Html {
     }
 }
 
-/// A person where room is short: without their email's domain.
-pub(crate) fn short_name(who: &str) -> &str {
-    who.split('@').next().unwrap_or_default()
-}
-
 /// The colour a status shows in, as its badge's class.
 pub(crate) fn tone(status: RunStatus) -> &'static str {
     match status {

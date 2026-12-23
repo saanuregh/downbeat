@@ -38,7 +38,6 @@ async fn console_pages_over_a_month_of_history() {
         "/queues".to_owned(),
         "/calendar".to_owned(),
         "/report".to_owned(),
-        "/report?days=30".to_owned(),
         "/audit".to_owned(),
     ];
     for path in &pages {

@@ -24,7 +24,7 @@ pub use codes::{
 };
 pub use operations::{ActivePause, AuditEntry, BackfillView, PauseView, QueueView, WorkerView};
 pub use queries::{PageRequest, RunsQuery};
-pub use report::{DayReport, Report, ReportedRun, TaskReport};
+pub use report::{DayReport, Report, TaskReport};
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, StartRequest};
 pub use runs::{CallView, RunDetail, RunSummary, RunView, Started};
 pub use schedules::{

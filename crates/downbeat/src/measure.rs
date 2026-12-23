@@ -6,8 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::types::{QueuedBecause, RunStatus};
-use jiff::civil::Date;
-use jiff_sqlx::ToSqlx as _;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -16,7 +14,7 @@ use crate::registry::Registry;
 use crate::server::decisions::Decisions;
 use crate::store::claim::{self, Counts, Held, Requeue, Requeued};
 use crate::store::ending::{self, Ending};
-use crate::store::{report, runs};
+use crate::store::runs;
 
 /// Claims one run from a queue, as a worker slot does; returns its id and fence.
 pub async fn claim(
@@ -200,23 +198,6 @@ pub async fn register_schedules_as_build<S>(
 /// One pass of firing the definition's due schedules, as the server runs it every `poll`.
 pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     Engine::new(definition)?.fire_due(pool).await
-}
-
-/// What Postgres plans for each of the daily report's lists of runs between the two days in this
-/// zone (failed, expired, warned), as `EXPLAIN` prints it, one plan each.
-pub async fn report_list_plans(pool: &PgPool, zone: &str, (from, to): (Date, Date)) -> sqlx::Result<Vec<String>> {
-    let mut plans = Vec::new();
-    for query in [report::FAILED_BETWEEN, report::EXPIRED_BETWEEN, report::WARNED_BETWEEN] {
-        let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {query}")))
-            .bind(zone)
-            .bind(from.to_sqlx())
-            .bind(to.to_sqlx())
-            .bind(crate::operations::report::MAX_LISTED)
-            .fetch_all(pool)
-            .await?;
-        plans.push(lines.join("\n"));
-    }
-    Ok(plans)
 }
 
 /// The registry a role would build from this definition, or the definition's problems as an error.

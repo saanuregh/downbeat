@@ -499,3 +499,67 @@ td .lead .summary {
     min-width: 16rem;
   }
 }
+
+/* So that the report's two tables line up. */
+th.report-task { width: 22%; }
+th.report-days { width: 32%; }
+
+/* The report's days, a mark each, oldest first, told apart by shape as badges are: a dot for a day that
+   went well, a square for failures, a ring for expiries and warnings, a small grey ring when every run was
+   skipped, cancelled or quietly expired, and a bar for no runs. */
+.day-marks {
+  --mark: 18px;
+  --dot: 10px;
+
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 20px;
+}
+
+.day-marks > * {
+  flex: none;
+  width: var(--mark);
+  height: var(--mark);
+  border-radius: var(--radius-s);
+}
+
+.day-marks > .ok,
+.day-marks > .skip {
+  width: var(--dot);
+  height: var(--dot);
+  margin: 0 calc((var(--mark) - var(--dot)) / 2);
+  border-radius: 50%;
+}
+
+.day-marks > .ok { background: var(--ok); }
+.day-marks > .skip { border: 1.5px solid var(--skip); }
+.day-marks > .bad { background: var(--bad); }
+.day-marks > .wait { border: 2.5px solid var(--wait); border-radius: 50%; }
+.day-marks > .none { height: 2px; background: var(--line-strong); }
+
+/* Nearly the whole height of the row leads to the runs, so a small mark is easy to hit. */
+.day-marks > a {
+  position: relative;
+}
+
+.day-marks > a::after {
+  content: "";
+  position: absolute;
+  inset: -12px -2px;
+}
+
+/* The task and its days fit a phone; the rest of the row scrolls. */
+@media (max-width: 900px) {
+  .day-marks {
+    --mark: 11px;
+    --dot: 7px;
+
+    gap: 2px;
+  }
+
+  .table-wrap td.name:has(+ td > .day-marks) {
+    min-width: 8.5rem;
+    white-space: normal;
+  }
+}
