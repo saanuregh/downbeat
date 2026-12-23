@@ -29,9 +29,10 @@ impl ProviderHttp {
             .https_only(https_only)
             .timeout(timeout)
             // Following redirects would open the console up to request forgery.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        Ok(ProviderHttp(client))
+            .redirect(reqwest::redirect::Policy::none());
+        // Plain HTTP is for a provider on this machine only, and a proxy would read the client secret.
+        let client = if https_only { client } else { client.no_proxy() };
+        Ok(ProviderHttp(client.build()?))
     }
 }
 

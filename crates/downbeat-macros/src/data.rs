@@ -68,11 +68,11 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
             fn identity(&self) -> ::downbeat::__private::Value {
                 #[allow(unused_imports)]
                 use ::downbeat::__private::{NestedIdentity as _, PlainIdentity as _};
-                let value = ::downbeat::__private::to_value(self).unwrap_or(::downbeat::__private::Value::Null);
+                let __value = ::downbeat::__private::to_value(self).unwrap_or(::downbeat::__private::Value::Null);
                 #[allow(unused_mut)]
-                let mut nested = ::std::vec::Vec::new();
+                let mut __nested = ::std::vec::Vec::new();
                 #(#nested)*
-                ::downbeat::__private::compared_identity(value, &[#(#not_compared),*], nested)
+                ::downbeat::__private::compared_identity(__value, &[#(#not_compared),*], __nested)
             }
         }
     });
@@ -137,7 +137,7 @@ fn named_fields(
             let conditions = field.attrs.iter().filter(|attribute| attribute.path().is_ident("cfg"));
             found.nested.push(quote! {
                 #(#conditions)*
-                nested.push((#written, (&::downbeat::__private::FieldIdentity(&self.#ident)).nested_identity()));
+                __nested.push((#written, (&::downbeat::__private::FieldIdentity(&self.#ident)).nested_identity()));
             });
         }
         // A field serde never reads cannot be sent, so a form must not offer it.
@@ -171,18 +171,19 @@ fn named_fields(
             |text| quote!(::std::option::Option::Some(::std::string::String::from(#text))),
         );
         let has_default = container_default || options.has_any(&["default"]);
+        let read_by_function = options.has_any(&["with", "deserialize_with"]).then(|| quote!(.__read_by_function()));
         found.shapes.push(quote! {{
-            let choices = #choices;
+            let __choices = #choices;
             ::downbeat::FieldShape::__new(
                 ::std::string::String::from(#read),
                 ::std::string::String::from(#written),
                 #type_name,
                 #compared,
-                choices.values,
-                choices.list,
+                __choices.values,
+                __choices.list,
                 #description,
                 #has_default,
-            )
+            )#read_by_function
         }});
     }
     Ok(found)

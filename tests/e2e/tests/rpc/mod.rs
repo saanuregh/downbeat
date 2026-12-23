@@ -4,6 +4,7 @@ mod actions;
 mod audit;
 mod calls;
 mod check_now;
+mod client_environment;
 mod configuration;
 mod limits;
 mod lists;

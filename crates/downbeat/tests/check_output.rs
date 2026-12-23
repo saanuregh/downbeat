@@ -1,6 +1,6 @@
 //! `check`'s output: a definition with no schedule rules prints what it printed before the
-//! year-ahead pass existed, and a schedule whose picked date its task's dates rule turns off on
-//! every occurrence of the year ahead is a warning, not a problem; pipelines and tasks print in the
+//! year-ahead pass existed, and a schedule whose task's dates rule turns off every date of the year
+//! ahead is a warning, not a problem; pipelines and tasks print in the
 //! order they are written.
 
 use downbeat::prelude::*;
@@ -53,12 +53,12 @@ fn a_definition_without_rules_checks_as_before() {
 }
 
 #[test]
-fn a_picked_date_the_task_never_has_is_a_warning_not_a_problem() {
+fn a_task_with_no_date_in_the_year_ahead_is_a_warning_for_each_schedule_not_a_problem() {
     let checked = downbeat::testing::check(definition(true)).unwrap();
-    let warning =
-        checked.warnings.iter().find(|warning| warning.starts_with("on_weekdays_for_the_day_before: ")).unwrap();
-    assert!(warning.contains("not_open_yet"), "{warning}");
-    assert_eq!(checked.warnings.len(), 1, "{:#?}", checked.warnings);
+    let subjects: Vec<&str> = checked.warnings.iter().filter_map(|warning| warning.split(':').next()).collect();
+    let schedules = ["on_weekdays_for_the_day_before", "on_weekdays_quarter_hours", "on_weekdays_weekday_mornings"];
+    assert_eq!(subjects, schedules, "{:#?}", checked.warnings);
+    assert!(checked.warnings.iter().all(|warning| warning.contains("not_open_yet")), "{:#?}", checked.warnings);
 }
 
 #[test]

@@ -65,7 +65,8 @@ What downbeat protects against:
   processes started without the console's variables.
   A `DOWNBEAT_` variable the binary does not read stops it at start, so a misspelt setting is not
   silently ignored. The value of every secret variable passed to a program is replaced with
-  `[redacted]` in its standard output and standard error before they are logged or stored.
+  `[redacted]` in its standard output and standard error before they are logged or stored, except a
+  value (or a line of one) shorter than four bytes, which would blank ordinary text.
 - **The local try-out mode used for real.** `DOWNBEAT_LOCAL=true` trusts a published development key and signs
   in no one, so it listens on a loopback address only, and it answers only requests
   addressed to this machine, and none whose headers (`Forwarded`, `Via`, `X-Forwarded-*`) say they came

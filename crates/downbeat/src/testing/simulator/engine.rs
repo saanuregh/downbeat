@@ -233,10 +233,8 @@ impl Simulator {
                 consider(until);
             }
         }
-        if self.workers_online {
-            for flight in &self.in_flight {
-                consider(flight.finishes_at);
-            }
+        for flight in &self.in_flight {
+            consider(flight.finishes_at);
         }
         if self.server_online || self.workers_online {
             for &idx in &self.active_run_indices {
@@ -285,7 +283,7 @@ impl Simulator {
             self.unblock_waiting_turns();
             acted = true;
         }
-        if self.workers_online && self.finish_completed_calls() {
+        if self.finish_completed_calls() {
             acted = true;
         }
         if (self.server_online || self.workers_online) && self.sweep_expired_runs() {

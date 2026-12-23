@@ -254,8 +254,7 @@ pub(crate) async fn function(
                     // `Ok` when the definition says `OkAfterStop::Stopped`. A timeout
                     // or a cancel stands whatever ends.
                     let kept = matches!(stop, CallEnding::Interrupted { .. })
-                        && !ending.may_be_the_stop()
-                        && !ok_is_the_stop(&ending, &context.registry);
+                        && outlives_a_shutdown(&ending, &context.registry);
                     if kept {
                         return (CallEnding::Ended(ending), warnings);
                     }
@@ -356,10 +355,12 @@ async fn crashed(child: &mut ChildHandle) -> CallEnding {
     }
 }
 
-/// Whether `ending`, returned after a shutdown asked the call to stop, is an `Ok` the definition's
-/// `OkAfterStop::Stopped` hands to the stop.
-fn ok_is_the_stop(ending: &ChildEnding, registry: &Registry) -> bool {
-    matches!(ending, ChildEnding::Output(_)) && registry.settings.ok_after_stop == OkAfterStop::Stopped
+/// Whether `ending`, returned after a shutdown asked the call to stop, is still the call's: not a failure
+/// the stop may have caused, nor an `Ok` the definition's `OkAfterStop::Stopped` hands to the stop.
+pub(crate) fn outlives_a_shutdown(ending: &ChildEnding, registry: &Registry) -> bool {
+    let ok_is_the_stop =
+        matches!(ending, ChildEnding::Output(_)) && registry.settings.ok_after_stop == OkAfterStop::Stopped;
+    !ok_is_the_stop && !ending.may_be_the_stop()
 }
 
 fn run_info(run: &RunRow) -> RunInfo {

@@ -19,6 +19,7 @@ pub struct Shape {
 /// One field of a struct's [`Shape`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[non_exhaustive]
+#[expect(clippy::struct_excessive_bools, reason = "independent facts about a field")]
 pub struct FieldShape {
     /// The field's name as the JSON input spells it, the name serde reads.
     pub name: String,
@@ -44,6 +45,9 @@ pub struct FieldShape {
     /// The name serde writes, when it is not `name`: a run's stored input spells the field so.
     #[serde(skip)]
     pub(crate) written_name: Option<String>,
+    /// Serde reads it with the type's own function, and so refuses an input without it, `Option` or not.
+    #[serde(skip)]
+    pub(crate) read_by_function: bool,
 }
 
 impl Shape {
@@ -59,22 +63,16 @@ impl Shape {
 
     /// A JSON Schema (draft 2020-12) of the value, for a caller in another language or a form.
     /// Types it does not recognise, such as a product's own newtypes, accept any value; the
-    /// server still checks every input against the real type. Every field is required but an
-    /// `Option` and one with a default.
+    /// server still checks every input against the real type. Every field is required but one with a
+    /// default and an `Option` that serde reads itself, not through `deserialize_with` or `with`.
     pub fn json_schema(&self) -> Value {
         let mut schema = if self.fields.is_empty() {
             schema_of(&self.type_name)
         } else {
             let properties: serde_json::Map<String, Value> =
                 self.fields.iter().map(|field| (field.name.clone(), field.json_schema())).collect();
-            let required: Vec<&str> = self
-                .fields
-                .iter()
-                .filter(|field| {
-                    !field.has_default && generic_inner(&field.type_name.replace(' ', ""), "Option").is_none()
-                })
-                .map(|field| field.name.as_str())
-                .collect();
+            let required: Vec<&str> =
+                self.fields.iter().filter(|field| field.is_required()).map(|field| field.name.as_str()).collect();
             serde_json::json!({ "type": "object", "properties": properties, "required": required })
         };
         if let Value::Object(map) = &mut schema {
@@ -96,6 +94,7 @@ impl FieldShape {
             description: None,
             has_default: false,
             written_name: None,
+            read_by_function: false,
         }
     }
 
@@ -114,7 +113,31 @@ impl FieldShape {
         has_default: bool,
     ) -> Self {
         let written_name = (written_name != name).then_some(written_name);
-        FieldShape { name, type_name, compared, values, list, description, has_default, written_name }
+        FieldShape {
+            name,
+            type_name,
+            compared,
+            values,
+            list,
+            description,
+            has_default,
+            written_name,
+            read_by_function: false,
+        }
+    }
+
+    /// Used by `#[derive(TaskData)]` for a field serde reads with the type's own function. Apart from
+    /// `__new`, so a type without such a field still compiles with newer macros and an older `downbeat`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __read_by_function(self) -> Self {
+        FieldShape { read_by_function: true, ..self }
+    }
+
+    /// Whether an input without the field is refused.
+    pub(crate) fn is_required(&self) -> bool {
+        let is_option = generic_inner(&self.type_name.replace(' ', ""), "Option").is_some();
+        !self.has_default && (self.read_by_function || !is_option)
     }
 
     /// The field's name as its type writes it, which is how a run's stored input spells it.

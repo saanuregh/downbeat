@@ -82,6 +82,16 @@ async fn in_app_client_gets_past_a_sound_definition() {
 }
 
 #[test]
+fn check_refuses_a_need_within_no_time() {
+    let definition = Definition::new("UTC").pipeline("all", |pipeline: &mut Pipeline| {
+        pipeline.task(needs_itself);
+        pipeline.task(marks).needs(needs_itself.done_within(0.seconds()));
+    });
+    let problems = downbeat::testing::check(definition).unwrap_err();
+    assert_eq!(problems.lines(), ["marks: it needs needs_itself done within 0s, which is never true"]);
+}
+
+#[test]
 fn check_refuses_unknown_iana_zones() {
     for zone in ["Mars/Olympus_Mons", "Etc/Unknown"] {
         let problems = downbeat::testing::check(in_zone(zone)).unwrap_err();

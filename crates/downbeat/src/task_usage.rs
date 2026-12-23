@@ -142,14 +142,19 @@ fn input(takes_input: bool, shape: &Shape) -> String {
     let name_width = fields.iter().map(|field| field.name.len()).max().unwrap_or_default();
     let kind_width = fields.iter().map(|field| kind_words(field).len()).max().unwrap_or_default();
     let mut text = format!("Input: {}, as JSON\n", shape.type_name);
-    for field in &fields {
-        let required = if field.required { "required" } else { "optional" };
+    for (field, declared) in fields.iter().zip(&shape.fields) {
+        let required = if is_required(field, declared) { "required" } else { "optional" };
         let description = one_line(field.description.as_deref().unwrap_or_default());
         let line =
             format!("  {:name_width$}  {required}  {:kind_width$}  {description}", field.name, kind_words(field));
         writeln!(text, "{}", line.trim_end()).ok();
     }
     text
+}
+
+/// Whether an input must hold the field. A form need not have it filled in where the type takes `null`.
+fn is_required(field: &Field, declared: &FieldShape) -> bool {
+    field.required || declared.is_required()
 }
 
 /// A field's kind in words, with a choice's values spelt out.
@@ -168,7 +173,7 @@ fn whole_value(shape: &Shape) -> Field {
 }
 
 /// An input to start from, as JSON: a struct's required fields in order, each a choice's first
-/// value, an empty list, `false`, or a placeholder in angle brackets to replace.
+/// value, an empty list, `false`, a `null` it takes, or a placeholder in angle brackets to replace.
 fn example_input(takes_input: bool, shape: &Shape) -> Option<String> {
     if !takes_input {
         return None;
@@ -178,8 +183,12 @@ fn example_input(takes_input: bool, shape: &Shape) -> Option<String> {
     }
     let pairs: Vec<String> = fields(shape, None)
         .iter()
-        .filter(|field| field.required)
-        .map(|field| format!("{}:{}", serde_json::Value::String(field.name.clone()), example_value(field)))
+        .zip(&shape.fields)
+        .filter(|(field, declared)| is_required(field, declared))
+        .map(|(field, _)| {
+            let value = if field.required { example_value(field) } else { serde_json::Value::Null };
+            format!("{}:{value}", serde_json::Value::String(field.name.clone()))
+        })
         .collect();
     Some(format!("{{{}}}", pairs.join(",")))
 }
@@ -192,5 +201,21 @@ fn example_value(field: &Field) -> serde_json::Value {
         Kind::Choices(_) => Value::Array(Vec::new()),
         Kind::Json(_) => Value::String(format!("<{} as JSON>", field.type_name)),
         _ => Value::String(format!("<{}>", field.kind_words())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_read_by_a_function_is_required_and_may_be_null() {
+        let field = |name: &str| FieldShape::new(name, "Option<u32>");
+        let shape = Shape::with_fields("Limits", vec![field("limit").__read_by_function(), field("plain")]);
+        let usage = input(true, &shape);
+        let says = |line: &str, word: &str| line.split_whitespace().nth(1) == Some(word);
+        assert!(says(usage.lines().nth(1).unwrap(), "required"), "{usage}");
+        assert!(says(usage.lines().nth(2).unwrap(), "optional"), "{usage}");
+        assert_eq!(example_input(true, &shape).unwrap(), r#"{"limit":null}"#);
     }
 }

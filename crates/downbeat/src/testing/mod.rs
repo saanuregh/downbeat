@@ -133,8 +133,10 @@ pub struct CheckedTask {
 
 /// What `check` reports for a definition, with its year-ahead pass from today: every schedule's
 /// rule and its task's `dates` rule called for each occurrence of the next 366 days (7 for an
-/// `every` schedule), reporting a rule that panics and a
-/// schedule input the task's `accepts` rule rejects.
+/// `every` schedule, or until the first date it runs on when that is later), reporting a rule that
+/// panics, a schedule input the task's `accepts` rule rejects, and a schedule's or link's input its
+/// type does not read back or hashes differently each time. A schedule that can never do any work
+/// is a warning.
 ///
 /// # Errors
 ///
@@ -147,8 +149,7 @@ pub fn check<S>(definition: Definition<S>) -> Result<Checked, Problems> {
 
 /// What `check` reports for a definition, with its year-ahead pass starting from `today` instead
 /// of the current date: every schedule's rule and its task's `dates` rule called for each
-/// occurrence of the next 366 days from `today` (7 for an `every` schedule), reporting a rule
-/// that panics and a schedule input the task's `accepts` rule rejects.
+/// occurrence from `today`, as [`check`] does from the current date.
 ///
 /// # Errors
 ///
