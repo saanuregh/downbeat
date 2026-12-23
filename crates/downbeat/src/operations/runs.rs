@@ -112,6 +112,8 @@ pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<Run
             };
             let rows = run_lists::page(&ops.pool, Half::Finished, &filters, before, room + 1).await?;
             let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > room;
+            // A run that ended between the two reads is in both: it is listed as it ended.
+            items.retain(|shown: &RunView| rows.iter().all(|run| run.row.run_id != shown.run_id));
             for run in rows.into_iter().take(usize::try_from(room).unwrap_or(0)) {
                 items.push(views::run(&ops.registry, run.row));
             }

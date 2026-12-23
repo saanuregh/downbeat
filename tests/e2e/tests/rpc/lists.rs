@@ -8,8 +8,8 @@ use downbeat::rpc::types::{
     AuditEntry, ChainView, Done, Page, PageRequest, PauseKind, PauseRequest, RunStatus, RunView, RunsQuery,
 };
 use downbeat_e2e::*;
-use support::rpc::{fresh_local_rpc, pause, resume};
-use support::{SOON, finished};
+use support::rpc::{fresh_local_rpc, local_rpc_without_worker, pause, resume};
+use support::{Database, SOON, finished, seed_queued};
 
 #[tokio::test]
 async fn runs_filters_by_status_and_an_input_with_special_characters() {
@@ -82,4 +82,32 @@ async fn a_chain_shows_the_newest_twenty_runs_of_each_task() {
     assert_eq!(node.runs.len(), 20, "{:?}", node.runs);
     assert!(node.runs.windows(2).all(|pair| pair[0].at >= pair[1].at), "newest first");
     assert!(view.nodes.iter().filter(|node| node.task != "echo").all(|node| node.runs.is_empty()));
+}
+
+// The list reads the unfinished runs, then why they wait, then the finished ones: a run that ends in
+// between is in both reads.
+#[tokio::test]
+async fn a_run_that_ends_while_the_list_is_read_is_listed_once() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+
+    // Holds the list at its read of the pauses, between the two reads of the runs.
+    let mut ending = database.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE downbeat.pause IN ACCESS EXCLUSIVE MODE").execute(&mut *ending).await.unwrap();
+    let ends = async {
+        let held = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%paused_by%')";
+        support::eventually(&database.pool, held, SOON).await;
+        sqlx::query("UPDATE downbeat.run SET status = 'cancelled', finished_at = now(), reason = 'ended'")
+            .execute(&mut *ending)
+            .await
+            .unwrap();
+        ending.commit().await.unwrap();
+    };
+    let list = methods::RunsList(RunsQuery::new().task("echo"));
+    let (page, ()) = tokio::join!(rpc.call(list), ends);
+
+    let listed: Vec<_> = page.items.iter().map(|run| run.status).collect();
+    assert_eq!(listed, [RunStatus::Cancelled], "once, as it ended");
 }
