@@ -17,6 +17,7 @@ use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::calendar::board_of_task;
 use super::pause::pause_path;
 use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
@@ -133,6 +134,13 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
 
                 h2 { "Schedules" }
                 (schedule_table(&page, &path, &schedules, shown.off.is_some()))
+                @if let Some(board) = board_of_task(ops.registry(), &name) {
+                    p {
+                        a href=(board) id="on-the-calendar" data-test="on-the-calendar" {
+                            "Today's runs and what starts after them →"
+                        }
+                    }
+                }
             }
             aside.detail-side {
                 (task_facts(clock, now, &shown, &schedules))

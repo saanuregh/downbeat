@@ -311,7 +311,7 @@ async fn seed_todays_occurrences(database: &Database, count: usize, every_second
 /// The calendar's two reads at 10 and 100 every-minute schedules, each with one every-second
 /// schedule, today's runs and a month of history: the first page of `calendar.schedules`, of
 /// `calendar.occurrences`, and of the every-second schedule's occurrences a minute ago, late in its
-/// day. Each answer is checked to stay small, far under the client's limit on an answer.
+/// day, then the console's page. Each answer is checked to stay small, far under the client's limit on an answer.
 #[tokio::test]
 #[ignore = "a measurement, not a test: run it on purpose"]
 async fn the_calendar() {
@@ -354,6 +354,22 @@ async fn the_calendar() {
             assert!(entries.items.iter().take(55).all(|entry| entry.run.is_some()), "{entries:?}");
         })
         .await;
+        // The page over the same day, alone and with a backlog of other work, whose unfinished runs it reads past.
+        let console = support::Console::new(&rpc.base);
+        for backlog in [0, 50_000] {
+            if backlog > 0 {
+                support::seed_queued(&database, "noop", backlog).await;
+            }
+            measure_calls(
+                &database,
+                &format!("GET /calendar, {backlog} queued runs, {setting}"),
+                samples,
+                async || {
+                    console.page("/calendar").await;
+                },
+            )
+            .await;
+        }
     }
 }
 

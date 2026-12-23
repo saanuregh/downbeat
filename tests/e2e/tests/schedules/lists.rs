@@ -15,8 +15,10 @@ use downbeat::testing::Schedules;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use serde_json::json;
-use support::rpc::{local_rpc_in, refusal};
-use support::schedules::{assert_each_day_tallies_its_occurrences, occurrences, schedule_days};
+use support::rpc::{local_rpc_in, local_rpc_without_worker, refusal};
+use support::schedules::{
+    assert_each_day_tallies_its_occurrences, occurrences, schedule_days, seed_occurrence, turn_off,
+};
 use support::{App, Database, SOON, eventually, utc_at, utc_date, utc_midnight};
 use uuid::Uuid;
 
@@ -327,6 +329,45 @@ async fn the_calendar_pages_occurrences_and_counts_them_per_schedule() {
         assert_eq!((run.run_id, run.status), (run_id, RunStatus::Skipped), "{entries:?}");
     }
     assert_each_day_tallies_its_occurrences(&rpc, date, &["ticker", "report"]).await;
+}
+
+/// An occurrence whose run has not finished shows that run, and the day counts it under its status, not
+/// as an occurrence with no run.
+#[tokio::test]
+async fn the_calendar_shows_a_run_that_has_not_finished() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let date = utc_date(Timestamp::now()).yesterday().unwrap();
+    let at = |hour: i8| utc_at(date, Time::new(hour, 0, 0, 0).unwrap());
+    seed_occurrence(&database.pool, "report", "report", at(9), RunStatus::Succeeded).await;
+    let queued = seed_occurrence(&database.pool, "report", "report", at(17), RunStatus::Queued).await;
+
+    let entries = occurrences(&rpc, date, Some("report")).await;
+    let shown = entries[1].run.as_ref().expect("the occurrence shows its queued run");
+    assert_eq!((shown.run_id, shown.status, shown.reason.as_str()), (queued, RunStatus::Queued, "Queued."));
+    assert_each_day_tallies_its_occurrences(&rpc, date, &["report"]).await;
+}
+
+/// Turning a date off that has begun keeps what already ran on it: the day ends at its last occurrence that
+/// became something.
+#[tokio::test]
+async fn a_date_turned_off_keeps_the_runs_it_already_made() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let date = utc_date(Timestamp::now()).yesterday().unwrap();
+    let nine = utc_at(date, Time::new(9, 0, 0, 0).unwrap());
+    let ran = seed_occurrence(&database.pool, "report", "report", nine, RunStatus::Failed).await;
+    turn_off(&database.pool, "report", &[date]).await;
+
+    let entries = occurrences(&rpc, date, Some("report")).await;
+    assert_eq!(entries.len(), 1, "17:00 was turned off: {entries:?}");
+    assert_eq!(entries[0].run.as_ref().map(|run| run.run_id), Some(ran));
+    let days = schedule_days(&rpc, date, 200).await;
+    let day = days.iter().find(|day| day.schedule == "report").unwrap();
+    let ScheduleDayState::Runs { occurrences: 1, no_run: 0, upcoming: 0, .. } = &day.day else {
+        panic!("it ran once: {day:?}")
+    };
+    assert_each_day_tallies_its_occurrences(&rpc, date, &["report"]).await;
 }
 
 /// A finished run started by hand that names `ticker`, between two of its occurrences: it is no

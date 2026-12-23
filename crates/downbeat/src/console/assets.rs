@@ -15,6 +15,7 @@ const STYLE: &[u8] = concat!(
     include_str!("assets/style/2-frame.css"),
     include_str!("assets/style/3-content.css"),
     include_str!("assets/style/4-forms.css"),
+    include_str!("assets/style/5-calendar.css"),
 )
 .as_bytes();
 const LIVE: &[u8] = include_bytes!("assets/live.js");

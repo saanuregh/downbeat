@@ -195,7 +195,7 @@ fn what_follows(registry: &Registry, task: &RegisteredTask) -> Vec<String> {
 
 /// A link's words as seen from `parent`: `when rule`, `when changed` and `with` its other parents,
 /// joined by `, `; empty for a plain link.
-fn link_words(parent: &str, link: &LinkSpec) -> String {
+pub(crate) fn link_words(parent: &str, link: &LinkSpec) -> String {
     let mut words = Vec::new();
     if let Some(when) = &link.when {
         words.push(format!("when {}", when.name));

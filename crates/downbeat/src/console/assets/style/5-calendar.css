@@ -1,0 +1,492 @@
+/* The calendar: the way between days, the row above the board, and the board of schedules. */
+
+.day-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-3);
+}
+
+.day-head .sub,
+.day-head .actions,
+.bar .actions,
+.bar .filters {
+  margin: 0;
+}
+
+/* What to find and show, and the button for what is ticked: in reach however far down the board. */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) 0;
+  background: var(--bg);
+}
+
+.bar .filters {
+  gap: var(--space-2);
+}
+
+.bar input[type="search"] {
+  width: 240px;
+}
+
+.bar > .actions {
+  margin-left: auto;
+}
+
+.states {
+  display: flex;
+  gap: 2px;
+}
+
+.states a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control);
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+
+.states a:hover {
+  background: var(--raised);
+  text-decoration: none;
+}
+
+.states a[aria-current] {
+  color: var(--text);
+  font-weight: 500;
+  background: var(--raised);
+}
+
+.states .n {
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.states a.bad .n {
+  color: var(--bad-text);
+}
+
+/* The board: a card of pipelines, each a line that opens onto a table of its schedules. Its columns
+   are the same widths everywhere, so they line up from one pipeline to the next. */
+.board {
+  --tick: 40px;
+  --when: 164px;
+  --now: 40%;
+
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  overflow: clip;
+}
+
+/* The tables are square inside the card, and so are their corner cells. */
+.board table {
+  --radius-card: 0;
+
+  table-layout: fixed;
+  border: 0;
+  box-shadow: none;
+}
+
+.board col.tick { width: var(--tick); }
+.board col.when { width: var(--when); }
+.board col.now { width: var(--now); }
+
+/* Each table's own headings are for screen readers: the board's head shows them once. */
+.board thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.board-head,
+.board .pipeline > details:not(.none) > summary {
+  display: grid;
+  grid-template-columns: var(--tick) minmax(0, 1fr) var(--when) var(--now);
+  align-items: center;
+  width: auto;
+}
+
+.board-head {
+  height: 32px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.board-head > span:not(.tick) {
+  padding: 0 var(--space-3);
+}
+
+.board-head .name {
+  display: flex;
+  justify-content: space-between;
+}
+
+.board-head a {
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.board .pipeline {
+  position: relative;
+  border-top: 1px solid var(--line);
+}
+
+/* A pipeline's tick box sits on its line but outside it, so ticking does not fold it. */
+.board .pipeline > input.tick {
+  position: absolute;
+  left: var(--space-3);
+  top: 11px;
+  z-index: 1;
+}
+
+.board input[type="checkbox"] {
+  display: block;
+  margin: 0;
+}
+
+.board input[hidden] {
+  display: none;
+}
+
+.board-head .tick {
+  padding-left: var(--space-3);
+}
+
+.board .pipeline > details > summary {
+  height: 36px;
+  font-size: 13px;
+  background: var(--raised);
+}
+
+.board .pipeline > details:not(.none) > summary .name {
+  grid-column: 2;
+}
+
+.board .pipeline > details:not(.none) > summary .now {
+  grid-column: 4;
+}
+
+.board summary {
+  list-style: none;
+}
+
+.board summary::-webkit-details-marker {
+  display: none;
+}
+
+.board summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.board .pipeline .name,
+.board .pipeline .now {
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board summary b {
+  margin-right: var(--space-2);
+}
+
+/* The mark of a line that opens: a chevron, pointing down once open. */
+.board .pipeline > details > summary b::before,
+.board details.off > summary::before,
+.board details.starts > summary::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: var(--space-2);
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(-45deg);
+}
+
+.board .pipeline > details[open] > summary b::before,
+.board details.off[open] > summary::before,
+.board details.starts[open] > summary::before {
+  transform: translateY(-3px) rotate(45deg);
+}
+
+/* Schedules that are off, folded to one line with the reason. */
+.board details.none > summary,
+.board details.off > summary {
+  display: block;
+  width: auto;
+  padding: 0 var(--space-3) 0 calc(var(--tick) + var(--space-3));
+  line-height: 36px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board details.none > summary {
+  background: var(--bg);
+}
+
+.board details.off > summary {
+  font-size: 13px;
+  line-height: 32px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+
+.board details.off tr,
+.board details.none tr {
+  color: var(--muted);
+}
+
+.board details.off td.name,
+.board details.none td.name {
+  width: 40%;
+  padding-left: calc(var(--tick) + var(--space-3));
+}
+
+/* The keyboard moves to a row below the bar, not under it. */
+.board tr {
+  scroll-margin-top: calc(var(--control) + 2 * var(--space-3));
+}
+
+/* Each row draws the line above it, so a hidden one leaves no line behind. */
+.board td {
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-top: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.board td.tick {
+  padding-right: 0;
+}
+
+.board td.name {
+  max-width: none;
+}
+
+.board td.when,
+.board td.now {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.board td.when {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board .cell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.board .cell > a,
+.board .cell > .became,
+.board .cell > .why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board .cell > .became {
+  flex: 0 1 auto;
+}
+
+/* Beside who turned the rest of the date off, what already ran stays whole. */
+.board .cell > .became:not(:last-child) {
+  flex: none;
+}
+
+.board .became:empty {
+  display: none;
+}
+
+.board .cell > .tag,
+.board .cell > button,
+.board .cell > details {
+  flex: none;
+}
+
+.board .cell > button {
+  height: 24px;
+  margin-left: auto;
+}
+
+/* The way to the tasks that start after a schedule's, at its name's right edge. */
+.board details.starts {
+  margin-left: auto;
+}
+
+.board details.starts > summary {
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--text-2);
+  border-radius: var(--radius-s);
+}
+
+.board details.starts > summary:hover {
+  background: var(--raised);
+}
+
+.board details.starts .bad {
+  color: var(--bad-text);
+}
+
+/* Those tasks, under the schedule while it is open: an elbow and an indent for each link down. */
+.board tr.follow-on {
+  display: none;
+  background: var(--bg);
+}
+
+.board tbody:has(details.starts[open]) > tr.follow-on {
+  display: table-row;
+}
+
+.board tr.follow-on .cell::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 9px;
+  margin-top: -8px;
+  border: solid var(--control-edge);
+  border-width: 0 0 1px 1px;
+}
+
+.board .depth-1 { padding-left: 20px; }
+.board .depth-2 { padding-left: 40px; }
+.board .depth-3 { padding-left: 60px; }
+.board .depth-4 { padding-left: 80px; }
+
+/* A ticked row: the tint muted text stays readable on, and an edge, which the row the keyboard is on
+   does not have. */
+.board tr:has(> .tick > input:checked) {
+  background: var(--row-focus);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* The bar may take two lines here. */
+@media (max-width: 1080px) {
+  .board tr {
+    scroll-margin-top: calc(2 * var(--control) + var(--space-2) + 2 * var(--space-3));
+  }
+}
+
+/* On a narrow screen a row takes two lines: the name, then its times and what it became. */
+@media (max-width: 900px) {
+  .bar {
+    position: static;
+  }
+
+  .board tr {
+    scroll-margin-top: 0;
+  }
+
+  .bar .filters {
+    flex: 1 0 100%;
+    flex-wrap: nowrap;
+  }
+
+  .bar input[type="search"] {
+    flex: 1;
+    width: 0;
+  }
+
+  .board-head,
+  .board .pipeline > details:not(.none) > summary {
+    grid-template-columns: var(--tick) minmax(0, 1fr);
+  }
+
+  .board-head > :nth-child(n + 3) {
+    display: none;
+  }
+
+  .board .pipeline > details:not(.none) > summary {
+    height: auto;
+    padding: var(--space-2) 0;
+  }
+
+  .board .pipeline > details:not(.none) > summary .now {
+    grid-column: 2;
+  }
+
+  .board .rows,
+  .board .rows tbody {
+    display: block;
+  }
+
+  .board .rows colgroup {
+    display: none;
+  }
+
+  .board .rows tr:not(.follow-on),
+  .board .rows tbody:has(details.starts[open]) > tr.follow-on {
+    display: grid;
+    grid-template-columns: var(--tick) auto minmax(0, 1fr);
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .board .rows td {
+    height: auto;
+    min-height: 20px;
+    border: 0;
+  }
+
+  .board .rows td.name {
+    grid-column: 2 / -1;
+  }
+
+  .board .rows td.when {
+    grid-column: 2;
+  }
+
+  .board .rows td.when:empty {
+    padding: 0;
+  }
+
+  .board .rows td.now {
+    grid-column: 3;
+  }
+
+  .board .rows td.now .cell {
+    flex-wrap: wrap;
+  }
+
+  .board .rows tr.follow-on td.when:not(:empty),
+  .board .rows tr.follow-on td.when:empty + td.now {
+    padding-left: 44px;
+  }
+
+  .board .rows td.tick {
+    padding-top: 3px;
+  }
+
+  .board details.off td,
+  .board details.none td {
+    white-space: normal;
+  }
+}

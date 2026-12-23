@@ -15,6 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::rpc::Rpc;
 use super::{Database, utc_date};
@@ -257,4 +258,45 @@ pub async fn assert_each_day_tallies_its_occurrences(rpc: &Rpc, date: Date, sche
         let newest = entries.iter().rev().find_map(|entry| entry.run.clone());
         assert_eq!(latest, &newest, "{name}: the latest occurrence with an outcome");
     }
+}
+
+/// Puts a run of `task` that `schedule` started for its occurrence at `due_at` straight into the table, in a
+/// chain of its own: queued, or with a finished status. Answers its id.
+pub async fn seed_occurrence(pool: &PgPool, schedule: &str, task: &str, due_at: Timestamp, status: RunStatus) -> Uuid {
+    sqlx::query_scalar(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
+                    VALUES (gen_random_uuid(), 'clock', $2) RETURNING chain_id)
+         INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, schedule, chain_id, for_date,
+                                   status, reason, started_at, finished_at)
+         SELECT gen_random_uuid(), $2, 'default', $3, 'schedule', $1, chain_id, ($3 AT TIME ZONE 'UTC')::date,
+                $4, CASE WHEN $4 <> 'queued' THEN initcap($4) || '.' END,
+                CASE WHEN $4 <> 'queued' THEN $3 END, CASE WHEN $4 <> 'queued' THEN $3 + interval '1 minute' END
+           FROM c
+         RETURNING run_id",
+    )
+    .bind(schedule)
+    .bind(task)
+    .bind(due_at.to_sqlx())
+    .bind(status.as_str())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Puts a finished run of `task` straight into the chain of the run `after`, as a link would have started it.
+pub async fn seed_follow_on(pool: &PgPool, after: Uuid, task: &str, status: RunStatus) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO downbeat.run (run_id, task_name, queue, due_at, started_by, chain_id, parents, for_date,
+                                   status, reason, started_at, finished_at)
+         SELECT gen_random_uuid(), $2, queue, finished_at, 'link', chain_id, ARRAY[run_id], for_date,
+                $3, initcap($3) || '.', finished_at, finished_at + interval '1 minute'
+           FROM downbeat.run WHERE run_id = $1
+         RETURNING run_id",
+    )
+    .bind(after)
+    .bind(task)
+    .bind(status.as_str())
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }

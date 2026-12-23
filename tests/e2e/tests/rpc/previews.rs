@@ -138,5 +138,5 @@ async fn an_override_of_a_schedule_named_twice_looks_at_it_once() {
     let (_database, rpc) = fresh_local_rpc().await;
     let request = OverrideRequest::new(["report", "report"], downbeat::date!("2030-01-07"), "holiday");
     let (_, preview) = previewed(&rpc, methods::OverridesAdd { request }).await;
-    assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
+    assert_eq!(preview.effects, ["report will not run on 2030-01-07, 2 times."]);
 }

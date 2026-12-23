@@ -78,6 +78,35 @@ pub(crate) async fn latest_statuses(
     .await
 }
 
+/// A task's latest run in the chain of another run.
+#[cfg(feature = "console")]
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct RunBeside {
+    /// The run whose chain it is in.
+    pub(crate) beside: Uuid,
+    pub(crate) task_name: String,
+    pub(crate) run_id: Uuid,
+    pub(crate) status: RunStatus,
+    /// When it finished, or when it was created while it has not.
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) at: Timestamp,
+}
+
+/// Each task's latest run in the chain of each of these runs, an unfinished one first.
+#[cfg(feature = "console")]
+pub(crate) async fn runs_beside(executor: impl sqlx::PgExecutor<'_>, run_ids: &[Uuid]) -> sqlx::Result<Vec<RunBeside>> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (asked.run_id, r.task_name)
+                asked.run_id AS beside, r.task_name, r.run_id, r.status, coalesce(r.finished_at, r.created_at) AS at
+           FROM downbeat.run asked JOIN downbeat.run r ON r.chain_id = asked.chain_id
+          WHERE asked.run_id = ANY($1)
+          ORDER BY asked.run_id, r.task_name, r.finished_at IS NULL DESC, coalesce(r.finished_at, r.created_at) DESC",
+    )
+    .bind(run_ids)
+    .fetch_all(executor)
+    .await
+}
+
 /// A run in a chain, as the chain's view shows it.
 #[derive(sqlx::FromRow)]
 pub(crate) struct RunInChain {

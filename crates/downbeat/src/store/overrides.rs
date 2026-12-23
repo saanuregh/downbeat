@@ -43,7 +43,18 @@ pub(crate) async fn in_range(
     from: Date,
     to: Date,
 ) -> sqlx::Result<Vec<ScheduleOverride>> {
-    let rows: Vec<OverrideRow> = sqlx::query_as(
+    let rows = rows_in_range(executor, schedules, from, to).await?;
+    Ok(rows.into_iter().map(ScheduleOverride::from).collect())
+}
+
+/// As [`in_range`], with who added each and its id.
+pub(crate) async fn rows_in_range(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    from: Date,
+    to: Date,
+) -> sqlx::Result<Vec<OverrideRow>> {
+    sqlx::query_as(
         "SELECT * FROM downbeat.schedule_override
           WHERE schedule = ANY($1) AND date BETWEEN $2 AND $3
           ORDER BY schedule, date",
@@ -52,8 +63,7 @@ pub(crate) async fn in_range(
     .bind(from.to_sqlx())
     .bind(to.to_sqlx())
     .fetch_all(executor)
-    .await?;
-    Ok(rows.into_iter().map(ScheduleOverride::from).collect())
+    .await
 }
 
 /// One page of the overrides of these schedules from 30 days ago on, by date and then schedule,

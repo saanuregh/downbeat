@@ -1,19 +1,11 @@
-//! The console's pipelines, pipeline, queues, calendar, report and audit screens, read and used as
+//! The console's pipelines, pipeline, queues, report and audit screens, read and used as
 //! a person does in `DOWNBEAT_LOCAL` mode: each renders what the server holds, the audit pages by
 //! cursor, the queues refresh as a fragment, and each action previews without writing, applies on
 //! confirm in the person's name, and shows a refusal.
 
 use crate::support;
 
-use std::collections::BTreeSet;
-
-use downbeat::rpc::methods;
-use downbeat::rpc::types::PageRequest;
-use downbeat_e2e::ScheduleGroup;
-use scraper::Selector;
-use support::console::{Page, local_console_in};
-use support::rpc::fresh_local_rpc;
-use support::{Console, Database, fresh_local_console, local_console, seed_queued, utc_today};
+use support::{Database, fresh_local_console, local_console, seed_queued, utc_today};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
@@ -70,33 +62,8 @@ async fn the_pipelines_show_their_tasks_and_links() {
 }
 
 #[tokio::test]
-async fn the_calendar_report_and_audit_render() {
+async fn the_report_and_audit_render() {
     let (_database, _app, console) = fresh_local_console().await;
-
-    let day = console.page("/calendar?date=2030-01-07").await;
-    let schedules = day.texts("schedule");
-    assert_eq!(schedules.iter().filter(|name| *name == "report").count(), 1, "one row for both times: {schedules:?}");
-    let distinct: BTreeSet<&String> = schedules.iter().collect();
-    assert_eq!(distinct.len(), schedules.len(), "one row per schedule: {schedules:?}");
-    let days_off = day.texts("day-off");
-    assert!(days_off.iter().any(|off| off.starts_with("switched_off_daily")), "the days-off fold: {days_off:?}");
-    assert!(day.text("pager").is_none(), "every schedule fits on one page");
-    let each = "[data-test=show-each][href$=\"schedule=report\"]";
-    assert_eq!(day.attribute(each, "href").as_deref(), Some("/calendar?date=2030-01-07&schedule=report"));
-    assert!(day.texts("counts").iter().any(|counts| counts.starts_with("2 upcoming")), "{:?}", day.texts("counts"));
-    let report = console.page("/calendar?date=2030-01-07&schedule=report").await;
-    assert_eq!(report.texts("schedule"), ["report", "report"], "each occurrence on its own row");
-    assert!(report.text("occurrences-of").unwrap().starts_with("Occurrences of report"));
-    assert_eq!(report.attribute("[data-test=all-schedules]", "href").as_deref(), Some("/calendar?date=2030-01-07"));
-    assert!(day.text("override-form").is_some(), "a date can be turned off");
-    assert_eq!(day.attribute("[data-test=next-day]", "href").as_deref(), Some("/calendar?date=2030-01-08"));
-    let unread = console.get("/calendar?date=not-a-date").await;
-    assert_eq!((unread.status, unread.text("error").as_deref()), (400, Some("`not-a-date` is not a date")));
-    let cleared = console.page("/calendar?date=").await;
-    let shown = cleared.attribute("#date", "value");
-    assert_eq!(shown, Some(utc_today().to_string()), "an emptied date shows today");
-    let group = "[data-test=override-form] fieldset > legend + label.choice input[name=schedule]";
-    assert!(day.attribute(group, "value").is_some(), "the schedules to choose from are one named group");
 
     let report = console.page("/report").await;
     assert!(report.text("shown").unwrap().starts_with("0 of "), "no task ran yet: {:?}", report.text("shown"));
@@ -109,91 +76,6 @@ async fn the_calendar_report_and_audit_render() {
     assert_eq!(console.get("/report?days=31").await.status, 400, "the report covers at most 30 days");
 
     assert_eq!(console.page("/audit").await.text("audit").as_deref(), Some("Nothing recorded."));
-}
-
-/// With more schedules than a page holds, the calendar's list of schedules, one schedule's
-/// occurrences and the overrides each page; the keyboard's pager is the list of schedules'.
-#[tokio::test]
-async fn the_calendar_pages_its_schedules_occurrences_and_overrides() {
-    let database = Database::fresh().await;
-    let (_app, console) = local_console_in(&database, ScheduleGroup::Firing).await;
-    let every = "on_the_clock_every_ten_minutes";
-
-    let first = console.page(&format!("/calendar?date=2030-01-07&schedule={every}")).await;
-    assert_eq!(first.texts("schedule").len(), 50, "a page holds fifty occurrences");
-    let next = first.attribute("[data-test=pager-next]", "href").expect("144 occurrences need three pages");
-    assert!(next.contains(&format!("schedule={every}")) && next.contains("&cursor="), "{next}");
-    let second = console.page(&next).await;
-    assert_eq!(second.texts("schedule").len(), 50);
-    assert!(second.text("occurrences-of").unwrap().starts_with(&format!("Occurrences of {every}")));
-    let back = second.attribute("[data-test=pager-first]", "href");
-    assert_eq!(back, Some(format!("/calendar?date=2030-01-07&schedule={every}")));
-    // Without a date the page shows today, and its pager keeps that date, so a page opened before
-    // midnight still continues the same day after it.
-    let today = console.page(&format!("/calendar?schedule={every}")).await;
-    let next = today.attribute("[data-test=pager-next]", "href").expect("144 occurrences need three pages");
-    assert!(next.contains(&format!("date={}", utc_today())) && next.contains("&cursor="), "{next}");
-
-    let crowd: Vec<String> = (0..51).map(|index| format!("never_on_the_clock_crowd_{index:02}")).collect();
-    let mut fields = vec![("date", "2030-01-07"), ("note", "exchange holiday")];
-    fields.extend(crowd.iter().map(|schedule| ("schedule", schedule.as_str())));
-    console.act("/calendar/overrides", &fields).await;
-    let day = console.page("/calendar?date=2030-01-07").await;
-    assert_eq!(day.texts("override").len(), 50, "a page holds fifty overrides");
-    let pager_next = Selector::parse("#pager-next").unwrap();
-    let keyed: Vec<_> = day.html.select(&pager_next).filter_map(|link| link.value().attr("href")).collect();
-    assert_eq!(keyed.len(), 1, "one list owns the keyboard's pager: {keyed:?}");
-    assert!(keyed[0].contains("?date=2030-01-07&cursor="), "the list of schedules': {keyed:?}");
-    let more_overrides = day.attribute("[data-test=pager-next][href*=overrides_cursor]", "href");
-    let more_overrides = more_overrides.expect("the overrides page on their own cursor");
-    let later = console.page(&more_overrides).await;
-    assert_eq!(later.texts("override").len(), 1);
-    let rows = later.texts("entry").len();
-    assert_eq!(rows, day.texts("entry").len(), "the list of schedules stays on its first page");
-
-    let next = console.page(keyed[0]).await;
-    let listed = |page: &Page| -> Vec<String> {
-        let cells = Selector::parse("[data-test=entries] [data-test=schedule], [data-test=day-off] td:first-child");
-        page.html.select(&cells.unwrap()).map(|cell| cell.text().collect::<String>().trim().to_owned()).collect()
-    };
-    let (on_first, on_next) = (listed(&day), listed(&next));
-    assert_eq!(on_first.len(), 50, "a page holds fifty schedules: {on_first:?}");
-    assert!(!on_next.is_empty(), "the next page of schedules");
-    let shown: BTreeSet<&String> = on_first.iter().chain(&on_next).collect();
-    assert_eq!(shown.len(), on_first.len() + on_next.len(), "no schedule twice: {on_first:?} {on_next:?}");
-    // The schedules that are off come last, so this page holds only them.
-    assert_eq!(next.texts("entry").len(), 0, "{on_next:?}");
-    assert_eq!(next.text("entries").as_deref(), Some("No more occurrences on this date."));
-}
-
-/// The schedules the page's override form offers.
-fn offered(page: &Page) -> Vec<String> {
-    let boxes = Selector::parse("[data-test=override-form] input[name=schedule]").unwrap();
-    page.html.select(&boxes).filter_map(|field| field.value().attr("value").map(str::to_owned)).collect()
-}
-
-#[tokio::test]
-async fn a_refused_override_from_a_later_page_offers_that_page_s_schedules_again() {
-    let (_database, rpc) = fresh_local_rpc().await;
-    let console = Console::new(&rpc.base);
-    let date = "2030-01-07";
-    let first_only =
-        methods::CalendarSchedules { date: Some(date.parse().unwrap()), page: PageRequest::new().limit(1) };
-    let first = rpc.call(first_only).await;
-    let cursor = first.next_cursor.expect("more schedules than one");
-    let mut after_first = offered(&console.page(&format!("/calendar?date={date}")).await);
-    after_first.retain(|schedule| *schedule != first.items[0].schedule);
-    assert!(!after_first.is_empty());
-
-    let later = console.page(&format!("/calendar?date={date}&cursor={cursor}")).await;
-    assert_eq!(offered(&later), after_first);
-    let carried = later.attribute("[data-test=override-form] input[name=cursor]", "value").expect("its cursor");
-    let refused =
-        console.preview("/calendar/overrides", &[("date", date), ("cursor", &carried), ("note", "holiday")]).await;
-
-    assert!(refused.text("refused").is_some(), "{}", refused.html.html());
-    assert_eq!(offered(&refused), after_first);
-    assert_eq!(refused.attribute("[data-test=back]", "href"), Some(format!("/calendar?date={date}")));
 }
 
 #[tokio::test]
@@ -336,57 +218,7 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
     assert!(bad_time.text("refused").unwrap().starts_with("Soon is not a date and time"));
     let unknown = console.preview("/pauses/queue/nobody", &[("note", "x"), ("until_resumed", "true")]).await;
     assert_eq!(unknown.status, 404);
-    let no_schedule = console.preview("/calendar/overrides", &[("date", "2030-01-07"), ("note", "holiday")]).await;
-    assert!(no_schedule.text("refused").unwrap().starts_with("Name at least one schedule"));
-    assert_eq!(
-        no_schedule.attribute("#override-note", "value").as_deref(),
-        Some("holiday"),
-        "the form again, as typed"
-    );
-    assert!(no_schedule.attribute("input[name=\"schedule\"][value=\"report\"]", "type").is_some(), "to choose from");
-    let no_note = [("date", "2030-01-07"), ("schedule", "report"), ("note", " ")];
-    let no_note = console.preview("/calendar/overrides", &no_note).await;
-    assert!(no_note.text("refused").is_some(), "{}", no_note.html.html());
-    assert!(no_note.attribute("input[name=\"schedule\"][value=\"report\"]", "checked").is_some(), "still chosen");
     assert_eq!(written(&database).await, before, "a refusal writes nothing");
-}
-
-#[tokio::test]
-async fn an_override_turns_a_date_off_and_is_removed() {
-    let (database, _app, console) = fresh_local_console().await;
-    let fields = [("date", "2030-01-07"), ("schedule", "report"), ("note", "exchange holiday")];
-
-    let before = written(&database).await;
-    let preview = console.preview("/calendar/overrides", &fields).await;
-    assert_eq!(preview.text("effects").as_deref(), Some("report on 2030-01-07: 0 occurrence(s) instead of 2."));
-    assert_eq!(written(&database).await, before, "a preview writes nothing");
-
-    let day = console.act("/calendar/overrides", &fields).await;
-    assert_eq!(day.text("heading").as_deref(), Some("Calendar"));
-    let days_off = day.texts("day-off");
-    assert!(days_off.iter().any(|off| off.starts_with("report") && off.contains("exchange holiday")), "{days_off:?}");
-    let named = day.texts("schedule").into_iter().filter(|name| name == "report").count();
-    assert_eq!(named, 1, "only the override names the schedule; its occurrences are gone");
-    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "add_override".to_owned()));
-
-    let id: i64 = sqlx::query_scalar("SELECT override_id FROM downbeat.schedule_override")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    let remove = format!("/calendar/overrides/{id}/remove");
-    let confirm = console.preview(&remove, &[("date", "2030-01-07")]).await;
-    assert_eq!(
-        confirm.text("effects").as_deref(),
-        Some("Would remove the override, restoring report's usual times on 2030-01-07.")
-    );
-    let day = console.act(&remove, &[("date", "2030-01-07")]).await;
-    assert!(day.text("overrides").is_none(), "no override is left on the date");
-    assert_eq!(count(&database, "SELECT count(*) FROM downbeat.schedule_override").await, 0);
-    let again = console.preview(&remove, &[("date", "2030-01-07"), ("confirm", "yes")]).await;
-    assert_eq!(again.status, 404);
-    let back = again.attribute("[data-test=refused] [data-test=back]", "href");
-    assert_eq!(back.as_deref(), Some("/calendar?date=2030-01-07"), "a second confirm still leads back to the day");
-    assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "remove_override".to_owned()));
 }
 
 #[tokio::test]

@@ -1,12 +1,15 @@
 //! Dated overrides of schedules: the list, adding one date's override to some schedules, and
 //! removing one.
 
+use std::collections::{BTreeSet, HashSet};
+
 use crate::rpc::types::{AuditAction, Done, OverrideRequest, OverrideView, Page, PageRequest};
+use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
-use crate::schedule::{DayPlan, plan};
+use crate::schedule::plan;
 use crate::store::overrides::{self, OverrideRow};
 use crate::store::{audit, schedules};
 
@@ -42,6 +45,43 @@ fn override_view(row: OverrideRow) -> OverrideView {
     }
 }
 
+/// What turning `date` off does to each of `schedules`, a sentence each: how many of its times are still to
+/// come, and how many tasks start after it. Refuses no schedule, and one this build does not have.
+pub(crate) async fn effects(ops: &Operations, date: Date, schedules: &[String]) -> Result<Vec<String>, Error> {
+    if schedules.is_empty() {
+        return Err(Error::BadRequest("name at least one schedule".to_owned()));
+    }
+    // A name given twice is one schedule, whose rules are asked once.
+    let mut given = HashSet::new();
+    let names: Vec<&str> = schedules.iter().map(String::as_str).filter(|name| given.insert(*name)).collect();
+    let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
+    let now = Timestamp::now();
+    let mut effects = Vec::new();
+    for name in names {
+        let schedule = known_schedule(&ops.registry, name)?;
+        let (plan, _) = plan::plan_for(&ops.registry, schedule, &overrides, date).map_err(Error::RuleFailed)?;
+        let all = schedule.occurrences_on(date, &plan).len();
+        let left = schedule.occurrences_after(date, &plan, Some(now)).count();
+        let stops = match (left, all) {
+            (0, _) => {
+                effects.push(format!("{name} has nothing left to run on {date}."));
+                continue;
+            }
+            (1, 1) => format!("{name} will not run on {date}."),
+            (left, all) if left == all => format!("{name} will not run on {date}, {left} times."),
+            (1, _) => format!("{name} will not run 1 more time on {date}."),
+            (left, _) => format!("{name} will not run {left} more times on {date}."),
+        };
+        let after = match ops.registry.follow_ons(schedule.task).len() {
+            0 => String::new(),
+            1 => " 1 task starts after it.".to_owned(),
+            count => format!(" {count} tasks start after it."),
+        };
+        effects.push(stops + &after);
+    }
+    Ok(effects)
+}
+
 /// Turns one date of some schedules off. Applied, it answers the new overrides' ids.
 pub(crate) async fn add_override(
     ops: &Operations,
@@ -52,27 +92,11 @@ pub(crate) async fn add_override(
     if request.note.trim().is_empty() {
         return Err(Error::BadRequest("an override needs a note saying why".to_owned()));
     }
-    if request.schedules.is_empty() {
-        return Err(Error::BadRequest("name at least one schedule".to_owned()));
-    }
-    let mut effects = Vec::new();
-    // A name given twice is one schedule, whose rules are asked once.
-    let mut given = std::collections::HashSet::new();
-    let mut names: Vec<&str> = request.schedules.iter().map(String::as_str).collect();
-    names.retain(|name| given.insert(*name));
-    let all_overrides = overrides::in_range(&ops.pool, &names, request.date, request.date).await?;
-    for name in &names {
-        let schedule = known_schedule(&ops.registry, name)?;
-        let (before, _) =
-            plan::plan_for(&ops.registry, schedule, &all_overrides, request.date).map_err(Error::RuleFailed)?;
-        let before = schedule.occurrences_on(request.date, &before);
-        let after = schedule.occurrences_on(request.date, &DayPlan::Off(request.note.clone()));
-        effects.push(format!("{name} on {}: {} occurrence(s) instead of {}.", request.date, after.len(), before.len()));
-    }
+    let effects = effects(ops, request.date, &request.schedules).await?;
     if mode == Mode::Preview {
         return Ok(Acted::preview(effects, Vec::new()));
     }
-    names.sort_unstable();
+    let names: BTreeSet<&str> = request.schedules.iter().map(String::as_str).collect();
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let mut ids = Vec::new();
@@ -94,6 +118,13 @@ pub(crate) async fn add_override(
     }
     transaction.commit().await?;
     Ok(Acted::Done(Done { message: effects.join(" "), ids, ..Done::default() }))
+}
+
+/// The overrides of these schedules on `date`, however old, for a page that names each schedule once.
+#[cfg(feature = "console")]
+pub(crate) async fn on_date(ops: &Operations, date: Date, schedules: &[&str]) -> Result<Vec<OverrideView>, Error> {
+    let rows = overrides::rows_in_range(&ops.pool, schedules, date, date).await?;
+    Ok(rows.into_iter().map(override_view).collect())
 }
 
 /// One override, by id.

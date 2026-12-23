@@ -392,20 +392,26 @@ pub(crate) async fn latest_of_tasks(
     .await
 }
 
-/// The latest finished run of each of these occurrences, given as schedules and due times, pair by
-/// pair, that has one. Only a run its schedule started counts: one started by hand with
-/// `schedules.run_now` names the schedule too, but is no occurrence.
+/// The latest run of each of these occurrences, given as schedules and due times, pair by pair, that has
+/// one: the one that finished last, or was created last when it has not finished. Only a run its
+/// schedule started counts: one started by hand with `schedules.run_now` names the schedule too, but is
+/// no occurrence.
 pub(crate) async fn of_occurrence_keys(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
     due_ats: &[Timestamp],
 ) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
-        "SELECT DISTINCT ON (h.schedule, h.due_at) h.*
-           FROM unnest($1::text[], $2::timestamptz[]) AS k(schedule, due_at)
-           JOIN downbeat.run h ON h.schedule = k.schedule AND h.due_at = k.due_at AND h.finished_at IS NOT NULL
-                                  AND h.started_by = 'schedule'
-          ORDER BY h.schedule, h.due_at, h.finished_at DESC",
+        "WITH k AS (SELECT * FROM unnest($1::text[], $2::timestamptz[]) AS k(schedule, due_at))
+         SELECT DISTINCT ON (h.schedule, h.due_at) h.* FROM (
+            SELECT h.* FROM k JOIN downbeat.run h
+                ON h.schedule = k.schedule AND h.due_at = k.due_at AND h.finished_at IS NOT NULL
+             WHERE h.started_by = 'schedule'
+            UNION ALL
+            SELECT h.* FROM k JOIN downbeat.run h
+                ON h.schedule = k.schedule AND h.due_at = k.due_at AND h.finished_at IS NULL
+             WHERE h.started_by = 'schedule') h
+          ORDER BY h.schedule, h.due_at, coalesce(h.finished_at, h.created_at) DESC",
     )
     .bind(schedules)
     .bind(pg_time::timestamps(due_ats))
@@ -428,13 +434,13 @@ pub(crate) struct OutcomeRow {
 }
 
 /// What the occurrences of each schedule due between its first and last time became, counted per
-/// status: an occurrence's latest finished run or the request of it that made no run, whichever
+/// status: an occurrence's latest run, finished or not, or the request of it that made no run, whichever
 /// came later (the request on a tie), as the calendar's `became` decides for one occurrence. A
 /// request that joined a run counts as that run's status, any other request as skipped, and a
 /// request whose reason this build does not know is left out, as [`schedules::no_runs_at`] leaves
 /// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them. Reads every
-/// outcome in the ranges, through the `run_schedule` index and the `occurrence_without_run` key,
-/// but answers at most one row per schedule and status.
+/// outcome in the ranges, through the `run_schedule` index and the `occurrence_without_run` key, and
+/// every unfinished run, through `run_unfinished`, but answers at most one row per schedule and status.
 pub(crate) async fn outcomes_by_status(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
@@ -453,6 +459,10 @@ pub(crate) async fn outcomes_by_status(
                      WHERE schedule = w.schedule AND due_at BETWEEN w.first_at AND w.last_at
                        AND finished_at IS NOT NULL AND started_by = 'schedule'
                      ORDER BY due_at, finished_at DESC) h
+         ), unfinished AS (
+            SELECT h.schedule, h.due_at, h.status, h.created_at AS at, 0 AS request
+              FROM w JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
+             WHERE h.finished_at IS NULL AND h.started_by = 'schedule'
          ), requested AS (
             SELECT o.schedule, o.due_at,
                    CASE WHEN o.skipped_because = 'joined' THEN coalesce(j.status, 'skipped') ELSE 'skipped' END,
@@ -463,7 +473,7 @@ pub(crate) async fn outcomes_by_status(
              WHERE o.skipped_because = ANY($4)
          ), became AS (
             SELECT DISTINCT ON (schedule, due_at) schedule, due_at, status
-              FROM (SELECT * FROM ran UNION ALL SELECT * FROM requested) outcome
+              FROM (SELECT * FROM ran UNION ALL SELECT * FROM unfinished UNION ALL SELECT * FROM requested) outcome
              ORDER BY schedule, due_at, at DESC, request DESC
          )
          SELECT schedule, status, count(*) AS count, count(*) FILTER (WHERE due_at > $5) AS later,

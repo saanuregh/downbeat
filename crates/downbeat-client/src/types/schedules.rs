@@ -72,7 +72,7 @@ pub struct ScheduleDay {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ScheduleDayState {
-    /// It fires on the date.
+    /// It fires on the date, or already had when someone turned the rest of the date off.
     Runs {
         /// How many times it fires on the date.
         occurrences: u32,
@@ -80,8 +80,8 @@ pub enum ScheduleDayState {
         first: Timestamp,
         /// Its last occurrence.
         last: Timestamp,
-        /// What its occurrences became: one count per status, in the statuses' order, a status with
-        /// none left out. A start that joined another run counts as that run's status.
+        /// What its occurrences became: one count per status, `queued` and `running` included, in the
+        /// statuses' order, a status with none left out. A start that joined another run counts as that run's status.
         outcomes: Vec<OutcomeCount>,
         /// Past occurrences that made no run and left no record of why.
         no_run: u32,
@@ -121,7 +121,7 @@ pub struct CalendarEntry {
     pub at: Timestamp,
     /// Whether the schedule is paused.
     pub paused: bool,
-    /// For a past occurrence: its run, if it had one.
+    /// For a past occurrence: its run, if it had one, finished or not.
     pub run: Option<RunSummary>,
 }
 
