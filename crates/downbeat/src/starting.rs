@@ -12,7 +12,7 @@ use crate::Error;
 use crate::operations;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, Occurrence, plan};
+use crate::schedule::{CompiledSchedule, ScheduledRun};
 use crate::start_options::StartOptions;
 use crate::store::idempotency::{self, Earlier, KeyedRequest};
 use crate::store::runs::{self, Created, NewRun, Place};
@@ -135,22 +135,21 @@ impl NewRun {
         }
     }
 
-    /// The run `schedule` makes for `occurrence`, with the schedule's own window as its expiry.
+    /// The run `schedule` makes for an occurrence, with the schedule's own window as its expiry.
     pub(crate) fn scheduled(
         registry: &Registry,
         schedule: &CompiledSchedule,
-        occurrence: &Occurrence,
+        run: &ScheduledRun,
         work: KeyedInput,
-        for_date: Date,
     ) -> Result<NewRun, String> {
         let task = registry.task_of(schedule)?;
         Ok(NewRun {
             joins_queued_work: true,
             wakes_waiting_work: task.spec.limits.if_not_ready_wait_for_next_scheduled_time(),
-            due_at: Some(occurrence.at),
-            expires_at: plan::run_expiry(registry, schedule, occurrence, for_date)?,
+            due_at: Some(run.occurrence.at),
+            expires_at: run.expires_at,
             schedule: Some(schedule.name.clone()),
-            ..NewRun::of_work(task, work, StartedBy::Schedule, None, for_date)
+            ..NewRun::of_work(task, work, StartedBy::Schedule, None, run.for_date)
         })
     }
 

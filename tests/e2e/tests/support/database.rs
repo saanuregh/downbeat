@@ -273,6 +273,16 @@ pub async fn execute(database: &Database, statement: &'static str) {
 
 /// Puts a queued run of a task straight into the table, with this stored input.
 pub async fn insert_queued(database: &Database, task: &str, input: serde_json::Value) -> Uuid {
+    insert_queued_with_timeout(database, task, input, None).await
+}
+
+/// The same with a timeout of its own, an interval such as `2 seconds`; `0` is no timeout.
+pub async fn insert_queued_with_timeout(
+    database: &Database,
+    task: &str,
+    input: serde_json::Value,
+    timeout: Option<&str>,
+) -> Uuid {
     let run_id = Uuid::new_v4();
     let chain_id = Uuid::new_v4();
     sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'runtime_rules', $2)")
@@ -283,14 +293,15 @@ pub async fn insert_queued(database: &Database, task: &str, input: serde_json::V
         .unwrap();
     sqlx::query(
         "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, input, input_hash, turn_key,
-                                   for_date)
+                                   for_date, timeout_override)
          VALUES ($1, $2, 'default', 0, now(), 'client', $3, $4, md5($1::text), $2 || '@' || CURRENT_DATE || ':' || md5($1::text),
-                 CURRENT_DATE)",
+                 CURRENT_DATE, $5::text::interval)",
     )
     .bind(run_id)
     .bind(task)
     .bind(chain_id)
     .bind(input)
+    .bind(timeout)
     .execute(&database.pool)
     .await
     .unwrap();

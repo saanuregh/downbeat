@@ -132,3 +132,11 @@ async fn a_preview_refuses_what_the_action_would_refuse() {
         assert_eq!(refusal(&refused), conflict, "a cancelled chain is not retried, nor previewed: {refused}");
     }
 }
+
+#[tokio::test]
+async fn an_override_of_a_schedule_named_twice_looks_at_it_once() {
+    let (_database, rpc) = fresh_local_rpc().await;
+    let request = OverrideRequest::new(["report", "report"], downbeat::date!("2030-01-07"), "holiday");
+    let (_, preview) = previewed(&rpc, methods::OverridesAdd { request }).await;
+    assert_eq!(preview.effects, ["report on 2030-01-07: 0 occurrence(s) instead of 2."]);
+}

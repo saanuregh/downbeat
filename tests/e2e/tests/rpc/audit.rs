@@ -90,8 +90,17 @@ async fn audits_every_change(database: &Database, rpc: &Rpc, actor: &str) {
     let backfill = BackfillRequest::new("dated", downbeat::date!("2030-01-07"), downbeat::date!("2030-01-08"));
     let started: Done = rpc.call(methods::BackfillsStart { request: backfill }).await;
     audited("start_backfill").await;
-    let _: Done = rpc.call(methods::BackfillsCancel { id: started.id.expect("a backfill's id") }).await;
+    let backfill = started.id.expect("a backfill's id");
+    let _: Done = rpc.call(methods::BackfillsCancel { id: backfill }).await;
     audited("cancel_backfill").await;
+    let named: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.audit WHERE detail->>'backfill_id' = $1::text AND action LIKE '%_backfill'",
+    )
+    .bind(backfill)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(named, 2, "its start and its cancel name the backfill");
 }
 
 #[tokio::test]

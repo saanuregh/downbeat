@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use super::plan::{self, NextRun, ScheduleOverride};
+use super::catch_up::ScheduledRun;
+use super::plan::{self, ScheduleOverride};
 use super::{CompiledSchedule, catch_up};
 use crate::registry::Registry;
 use crate::store::audit::StoredEvent;
@@ -23,8 +24,8 @@ pub(crate) const RECHECK_WHEN_NONE: Duration = Duration::from_hours(24);
 /// What firing a schedule at a time comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fired {
-    /// The occurrence to create a run for, with the date the run is for.
-    pub(crate) run: Option<NextRun>,
+    /// The run to create.
+    pub(crate) run: Option<ScheduledRun>,
     /// The missed occurrences that make no run.
     pub(crate) dropped: Option<Dropped>,
     /// The watermark to store; the store keeps the later of it and the one it has.
@@ -59,6 +60,17 @@ impl Fired {
             next_due_at: Some(crate::time::plus(now, RETRY_FAILED_AFTER)),
             failed: Some(error),
         }
+    }
+
+    /// What a firing decided a while ago comes to at `now`. When the schedule was not due in between, it
+    /// has been decided up to `now`, so the failures reported while it was awaited are over; a paused
+    /// one skips what was due in between. One that failed is tried again a minute from `now`.
+    pub(crate) fn settled_by(self, now: Timestamp, paused: bool) -> Fired {
+        let has_failed = self.failed.is_some();
+        let next_due_at = if has_failed { Some(crate::time::plus(now, RETRY_FAILED_AFTER)) } else { self.next_due_at };
+        let decided_to_now = paused || (!has_failed && next_due_at.is_none_or(|next| next > now));
+        let watermark = if decided_to_now { self.watermark.max(now) } else { self.watermark };
+        Fired { watermark, next_due_at, ..self }
     }
 
     /// The `OccurrencesDropped` event to record for `schedule`, with the run.
@@ -121,7 +133,7 @@ pub(crate) fn fire(
         last: last.at,
     });
     let newest_decided =
-        caught_up.runs.as_ref().map(|(occurrence, _)| occurrence.at).or(caught_up.dropped.first().map(|o| o.at));
+        caught_up.runs.as_ref().map(|run| run.occurrence.at).or(caught_up.dropped.first().map(|o| o.at));
     match plan::next_after(registry, schedule, overrides, now) {
         Ok(next) => Fired {
             run: caught_up.runs,
@@ -179,7 +191,7 @@ mod tests {
 
     /// The occurrence the firing runs and the date its run is for.
     fn ran(fired: &Fired) -> Option<(Timestamp, Date)> {
-        fired.run.as_ref().map(|(occurrence, for_date)| (occurrence.at, *for_date))
+        fired.run.as_ref().map(|run| (run.occurrence.at, run.for_date))
     }
 
     fn turned_off(schedule: &CompiledSchedule, dates: impl IntoIterator<Item = Date>) -> Vec<ScheduleOverride> {
@@ -197,9 +209,8 @@ mod tests {
         for (missed_for, count, first) in [(55, 5, utc(2026, 6, 1, 11, 10, 0)), (35, 3, utc(2026, 6, 1, 11, 30, 0))] {
             let fired = fire(&registry, &schedule, &[], false, mark - SignedDuration::from_mins(missed_for), now);
             assert_eq!(ran(&fired), Some((mark, crate::date!("2026-06-01"))), "missed for {missed_for} minutes");
-            let (occurrence, for_date) = fired.run.as_ref().unwrap();
             assert_eq!(
-                plan::run_expiry(&registry, &schedule, occurrence, *for_date).unwrap(),
+                fired.run.as_ref().unwrap().expires_at,
                 Some(mark + SignedDuration::from_mins(10)),
                 "the run expires at the next occurrence"
             );

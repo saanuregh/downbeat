@@ -158,7 +158,7 @@ pub(crate) async fn start_backfill(
         Some(name),
         None,
         request.schedule.as_deref(),
-        json!({ "from": request.from, "to": request.to }),
+        json!({ "backfill_id": id, "from": request.from, "to": request.to }),
     )
     .await?;
     transaction.commit().await?;

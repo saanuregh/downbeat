@@ -165,7 +165,7 @@ async fn queued_reasons(
     }
     // Whether a run is due later, and how long it has waited, is judged by the database's clock,
     // read in the same query, which answers a row for every queue asked.
-    let counted = workers::serving(pool, &queues).await?;
+    let counted = workers::serving(pool, &queues, registry.settings.heartbeat).await?;
     let now = counted.first().map_or_else(Timestamp::now, |(_, _, now)| *now);
     let serving: HashMap<String, i64> = counted.into_iter().map(|(queue, count, _)| (queue, count)).collect();
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {

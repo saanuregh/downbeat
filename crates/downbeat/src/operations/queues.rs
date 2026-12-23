@@ -18,7 +18,7 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
     names.sort();
     names.dedup();
     let (workers, mut paused_queues, sample, running) = tokio::try_join!(
-        workers::running(&ops.pool),
+        workers::running(&ops.pool, ops.registry.settings.heartbeat),
         views::active_pauses_of_kind(&ops.pool, PauseKind::Queue, &names),
         queues::longest_waiting(&ops.pool, &names),
         queues::running_counts(&ops.pool, &names),

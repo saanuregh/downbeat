@@ -1,18 +1,21 @@
 //! Firing schedules: once a second, lock the schedules that are due, decide what each comes to
 //! ([`crate::schedule::firing`]: the run for the most recent occurrence that runs, the occurrences
 //! dropped, the watermark and the next due time), and store it. Any number of servers may do this
-//! at once; a row lock on each schedule's state keeps them from firing it twice.
+//! at once; a row lock on each schedule's state keeps them from firing it twice. The rules are asked
+//! apart from this loop ([`super::decisions`]), so a slow one holds up no other schedule for long.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
 use sqlx::{Acquire, PgConnection, PgPool};
 
+use super::decisions::{Decisions, Question};
 use crate::registry::Registry;
-use crate::schedule::firing::{self, Fired};
+use crate::schedule::CompiledSchedule;
+use crate::schedule::ScheduledRun;
+use crate::schedule::firing::Fired;
 use crate::schedule::plan;
-use crate::schedule::{CompiledSchedule, Occurrence};
 use crate::store::audit;
 use crate::store::overrides;
 use crate::store::runs::{self, Created, NewRun, TakenFrom};
@@ -41,10 +44,15 @@ const BATCH: i64 = 50;
 /// Fires every schedule due when the pass began once, a batch at a time, until a batch comes back
 /// short. A schedule that falls due again during the pass, as one every second does when the pass
 /// takes longer, waits for the next pass, so a pass always ends.
-pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry, build: &str) -> sqlx::Result<()> {
+pub(crate) async fn fire_due(
+    pool: &PgPool,
+    registry: &Arc<Registry>,
+    decisions: &Decisions,
+    build: &str,
+) -> sqlx::Result<()> {
     let names: Vec<String> = registry.schedules.keys().cloned().collect();
     let began = crate::store::database_now(pool).await?;
-    while fire_batch(pool, registry, &names, began, build).await? == BATCH {}
+    while fire_batch(pool, registry, decisions, &names, began, build).await? == BATCH {}
     Ok(())
 }
 
@@ -52,7 +60,8 @@ pub(crate) async fn fire_due(pool: &PgPool, registry: &Registry, build: &str) ->
 /// it locked.
 async fn fire_batch(
     pool: &PgPool,
-    registry: &Registry,
+    registry: &Arc<Registry>,
+    decisions: &Decisions,
     names: &[String],
     due_by: Timestamp,
     build: &str,
@@ -71,13 +80,19 @@ async fn fire_batch(
     let oldest = due.iter().map(|(_, watermark, _)| *watermark).min().unwrap_or(now);
     let (from, _) = overrides::look_ahead(oldest);
     let (_, to) = overrides::look_ahead(now);
-    let overrides = plan::by_schedule(overrides::in_range(&mut *transaction, &locked_names, from, to).await?);
+    let mut by_schedule = plan::by_schedule(overrides::in_range(&mut *transaction, &locked_names, from, to).await?);
     let paused: HashSet<String> =
         pauses::schedules_paused(&mut *transaction, &locked_names).await?.into_iter().collect();
-    for (name, watermark, _) in due {
+    let questions = due.into_iter().map(|(name, watermark, _)| {
+        let mut own_overrides = by_schedule.remove(&name).unwrap_or_default();
+        // The same ones whichever schedules share its batch, so a late answer still fits its question.
+        let (from, _) = overrides::look_ahead(watermark);
+        own_overrides.retain(|own| own.date >= from);
+        let question = Question { watermark, paused: paused.contains(&name), overrides: own_overrides };
+        (name, question)
+    });
+    for (name, watermark, fired) in decisions.decide(registry, questions.collect(), now).await {
         let Some(schedule) = registry.schedules.get(&name) else { continue };
-        let own_overrides = overrides.get(&name).map_or(&[][..], Vec::as_slice);
-        let fired = firing::fire(registry, schedule, own_overrides, paused.contains(&name), watermark, now);
         let mut savepoint = transaction.begin().await?;
         let fired = match store(&mut savepoint, registry, schedule, &fired, build).await {
             Ok(()) => {
@@ -97,7 +112,7 @@ async fn fire_batch(
             tracing::warn!(
                 schedule = name,
                 error = fired.failed,
-                "a schedule could not fire; trying again in a minute"
+                "a schedule could not fire; it is tried again within a minute"
             );
             audit::event(&mut transaction, &event, Some(schedule.task), None, Some(&name)).await?;
         }
@@ -115,8 +130,8 @@ async fn store(
     fired: &Fired,
     build: &str,
 ) -> Result<(), String> {
-    if let Some((occurrence, for_date)) = &fired.run {
-        create_run(connection, registry, schedule, occurrence, *for_date).await?;
+    if let Some(run) = &fired.run {
+        create_run(connection, registry, schedule, run).await?;
     }
     if let Some(event) = fired.dropped_event(&schedule.name) {
         audit::event(connection, &event, Some(schedule.task), None, Some(&schedule.name))
@@ -128,7 +143,7 @@ async fn store(
         .map_err(|error| error.to_string())
 }
 
-/// Creates the run for an occurrence, for `for_date`, applying the same-work rule: a request for work already
+/// Creates the run for an occurrence, applying the same-work rule: a request for work already
 /// queued joins it, and the occurrence is recorded as having made no run. When the queued run is
 /// another scheduled occurrence's, due no later than this one, and has not been claimed, this
 /// occurrence takes it over instead, and the earlier occurrence is the one recorded. For a `.unless_already_done()` schedule, work
@@ -138,20 +153,20 @@ async fn create_run(
     connection: &mut PgConnection,
     registry: &Registry,
     schedule: &CompiledSchedule,
-    occurrence: &Occurrence,
-    for_date: Date,
+    scheduled: &ScheduledRun,
 ) -> Result<(), String> {
+    let ScheduledRun { occurrence, for_date, .. } = scheduled;
     let task = registry.task_of(schedule)?;
     let work = task.spec.keyed(schedule.input.clone(), false)?;
     if schedule.unless_already_done {
-        let done = history::done_for(&mut *connection, schedule.task, &work.hash, for_date).await;
+        let done = history::done_for(&mut *connection, schedule.task, &work.hash, *for_date).await;
         if let Some(by) = done.map_err(|error| error.to_string())? {
             return schedules::record_no_run(connection, &schedule.name, occurrence.at, by, NoRunBecause::AlreadyDone)
                 .await
                 .map_err(|error| error.to_string());
         }
     }
-    let run = NewRun::scheduled(registry, schedule, occurrence, work, for_date)?;
+    let run = NewRun::scheduled(registry, schedule, scheduled, work)?;
     let incoming_quiet = registry.expires_quietly(schedule.task, Some(&schedule.name));
     let created = runs::create_with_takeover(connection, &run, incoming_quiet, |existing| {
         registry.expires_quietly(schedule.task, Some(existing))

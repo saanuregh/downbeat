@@ -1,9 +1,10 @@
 //! Catching up on a schedule's missed occurrences when it fires: the newest that runs, and the
 //! older ones to report dropped, each date planned as [`super::plan`] plans it.
 
+use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 
-use super::plan::{Decision, NextRun, ScheduleOverride, decide, plan_for, run_expiry};
+use super::plan::{Decision, ScheduleOverride, decide, plan_for, run_expiry};
 use super::times::dates_covering;
 use super::{CompiledSchedule, Occurrence};
 use crate::registry::Registry;
@@ -14,11 +15,20 @@ pub(crate) const REPORT_DROPPED_AFTER: SignedDuration = SignedDuration::from_sec
 /// lower bound.
 pub(crate) const MOST_CALLS_PER_FIRING: usize = 1000;
 
+/// The run an occurrence makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScheduledRun {
+    pub(crate) occurrence: Occurrence,
+    pub(crate) for_date: Date,
+    /// The expiry the schedule's own window sets ([`run_expiry`]).
+    pub(crate) expires_at: Option<Timestamp>,
+}
+
 /// What catching up on a schedule's missed occurrences comes to.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaughtUp {
-    /// The occurrence that runs, with its date; at most one.
-    pub(crate) runs: Option<NextRun>,
+    /// The run of the occurrence that runs; at most one.
+    pub(crate) runs: Option<ScheduledRun>,
     /// The occurrences the rule would have run that do not, newest first.
     pub(crate) dropped: Vec<Occurrence>,
     /// Whether counting stopped at [`MOST_CALLS_PER_FIRING`] or passed over a rule that failed, so
@@ -52,10 +62,11 @@ pub(crate) fn catch_up_between(
             let mut occurrences = schedule.occurrences_between_desc(date, &plan, after, until);
             let Some(first) = occurrences.next() else { continue };
             let Decision::Run { for_date } = decide(registry, schedule, &first)? else { continue };
-            if run_expiry(registry, schedule, &first, for_date)?.is_some_and(|at| at < until) {
+            let expires_at = run_expiry(registry, schedule, &first, for_date)?;
+            if expires_at.is_some_and(|at| at < until) {
                 caught_up.dropped.push(first);
             } else {
-                caught_up.runs = Some((first, for_date));
+                caught_up.runs = Some(ScheduledRun { occurrence: first, for_date, expires_at });
             }
             found = true;
             if push_dropped(
@@ -117,7 +128,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use jiff::civil::{Date, Time};
+    use jiff::civil::Time;
 
     use super::*;
     use crate::schedule::plan::next_after;
@@ -143,7 +154,11 @@ mod tests {
         });
         let caught_up =
             catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 8, 0, 0), utc(2026, 6, 7, 10, 0, 0)).unwrap();
-        assert_eq!(caught_up.runs.as_ref().map(|(o, _)| o.at), Some(utc(2026, 6, 6, 9, 0, 0)), "June 7 is odd/skipped");
+        assert_eq!(
+            caught_up.runs.as_ref().map(|run| run.occurrence.at),
+            Some(utc(2026, 6, 6, 9, 0, 0)),
+            "June 7 is odd/skipped"
+        );
         assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 4, 9, 0, 0), utc(2026, 6, 2, 9, 0, 0)]);
         assert!(!caught_up.dropped_at_least);
     }
@@ -175,12 +190,12 @@ mod tests {
         let after = utc(2026, 6, 1, 9, 0, 0);
         let until = utc(2026, 6, 1, 9, 0, 10);
         let caught_up = catch_up_between(&registry, &schedule, &[], after, until).unwrap();
-        assert_eq!(caught_up.runs.map(|(o, _)| o.at), Some(until));
+        assert_eq!(caught_up.runs.map(|run| run.occurrence.at), Some(until));
         assert!(caught_up.dropped.is_empty(), "09:00:05 is only 5s old");
 
         let until_20 = utc(2026, 6, 1, 9, 0, 20);
         let caught_up = catch_up_between(&registry, &schedule, &[], after, until_20).unwrap();
-        assert_eq!(caught_up.runs.as_ref().map(|(o, _)| o.at), Some(until_20));
+        assert_eq!(caught_up.runs.as_ref().map(|run| run.occurrence.at), Some(until_20));
         assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 1, 9, 0, 5)]);
     }
 
@@ -199,7 +214,7 @@ mod tests {
         // Failing while counting an older day marks `dropped_at_least` without blocking the newest run.
         let caught_up =
             catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 0, 0, 0), utc(2026, 6, 4, 10, 0, 0)).unwrap();
-        assert_eq!(caught_up.runs.as_ref().map(|(o, _)| o.at), Some(utc(2026, 6, 4, 9, 0, 0)));
+        assert_eq!(caught_up.runs.as_ref().map(|run| run.occurrence.at), Some(utc(2026, 6, 4, 9, 0, 0)));
         assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 3, 9, 0, 0), utc(2026, 6, 1, 9, 0, 0)]);
         assert!(caught_up.dropped_at_least);
 
@@ -245,7 +260,7 @@ mod tests {
         let after = utc(2026, 6, 1, 0, 0, 0);
         let until = after + SignedDuration::from_hours(7 * 24);
         let caught_up = catch_up_between(&registry, &schedule, &[], after, until).unwrap();
-        assert_eq!(caught_up.runs.map(|(o, _)| o.at), Some(until));
+        assert_eq!(caught_up.runs.map(|run| run.occurrence.at), Some(until));
         assert_eq!(caught_up.dropped.len(), MOST_CALLS_PER_FIRING);
         assert!(caught_up.dropped_at_least);
     }

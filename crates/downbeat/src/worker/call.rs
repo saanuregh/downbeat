@@ -1,6 +1,8 @@
 //! Calling a run's function in its child under the run's timeout, cancellation and the worker's
 //! shutdown, and running short product code in the worker under the same limits.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -60,6 +62,41 @@ pub(crate) async fn watched<T>(
         () = deadline(deadline_at) => Err(Unfinished::TimedOut),
         reason = lease_stops(&mut lease.stop) => Err(Unfinished::Stopped(reason)),
         () = shutdown.cancelled() => Err(Unfinished::Shutdown),
+    }
+}
+
+/// Runs `work`, product code that stops to ask the database, with `left` of the run's timeout: only
+/// the time it works counts, and `deadline` stands still, unset, while it waits for an answer.
+pub(super) async fn timed_while_working<T>(
+    mut left: Option<Duration>,
+    deadline: watch::Sender<Option<Instant>>,
+    work: impl Future<Output = T>,
+) -> T {
+    let mut work = pin!(work);
+    poll_fn(|context| {
+        let began = Instant::now();
+        deadline.send_replace(left.and_then(after));
+        let polled = work.as_mut().poll(context);
+        deadline.send_replace(None);
+        left = left.map(|left| left.saturating_sub(began.elapsed()));
+        polled
+    })
+    .await
+}
+
+/// Waits until a deadline that [`timed_while_working`] moves has passed.
+pub(super) async fn passed(mut at: watch::Receiver<Option<Instant>>) {
+    loop {
+        let now_at = *at.borrow_and_update();
+        tokio::select! {
+            // A deadline that moved before it was looked at has not passed.
+            biased;
+            moved = at.changed() => if moved.is_err() {
+                // The work is over, and its caller hears so.
+                std::future::pending::<()>().await;
+            },
+            () = deadline(now_at) => return,
+        }
     }
 }
 
@@ -151,7 +188,7 @@ impl Limits {
 
 /// The time this long from now; `None`, never, for one past what the clock can hold, such as
 /// `Duration::MAX`.
-fn after(duration: Duration) -> Option<Instant> {
+pub(super) fn after(duration: Duration) -> Option<Instant> {
     Instant::now().checked_add(duration)
 }
 

@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::task::TaskData;
 use crate::zone::IanaZone;
 
+pub(crate) use catch_up::ScheduledRun;
 pub(crate) use on::{OnRule, SpecialTimes};
 #[cfg(feature = "testing")]
 pub(crate) use rule::instant_of;
@@ -279,10 +280,11 @@ impl<I> Schedule<I> {
     /// Fire only on the local dates `rule` is true for, such as `fn saturdays(date: Date) ->
     /// bool`. On any other date the schedule's occurrences make no run, and the calendar and the
     /// test kit say `<date> is not one of <rule>`. `check` refuses a rule that is not a named
-    /// function, because that reason shows its name. A rule must be quick and must not block: it
-    /// runs on the server's async threads, inside the transaction that fires the schedule. A rule
-    /// that panics fails the schedule's firing, which is tried again a minute later. Where a
-    /// schedule is wanted in only some deployments, add it only there instead.
+    /// function, because that reason shows its name. A rule must be quick and must not block: the
+    /// transaction that fires the schedule waits for it, and it is also called on async threads. A
+    /// schedule whose rules take longer than five seconds in all is reported as one that cannot
+    /// fire, and fires late. A rule that panics fails the schedule's firing, which is tried again a
+    /// minute later. Where a schedule is wanted in only some deployments, add it only there instead.
     #[must_use]
     pub fn on<R>(mut self, rule: R) -> Self
     where

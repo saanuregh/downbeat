@@ -316,7 +316,7 @@ async fn drive(
     let input = if run.has_begun() {
         let input = run.input.clone().unwrap_or(serde_json::Value::Null);
         if let Err(decision) =
-            prepare::check_latest_start_again(context, run, chain_ignores_conditions, task, &input, clock)
+            prepare::check_latest_start_again(context, run, chain_ignores_conditions, task, &input, lease, clock).await
         {
             return decision;
         }
@@ -351,7 +351,9 @@ async fn drive(
 
     let started_at = clock.now();
     let (outcome, warnings) = call::function(context, &mut child, run, task, input.clone(), lease).await;
-    decide(context, run, chain_ignores_conditions, task, &input, outcome, warnings, started_at, clock.now())
+    let ended_at = clock.now();
+    decide(context, run, chain_ignores_conditions, task, input, outcome, warnings, started_at, ended_at, lease, clock)
+        .await
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it
