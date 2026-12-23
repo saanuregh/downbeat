@@ -5,6 +5,7 @@
 
 use crate::support;
 
+use scraper::Selector;
 use support::{Console, Database, fresh_local_console, local_console, seed_queued};
 
 #[tokio::test]
@@ -61,6 +62,26 @@ fn section_path(section: &str) -> &'static str {
         "Report" => "/report",
         "Audit" => "/audit",
         other => panic!("no section {other}"),
+    }
+}
+
+#[tokio::test]
+async fn the_sidebar_groups_its_sections_and_shows_the_browsers_choice_of_refresh() {
+    let (_database, _app, console) = fresh_local_console().await;
+    let page = console.page("/").await;
+    let sidebar = Selector::parse("[data-test=sections] :is(a, .group-name)").unwrap();
+    let shown: Vec<String> = page.html.select(&sidebar).map(|each| each.text().collect()).collect();
+    let groups = "Overview, Activity, Calendar, Queues, Runs, Definitions, Pipelines, Tasks, Records, Audit, Report";
+    assert_eq!(shown.join(", "), groups);
+
+    let choices = Selector::parse("[data-test=auto-refresh] option").unwrap();
+    let choices: Vec<String> = page.html.select(&choices).map(|each| each.text().collect()).collect();
+    assert_eq!(choices, ["Off", "10 sec", "1 min", "5 min", "10 min"]);
+    let chosen = "[data-test=auto-refresh] option[selected]";
+    assert_eq!(page.attribute(chosen, "value").as_deref(), Some("0"), "off until someone chooses");
+    for (cookie, shown) in [("300", "300"), ("7", "0"), ("soon", "0")] {
+        let page = Console::with_cookie(&console.base, &format!("downbeat_refresh={cookie}")).page("/runs").await;
+        assert_eq!(page.attribute(chosen, "value").as_deref(), Some(shown), "{cookie}");
     }
 }
 

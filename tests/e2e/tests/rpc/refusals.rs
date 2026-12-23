@@ -173,6 +173,8 @@ async fn a_value_the_database_cannot_hold_is_bad_input_and_no_failure_of_the_ser
         assert_eq!(answer["error"]["data"]["code"], "bad_input", "{method} {params}: {answer}");
     }
     let console = support::Console::new(&rpc.base);
-    let page = console.get("/runs?task=%00").await;
-    assert_eq!((page.status, page.text("heading").as_deref()), (422, Some("Not accepted")));
+    for address in ["/runs?task=%00", "/audit?actor=%00"] {
+        let page = console.get(address).await;
+        assert_eq!((page.status, page.text("heading").as_deref()), (422, Some("Not accepted")), "{address}");
+    }
 }

@@ -63,8 +63,8 @@ async fn choices_fields_render_as_accessible_fieldset_with_wrapped_checkboxes() 
         form.attribute(r#"label[for="input-holidays_of"]"#, "for").is_none(),
         "no dangling label[for] for a checkbox group"
     );
-    assert_eq!(form.attribute("fieldset.choices", "id").as_deref(), Some("input-holidays_of"));
-    assert_eq!(form.attribute("fieldset.choices", "aria-invalid"), None, "fieldset carries no aria-invalid");
+    assert_eq!(form.attribute("fieldset.choices[id]", "id").as_deref(), Some("input-holidays_of"));
+    assert_eq!(form.attribute("fieldset.choices[id]", "aria-invalid"), None, "fieldset carries no aria-invalid");
     let legend = Selector::parse("fieldset.choices#input-holidays_of > legend").unwrap();
     let legend_text: String = form.html.select(&legend).next().expect("choices fieldset has a legend").text().collect();
     assert!(legend_text.starts_with("holidays_of"), "{legend_text:?}");

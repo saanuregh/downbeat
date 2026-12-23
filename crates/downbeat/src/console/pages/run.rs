@@ -1,5 +1,5 @@
 //! One run: the reason first, then its facts, what it was given and returned, its calls, and
-//! what can be done to it. The page refreshes itself while the run is queued or running.
+//! what can be done to it.
 
 mod actions;
 mod mark_succeeded;
@@ -15,7 +15,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, status_badge, took,
+    Clock, csrf_field, data_table, duration, heading, live, path_segment, status_badge, took,
 };
 use crate::console::session::{Session, random_token};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -40,11 +40,10 @@ async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let id: Uuid = page.parse_path(&raw)?;
     let view = runs::run(page.ops(), id).await.map_err(|error| page.err(error))?;
     let title = title(&view);
-    let unfinished = view.status.is_unfinished();
     let page = page.titled(title.as_str());
     page.ok(html! {
         (heading(page.clock(), &title, view.pipeline.as_deref()))
-        (live(page.address(), "run", unfinished, run_body(&page, &view, unfinished)))
+        (live(page.address(), "run", run_body(&page, &view)))
     })
 }
 
@@ -56,7 +55,7 @@ pub(super) fn title(view: &RunView) -> String {
 /// The status card (the status, the reason, the progress and the buttons), then the detail beside
 /// the facts, which a narrow screen moves up under the card. The reason already says why the run
 /// waits, was skipped or failed, so the card adds only what it does not say.
-fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Html {
+fn run_body(page: &Page, view: &RunView) -> Html {
     let tags: Vec<String> = [
         (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
         view.slow.then(|| "slow".to_owned()),
@@ -78,7 +77,6 @@ fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Html {
                     (status_badge(view.status, None))
                     @if !tags.is_empty() { " " span.muted { (tags) } }
                 }
-                (live_mark(unfinished))
                 p data-test="reason" { (view.reason.as_str()) }
                 @if let Some(progress) = &view.progress {
                     p.muted { "Progress: " span data-test="progress" { (progress.as_str()) } }

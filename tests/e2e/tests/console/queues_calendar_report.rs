@@ -75,7 +75,10 @@ async fn the_report_and_audit_render() {
     assert_eq!(expired.as_deref(), Some("No expired run from yesterday that needs attention is in the history."));
     assert_eq!(console.get("/report?days=31").await.status, 400, "the report covers at most 30 days");
 
-    assert_eq!(console.page("/audit").await.text("audit").as_deref(), Some("Nothing recorded."));
+    assert_eq!(
+        console.page("/audit").await.text("audit").as_deref(),
+        Some("Nothing recorded that these filters keep.")
+    );
 }
 
 #[tokio::test]
@@ -105,6 +108,47 @@ async fn the_audit_pages_by_cursor_newest_first() {
     assert_eq!((actors[0].as_str(), actors[9].as_str()), ("person10", "person1"));
     assert!(second.text("pager-next").is_none(), "the last page");
     assert_eq!(second.attribute("[data-test=pager-first]", "href").as_deref(), Some("/audit"));
+}
+
+#[tokio::test]
+async fn the_audit_shows_the_last_week_and_filters_by_date_action_person_and_task() {
+    let database = Database::fresh().await;
+    // Within the year for which the server keeps the entries.
+    let long_ago = utc_today().saturating_sub(jiff::Span::new().days(100));
+    sqlx::query(
+        "INSERT INTO downbeat.audit (at, actor, action, task_name) VALUES
+             ($1::text::date::timestamp AT TIME ZONE 'UTC' - interval '1 second', 'asha@example.com', 'pause', 'echo'),
+             ($1::text::date::timestamp AT TIME ZONE 'UTC', 'asha@example.com', 'retry', 'echo'),
+             (now() - interval '8 days', 'ravi@example.com', 'start', 'echo'),
+             (now(), 'Ravi@example.com', 'start', 'shout'),
+             (now(), 'asha@example.com', 'start', 'echo')",
+    )
+    .bind(long_ago.to_string())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let (_app, console) = local_console(&database).await;
+    let shown = async |address: &str| {
+        let page = console.page(address).await;
+        page.texts("actor").into_iter().zip(page.texts("action")).map(|(who, did)| format!("{who} {did}")).collect()
+    };
+    let recent = ["asha@example.com start", "Ravi@example.com start"];
+
+    let week: Vec<String> = shown("/audit").await;
+    assert_eq!(week, recent, "the last seven days");
+    let form = console.page("/audit").await;
+    assert_eq!(form.attribute("#filter-to", "value"), Some(utc_today().to_string()), "the form names the dates shown");
+    let everything: Vec<String> = shown("/audit?from=&to=").await;
+    assert_eq!(everything.len(), 5, "emptied dates hold nothing back");
+    let one_day: Vec<String> = shown(&format!("/audit?from={long_ago}&to={long_ago}")).await;
+    assert_eq!(one_day, ["asha@example.com retry"], "whole days, the last included");
+    let person: Vec<String> = shown("/audit?actor=RAVI").await;
+    assert_eq!(person, ["Ravi@example.com start"], "part of a name, ignoring case");
+    let task: Vec<String> = shown("/audit?from=&task=echo&action=pause").await;
+    assert_eq!(task, ["asha@example.com pause"]);
+
+    assert_eq!(console.get("/audit?from=soon").await.text("error").as_deref(), Some("`soon` is not a date"));
+    assert_eq!(console.get("/audit?action=paused").await.status, 400, "a word outside its set is refused");
 }
 
 #[tokio::test]

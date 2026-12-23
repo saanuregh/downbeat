@@ -3,6 +3,7 @@
 //! which is 401 with a JSON-RPC error.
 
 use crate::rpc::types::{ErrorCode, PauseKind};
+use crate::store::audit::AuditFilters;
 use crate::task::holds_nul;
 use axum::Json;
 use axum::extract::{Request as HttpRequest, State as Extract};
@@ -231,7 +232,9 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         Request::BackfillsCancel { id } => {
             value::<methods::BackfillsCancel>(backfills::cancel_backfill(ops, actor, id).await)
         }
-        Request::AuditList { page } => value::<methods::AuditList>(audit::audit(ops, &page).await),
+        Request::AuditList { page } => {
+            value::<methods::AuditList>(audit::audit(ops, &AuditFilters::default(), &page).await)
+        }
         Request::ReportGet { days } => value::<methods::ReportGet>(report::report(ops, days).await),
     }
 }

@@ -580,7 +580,7 @@ fn became(
             // needs attention included.
             NoRunBecause::Joined => match joined.get(&no_run.run_id) {
                 Some(joined) if joined.finished_at.is_some() => {
-                    return RunSummary { at: no_run.at, ..views::summary(joined) };
+                    return RunSummary { at: no_run.at, started_at: None, ..views::summary(joined) };
                 }
                 // An unfinished run's reason is worked out when its view is read, which costs more
                 // statements than the calendar spends, so until it ends the request says it joined.
@@ -593,7 +593,7 @@ fn became(
             }
             NoRunBecause::AlreadyDone => (RunStatus::Skipped, reasons::already_done(no_run.run_id)),
         };
-        RunSummary { run_id: no_run.run_id, status, reason, at: no_run.at, needs_attention: false }
+        RunSummary { run_id: no_run.run_id, status, reason, at: no_run.at, started_at: None, needs_attention: false }
     });
     run.into_iter().chain(no_run).max_by_key(|summary| summary.at)
 }

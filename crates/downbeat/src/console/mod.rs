@@ -17,6 +17,7 @@ pub(crate) mod forms;
 mod layout;
 mod pages;
 mod provider_http;
+mod refresh;
 mod session;
 mod sign_in;
 
@@ -31,6 +32,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use maud::Html;
 
+use self::refresh::Refresh;
 use crate::operations::Operations;
 use crate::zone::IanaZone;
 use components::Clock;
@@ -133,6 +135,8 @@ pub(crate) struct PageCtx {
     pub(crate) session: Session,
     pub(crate) address: String,
     pub(crate) partial: bool,
+    /// How often the reader's pages refresh themselves.
+    pub(crate) refresh: Refresh,
 }
 
 impl PageCtx {
@@ -154,7 +158,8 @@ impl FromRequestParts<Arc<Console>> for PageCtx {
                 let address =
                     parts.uri.path_and_query().map_or_else(|| "/".to_owned(), |path| path.as_str().to_owned());
                 let partial = session::is_partial(&parts.headers);
-                PageCtx { console: Arc::clone(state), session, address, partial }
+                let refresh = Refresh::chosen(&parts.headers);
+                PageCtx { console: Arc::clone(state), session, address, partial, refresh }
             });
         std::future::ready(result)
     }
@@ -196,12 +201,6 @@ impl Page {
 
     pub(crate) fn address(&self) -> &str {
         &self.ctx.address
-    }
-
-    /// Whether `live.js` asks for the page to refresh its live section, which is all it reads of the
-    /// answer.
-    pub(crate) fn is_live_refresh(&self) -> bool {
-        self.ctx.partial
     }
 
     /// Renders `body` inside the console's shell with `200 OK`.
@@ -290,16 +289,12 @@ pub(crate) enum Section {
 }
 
 impl Section {
-    /// Every section, in the sidebar's order.
-    pub(crate) const ALL: [Section; 8] = [
-        Section::Overview,
-        Section::Tasks,
-        Section::Runs,
-        Section::Pipelines,
-        Section::Queues,
-        Section::Calendar,
-        Section::Report,
-        Section::Audit,
+    /// The sidebar's groups after the overview, each with its sections from A to Z: what is happening,
+    /// what the product defines, and what happened.
+    pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
+        ("Activity", &[Section::Calendar, Section::Queues, Section::Runs]),
+        ("Definitions", &[Section::Pipelines, Section::Tasks]),
+        ("Records", &[Section::Audit, Section::Report]),
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -313,12 +308,6 @@ impl Section {
             Section::Report => "Report",
             Section::Audit => "Audit",
         }
-    }
-
-    /// Whether the sidebar leaves a gap before the section: what is happening (overview, tasks,
-    /// runs), how work is arranged (pipelines, queues, calendar), and what happened (report, audit).
-    pub(crate) fn starts_group(self) -> bool {
-        matches!(self, Section::Pipelines | Section::Report)
     }
 
     /// The key that goes to the section after `g`, as in GitHub and Linear (`keys.js`).

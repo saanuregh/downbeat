@@ -120,6 +120,8 @@ pub(crate) struct RunInChain {
     /// When a finished run finished, or when an unfinished one was created.
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) at: Timestamp,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) started_at: Option<Timestamp>,
     pub(crate) dry_run: bool,
     pub(crate) warnings: Option<Vec<String>>,
     pub(crate) marked_by: Option<String>,
@@ -133,11 +135,12 @@ pub(crate) async fn runs_in(
     per_task: i64,
 ) -> sqlx::Result<Vec<RunInChain>> {
     sqlx::query_as(
-        "SELECT run_id, task_name, status, unfinished, reason, at, dry_run, warnings, marked_by, expired_quietly
+        "SELECT run_id, task_name, status, unfinished, reason, at, started_at, dry_run, warnings, marked_by,
+                expired_quietly
            FROM (SELECT runs.*, row_number() OVER (PARTITION BY task_name ORDER BY unfinished DESC, at DESC) AS nth
                    FROM (SELECT run_id, task_name, status, finished_at IS NULL AS unfinished,
-                                COALESCE(reason, '') AS reason, COALESCE(finished_at, created_at) AS at, dry_run,
-                                warnings, marked_by, expired_quietly
+                                COALESCE(reason, '') AS reason, COALESCE(finished_at, created_at) AS at, started_at,
+                                dry_run, warnings, marked_by, expired_quietly
                            FROM downbeat.run WHERE chain_id = $1) runs) numbered
           WHERE nth <= $2
           ORDER BY unfinished DESC, at DESC, run_id DESC",

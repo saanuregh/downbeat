@@ -16,6 +16,8 @@ use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use maud::{Html, html};
 use serde::Deserialize;
 
@@ -37,6 +39,10 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
         .route("/tasks/{name}/schedules/{schedule}/run-now", post(run_now))
 }
 
+/// Whether the run is for the task's latest date ([`LATEST`]) or the one in [`FOR_DATE`].
+const DATE_CHOICE: &str = "date_choice";
+const LATEST: &str = "latest";
+const ANOTHER: &str = "another";
 /// The start options' fields.
 const FOR_DATE: &str = "for_date";
 const DRY_RUN: &str = "dry_run";
@@ -51,7 +57,8 @@ pub(super) const START_KEY: &str = "start_key";
 #[derive(Debug, Clone, Default)]
 #[expect(clippy::struct_excessive_bools, reason = "one per checkbox, as the start request has them")]
 struct Options {
-    for_date: String,
+    /// Another date than the task's latest, as written.
+    another_date: Option<String>,
     dry_run: bool,
     without_children: bool,
     even_if_queued: bool,
@@ -61,8 +68,11 @@ struct Options {
 impl Options {
     fn posted(fields: &Fields) -> Options {
         let checked = |name: &str| fields.get(name) == Some("true");
+        let date = fields.get(FOR_DATE).unwrap_or_default().trim();
+        // A form of an older version, open in a browser over a deploy, posts the date alone.
+        let latest = fields.get(DATE_CHOICE).map_or(date.is_empty(), |choice| choice == LATEST);
         Options {
-            for_date: fields.get(FOR_DATE).unwrap_or_default().trim().to_owned(),
+            another_date: (!latest).then(|| date.to_owned()),
             dry_run: checked(DRY_RUN),
             without_children: checked(WITHOUT_CHILDREN),
             even_if_queued: checked(EVEN_IF_QUEUED),
@@ -72,10 +82,11 @@ impl Options {
 
     /// The start request for `input` with these options.
     fn request(&self, input: serde_json::Value) -> Result<StartRequest, FieldErrors> {
-        let for_date = match self.for_date.as_str() {
-            "" => None,
-            text => Some(parse_date(text).ok_or_else(|| FieldErrors(vec![(FOR_DATE.to_owned(), FieldError::Date)]))?),
-        };
+        let for_date = self
+            .another_date
+            .as_deref()
+            .map(|text| parse_date(text).ok_or_else(|| FieldErrors(vec![(FOR_DATE.to_owned(), FieldError::Date)])))
+            .transpose()?;
         Ok(StartRequest {
             input,
             for_date,
@@ -127,7 +138,7 @@ async fn start_form(
         },
     };
     let form = ShapeForm::input(&task, earlier.as_ref());
-    let options = Options { for_date: default_date(&task).unwrap_or_default(), ..Options::default() };
+    let options = Options::default();
     let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &random_token() };
     page.ok(start_page(&page, &task, &schedules, &shown, filled_from.as_deref(), None))
 }
@@ -225,10 +236,46 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     .await
 }
 
-/// The date a start without one gets: the task's latest date that is not off, as its page lists
+/// The task's latest date and how it stands, "Wed 2026-12-23 · today · succeeded", as its page lists
 /// them; none when the page lists no dates.
-fn default_date(task: &TaskView) -> Option<String> {
-    task.recent_dates.iter().rev().find(|day| day.state != DateState::Off).map(|day| day.date.to_string())
+fn latest_date(task: &TaskView, today: Date) -> Option<String> {
+    let day = task.recent_dates.iter().rev().find(|day| day.state != DateState::Off)?;
+    let today = if day.date == today { " · today" } else { "" };
+    Some(format!("{}{today} · {}", day.date.strftime("%a %Y-%m-%d"), day.state.as_str()))
+}
+
+/// Which date the run is for: the task's latest, or another one, whose field shows once it is
+/// chosen (`4-forms.css`).
+fn date_choice(task: &TaskView, today: Date, another: Option<&str>, error: Option<FieldError>) -> Html {
+    html! {
+        fieldset.choices data-test="date-choice" {
+            legend { "Run for" }
+            label.choice {
+                input type="radio" name=(DATE_CHOICE) value=(LATEST) checked[another.is_none()] data-test="latest-date";
+                span.nowrap { "Latest date" }
+                @if let Some(latest) = latest_date(task, today) {
+                    span.muted data-test="latest" { (latest) }
+                }
+            }
+            div.another {
+                label.choice {
+                    input type="radio" name=(DATE_CHOICE) value=(ANOTHER) checked[another.is_some()] data-test="another-date";
+                    "Another date"
+                }
+                input
+                    id="for-date"
+                    type="date"
+                    name=(FOR_DATE)
+                    value=(another.unwrap_or_default())
+                    aria-label="Another date"
+                    data-test="for-date"
+                    aria-invalid=[error.is_some().then_some("true")]
+                    aria-describedby=[error.is_some().then(|| error_id("for-date"))];
+            }
+            (field_error("for-date", error))
+            p.hint { "Tasks that start after this one run for the same date." }
+        }
+    }
 }
 
 fn start_page(
@@ -250,7 +297,6 @@ fn start_page(
             .map(|schedule| schedule.name.as_str())
             .collect()
     };
-    let date_error = errors.of(FOR_DATE);
     let takes_input = !form.is_empty();
     html! {
         (heading(page.clock(), &title(&task.name), task.description.as_deref().and_then(|text| text.split("\n\n").next())))
@@ -258,19 +304,7 @@ fn start_page(
         form.panel method="post" action=(format!("{path}/start")) data-test="start-form" {
             (csrf_field(page.session()))
             input type="hidden" name=(START_KEY) value=(key);
-            label for="for-date" { "Date " span.muted { "the date this run is for" } }
-            input
-                id="for-date"
-                type="date"
-                name=(FOR_DATE)
-                value=(options.for_date.as_str())
-                data-test="for-date"
-                aria-invalid=[date_error.is_some().then_some("true")]
-                aria-describedby=[date_error.is_some().then(|| error_id("for-date"))];
-            p.hint {
-                "Left empty, the run is for the task's latest date up to today. Its children run for the same date."
-            }
-            (field_error("for-date", date_error))
+            (date_choice(task, page.zone().date(Timestamp::now()), options.another_date.as_deref(), errors.of(FOR_DATE)))
             @if takes_input {
                 h2 { "Input" }
                 @if !fills.is_empty() {

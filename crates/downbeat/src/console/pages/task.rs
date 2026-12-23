@@ -1,7 +1,6 @@
 //! One task: its facts, what starts it, its limits, its input and output, its schedules, its
 //! recent runs and backfills, and its actions: start ([`start`]), run a schedule now, pause and
-//! resume the task or a schedule ([`super::pause`]), and backfill ([`backfill`]). The runs, backfills and
-//! last run refresh themselves while any of them is unfinished.
+//! resume the task or a schedule ([`super::pause`]), and backfill ([`backfill`]).
 
 mod backfill;
 mod start;
@@ -23,8 +22,7 @@ use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    CURSOR, Clock, csrf_field, data_table, duration, heading, live, live_mark, pager, path_segment, status_badge,
-    with_query,
+    CURSOR, Clock, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, with_query,
 };
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -57,18 +55,14 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let ops = page.ops();
     let runs_query = RunsQuery::new().task(&name).limit(RECENT_RUNS);
     let backfills_page = PageRequest { limit: Some(BACKFILLS_SHOWN), cursor: page.query(query)?.cursor };
-    // The pause of everything shows outside the live section, so its refresh does not read it.
-    let everything = async { if page.is_live_refresh() { Ok(None) } else { pause_of_everything(ops).await } };
     let (shown, schedules, runs, backfills, everything) = tokio::try_join!(
         tasks::task(ops, &name),
         schedules::schedules(ops, Some(&name)),
         runs::runs(ops, &runs_query),
         backfills::backfills(ops, Some(&name), &backfills_page),
-        everything,
+        pause_of_everything(ops),
     )
     .map_err(|error| page.err(error))?;
-    let unfinished = runs.items.iter().any(|run| run.status.is_unfinished())
-        || backfills.items.iter().any(|backfill| backfill.state == BackfillState::Running);
     let (clock, now) = (page.clock(), Timestamp::now());
     let subtitle = subtitle(&shown);
     let path = task_path(&name);
@@ -82,14 +76,14 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
         @if let Some(description) = &shown.description {
             p data-test="description" { (description.as_str()) }
         }
-        @if let Some(everything) = everything {
-            p.message.paused data-test="paused-everything" { (everything) }
-        }
-        (held_back(clock, &shown))
+        (live(page.address(), "task", html! {
+            @if let Some(everything) = everything {
+                p.message.paused data-test="paused-everything" { (everything) }
+            }
+            (held_back(clock, &shown))
 
-        div.detail {
-            div.detail-main {
-                (live(page.address(), "task-activity", unfinished, html! {
+            div.detail {
+                div.detail-main {
                     div.status-card {
                         div.reason {
                             span.label { "Last run" }
@@ -105,7 +99,6 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                                     None => { span.muted { "none yet" } }
                                 }
                             }
-                            (live_mark(unfinished))
                             @if let Some(reason) = last_reason {
                                 p data-test="last-reason" { (reason) }
                             }
@@ -130,23 +123,23 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                         }))
                         (pager(page.address(), CURSOR, next_cursor.as_deref()))
                     }
-                }))
 
-                h2 { "Schedules" }
-                (schedule_table(&page, &path, &schedules, shown.off.is_some()))
-                @if let Some(board) = board_of_task(ops.registry(), &name) {
-                    p {
-                        a href=(board) id="on-the-calendar" data-test="on-the-calendar" {
-                            "Today's runs and what starts after them →"
+                    h2 { "Schedules" }
+                    (schedule_table(&page, &path, &schedules, shown.off.is_some()))
+                    @if let Some(board) = board_of_task(ops.registry(), &name) {
+                        p {
+                            a href=(board) id="on-the-calendar" data-test="on-the-calendar" {
+                                "Today's runs and what starts after them →"
+                            }
                         }
                     }
                 }
+                aside.detail-side {
+                    (task_facts(clock, now, &shown, &schedules))
+                    (about(&shown))
+                }
             }
-            aside.detail-side {
-                (task_facts(clock, now, &shown, &schedules))
-                (about(&shown))
-            }
-        }
+        }))
     })
 }
 
@@ -301,16 +294,16 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                                 form.inline method="post" action=(format!("{schedule_path}/run-now")) {
                                     (csrf_field(page.session()))
                                     input type="hidden" name=(start::START_KEY) value=(random_token());
-                                    button data-test="run-now" { "Run now…" }
+                                    button id=(format!("run-now-{}", path_segment(&schedule.name))) data-test="run-now" { "Run now…" }
                                 }
                             }
                             @if schedule.paused.is_some() {
                                 form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Schedule, &schedule.name))) {
                                     (csrf_field(page.session()))
-                                    button data-test="resume-schedule" { "Resume" }
+                                    button id=(format!("resume-schedule-{}", path_segment(&schedule.name))) data-test="resume-schedule" { "Resume" }
                                 }
                             } @else {
-                                a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) data-test="pause-schedule" {
+                                a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) id=(format!("pause-schedule-{}", path_segment(&schedule.name))) data-test="pause-schedule" {
                                     "Pause…"
                                 }
                             }

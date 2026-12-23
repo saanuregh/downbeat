@@ -99,31 +99,14 @@ pub(crate) fn pager(address: &str, param: &str, next_cursor: Option<&str>) -> Ht
 /// The query parameter a paged list reads its cursor from.
 pub(crate) const CURSOR: &str = "cursor";
 
-/// A part of a page that shows unfinished work: while `unfinished`, `live.js` fetches the same
-/// page every five seconds and swaps in this section's new copy by `id`, which stops the refresh
-/// once nothing in it is unfinished; it waits while text of the section is selected, saying so in the
-/// section's [`live_mark`]s, and keeps the focus of an element with an `id`. The layout answers such a request with the page alone,
-/// without its frame. `id` must be unique on the page; it is also the `data-test` hook.
-pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl ToHtml) -> Html {
+/// The part of a page that refreshes itself: as often as the reader chose in the sidebar (see
+/// [`Refresh`](super::refresh::Refresh)), `live.js` fetches the same page and swaps in this section's
+/// new copy by `id`. It waits while text of the section is selected, and keeps the focus of an
+/// element with an `id`. The layout answers such a request with the page alone, without its frame.
+/// A page has at most one, with an `id` of its own; it is also the `data-test` hook.
+pub(crate) fn live(address: &str, id: &str, content: impl ToHtml) -> Html {
     html! {
-        section
-            id=(id)
-            data-test=(id)
-            class=[unfinished.then_some("live-section")]
-            data-live-url=[unfinished.then_some(address)]
-        {
-            (content)
-        }
-    }
-}
-
-/// The `· live` mark beside a heading whose section refreshes itself. `live.js` writes there why the
-/// section stands still when it does.
-pub(crate) fn live_mark(unfinished: bool) -> Html {
-    html! {
-        @if unfinished {
-            span.live data-test="live" { " · live" }
-        }
+        section id=(id) data-test=(id) data-live-url=(address) { (content) }
     }
 }
 

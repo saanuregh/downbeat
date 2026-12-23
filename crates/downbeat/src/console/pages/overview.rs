@@ -1,6 +1,6 @@
 //! The overview: what needs attention now. How much is running and queued, the tasks whose last run
 //! needs attention, the schedules that cannot fire, what is running (slow ones marked), the overdue
-//! tasks, and what is paused. It refreshes itself while anything is queued or running.
+//! tasks, and what is paused.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use maud::{Html, html};
 
 use super::queues::everything_paused;
-use crate::console::components::{Clock, data_table, duration, heading, live, live_mark, path_segment, status_badge};
+use crate::console::components::{Clock, data_table, duration, heading, live, path_segment, status_badge};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::overview as overview_ops;
 use crate::reasons;
@@ -29,7 +29,6 @@ async fn overview(ctx: PageCtx) -> PageResult {
     let ops = page.ops();
     let data = overview_ops::overview(ops, SHOWN).await.map_err(|error| page.err(error))?;
     let (clock, now) = (page.clock(), Timestamp::now());
-    let unfinished = data.running_count + data.queued_count > 0;
     let paused_count = if data.pauses.next_cursor.is_some() {
         format!("{}+", data.pauses.items.len())
     } else {
@@ -54,11 +53,11 @@ async fn overview(ctx: PageCtx) -> PageResult {
     let more_running = data.running.next_cursor.is_some();
     page.ok(html! {
         (heading(clock, "Overview", Some("What needs attention now")))
-        (live(page.address(), "overview", unfinished, html! {
+        (live(page.address(), "overview", html! {
             @if let Some(everything) = everything {
                 p.message.paused data-test="paused-everything" { (everything) }
             }
-            h2 { "Now" (live_mark(unfinished)) }
+            h2 { "Now" }
             (counts(data.running_count, data.queued_count, data.needing_attention.len(), &paused_count))
 
             h2 id="needs-attention" { "Tasks whose last run needs attention" }

@@ -5,7 +5,7 @@ use crate::rpc::types::AuditAction;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::events::Event;
@@ -181,21 +181,53 @@ pub(crate) struct AuditRow {
     pub(crate) detail: Value,
 }
 
-/// One page of the audit trail, newest first, before the `before` id; `limit` rows at most.
+/// Which entries of the audit trail to list: each filter that is set must hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AuditFilters {
+    /// Recorded at or after this time.
+    pub(crate) from: Option<Timestamp>,
+    /// Recorded before this time.
+    pub(crate) to: Option<Timestamp>,
+    /// Part of the name of who did it, ignoring case.
+    pub(crate) actor: Option<String>,
+    pub(crate) action: Option<AuditAction>,
+    pub(crate) task: Option<String>,
+}
+
+/// One page of the audit trail, newest first, after the entry with the id `before`; `limit` rows at most.
 pub(crate) async fn page(
     executor: impl sqlx::PgExecutor<'_>,
+    filters: &AuditFilters,
     before: Option<i64>,
     limit: i64,
 ) -> sqlx::Result<Vec<AuditRow>> {
-    sqlx::query_as(
-        "SELECT audit_id, at, actor, action, task_name, run_id, schedule, detail FROM downbeat.audit
-          WHERE ($1::bigint IS NULL OR audit_id < $1)
-          ORDER BY audit_id DESC LIMIT $2",
-    )
-    .bind(before)
-    .bind(limit)
-    .fetch_all(executor)
-    .await
+    let AuditFilters { from, to, actor, action, task } = filters;
+    let mut sql = QueryBuilder::<Postgres>::new(
+        "SELECT audit_id, at, actor, action, task_name, run_id, schedule, detail FROM downbeat.audit WHERE true",
+    );
+    if let Some(from) = from {
+        sql.push(" AND at >= ").push_bind(from.to_sqlx());
+    }
+    if let Some(to) = to {
+        sql.push(" AND at < ").push_bind(to.to_sqlx());
+    }
+    if let Some(actor) = actor {
+        sql.push(" AND strpos(lower(actor), lower(").push_bind(actor.as_str()).push(")) > 0");
+    }
+    if let Some(action) = action {
+        sql.push(" AND action = ").push_bind(*action);
+    }
+    if let Some(task) = task {
+        sql.push(" AND task_name = ").push_bind(task.as_str());
+    }
+    if let Some(before) = before {
+        sql.push(" AND (at, audit_id) < ((SELECT at FROM downbeat.audit WHERE audit_id = ").push_bind(before);
+        sql.push("), ").push_bind(before).push(")");
+    }
+    // By time, so the index on it finds the dates asked for: in the order of the ids Postgres walks back
+    // from the newest entry.
+    sql.push(" ORDER BY at DESC, audit_id DESC LIMIT ").push_bind(limit);
+    sql.build_query_as().fetch_all(executor).await
 }
 
 #[cfg(test)]

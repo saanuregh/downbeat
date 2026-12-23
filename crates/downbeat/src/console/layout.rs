@@ -44,19 +44,17 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                             kbd { "Ctrl K" }
                         }
                         nav data-test="sections" aria-label="Sections" {
-                            @for section in Section::ALL {
-                                @let here = current == Some(section);
-                                a
-                                    href=(section.path())
-                                    class=[here.then_some("current")]
-                                    data-group-start=[section.starts_group().then_some("")]
-                                    aria-current=[here.then_some("page")]
-                                    data-key=(section.key())
-                                {
-                                    (section.title())
+                            (section_link(Section::Overview, current))
+                            @for (group, sections) in Section::GROUPS {
+                                div.group role="group" aria-label=(group) {
+                                    div.group-name aria-hidden="true" { (group) }
+                                    @for section in sections {
+                                        (section_link(*section, current))
+                                    }
                                 }
                             }
                         }
+                        (ctx.refresh.control(&ctx.console.zone))
                         div.me {
                             span data-test="person" {
                                 (person.email.as_str())
@@ -88,6 +86,21 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
         }
     };
     (status, markup).into_response()
+}
+
+/// A section's link in the sidebar, marked when it is the `current` one.
+fn section_link(section: Section, current: Option<Section>) -> Html {
+    let here = current == Some(section);
+    html! {
+        a
+            href=(section.path())
+            class=[here.then_some("current")]
+            aria-current=[here.then_some("page")]
+            data-key=(section.key())
+        {
+            (section.title())
+        }
+    }
 }
 
 /// Renders an error page inside [`shell`].

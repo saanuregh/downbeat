@@ -67,7 +67,6 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert_eq!(overview.text("queued-count").as_deref(), Some("1"), "the run waiting on `quick`");
     let queued = overview.attribute("[data-test=queued-count]", "href");
     assert_eq!(queued.as_deref(), Some("/runs?status=queued"), "a count leads to what it counts");
-    assert_eq!(overview.text("live").as_deref(), Some("· live"));
     assert_eq!(overview.attribute("#overview", "data-live-url").as_deref(), Some("/"));
     assert_eq!(overview.text("paused").as_deref(), Some("Nothing is paused."));
 
@@ -85,15 +84,22 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert_eq!(task.text("heading").as_deref(), Some("on_its_own_queue"));
     assert!(task.text("subtitle").unwrap().starts_with("On queue quick"), "{:?}", task.text("subtitle"));
     assert_eq!(task.texts("started-by"), ["local@localhost"]);
-    assert_eq!(task.attribute("#task-activity", "data-live-url").as_deref(), Some("/tasks/on_its_own_queue"));
-    let start = task.attribute("#task-activity [data-test=start]", "id");
+    assert_eq!(task.attribute("#task", "data-live-url").as_deref(), Some("/tasks/on_its_own_queue"));
+    let start = task.attribute("#task [data-test=start]", "id");
     assert_eq!(start.as_deref(), Some("start"), "an id lets live.js keep the button focused across a refresh");
     let fragment = refresh(&console, "/tasks/on_its_own_queue").await;
-    assert!(fragment.contains(r#"id="task-activity""#) && !fragment.contains("<html"), "{fragment}");
+    assert!(fragment.contains(r#"id="task""#) && !fragment.contains("<html"), "{fragment}");
 
     let idle = console.page("/tasks/echo").await;
     assert_eq!(idle.text("runs-table").as_deref(), Some("No runs yet."));
-    assert_eq!(idle.attribute("#task-activity", "data-live-url"), None, "nothing unfinished, so no refresh");
+    let idle_url = idle.attribute("#task", "data-live-url");
+    assert_eq!(idle_url.as_deref(), Some("/tasks/echo"), "an idle page refreshes too, to show new work");
+    for (path, section) in
+        [("/tasks", "tasks-list"), ("/pipelines", "pipelines-list"), ("/pipelines/basics", "pipeline")]
+    {
+        let page = console.page(path).await;
+        assert_eq!(page.attribute(&format!("#{section}"), "data-live-url").as_deref(), Some(path));
+    }
     assert_eq!(console.get("/tasks/no_such_task").await.status, 404);
 }
 
@@ -243,12 +249,19 @@ async fn a_person_starts_a_task_from_its_input_form_and_the_run_names_them() {
 async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error() {
     let (database, _app, console) = fresh_local_console().await;
     let form = console.page("/tasks/dated/start").await;
-    assert!(form.attribute("[data-test=\"for-date\"]", "value").is_some_and(|date| !date.is_empty()), "prefilled");
+    assert!(form.attribute("[data-test=latest-date]", "checked").is_some(), "the latest date unless asked otherwise");
+    let latest = form.text("latest").expect("the latest date is named");
+    assert!(latest.ends_with("missing") && latest.contains("20"), "with how it stands: {latest}");
+    let preview = console.preview("/tasks/dated/start", &[("date_choice", "latest"), ("for_date", "2020-01-06")]).await;
+    assert!(!effects(&preview).contains("2020-01-06"), "a date left in the hidden field is not used");
+    let empty = console.preview("/tasks/dated/start", &[("date_choice", "another"), ("for_date", "")]).await;
+    assert_eq!((empty.status, empty.text("field-error").as_deref()), (422, Some("A date as YYYY-MM-DD.")));
 
     let refused = console.preview("/tasks/dated/start", &[("for_date", "the 5th")]).await;
     assert_eq!(refused.status, 422);
     assert_eq!(refused.text("field-error").as_deref(), Some("A date as YYYY-MM-DD."));
     assert_eq!(refused.attribute("[data-test=\"for-date\"]", "value").as_deref(), Some("the 5th"), "kept as written");
+    assert!(refused.attribute("[data-test=another-date]", "checked").is_some(), "with its choice, so it shows");
 
     let day = a_recent_weekday().to_string();
     let preview = console.preview("/tasks/dated/start", &[("for_date", &day)]).await;

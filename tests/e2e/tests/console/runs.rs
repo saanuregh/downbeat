@@ -59,7 +59,7 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
     let first = console.page("/runs?task=echo").await;
     assert_eq!(first.texts("run-row").len(), 50, "one page of runs");
     assert!(first.texts("run-task").iter().all(|task| task == "echo"), "only echo's runs");
-    assert!(first.attribute("[data-test=\"runs\"]", "data-live-url").is_some(), "queued runs keep the list live");
+    assert!(first.attribute("[data-test=\"runs\"]", "data-live-url").is_some(), "the list can refresh");
     assert_eq!(first.attribute("#filter-task", "value").as_deref(), Some("echo"), "the form shows the filter");
     let next = first.attribute("[data-test=\"pager-next\"]", "href").expect("a next page");
     assert!(next.starts_with("/runs?task=echo&cursor="), "{next}");
@@ -76,10 +76,6 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
 
     let failed = console.page("/runs?status=failed").await;
     assert_eq!(failed.text("runs-table").as_deref(), Some("No runs match these filters."));
-    assert!(
-        failed.attribute("[data-test=\"runs\"]", "data-live-url").is_none(),
-        "nothing unfinished, nothing to refresh"
-    );
 
     let misspelt = console.get("/runs?status=faild").await;
     assert_eq!(misspelt.status, 400);
@@ -101,7 +97,6 @@ async fn a_live_section_answers_a_partial_refresh_with_the_page_alone() {
     {
         let page = console.page(&path).await;
         assert_eq!(page.attribute(&format!("#{section}"), "data-live-url").as_deref(), Some(path.as_str()), "{path}");
-        assert_eq!(page.text("live").as_deref(), Some("· live"), "{path}");
 
         let fragment = console.refresh(&path).await;
         assert_eq!(fragment.status(), 200, "{path}");
@@ -125,7 +120,6 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     assert!(page.text("heading").unwrap().starts_with("may_fail · run "), "{:?}", page.text("heading"));
     assert_eq!(page.text("reason").unwrap(), ended.reason);
     assert!(page.text("state").unwrap().starts_with("failed"), "{:?}", page.text("state"));
-    assert!(page.text("live").is_none(), "a finished run does not refresh");
     let short = &started.simple().to_string()[24..];
     let found = console.get(&format!("/runs/{short}")).await;
     assert_eq!(found.status, 303, "the short id people see leads to the run");
@@ -160,6 +154,10 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     assert_eq!(tasks.first().map(String::as_str), Some("may_fail"), "{tasks:?}");
     assert!(tasks.len() > 1, "the tasks the chain could reach: {tasks:?}");
     assert_eq!(chain.texts("retry").len(), 1, "the failed step can be retried");
+    let took = chain.texts("step-took");
+    assert!(took[0].ends_with('s') && took.iter().skip(1).all(|took| took == "–"), "only a run takes time: {took:?}");
+    let times = chain.text("chain-times").unwrap();
+    assert!(times.contains(" in total · tasks in progress for "), "{times}");
     assert!(chain.text("cancel-chain").is_none(), "nothing in it is unfinished");
 }
 

@@ -172,7 +172,7 @@ pub(crate) fn page_of<T>(mut items: Vec<T>, size: i64, cursor: impl Fn(&T) -> St
     Page { items, next_cursor }
 }
 
-/// The id a list's cursor holds, for a list ordered by its id.
+/// The id a list's cursor holds.
 pub(crate) fn id_cursor(text: &str) -> Result<i64, Error> {
     text.parse().map_err(|_| bad_cursor())
 }

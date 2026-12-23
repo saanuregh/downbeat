@@ -1,10 +1,38 @@
+// Refreshes the page's live section as often as the sidebar's choice says, which it keeps in a cookie
+// for the server to show again, and says under the choice when the page is from.
 (() => {
-  const POLL_MS = 5000;
+  // How soon to look again when the page is hidden or text on it is selected.
+  const HELD_MS = 5000;
   const TIMEOUT_MS = 30000;
+  const YEAR_S = 31536000;
   const PARTIAL_HEADER = "X-Downbeat-Partial";
   const REDIRECT_HEADER = "X-Downbeat-Redirect";
-  const PAUSED = "paused while text is selected";
-  const OFFLINE = "not updating, trying again";
+  const PAUSED = "Paused while text is selected";
+  const OFFLINE = "Not updating, trying again";
+  const NOTHING_LIVE = "This page does not refresh";
+
+  const choice = document.querySelector("select[data-refresh]");
+  const said = document.querySelector("[data-refresh-said]");
+  let section = document.querySelector("section[data-live-url]");
+  let timer = null;
+  // Counts the choices made, so an answer asked for under an earlier one is dropped.
+  let round = 0;
+
+  if (!choice) return;
+
+  const every = () => Number(choice.value) * 1000;
+
+  // The time of day in the zone of the page's other times.
+  function clock() {
+    const parts = { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" };
+    try {
+      return new Date().toLocaleTimeString("en-GB", { ...parts, timeZone: choice.dataset.zone });
+    } catch (_) {
+      return new Date().toLocaleTimeString("en-GB", parts);
+    }
+  }
+
+  const updated = () => `Updated ${clock()}`;
 
   // Whether the reader has text of the section selected, which a new copy would take away.
   function selected(section) {
@@ -38,70 +66,72 @@
     }
   }
 
-  // Says beside the section's headings why it stands still, where they say it is live. The next
-  // new copy says it is live again.
-  function standsStill(section, why) {
-    for (const mark of section.querySelectorAll(".live")) {
-      mark.classList.add("still");
-      mark.textContent = ` · ${why}`;
+  // Asks for the page again and swaps in the section's new copy; what to say of it.
+  async function refresh(mine) {
+    try {
+      const response = await fetch(section.dataset.liveUrl, {
+        headers: { [PARTIAL_HEADER]: "1" },
+        credentials: "same-origin",
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (mine !== round) return "";
+      const redirect = response.headers.get(REDIRECT_HEADER);
+      if (redirect) {
+        window.location.assign(redirect);
+        return "";
+      }
+      if (!response.ok) return OFFLINE;
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      if (mine !== round) return "";
+      const next = doc.getElementById(section.id);
+      if (!next) return OFFLINE;
+      // Text may have been selected while the answer was on its way.
+      if (selected(section)) return PAUSED;
+      if (!next.isEqualNode(section)) {
+        swap(section, next);
+        section = next;
+      }
+      return updated();
+    } catch (_) {
+      // The network failed, or no answer came in time; the next tick tries again.
+      return OFFLINE;
     }
   }
 
-  function watch(section) {
-    let timer = null;
-
-    async function refresh() {
-      const url = section.dataset.liveUrl;
-      if (!url || !section.isConnected) return;
-      if (document.hidden) {
-        schedule();
-        return;
-      }
-      if (selected(section)) {
-        standsStill(section, PAUSED);
-        schedule();
-        return;
-      }
-      let answered = false;
-      try {
-        const response = await fetch(url, {
-          headers: { [PARTIAL_HEADER]: "1" },
-          credentials: "same-origin",
-          signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
-        const redirect = response.headers.get(REDIRECT_HEADER);
-        if (redirect) {
-          window.location.assign(redirect);
-          return;
-        }
-        if (response.ok) {
-          const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-          answered = true;
-          const next = doc.getElementById(section.id);
-          // Text may have been selected while the answer was on its way.
-          if (selected(section)) {
-            standsStill(section, PAUSED);
-          } else if (next && !next.isEqualNode(section)) {
-            swap(section, next);
-            section = next;
-          }
-        }
-      } catch (_) {
-        // Network or transient error, or no answer in time; try again on the next tick.
-      }
-      if (!answered) standsStill(section, OFFLINE);
-      if (section.dataset.liveUrl && section.isConnected) schedule();
+  async function tick(mine) {
+    clearTimeout(timer);
+    if (document.hidden) {
+      schedule(HELD_MS);
+      return;
     }
-
-    function schedule() {
-      clearTimeout(timer);
-      timer = setTimeout(refresh, POLL_MS);
-    }
-
-    schedule();
+    const now = selected(section) ? PAUSED : await refresh(mine);
+    if (mine !== round) return;
+    said.textContent = now;
+    schedule(now === PAUSED ? HELD_MS : every());
   }
 
-  for (const section of document.querySelectorAll("section[data-live-url]")) {
-    watch(section);
+  function schedule(delay) {
+    const mine = round;
+    clearTimeout(timer);
+    timer = setTimeout(() => tick(mine), delay);
   }
+
+  function start() {
+    round += 1;
+    clearTimeout(timer);
+    if (every() === 0) said.textContent = "";
+    else if (!section) said.textContent = NOTHING_LIVE;
+    else schedule(every());
+  }
+
+  choice.addEventListener("change", () => {
+    const secure = window.location.protocol === "https:" ? "; secure" : "";
+    document.cookie = `${choice.dataset.refresh}=${choice.value}; path=/; max-age=${YEAR_S}; samesite=lax${secure}`;
+    start();
+    // The page may be old by now, so a new choice brings it up to date at once.
+    if (every() > 0 && section) tick(round);
+  });
+
+  if (every() > 0 && section) said.textContent = updated();
+  start();
 })();
