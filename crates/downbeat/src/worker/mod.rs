@@ -29,7 +29,7 @@ use crate::store::ending::Ending;
 use crate::store::runs::RunRow;
 use crate::store::{ANSWER_WITHIN, LEASE_ANSWER_WITHIN, answered, workers};
 #[cfg(feature = "testing")]
-pub(crate) use call::CallEnding;
+pub(crate) use call::{CallEnding, outlives_a_shutdown};
 use child_handle::ChildHandle;
 use decide::{CallFacts, decide, unreachable};
 #[cfg(feature = "testing")]

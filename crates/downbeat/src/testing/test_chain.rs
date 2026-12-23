@@ -5,7 +5,6 @@
 //! another task is decided again at every question, so a success the test records, in any chain,
 //! ends its wait at once.
 
-use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
@@ -15,11 +14,11 @@ use uuid::Uuid;
 
 use super::chain_test::{Shared, lock};
 use super::handles::{TaskRef, output_json, task_name_in};
-use super::record::{Success, answered, followers};
+use super::record::{HandOver, Judged, Success, answered, followers};
 use crate::conditions::{self, Fate, RunFacts};
 use crate::evaluate::{self, HandedOver};
 use crate::reasons::{self, NotInChain, ParentRun};
-use crate::rpc::types::{RunStatus, StartedBy};
+use crate::rpc::types::{QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
 use crate::task_waits;
@@ -33,14 +32,14 @@ use crate::worker::{Decision, DecisionEnv, decide_fate};
 #[derive(Debug)]
 pub struct TestChain {
     shared: Arc<Mutex<Shared>>,
-    /// Behind a cell, so a question, which first decides again the runs whose wait has passed,
-    /// needs no `mut`.
-    runs: RefCell<Runs>,
+    /// Shared too, so what happens in one chain is told to the runs that wait in the others. Locked only
+    /// while `shared` is.
+    runs: Arc<Mutex<Runs>>,
 }
 
 /// A chain's runs.
 #[derive(Debug)]
-struct Runs {
+pub(super) struct Runs {
     date: Date,
     first_task: &'static str,
     /// Why the chain's first task has no run, for a chain an occurrence started without one.
@@ -67,7 +66,7 @@ pub enum WaitingFor {
     /// is tried again.
     Time(Timestamp),
     /// These tasks, which it waits for (`.waits_for`), to succeed for its date; decided again at
-    /// every question.
+    /// every question. None when it waits only for a newer hand-over to be decided, as `reason` says.
     Tasks(Vec<&'static str>),
 }
 
@@ -108,7 +107,27 @@ enum RunState {
     /// Its function would be called now.
     Ready,
     /// Ended: by a condition, with its reason, or by the test, with none.
-    Ended { status: RunStatus, reason: Option<String>, output: Option<Value> },
+    Ended { status: RunStatus, skipped_because: Option<SkippedBecause>, reason: Option<String>, output: Option<Value> },
+}
+
+impl RunState {
+    /// Ended by the test, as its function would.
+    fn ended_by_test(status: RunStatus, output: Option<Value>) -> RunState {
+        RunState::Ended { status, skipped_because: None, reason: None, output }
+    }
+
+    /// How far the run has been judged, as a newer hand-over. One that is ready has begun, in the engine.
+    fn judged(&self) -> Judged {
+        let (status, queued_because, skipped_because) = match self {
+            RunState::Waiting { for_what: WaitingFor::Tasks(_), .. } => {
+                (RunStatus::Queued, Some(QueuedBecause::WaitingForTask), None)
+            }
+            RunState::Waiting { .. } => (RunStatus::Queued, None, None),
+            RunState::Ready => (RunStatus::Running, None, None),
+            RunState::Ended { status, skipped_because, .. } => (*status, None, *skipped_because),
+        };
+        Judged::of(status, queued_because, skipped_because, matches!(self, RunState::Ready))
+    }
 }
 
 impl TestChain {
@@ -116,23 +135,46 @@ impl TestChain {
     pub(super) fn begin(shared_handle: Arc<Mutex<Shared>>, shared: &mut Shared, date: Date, run: NewRun) -> Self {
         let mut runs = Runs { date, first_task: run.task, no_run: None, list: Vec::new() };
         runs.add(shared, run, Vec::new());
-        runs.catch_up(shared);
-        TestChain { shared: shared_handle, runs: RefCell::new(runs) }
+        runs.decide_waiting(shared);
+        runs.expire_ready(shared);
+        let runs = Arc::new(Mutex::new(runs));
+        shared.chains.push(Arc::clone(&runs));
+        TestChain { shared: shared_handle, runs }
     }
 
     /// A chain whose first task has no run, for this reason.
     pub(super) fn no_run(shared: Arc<Mutex<Shared>>, date: Date, task: &'static str, reason: String) -> Self {
         let runs = Runs { date, first_task: task, no_run: Some(reason), list: Vec::new() };
-        TestChain { shared, runs: RefCell::new(runs) }
+        TestChain { shared, runs: Arc::new(Mutex::new(runs)) }
     }
 
-    /// Calls `act` with the chain's runs and what the chains share, once every run whose wait has
-    /// passed is decided again.
-    fn with<T>(&self, act: impl FnOnce(&mut Runs, &mut Shared) -> T) -> T {
+    /// Asks the chain's runs and what the chains share, once every run whose wait has passed is decided
+    /// again.
+    fn with<T>(&self, ask: impl FnOnce(&mut Runs, &mut Shared) -> T) -> T {
         let mut shared = lock(&self.shared);
-        let mut runs = self.runs.borrow_mut();
-        runs.catch_up(&mut shared);
-        act(&mut runs, &mut shared)
+        self.catch_up(&mut shared);
+        ask(&mut lock(&self.runs), &mut shared)
+    }
+
+    /// As [`TestChain::with`], for an act that may end waits, which are then decided again.
+    fn act(&self, act: impl FnOnce(&mut Runs, &mut Shared)) {
+        let mut shared = lock(&self.shared);
+        self.catch_up(&mut shared);
+        act(&mut lock(&self.runs), &mut shared);
+        self.catch_up(&mut shared);
+    }
+
+    /// Catches up this chain, and the waiting runs of every other. Twice, so a run that waits for a newer
+    /// hand-over, in a chain begun later, is decided again once that one has been.
+    fn catch_up(&self, shared: &mut Shared) {
+        let chains = shared.chains.clone();
+        for chain in chains.iter().chain(&chains) {
+            let mut runs = lock(chain);
+            runs.decide_waiting(shared);
+            if Arc::ptr_eq(chain, &self.runs) {
+                runs.expire_ready(shared);
+            }
+        }
     }
 
     /// Records that `task`'s run succeeded with `output`, at the clock's time, and creates each
@@ -145,7 +187,7 @@ impl TestChain {
     /// When `task` has no run ready in this chain (see [`TestChain::ready`]), the output does not
     /// encode as JSON, or JSON given with a name does not read as the task's output type.
     pub fn succeeds<T: TaskRef>(&mut self, task: T, output: &T::Output) -> &mut Self {
-        self.with(|runs, shared| {
+        self.act(|runs, shared| {
             let output = output_json(&shared.registry, &task, output);
             let name = task_name_in(&shared.registry, task);
             runs.succeed(shared, &name, output);
@@ -160,7 +202,7 @@ impl TestChain {
     ///
     /// When `task` has no run ready in this chain.
     pub fn skips(&mut self, task: impl TaskRef) -> &mut Self {
-        self.with(|runs, shared| runs.end_by_test(&task_name_in(&shared.registry, task), RunStatus::Skipped));
+        self.act(|runs, shared| runs.end_by_test(shared, &task_name_in(&shared.registry, task), RunStatus::Skipped));
         self
     }
 
@@ -170,7 +212,7 @@ impl TestChain {
     ///
     /// When `task` has no run ready in this chain.
     pub fn fails(&mut self, task: impl TaskRef) -> &mut Self {
-        self.with(|runs, shared| runs.end_by_test(&task_name_in(&shared.registry, task), RunStatus::Failed));
+        self.act(|runs, shared| runs.end_by_test(shared, &task_name_in(&shared.registry, task), RunStatus::Failed));
         self
     }
 
@@ -242,9 +284,8 @@ impl Runs {
             in_backfill: false,
         };
         shared.successes.add(task, success);
-        self.list[index].state = RunState::Ended { status: RunStatus::Succeeded, reason: None, output: Some(output) };
+        self.set_state(shared, index, RunState::ended_by_test(RunStatus::Succeeded, Some(output)));
         self.create_followers(shared, task);
-        self.catch_up(shared);
     }
 
     /// As [`TestChain::why_not`].
@@ -290,46 +331,54 @@ impl Runs {
     }
 
     /// Decides again every waiting run whose wait has passed, and every run that waits for tasks
-    /// at the clock's time, and expires any waiting or ready run whose expiry or latest start has
-    /// passed by then.
-    fn catch_up(&mut self, shared: &mut Shared) {
+    /// at the clock's time, and expires those still waiting whose expiry or latest start has passed.
+    fn decide_waiting(&mut self, shared: &mut Shared) {
         for index in 0..self.list.len() {
             while let RunState::Waiting { for_what: WaitingFor::Time(until), .. } = &self.list[index].state
                 && *until <= shared.clock
             {
                 let until = *until;
-                self.list[index].state = self.decide(shared, index, until);
+                self.decide(shared, index, until);
             }
             if let RunState::Waiting { for_what: WaitingFor::Tasks(_), .. } = &self.list[index].state {
-                self.list[index].state = self.decide(shared, index, shared.clock);
+                self.decide(shared, index, shared.clock);
             }
-            self.expire_if_past(shared, index, shared.clock);
+            if matches!(self.list[index].state, RunState::Waiting { .. }) {
+                self.expire_if_past(shared, index, shared.clock);
+            }
+        }
+    }
+
+    /// Expires every ready run whose expiry or latest start has passed by the clock's time.
+    fn expire_ready(&mut self, shared: &mut Shared) {
+        for index in 0..self.list.len() {
+            if matches!(self.list[index].state, RunState::Ready) {
+                self.expire_if_past(shared, index, shared.clock);
+            }
         }
     }
 
     /// Expires a waiting or ready run whose stored `expires_at` or latest start has passed by
-    /// `now`.
-    fn expire_if_past(&mut self, shared: &Shared, index: usize, now: Timestamp) {
-        if !matches!(self.list[index].state, RunState::Waiting { .. } | RunState::Ready) {
-            return;
-        }
+    /// `now`. A time function that fails costs a waiting run no try: it is asked again when the run is
+    /// next decided.
+    fn expire_if_past(&mut self, shared: &mut Shared, index: usize, now: Timestamp) {
         let registry = &shared.registry;
         let run = &self.list[index];
         let new = &run.new;
         if let Some(fate @ Fate::Expired { .. }) =
             conditions::before_claim(registry, new.due_at, new.run_at, run.expires_at, now)
         {
-            self.list[index].state = self.state_of(shared, index, now, fate);
-            return;
+            return self.settle(shared, index, now, fate);
         }
         let task = shared.task(new.task);
         let input = run.prepared.as_ref().map(|(input, _, _)| input).or(new.input.as_ref()).unwrap_or(&Value::Null);
         let fate = match conditions::check_latest_start(registry, task, self.date, input, None, now) {
             Ok(Some(reason)) => Fate::Expired { reason },
             Ok(None) => return,
+            Err(_) if matches!(run.state, RunState::Waiting { .. }) => return,
             Err(error) => Fate::DateRuleFailed(error),
         };
-        self.list[index].state = self.state_of(shared, index, now, fate);
+        self.settle(shared, index, now, fate);
     }
 
     /// The index of `task`'s run, which must be ready for the test to end it.
@@ -343,9 +392,19 @@ impl Runs {
         }
     }
 
-    fn end_by_test(&mut self, task: &str, status: RunStatus) {
+    fn end_by_test(&mut self, shared: &mut Shared, task: &str, status: RunStatus) {
         let index = self.ready_run(task, if status == RunStatus::Failed { "fail" } else { "skip" });
-        self.list[index].state = RunState::Ended { status, reason: None, output: None };
+        self.set_state(shared, index, RunState::ended_by_test(status, None));
+    }
+
+    /// Gives a run its state, and tells every chain's later questions about hand-overs of it.
+    fn set_state(&mut self, shared: &mut Shared, index: usize, state: RunState) {
+        let run = &mut self.list[index];
+        run.state = state;
+        if let Some(hand_over) = shared.hand_overs.iter_mut().find(|hand_over| hand_over.id == run.id) {
+            hand_over.turn_key = run.prepared.as_ref().map(|(_, _, turn)| turn.clone());
+            hand_over.judged = run.state.judged();
+        }
     }
 
     /// Adds a run with these parent runs, to be decided at the clock's time.
@@ -355,6 +414,23 @@ impl Runs {
         let state = RunState::Waiting { for_what: WaitingFor::Time(now), reason: String::new() };
         let start_within = shared.task(new.task).spec.limits.start_within;
         let expires_at = conditions::expiry(new.expires_at, new.due_at, now, start_within);
+        if new.started_by == StartedBy::Link {
+            let parents = parents.iter().filter_map(|id| self.list.iter().find(|parent| parent.id == *id));
+            shared.hand_overs.push(HandOver {
+                id,
+                created_at: now,
+                task: new.task.to_owned(),
+                date: self.date,
+                dry_run: false,
+                turn_key: None,
+                parents: parents
+                    .map(|parent| {
+                        (parent.new.task.to_owned(), parent.prepared.as_ref().map(|(_, hash, _)| hash.clone()))
+                    })
+                    .collect(),
+                judged: state.judged(),
+            });
+        }
         self.list.push(ChainRun { id, new, expires_at, parents, prepared: None, failures: 0, state });
     }
 
@@ -400,17 +476,17 @@ impl Runs {
     }
 
     /// Decides the run at `now` as a worker would: by its stored times, then by preparing it.
-    fn decide(&mut self, shared: &Shared, index: usize, now: Timestamp) -> RunState {
+    fn decide(&mut self, shared: &mut Shared, index: usize, now: Timestamp) {
         let registry = &shared.registry;
         let run = &self.list[index];
         let new = &run.new;
         if let Some(fate) = conditions::before_claim(registry, new.due_at, new.run_at, run.expires_at, now) {
-            return self.state_of(shared, index, now, fate);
+            return self.settle(shared, index, now, fate);
         }
         let task = shared.task(new.task);
         let prepared = match evaluate::evaluate(task, new.input.clone(), self.handed_over(run), false) {
             Ok(prepared) => prepared,
-            Err(error) => return self.state_of(shared, index, now, Fate::not_evaluated(error)),
+            Err(error) => return self.settle(shared, index, now, Fate::not_evaluated(error)),
         };
         let turn =
             turn_key(new.task, &task.spec.limits, self.date, &prepared.input_hash, prepared.turn_value.as_deref());
@@ -425,9 +501,16 @@ impl Runs {
             timeout: None,
             turn_key: &turn,
         };
-        let fate = answered(conditions::decide(registry, task, &facts, &prepared, now, &shared.successes.at(now)));
+        let history = shared.successes.at(now).with_hand_overs(&shared.hand_overs);
+        let fate = answered(conditions::decide(registry, task, &facts, &prepared, now, &history));
         self.list[index].prepared = Some((prepared.input, prepared.input_hash, turn));
-        self.state_of(shared, index, now, fate)
+        self.settle(shared, index, now, fate);
+    }
+
+    /// Gives the run the state `fate`, decided at `now`, leaves it in.
+    fn settle(&mut self, shared: &mut Shared, index: usize, now: Timestamp, fate: Fate) {
+        let state = self.state_of(shared, index, now, fate);
+        self.set_state(shared, index, state);
     }
 
     /// The run's state after the conditions decided it at `now`, as the worker's decision has it
@@ -452,9 +535,12 @@ impl Runs {
                 );
                 RunState::Waiting { for_what, reason: requeue.reason }
             }
-            Decision::End(ending) => {
-                RunState::Ended { status: ending.status, reason: Some(ending.reason), output: None }
-            }
+            Decision::End(ending) => RunState::Ended {
+                status: ending.status,
+                skipped_because: ending.skipped_because,
+                reason: Some(ending.reason),
+                output: None,
+            },
         }
     }
 }

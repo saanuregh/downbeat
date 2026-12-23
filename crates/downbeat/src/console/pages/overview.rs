@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::get;
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::queues::everything_paused;
 use crate::console::components::{Clock, data_table, duration, heading, live, live_mark, path_segment, status_badge};
@@ -116,7 +116,7 @@ async fn overview(ctx: PageCtx) -> PageResult {
 }
 
 /// How much is running, queued, needing attention and paused, each linking to its list.
-fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> Markup {
+fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> Html {
     let attention_class = if needing_attention == 0 { "stat" } else { "stat alert" };
     html! {
         div.stats {
@@ -141,7 +141,7 @@ fn counts(running: i64, queued: i64, needing_attention: usize, paused: &str) -> 
 }
 
 /// What is running now, slow ones marked.
-fn running_table(clock: Clock<'_>, now: Timestamp, runs: &[RunView], more: bool) -> Markup {
+fn running_table(clock: Clock<'_>, now: Timestamp, runs: &[RunView], more: bool) -> Html {
     html! {
         h2 { "Running" }
         (data_table("running", runs.len(), "Nothing is running.", html! {
@@ -170,7 +170,7 @@ fn running_table(clock: Clock<'_>, now: Timestamp, runs: &[RunView], more: bool)
 }
 
 /// The active pauses, each with what it holds and why.
-fn paused_table(clock: Clock<'_>, now: Timestamp, held: &[(String, Option<String>, ActivePause)]) -> Markup {
+fn paused_table(clock: Clock<'_>, now: Timestamp, held: &[(String, Option<String>, ActivePause)]) -> Html {
     html! {
         h2 id="paused" { "Paused" }
         (data_table("paused", held.len(), "Nothing is paused.", html! {

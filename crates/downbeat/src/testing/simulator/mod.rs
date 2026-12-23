@@ -420,13 +420,19 @@ impl Simulator {
         }
     }
 
-    /// Takes workers offline or brings them back online.
+    /// Takes workers offline, as a stop on `SIGTERM` does, or brings them back online. A call still going
+    /// when the worker asks it to stop is interrupted if it then fails with an error or outlasts its time
+    /// to stop, and under `OkAfterStop::Stopped` if it returns `Ok`; its run is called again once workers
+    /// are back. For a crash, see [`Self::crash_next`].
     pub fn set_workers_online(&mut self, online: bool) {
+        if self.workers_online && !online {
+            self.stop_calls();
+        }
         self.workers_online = online;
     }
 
     /// Simulates a full server + worker outage until `time`, then brings both back online and
-    /// drains catch-up work at `time`.
+    /// drains catch-up work at `time`. Calls under way end as [`Self::set_workers_online`] says.
     ///
     /// # Panics
     ///

@@ -464,3 +464,24 @@ fn the_default_shape_of_unit_is_named_unit() {
     assert_eq!(HandWritten::output_shape(), <()>::shape());
     assert_eq!(does_its_work::output_shape(), <()>::shape());
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct ReadByFunction {
+    #[serde(deserialize_with = "read_limit")]
+    limit: Option<u32>,
+    #[serde(default, deserialize_with = "read_limit")]
+    defaulted: Option<u32>,
+    plain: Option<u32>,
+}
+
+fn read_limit<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    Option::<u32>::deserialize(from)
+}
+
+// Serde fills in a missing `Option` only when it reads it itself.
+#[test]
+fn an_option_read_by_a_function_is_required() {
+    assert_eq!(ReadByFunction::shape().json_schema()["required"], json!(["limit"]));
+    assert!(serde_json::from_value::<ReadByFunction>(json!({})).is_err());
+    assert!(serde_json::from_value::<ReadByFunction>(json!({ "limit": null })).is_ok());
+}

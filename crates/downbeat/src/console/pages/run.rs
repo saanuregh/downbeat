@@ -10,7 +10,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -56,7 +56,7 @@ pub(super) fn title(view: &RunView) -> String {
 /// The status card (the status, the reason, the progress and the buttons), then the detail beside
 /// the facts, which a narrow screen moves up under the card. The reason already says why the run
 /// waits, was skipped or failed, so the card adds only what it does not say.
-fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Markup {
+fn run_body(page: &Page, view: &RunView, unfinished: bool) -> Html {
     let tags: Vec<String> = [
         (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
         view.slow.then(|| "slow".to_owned()),
@@ -153,7 +153,7 @@ fn facts(view: &RunView, clock: Clock<'_>) -> Vec<(&'static str, String)> {
 
 /// What the run warned about and failed with, its input and output, its calls, and its parents
 /// and children.
-fn run_detail(clock: Clock<'_>, view: &RunView) -> Markup {
+fn run_detail(clock: Clock<'_>, view: &RunView) -> Html {
     let detail = view.detail.clone().unwrap_or_default();
     let mut call_rows: Vec<[String; 5]> = detail
         .call_log
@@ -235,7 +235,7 @@ fn run_detail(clock: Clock<'_>, view: &RunView) -> Markup {
 }
 
 /// Runs as links on one line, separated by commas, or `empty`.
-fn run_links(links: &[Uuid], empty: &str, test: &str) -> Markup {
+fn run_links(links: &[Uuid], empty: &str, test: &str) -> Html {
     html! {
         span data-test=(test) {
             @if links.is_empty() {
@@ -250,7 +250,7 @@ fn run_links(links: &[Uuid], empty: &str, test: &str) -> Markup {
 }
 
 /// A run's input or output in a box, or a muted "None".
-fn json_box(value: Option<&str>, test: &str) -> Markup {
+fn json_box(value: Option<&str>, test: &str) -> Html {
     html! {
         @match value {
             Some(shown) => pre.mono data-test=(test) { (shown) },
@@ -260,7 +260,7 @@ fn json_box(value: Option<&str>, test: &str) -> Markup {
 }
 
 /// The buttons of what can be done to the run now; each posts to its action's preview.
-fn run_actions(session: &Session, view: &RunView) -> Markup {
+fn run_actions(session: &Session, view: &RunView) -> Html {
     let base = format!("/runs/{}", view.run_id);
     let unfinished = view.status.is_unfinished();
     let failed = view.status == RunStatus::Failed;

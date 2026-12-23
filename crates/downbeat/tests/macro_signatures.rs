@@ -39,3 +39,36 @@ async fn a_task_takes_dry_run_after_its_date() {
         checked.pipelines
     );
 }
+
+/// Tasks named as the macros' own variables once were. Each compiles beside a derived type.
+#[allow(dead_code, reason = "compiling them is the test")]
+mod plain_names {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+    pub(super) struct Lines {
+        pub(super) lines: u32,
+        #[task_data(not_compared)]
+        note: String,
+    }
+
+    macro_rules! tasks_named {
+        ($($name:ident),*) => {$(
+            #[task]
+            pub(super) async fn $name(_: Run, _: ForDate, _: DryRun, given: Lines, factor: &u32) -> TaskResult<u32> {
+                Ok(given.lines * factor)
+            }
+        )*};
+    }
+    tasks_named!(run, input, output, state, value, choices, nested, body, date, dry_run, asked_to_stop);
+
+    pub(super) fn lines(lines: u32) -> Lines {
+        Lines { lines, note: String::new() }
+    }
+}
+
+#[tokio::test]
+async fn a_task_may_have_the_name_of_any_variable_of_the_macros() {
+    let given = TestRun::new(plain_names::run).with_state(3);
+    assert_eq!(plain_names::run.test(&given, plain_names::lines(2)).await, Outcome::Succeeded(6));
+}

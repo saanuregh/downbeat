@@ -32,6 +32,9 @@ pub(super) fn check_graph(
             }
         }
         for need in &task.needs {
+            if need.test == FactTest::DoneWithin(std::time::Duration::ZERO) {
+                problems.add(*name, format!("it needs {} done within 0s, which is never true", need.task));
+            }
             match tasks.get(need.task) {
                 None => problems.add(*name, format!("it needs '{}', which is named in no pipeline", need.task)),
                 // A need for the same date is met on a date the needed task does not have, as for an

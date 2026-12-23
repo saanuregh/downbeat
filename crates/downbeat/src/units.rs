@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-/// Durations written as `30.seconds()`, `5.minutes()`, `2.hours()` or `30.days()`.
+/// Durations written as `30.seconds()`, `5.minutes()`, `2.hours()` or `30.days()`. One too long for a
+/// `Duration` is the longest it holds.
 pub trait DurationExt {
     /// This many seconds.
     fn seconds(self) -> Duration;
@@ -19,13 +20,13 @@ impl DurationExt for u64 {
         Duration::from_secs(self)
     }
     fn minutes(self) -> Duration {
-        Duration::from_secs(self * 60)
+        Duration::from_secs(self.saturating_mul(60))
     }
     fn hours(self) -> Duration {
-        Duration::from_secs(self * 3600)
+        Duration::from_secs(self.saturating_mul(3600))
     }
     fn days(self) -> Duration {
-        Duration::from_secs(self * 86_400)
+        Duration::from_secs(self.saturating_mul(86_400))
     }
 }
 
@@ -56,5 +57,12 @@ mod tests {
         assert_eq!(format_duration(2.hours()), "2h");
         assert_eq!(format_duration(26.hours()), "1d2h");
         assert_eq!(format_duration(Duration::ZERO), "0s");
+    }
+
+    #[test]
+    fn a_duration_too_long_is_the_longest() {
+        for longest in [u64::MAX.minutes(), u64::MAX.hours(), u64::MAX.days()] {
+            assert_eq!(longest, Duration::from_secs(u64::MAX));
+        }
     }
 }

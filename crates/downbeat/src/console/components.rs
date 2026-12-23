@@ -5,7 +5,7 @@
 use axum::http::StatusCode;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use maud::{DOCTYPE, Markup, PreEscaped, Render, html};
+use maud::{DOCTYPE, Html, ToHtml, html};
 use url::form_urlencoded;
 
 use super::forms::input::FieldError;
@@ -15,7 +15,7 @@ use crate::rpc::types::RunStatus;
 use crate::zone::IanaZone;
 
 /// A page's heading and the line under it, which ends by naming the zone the page's times are in.
-pub(crate) fn heading(clock: Clock<'_>, title: &str, subtitle: Option<&str>) -> Markup {
+pub(crate) fn heading(clock: Clock<'_>, title: &str, subtitle: Option<&str>) -> Html {
     let zone = clock.zone_label();
     let subtitle = match subtitle {
         Some(subtitle) => format!("{subtitle} · {zone}"),
@@ -28,7 +28,7 @@ pub(crate) fn heading(clock: Clock<'_>, title: &str, subtitle: Option<&str>) -> 
 }
 
 /// A run's status as a coloured badge, the word always shown; with `count`, "3 succeeded".
-pub(crate) fn status_badge(status: RunStatus, count: Option<usize>) -> Markup {
+pub(crate) fn status_badge(status: RunStatus, count: Option<usize>) -> Html {
     let text = count.map_or_else(|| status.as_str().to_owned(), |count| format!("{count} {}", status.as_str()));
     html! {
         span class=(format!("badge {}", tone(status))) data-test="status" { (text) }
@@ -50,7 +50,7 @@ pub(crate) fn tone(status: RunStatus) -> &'static str {
 
 /// A task's name for a table cell: a line may break after each underscore, so a long name wraps
 /// instead of squeezing the cells beside it.
-pub(crate) fn breakable(name: &str) -> Markup {
+pub(crate) fn breakable(name: &str) -> Html {
     let mut parts = name.split_inclusive('_').peekable();
     html! {
         @while let Some(part) = parts.next() {
@@ -62,7 +62,7 @@ pub(crate) fn breakable(name: &str) -> Markup {
 
 /// A table of rows the page writes, with the `data-test` hook `test`; or, with no rows, the
 /// sentence `empty` instead.
-pub(crate) fn data_table(test: &str, rows: usize, empty: &str, content: impl Render) -> Markup {
+pub(crate) fn data_table(test: &str, rows: usize, empty: &str, content: impl ToHtml) -> Html {
     html! {
         @if rows == 0 {
             p.empty data-test=(test) { (empty) }
@@ -78,7 +78,7 @@ pub(crate) fn data_table(test: &str, rows: usize, empty: &str, content: impl Ren
 /// page when this is a later one, and on to the page after `next_cursor`. Each keeps the page's
 /// other query parameters. Only the list paged by [`CURSOR`] gets the ids the keyboard's `[` and `]`
 /// follow, so a page with two lists has them once.
-pub(crate) fn pager(address: &str, param: &str, next_cursor: Option<&str>) -> Markup {
+pub(crate) fn pager(address: &str, param: &str, next_cursor: Option<&str>) -> Html {
     let first = query_value(address, param).is_some().then(|| with_query(address, param, None));
     let next = next_cursor.map(|cursor| with_query(address, param, Some(cursor)));
     let keyed = param == CURSOR;
@@ -104,7 +104,7 @@ pub(crate) const CURSOR: &str = "cursor";
 /// once nothing in it is unfinished; it waits while text of the section is selected, saying so in the
 /// section's [`live_mark`]s, and keeps the focus of an element with an `id`. The layout answers such a request with the page alone,
 /// without its frame. `id` must be unique on the page; it is also the `data-test` hook.
-pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Render) -> Markup {
+pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl ToHtml) -> Html {
     html! {
         section
             id=(id)
@@ -119,7 +119,7 @@ pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Rend
 
 /// The `· live` mark beside a heading whose section refreshes itself. `live.js` writes there why the
 /// section stands still when it does.
-pub(crate) fn live_mark(unfinished: bool) -> Markup {
+pub(crate) fn live_mark(unfinished: bool) -> Html {
     html! {
         @if unfinished {
             span.live data-test="live" { " · live" }
@@ -129,7 +129,7 @@ pub(crate) fn live_mark(unfinished: bool) -> Markup {
 
 /// What is wrong with the value of the control with the id `control`, under it. The control names it
 /// in `aria-describedby` with [`error_id`], so a screen reader says it with the control.
-pub(crate) fn field_error(control: &str, error: Option<FieldError>) -> Markup {
+pub(crate) fn field_error(control: &str, error: Option<FieldError>) -> Html {
     html! {
         @if let Some(error) = error {
             p.field-error id=(error_id(control)) data-test="field-error" { (error) }
@@ -144,7 +144,7 @@ pub(crate) fn error_id(control: &str) -> String {
 
 /// The hidden field that carries the session's CSRF token: every form that posts to the console
 /// needs it, or the console refuses the post.
-pub(crate) fn csrf_field(session: &Session) -> Markup {
+pub(crate) fn csrf_field(session: &Session) -> Html {
     html! {
         input type="hidden" name=(CSRF_FIELD) value=(session.csrf_token.as_str());
     }
@@ -152,10 +152,10 @@ pub(crate) fn csrf_field(session: &Session) -> Markup {
 
 /// The logo, a drum that is also a calendar page. Drawn into the page and not linked as an image, so
 /// it takes the colour of the text beside it.
-pub(crate) const LOGO: PreEscaped<&str> = PreEscaped(include_str!("assets/logo.svg"));
+pub(crate) const LOGO: Html = Html::from_already_escaped_const(include_str!("assets/logo.svg"));
 
 /// A whole page outside the console's frame, for sign-in: a heading, a sentence, and a link on.
-pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>) -> Markup {
+pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>) -> Html {
     let page_title = format!("{title} · downbeat");
     html! {
         (DOCTYPE)

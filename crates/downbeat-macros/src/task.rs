@@ -103,12 +103,12 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                     .unwrap_or_else(::downbeat::__private::whole_shape::<Self>)
             }
 
-            fn output_identity(output: &#output_type) -> ::downbeat::__private::Value {
+            fn output_identity(__output: &#output_type) -> ::downbeat::__private::Value {
                 #[allow(unused_imports)]
                 use ::downbeat::__private::{DerivedOutput as _, SerdeOutput as _};
                 (&::downbeat::__private::OutputType::<#output_type>::new())
-                    .output_identity(output)
-                    .unwrap_or_else(|| ::downbeat::__private::whole_identity::<Self>(output))
+                    .output_identity(__output)
+                    .unwrap_or_else(|| ::downbeat::__private::whole_identity::<Self>(__output))
             }
         }
 
@@ -264,7 +264,7 @@ fn runs_with(handle: &syn::Ident, state: Option<&Type>) -> TokenStream {
             let lazy = lazy(quote!(__S));
             quote! {
                 impl<__S> ::downbeat::RunsWith<__S> for #handle {
-                    fn spec(_state: &#lazy) -> ::downbeat::__private::TaskSpec {
+                    fn spec(_: &#lazy) -> ::downbeat::__private::TaskSpec {
                         Self::__spec(::downbeat::__private::Arc::new(Self::__execute))
                     }
                 }
@@ -274,11 +274,11 @@ fn runs_with(handle: &syn::Ident, state: Option<&Type>) -> TokenStream {
             let lazy = lazy(quote!(#state));
             quote! {
                 impl ::downbeat::RunsWith<#state> for #handle {
-                    fn spec(state: &#lazy) -> ::downbeat::__private::TaskSpec {
-                        let state = ::downbeat::__private::Arc::clone(state);
+                    fn spec(__state: &#lazy) -> ::downbeat::__private::TaskSpec {
+                        let __state = ::downbeat::__private::Arc::clone(__state);
                         Self::__spec(::downbeat::__private::Arc::new(
-                            move |run: ::downbeat::Run, input: ::downbeat::__private::Value| {
-                                Self::__execute(run, input, ::downbeat::__private::Arc::clone(&state))
+                            move |__run: ::downbeat::Run, __input: ::downbeat::__private::Value| {
+                                Self::__execute(__run, __input, ::downbeat::__private::Arc::clone(&__state))
                             },
                         ))
                     }
@@ -323,30 +323,32 @@ fn description(function: &ItemFn) -> TokenStream {
         .map_or_else(|| quote!(::core::option::Option::None), |text| quote!(::core::option::Option::Some(#text)))
 }
 
+/// The names the macro gives its own variables start with `__`: a task or type of a plain name, such as a
+/// task named `run`, is a unit struct in scope, which a variable of that name would match instead of bind.
 fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, output_type: &Type) -> TokenStream {
     let handle = &function.sig.ident;
     let description = description(function);
     let visibility = &function.vis;
-    let run_argument = if signature.takes_run { quote!(run,) } else { quote!() };
+    let run_argument = if signature.takes_run { quote!(__run,) } else { quote!() };
     let (decode, input_argument, input_parameter) = if signature.input.is_some() {
         (
             quote!(let __input: #input_type = ::downbeat::__private::decode_input(__input)?;),
             quote!(__input,),
-            quote!(input: #input_type,),
+            quote!(__input: #input_type,),
         )
     } else {
         (quote!(let _ = __input;), quote!(), quote!())
     };
     // `.test` hands the input to `test_call`, which gives it back as the run would receive it.
     let (test_input, test_input_value, test_input_parameter) = if signature.input.is_some() {
-        (quote!(input,), quote!(&input), quote!(input))
+        (quote!(__input,), quote!(&__input), quote!(__input))
     } else {
         (quote!(), quote!(&()), quote!(_))
     };
     let (test_date, run_date, date_argument, date_fact) = if signature.reads_date {
         (
-            quote!(let __date = ::downbeat::__private::test_date(run);),
-            quote!(let __date = ::downbeat::__private::run_date(&run);),
+            quote!(let __date = ::downbeat::__private::test_date(__run);),
+            quote!(let __date = ::downbeat::__private::run_date(&__run);),
             quote!(__date,),
             quote!(.reads_date()),
         )
@@ -355,8 +357,8 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
     };
     let (test_dry_run, run_dry_run, dry_run_argument, dry_run_fact) = if signature.dry_run {
         (
-            quote!(let __dry_run = ::downbeat::__private::test_dry_run(run);),
-            quote!(let __dry_run = ::downbeat::__private::run_dry_run(&run);),
+            quote!(let __dry_run = ::downbeat::__private::test_dry_run(__run);),
+            quote!(let __dry_run = ::downbeat::__private::run_dry_run(&__run);),
             quote!(__dry_run,),
             quote!(.supports_dry_run()),
         )
@@ -370,16 +372,16 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
         Some(state) => (
             quote!(<__S: ::downbeat::testing::TestState<#state>>),
             quote!(__S),
-            quote!(let __state = ::downbeat::testing::TestState::<#state>::state(::downbeat::__private::test_state(run));),
+            quote!(let __state = ::downbeat::testing::TestState::<#state>::state(::downbeat::__private::test_state(__run));),
             quote!(__state: ::downbeat::__private::Arc<::downbeat::__private::LazyState<#state>>,),
             quote!(let __state = __state.get().await?;),
             quote!(__state),
         ),
         None => (quote!(<__S>), quote!(__S), quote!(), quote!(), quote!(), quote!()),
     };
-    let test_documentation = "Calls the function directly, in this process, for a test, with the settings of `run`, \
+    let test_documentation = "Calls the function directly, in this process, for a test, with the settings of the `TestRun`, \
          and returns how the run would end. The input and output go through JSON and the stored \
-         value limit as in production. Read what the function did from `run` afterwards.";
+         value limit as in production. Read what the function did from the `TestRun` afterwards.";
 
     quote! {
         impl #handle {
@@ -388,16 +390,16 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
             #[doc = #test_documentation]
             #visibility fn test #test_generics (
                 self,
-                run: &::downbeat::testing::TestRun<Self, #test_state_type>,
+                __run: &::downbeat::testing::TestRun<Self, #test_state_type>,
                 #input_parameter
             ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::downbeat::Outcome<#output_type>> + '_>> {
                 #test_date
                 #test_dry_run
                 #test_state
-                let run = ::downbeat::__private::test_run(run);
-                let asked_to_stop = ::downbeat::__private::asked_to_stop(&run);
+                let __run = ::downbeat::__private::test_run(__run);
+                let __asked_to_stop = ::downbeat::__private::asked_to_stop(&__run);
                 ::std::boxed::Box::pin(async move {
-                    ::downbeat::__private::test_call::<Self, _>(#test_input_value, asked_to_stop, |#test_input_parameter| {
+                    ::downbeat::__private::test_call::<Self, _>(#test_input_value, __asked_to_stop, |#test_input_parameter| {
                         Self::call(#run_argument #date_argument #dry_run_argument #test_input #state_argument)
                     })
                     .await
@@ -405,7 +407,7 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
             }
 
             fn __execute(
-                run: ::downbeat::Run,
+                __run: ::downbeat::Run,
                 __input: ::downbeat::__private::Value,
                 #state_parameter
             ) -> ::downbeat::__private::BoxFuture<'static, ::downbeat::TaskResult<::downbeat::__private::Value>> {
@@ -414,13 +416,13 @@ fn function_parts(function: &ItemFn, signature: &Signature, input_type: &Type, o
                     #run_dry_run
                     #decode
                     #state_get
-                    let output = Self::call(#run_argument #date_argument #dry_run_argument #input_argument #state_argument).await?;
-                    ::downbeat::__private::encode_output::<Self>(&output)
+                    let __output = Self::call(#run_argument #date_argument #dry_run_argument #input_argument #state_argument).await?;
+                    ::downbeat::__private::encode_output::<Self>(&__output)
                 })
             }
 
-            fn __spec(body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
-                ::downbeat::__private::TaskSpec::function::<Self>(#description, body)
+            fn __spec(__body: ::downbeat::__private::FunctionBody) -> ::downbeat::__private::TaskSpec {
+                ::downbeat::__private::TaskSpec::function::<Self>(#description, __body)
                 #date_fact
                 #dry_run_fact
             }

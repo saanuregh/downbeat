@@ -17,7 +17,7 @@ use axum::response::Response;
 use axum::routing::get;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 
 use board::{Board, Ticked};
@@ -117,7 +117,7 @@ impl View {
     }
 
     /// The view as fields of a form, but for the field `but`, which the form asks for itself.
-    fn hidden(&self, but: &str) -> Markup {
+    fn hidden(&self, but: &str) -> Html {
         html! {
             @for (name, value) in self.fields().filter(|(name, _)| *name != but) {
                 input type="hidden" name=(name) value=(value);
@@ -227,7 +227,7 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
 }
 
 /// One occurrence: when, and what it became.
-fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Markup {
+fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp) -> Html {
     html! {
         tr data-test="entry" {
             td.nowrap { (clock.short_on(entry.at, date)) }
@@ -251,7 +251,7 @@ fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp
 }
 
 /// What a run became: its status, and when, linking to it.
-fn run_result(run: &RunSummary, clock: Clock<'_>, date: Date) -> Markup {
+fn run_result(run: &RunSummary, clock: Clock<'_>, date: Date) -> Html {
     html! {
         (status_badge(run.status, None))
         " "
@@ -265,7 +265,7 @@ fn why(run: &RunSummary) -> Option<&str> {
 }
 
 /// The page's heading and the way to other days, which keep the view and the one `schedule` listed.
-fn day_head(page: &Page, date: Date, view: &View, schedule: Option<&str>) -> Markup {
+fn day_head(page: &Page, date: Date, view: &View, schedule: Option<&str>) -> Html {
     let address = |date: Option<Date>| with_query(&view.address(date), SCHEDULE_FIELD, schedule);
     let (previous, next) = (date.yesterday().unwrap_or(date), date.tomorrow().unwrap_or(date));
     let short = |date: Date| date.strftime("%a %-d").to_string();

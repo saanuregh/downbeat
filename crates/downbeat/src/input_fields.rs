@@ -24,7 +24,8 @@ pub(crate) struct Field {
     pub(crate) type_name: String,
     pub(crate) description: Option<String>,
     pub(crate) kind: Kind,
-    /// False for an `Option`, which may be left unset, and for a field with a default.
+    /// False for an `Option`, which may be left unset (a form sends it as `null`), and for a field with a
+    /// default.
     pub(crate) required: bool,
     /// Serde fills the field in when it is left out, so an unset one is not sent.
     pub(crate) has_default: bool,

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use maud::{Markup, html};
+use maud::{Html, html};
 use uuid::Uuid;
 
 use super::{DATE_FIELD, FIND_FIELD, SCHEDULE_FIELD, Show, View, run_result, why};
@@ -106,7 +106,7 @@ impl<'a> Board<'a> {
         Board { date, pipelines: None, cursor: None, next_cursor: None, read_at: Timestamp::now() }
     }
 
-    pub(super) fn show(&self, page: &Page, view: &View, ticked: &Ticked<'_>) -> Markup {
+    pub(super) fn show(&self, page: &Page, view: &View, ticked: &Ticked<'_>) -> Html {
         let find = view.find.to_lowercase();
         let found: Vec<(&str, Vec<&Line<'_>>)> = self
             .pipelines
@@ -177,7 +177,7 @@ impl<'a> Board<'a> {
 
     /// The row above the board: what to find, which schedules to show, and the button that turns the
     /// ticked ones off.
-    fn bar(&self, view: &View, counts: [(Show, usize); 3]) -> Markup {
+    fn bar(&self, view: &View, counts: [(Show, usize); 3]) -> Html {
         let date = self.date.to_string();
         html! {
             div.bar {
@@ -217,7 +217,7 @@ fn turn_off_form(
     cursor: Option<&str>,
     ticked: &Ticked<'_>,
     shown: &[&str],
-) -> Markup {
+) -> Html {
     let elsewhere: Vec<&&str> = ticked.schedules.iter().filter(|schedule| !shown.contains(schedule)).collect();
     html! {
         form id=(FORM) method="post" action="/calendar/overrides" data-test="override-form" {
@@ -354,7 +354,7 @@ fn latest(day: &ScheduleDay) -> Option<&RunSummary> {
 
 /// A pipeline's schedules: those that run or a person turned off as rows, then those a rule turns off,
 /// folded, because on a weekend or holiday they would bury the day.
-fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &Ticked<'_>, view: &View) -> Markup {
+fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &Ticked<'_>, view: &View) -> Html {
     let narrowed = view.is_narrowed();
     let find = view.find.to_lowercase();
     // What was looked for is in view: a task found among those that start after a schedule, or that failed there.
@@ -403,7 +403,7 @@ fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &Ticked<'_>,
 }
 
 /// The widths of a table's columns, so every pipeline's line up.
-fn columns() -> Markup {
+fn columns() -> Html {
     html! { colgroup { col.tick; col.name; col.when; col.now; } }
 }
 
@@ -426,7 +426,7 @@ fn why_off(off: &[&Line<'_>], date: Date) -> String {
     }
 }
 
-fn off_table(off: &[&Line<'_>]) -> Markup {
+fn off_table(off: &[&Line<'_>]) -> Html {
     html! {
         table aria-label="Schedules that are off" {
             @for line in off {
@@ -440,7 +440,7 @@ fn off_table(off: &[&Line<'_>]) -> Markup {
 }
 
 /// What a pipeline's schedules became, in counts.
-fn pipeline_now(rows: &[&Line<'_>], day: Day<'_>) -> Markup {
+fn pipeline_now(rows: &[&Line<'_>], day: Day<'_>) -> Html {
     let failed = rows.iter().filter(|line| line.failed()).count();
     let upcoming: u32 = rows.iter().map(|line| line.upcoming()).sum();
     let mut parts = Vec::new();
@@ -463,7 +463,7 @@ fn pipeline_now(rows: &[&Line<'_>], day: Day<'_>) -> Markup {
 }
 
 /// `parts` on one line, a dot between them.
-fn joined(parts: &[Markup]) -> Markup {
+fn joined(parts: &[Html]) -> Html {
     html! {
         @for (index, part) in parts.iter().enumerate() {
             @if index > 0 { span.muted { " · " } }
@@ -477,7 +477,7 @@ fn task_path(task: &str) -> String {
 }
 
 /// A schedule's row, and under it the tasks that start after it.
-fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Markup {
+fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
     html! {
         tbody {
             tr data-test="entry" {
@@ -514,7 +514,7 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Markup
 }
 
 /// When the schedule fires, linking to each occurrence when there are several.
-fn times(line: &Line<'_>, day: Day<'_>) -> Markup {
+fn times(line: &Line<'_>, day: Day<'_>) -> Html {
     let ScheduleDayState::Runs { occurrences, first, last, .. } = &line.day.day else { return html! {} };
     let last = day.clock.short_on(*last, day.clock.date(*first));
     let first = day.clock.short_on(*first, day.date);
@@ -533,7 +533,7 @@ fn times(line: &Line<'_>, day: Day<'_>) -> Markup {
 
 /// What the schedule's occurrences became: the latest, how many ended otherwise, and what is to come;
 /// and who turned the rest of the date off, with the way back.
-fn became(line: &Line<'_>, day: Day<'_>) -> Markup {
+fn became(line: &Line<'_>, day: Day<'_>) -> Html {
     let mut parts = Vec::new();
     if let Some(run) = latest(&line.day) {
         parts.push(run_result(run, day.clock, day.date));
@@ -578,7 +578,7 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Markup {
 }
 
 /// A task that starts after the schedule's: on what condition, and what it became.
-fn follow_on_row(follow_on: &FollowOn<'_>, run: Option<&RunBeside>, day: Day<'_>) -> Markup {
+fn follow_on_row(follow_on: &FollowOn<'_>, run: Option<&RunBeside>, day: Day<'_>) -> Html {
     // Deeper ones keep the last indent, so a long chain does not push the names out of the column.
     let depth = format!("cell depth-{}", follow_on.depth.min(4));
     html! {

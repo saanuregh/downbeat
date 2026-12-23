@@ -26,7 +26,9 @@ use crate::store::runs::{NewRun, Place};
 use crate::task::{Run, RunLink};
 use crate::testing::record::followers;
 use crate::testing::test_run::Records;
-use crate::worker::{CallEnding, Decision, DecisionEnv, decide_fate, decide_pure, decide_ready_by_failed};
+use crate::worker::{
+    CallEnding, Decision, DecisionEnv, decide_fate, decide_pure, decide_ready_by_failed, outlives_a_shutdown,
+};
 
 impl Simulator {
     fn output_consumed_by_child(&self, task_name: &str) -> bool {
@@ -138,6 +140,38 @@ impl Simulator {
         }
         self.unblock_waiting_turns();
         true
+    }
+
+    /// What a stopping worker does to the calls under way: it waits for them for the settings' `drain`,
+    /// asks the rest to stop, and gives those their time to stop. A simulated call does not heed that, so
+    /// one that ends in time ends as the worker would record it, and a longer one is interrupted.
+    pub(super) fn stop_calls(&mut self) {
+        let settings = &self.registry.settings;
+        let asked_at = crate::time::plus(self.now, settings.drain());
+        for flight in self.in_flight.iter_mut().filter(|flight| flight.finishes_at > asked_at) {
+            // Cut short by the worker that stopped before this one.
+            if matches!(flight.ending, CallEnding::Interrupted { .. }) {
+                continue;
+            }
+            let run = &self.runs[flight.run_index];
+            let task = self.registry.task(&run.task);
+            let time_to_stop = task.map_or(settings.time_to_stop, |task| self.registry.time_to_stop(task));
+            let killed_at = crate::time::plus(asked_at, time_to_stop.min(settings.time_to_stop));
+            let ends_itself = flight.finishes_at <= killed_at;
+            let kept =
+                matches!(&flight.ending, CallEnding::Ended(ending) if outlives_a_shutdown(ending, &self.registry));
+            if ends_itself && kept {
+                continue;
+            }
+            let has_checkpoint = !run.checkpoints.is_empty();
+            let stopped_with = match &flight.ending {
+                CallEnding::Ended(ChildEnding::Error(error)) if ends_itself => Some(error.clone()),
+                _ => None,
+            };
+            flight.ending = CallEnding::Interrupted { has_checkpoint, stopped_with };
+            flight.finishes_at = flight.finishes_at.min(killed_at);
+            flight.warnings.clear();
+        }
     }
 
     /// How a not-ready call of the run at `idx` ends, as the worker reads it.

@@ -106,7 +106,7 @@ fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &Run) -> Command {
     let mut command = Command::new(&spec.program);
     command.args(&spec.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in env.pass.iter().chain(&env.secret).chain(&spec.pass_env).chain(&spec.pass_secret_env) {
-        if let Ok(value) = std::env::var(name) {
+        if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }

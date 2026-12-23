@@ -313,8 +313,8 @@ impl<I> Schedule<I> {
     }
 
     /// Make each run for the latest of the task's dates before the occurrence's date, picked from
-    /// the task's own `dates` rule: a morning run for the previous session. The task must have a
-    /// `dates` rule, and a schedule picks its runs' date once (`check`).
+    /// the task's own `dates` rule: a morning run for the previous session. For a task without a
+    /// `dates` rule that is the day before. A schedule picks its runs' date once (`check`).
     #[must_use]
     pub fn for_previous_date(mut self) -> Self {
         self.spec.date_pickers.push(DatePicker::PreviousDate);

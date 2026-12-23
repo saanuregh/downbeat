@@ -4,7 +4,7 @@
 //! `output.<field>`, and the box `input_json` or `output_json`, so they never meet the action's own
 //! fields, such as `note` or `csrf`.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde_json::Value;
 
 use super::Fields;
@@ -139,7 +139,7 @@ impl ShapeForm {
 }
 
 /// The controls of `form`, each with its error from `errors`. Date-times show in `zone`.
-pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: &IanaZone) -> Markup {
+pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: &IanaZone) -> Html {
     let side = form.side;
     html! {
         @match &form.controls {
@@ -169,7 +169,7 @@ pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: &Iana
     }
 }
 
-fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone) -> Markup {
+fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone) -> Html {
     let id = format!("{}-{}", side.hook(), field.name);
     let name = format!("{}{}", side.prefix(), field.name);
     let words = field.type_words();
@@ -259,7 +259,7 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
 
 /// A one-line control: a date, a time, a date and time, or text; `described_by` is the id of its
 /// error, if it has one.
-fn text_control(kind: &Kind, id: &str, name: &str, text: &str, described_by: Option<&str>) -> Markup {
+fn text_control(kind: &Kind, id: &str, name: &str, text: &str, described_by: Option<&str>) -> Html {
     // A browser's date and time control holds milliseconds at most, so a finer time is shown as
     // text, which reads back the same.
     let fraction = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());

@@ -529,3 +529,35 @@ async fn a_needed_task_s_failing_dates_rule_fails_the_call_and_is_retried_as_an_
          loaded."
     );
 }
+
+// By default the worker waits 15 s for its calls, asks the rest to stop and gives them 10 s.
+#[tokio::test]
+async fn an_outage_interrupts_a_call_that_goes_on_longer_than_a_stopping_worker_waits() {
+    let day = date!("2026-11-23");
+    let definition = Definition::new("UTC").pipeline("p", |p: &mut Pipeline| {
+        p.task(kept_up).timeout(2.hours());
+        p.task(waits_for_a_worker);
+        p.task(needs_it_done);
+    });
+    let mut sim = Simulator::stubbed(definition, day.to_datetime(time!("10:00"))).unwrap();
+    sim.set_duration(kept_up, 1.hours());
+    sim.set_duration(waits_for_a_worker, 20.seconds());
+    sim.set_duration(needs_it_done, 20.seconds());
+    sim.stub(needs_it_done, |_| fail("stopped halfway"));
+    let long = sim.start(kept_up, ()).await.unwrap().run_id();
+    let short = sim.start(waits_for_a_worker, ()).await.unwrap().run_id();
+    let failing = sim.start(needs_it_done, ()).await.unwrap().run_id();
+    sim.run_until_idle().await;
+    sim.outage_until(day.to_datetime(time!("20:00"))).await;
+
+    let short = sim.run(short).unwrap();
+    assert_eq!((short.status, short.calls), (RunStatus::Succeeded, 1), "it ended while the worker stopped");
+    let failing = sim.run(failing).unwrap();
+    assert_eq!((failing.status, failing.calls), (RunStatus::Running, 2), "an error after the stop is the stop's");
+    assert!(failing.reason.contains("It stopped with: stopped halfway"), "{}", failing.reason);
+    let running = sim.run(long).unwrap();
+    assert_eq!((running.status, running.calls), (RunStatus::Running, 2), "called again: {:?}", running.reason);
+    sim.advance_by(1.hours()).await;
+    let ended = sim.run(long).unwrap();
+    assert_eq!((ended.status, ended.attempt), (RunStatus::Succeeded, 1), "an interruption spends no try");
+}

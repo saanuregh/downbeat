@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use super::Problems;
 use super::handles::{ScheduleRef, TaskRef, schedule_name_in, task_name, task_named};
-use super::record::{Successes, answered};
-use super::test_chain::{NewRun, TestChain};
+use super::record::{HandOver, Successes, answered};
+use super::test_chain::{NewRun, Runs, TestChain};
 use crate::conditions::History;
 use crate::definition::Definition;
 use crate::reasons;
@@ -29,7 +29,8 @@ use crate::task::KeyedInput;
 ///
 /// It keeps a clock, which every chain it started reads, and a record of every success a test
 /// gave, which every later run's conditions ask about: `latest_date_only`,
-/// `.unless_already_done()`, needs, task waits and a link's `.when_changed()`. A run is decided with the
+/// `.unless_already_done()`, needs, task waits and a link's `.when_changed()`. A run that waits for a task
+/// is replaced by a newer hand-over of its `.when_changed()` link, from any chain. A run is decided with the
 /// successes recorded by the time it is decided at, so one decided at the end of its wait does not
 /// see a success the test gave after that time.
 #[derive(Debug, Clone)]
@@ -46,7 +47,14 @@ impl ChainTest {
     /// The problems `check` would report.
     pub fn of<S>(definition: Definition<S>) -> Result<ChainTest, Problems> {
         let registry = Registry::build(definition).map_err(|problems| Problems::of_build(&problems))?;
-        let shared = Shared { registry, clock: Timestamp::now(), successes: Successes::default(), last_id: 0 };
+        let shared = Shared {
+            registry,
+            clock: Timestamp::now(),
+            successes: Successes::default(),
+            hand_overs: Vec::new(),
+            chains: Vec::new(),
+            last_id: 0,
+        };
         Ok(ChainTest { shared: Arc::new(Mutex::new(shared)) })
     }
 
@@ -88,7 +96,7 @@ impl ChainTest {
             panic!("{}", reasons::off(name, reason));
         }
         let value = serde_json::to_value(input).unwrap_or_else(|error| panic!("the input does not encode: {error}"));
-        let KeyedInput { input, .. } = keyed(registered, value);
+        let KeyedInput { input, .. } = keyed(registered, value, true);
         let now = shared.clock;
         let run = NewRun {
             task: name,
@@ -160,6 +168,10 @@ pub(super) struct Shared {
     pub(super) clock: Timestamp,
     /// Every success a test gave.
     pub(super) successes: Successes,
+    /// Every run a link started, in any chain.
+    pub(super) hand_overs: Vec<HandOver>,
+    /// Every chain's runs, in the order the chains began: time passes, and a success ends waits, in all.
+    pub(super) chains: Vec<Arc<Mutex<Runs>>>,
     last_id: u128,
 }
 
@@ -209,7 +221,7 @@ fn firing(shared: &Shared, schedule: &str, at: Timestamp) -> Fired {
         let reason = decision.no_run_reason().unwrap_or_default();
         return Fired::NoRun { date: occurrence.date, task, reason };
     };
-    let KeyedInput { input, hash, .. } = keyed(shared.task(task), compiled.input.clone());
+    let KeyedInput { input, hash, .. } = keyed(shared.task(task), compiled.input.clone(), false);
     if compiled.unless_already_done
         && let Some(by) = answered(shared.successes.at(shared.clock).done_for(task, &hash, for_date))
     {
@@ -249,17 +261,18 @@ fn occurrence_at(schedule: &CompiledSchedule, at: Timestamp) -> Result<crate::sc
     panic!("{} has no occurrence at {at}; its times on {date} are {}", schedule.name, times_on_date.join(", "))
 }
 
-/// A start's or a schedule's input, as the start stores it.
+/// A start's or a schedule's input, as the start stores it; `strict` refuses a field the input type does
+/// not have, as for one a caller sends.
 ///
 /// # Panics
 ///
 /// When a start with it would be refused.
-fn keyed(task: &RegisteredTask, input: Value) -> KeyedInput {
+fn keyed(task: &RegisteredTask, input: Value, strict: bool) -> KeyedInput {
     task.spec
-        .keyed(input, false)
+        .keyed(input, strict)
         .unwrap_or_else(|error| panic!("a start of {} with this input would be refused: {error}", task.spec.name))
 }
 
-pub(super) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+pub(super) fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
