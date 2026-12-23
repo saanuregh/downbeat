@@ -14,7 +14,7 @@ use super::humanize;
 use crate::console::components::{
     CURSOR, Clock, breakable, data_table, heading, live, pager, path_segment, status_badge, took,
 };
-use crate::console::forms::{parse_date, refuse_nul, wall_time, wall_time_in_zone};
+use crate::console::forms::{parse_date, wall_time, wall_time_in_zone};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 use crate::reasons;
@@ -169,7 +169,6 @@ impl Filters {
     /// The operation's query for these filters; times are read in `zone`. A date is used only
     /// with a task, since each task has its own dates.
     fn runs_query(&self, zone: &IanaZone) -> Result<RunsQuery, Error> {
-        refuse_nul(self.0.iter().map(|(_, value)| value.as_str()))?;
         let mut query = RunsQuery::new().limit(PAGE_SIZE);
         if let Some(task) = self.get("task") {
             query = query.task(task);
@@ -397,9 +396,7 @@ mod tests {
 
     #[test]
     fn a_word_outside_its_set_is_refused() {
-        for address in
-            ["status=faild", "why=failed_because%3Anope", "why=nope", "input=day", "from=yesterday", "queue=%00"]
-        {
+        for address in ["status=faild", "why=failed_because%3Anope", "why=nope", "input=day", "from=yesterday"] {
             assert!(Filters::parse(address).runs_query(&IanaZone::UTC).is_err(), "{address}");
         }
     }

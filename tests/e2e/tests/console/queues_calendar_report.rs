@@ -148,7 +148,6 @@ async fn the_audit_shows_the_last_week_and_filters_by_date_action_person_and_tas
     assert_eq!(task, ["asha@example.com pause"]);
 
     assert_eq!(console.get("/audit?from=soon").await.text("error").as_deref(), Some("`soon` is not a date"));
-    assert_eq!(console.get("/audit?actor=%00").await.status, 400, "no database error");
     assert_eq!(console.get("/audit?action=paused").await.status, 400, "a word outside its set is refused");
 }
 

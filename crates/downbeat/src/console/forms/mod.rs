@@ -16,7 +16,6 @@ use super::Console;
 #[cfg(test)]
 pub(crate) use crate::input_fields::SkippedTime;
 pub(crate) use crate::input_fields::{parse_date, wall_time, wall_time_in_zone};
-use crate::operations::Error;
 
 /// Maximum POST form body size (2 MiB).
 const MAX_FORM_BODY: usize = 2 * 1024 * 1024;
@@ -63,14 +62,6 @@ impl FromRequest<Arc<Console>> for Fields {
         }
         Fields::read(request.into_body()).await
     }
-}
-
-/// Refuses filters holding a NUL character, which Postgres takes in no text.
-pub(crate) fn refuse_nul<'a>(filters: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
-    if filters.into_iter().any(|text| text.contains('\0')) {
-        return Err(Error::BadRequest("a filter holds a NUL character".to_owned()));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

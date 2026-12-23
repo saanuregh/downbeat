@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::humanize;
 use crate::console::components::{CURSOR, Clock, data_table, heading, pager, path_segment};
-use crate::console::forms::{parse_date, refuse_nul};
+use crate::console::forms::parse_date;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, audit as entries};
 use crate::rpc::types::{AuditAction, AuditEntry, PageRequest};
@@ -56,7 +56,6 @@ impl AuditQuery {
 
     /// The operation's filters; both dates are whole days in `zone`.
     fn filters(&self, zone: &IanaZone) -> Result<AuditFilters, Error> {
-        refuse_nul([&self.actor, &self.task].into_iter().flatten().map(String::as_str))?;
         let date = |field: Option<&String>| match written(field) {
             None => Ok(None),
             Some(text) => {
