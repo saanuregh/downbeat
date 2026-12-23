@@ -41,7 +41,7 @@ pub(crate) async fn deliver(pool: &PgPool, registry: &Registry, stop: &Cancellat
         if runs_left {
             runs_left = deliver_batch::<FinishedRuns>(pool, registry, stop).await?;
         }
-        if (!events_left && !runs_left) || stop.is_cancelled() {
+        if !events_left && !runs_left {
             break;
         }
     }
@@ -64,8 +64,12 @@ trait Deliver: Source {
     async fn call(on_event: &OnEvent, registry: &Registry, row: Self::Row) -> bool;
 }
 
-/// Delivers at most one `BATCH` of rows; returns `true` when the batch was full and more may wait.
+/// Delivers at most one `BATCH` of rows, none once the server stops; returns `true` when the batch was
+/// full and more may wait.
 async fn deliver_batch<S: Deliver>(pool: &PgPool, registry: &Registry, stop: &CancellationToken) -> sqlx::Result<bool> {
+    if stop.is_cancelled() {
+        return Ok(false);
+    }
     let Some(callback) = registry.on_event.as_ref() else {
         deliveries::clear_all::<S>(pool).await?;
         return Ok(false);

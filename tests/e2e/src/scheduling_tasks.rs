@@ -167,7 +167,8 @@ pub async fn waits_for_the_next_time(_run: Run) -> TaskResult<()> {
     if told("ready") { Ok(()) } else { not_ready("the file is not there yet") }
 }
 
-/// `has_a_slow_date`'s rule: true, but answers only once the test's `slow_rule` is gone, or after two minutes.
+/// `has_a_slow_date`'s rule, also asked by `waits_for_the_next_time`'s `ready_by`: true, but answers only
+/// once the test's `slow_rule` is gone, or after two minutes.
 fn slow_while_told(_date: Date) -> bool {
     let began = std::time::Instant::now();
     while told("slow_rule") && began.elapsed() < 2.minutes() {
@@ -176,7 +177,7 @@ fn slow_while_told(_date: Date) -> bool {
     true
 }
 
-/// Has a dates rule a test makes slow, then a question to the database, and a second to run in.
+/// Has a dates rule a test makes slow, then a question to the database, and three seconds to run in.
 #[task]
 pub async fn has_a_slow_date(_run: Run) -> TaskResult<()> {
     Ok(())
@@ -185,6 +186,7 @@ pub async fn has_a_slow_date(_run: Run) -> TaskResult<()> {
 /// `waits_for_the_next_time`'s `ready_by`: the end of the day, or a second after midnight once the
 /// test puts `cut_off_passed` beside its app's finished runs.
 pub fn ready_by_unless_told(date: Date) -> civil::DateTime {
+    slow_while_told(date);
     if told("cut_off_passed") { a_second_after_midnight(date) } else { end_of_the_day(date) }
 }
 
@@ -269,7 +271,7 @@ pub(crate) fn scheduling_rules_tasks(pipeline: &mut Pipeline<AppState>, schedule
         .if_not_ready_wait(1.hours())
         .schedule(schedules.when_in(FIRING, midnight().label("first_hourly_look")))
         .schedule(schedules.when_in(FIRING, daily_at(time!("00:01")).label("second_hourly_look")));
-    pipeline.task(has_a_slow_date).dates(slow_while_told).latest_date_only().timeout(1.seconds());
+    pipeline.task(has_a_slow_date).dates(slow_while_told).latest_date_only().timeout(3.seconds());
     // Its task has only the 31sts, so a backfill over a range has few dates.
     pipeline.task(fails_on_its_day).dates(only_the_31st).schedule(schedules.when_in(RULES, midnight()));
     pipeline

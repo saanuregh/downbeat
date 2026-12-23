@@ -1,15 +1,17 @@
 //! Deciding what to record about a call: how it ended, against the task's limits.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::types::{CallEnded, FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
 use jiff::Timestamp;
 use serde_json::Value;
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 
-use super::call::CallEnding;
-use super::lease::StopReason;
-use super::{Decision, WorkerContext};
+use super::call::{self, CallEnding, Unfinished, in_worker};
+use super::lease::{Lease, StopReason};
+use super::{DbClock, Decision, WorkerContext};
 use crate::child_process::protocol::ChildEnding;
 use crate::conditions::{self, Fate, NotReadyRule};
 use crate::reasons;
@@ -27,41 +29,77 @@ use crate::zone::IanaZone;
 /// call is judged by the task's `ready_by` for the run's date and `input`, which is not read when
 /// the run or its chain (`chain_ignores_conditions`) ignores conditions.
 #[expect(clippy::too_many_arguments, reason = "the call's facts, each from a different step of the drive")]
-pub(super) fn decide(
+pub(super) async fn decide(
     context: &WorkerContext,
     run: &RunRow,
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
-    input: &Value,
-    ending: CallEnding,
-    warnings: Vec<String>,
+    input: Value,
+    mut ending: CallEnding,
+    mut warnings: Vec<String>,
     started_at: Timestamp,
     now: Timestamp,
+    lease: &mut Lease,
+    clock: DbClock,
 ) -> Decision {
+    let mut not_ready = NotReadyRule::default();
+    if matches!(ending, CallEnding::Ended(ChildEnding::NotReady(_))) {
+        let ignores_conditions = run.ignore_conditions || chain_ignores_conditions;
+        let failed = |error: &str| CallFacts::new(context, task, run, started_at, clock.now()).date_rule_failed(error);
+        match not_ready_rule(context, run, ignores_conditions, task, input, lease).await {
+            Ok(Ok(rule)) => not_ready = rule,
+            Ok(Err(error)) | Err(Unfinished::Panicked(error)) => return failed(&error),
+            Err(Unfinished::TimedOut) => return failed("its ready_by function took longer than the task's timeout"),
+            Err(Unfinished::Stopped(reason)) => ending = CallEnding::Stopped(reason),
+            Err(Unfinished::Shutdown) => {
+                ending = CallEnding::Interrupted { has_checkpoint: run.checkpoint.is_some(), stopped_with: None };
+            }
+        }
+        // A stop decides the ending, so the call's warnings go with its own.
+        if !matches!(ending, CallEnding::Ended(_)) {
+            warnings.clear();
+        }
+    }
     if matches!(ending, CallEnding::Stopped(StopReason::Unreachable)) {
         return unreachable(context, run);
     }
-    let not_ready = if matches!(ending, CallEnding::Ended(ChildEnding::NotReady(_))) {
-        let ignores_conditions = run.ignore_conditions || chain_ignores_conditions;
-        match conditions::not_ready_rule(
-            &context.registry,
-            task,
-            run.for_date,
-            input,
-            run.input_hash.as_deref(),
-            run.joins_queued_work,
-            run.dry_run,
-            ignores_conditions,
-        ) {
-            Ok(rule) => rule,
-            Err(error) => return CallFacts::new(context, task, run, started_at, now).date_rule_failed(&error),
-        }
-    } else {
-        NotReadyRule::default()
-    };
     let env = DecisionEnv { worker: &context.id, build: &context.build, zone: &context.registry.zone, now };
     let limits = &task.spec.limits;
     decide_pure(env, limits, run.failures, run.timeout_override(), ending, warnings, started_at, not_ready)
+}
+
+/// How long a `ready_by` function may go on once the worker stops: one that answers at once still
+/// decides its call, which the function ended before or during the stop.
+const READY_BY_AFTER_STOP: Duration = Duration::from_secs(2);
+
+/// The [`NotReadyRule`] of a call that was not ready. The task's `ready_by` is product code, asked on
+/// a blocking thread under the run's timeout, its lease and the worker's shutdown.
+async fn not_ready_rule(
+    context: &WorkerContext,
+    run: &RunRow,
+    ignores_conditions: bool,
+    task: &RegisteredTask,
+    input: Value,
+    lease: &mut Lease,
+) -> Result<Result<NotReadyRule, String>, Unfinished> {
+    let deadline = call::Limits::of(run, task, &context.registry).deadline;
+    let what = format!("asking when a run of {} must be ready", run.task_name);
+    let (registry, run) = (Arc::clone(&context.registry), run.clone());
+    let asking = move || {
+        let task = registry.task(&run.task_name).expect("the task this run is of");
+        let hash = run.input_hash.as_deref();
+        let (joins, dry_run) = (run.joins_queued_work, run.dry_run);
+        conditions::not_ready_rule(&registry, task, run.for_date, &input, hash, joins, dry_run, ignores_conditions)
+    };
+    let stopped = CancellationToken::new();
+    let stopping = async {
+        context.shutdown.stop_running.cancelled().await;
+        tokio::time::sleep(READY_BY_AFTER_STOP).await;
+    };
+    tokio::select! {
+        asked = in_worker(&what, lease, deadline, &stopped, asking) => asked,
+        () = stopping => Err(Unfinished::Shutdown),
+    }
 }
 
 #[derive(Clone, Copy)]

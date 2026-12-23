@@ -351,10 +351,9 @@ async fn drive(
 
     let started_at = clock.now();
     let (outcome, warnings) = call::function(context, &mut child, run, task, input.clone(), lease).await;
-    // A `ready_by` function may be asked, so the other runs' heartbeats must not wait on this thread.
-    tokio::task::block_in_place(|| {
-        decide(context, run, chain_ignores_conditions, task, &input, outcome, warnings, started_at, clock.now())
-    })
+    let ended_at = clock.now();
+    decide(context, run, chain_ignores_conditions, task, input, outcome, warnings, started_at, ended_at, lease, clock)
+        .await
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it

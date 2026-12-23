@@ -17,9 +17,11 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
+use tokio::sync::watch;
+use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::call::{Limits, Unfinished, in_worker};
+use super::call::{Limits, Unfinished, after, in_worker, passed, timed_while_working};
 use super::lease::{Lease, StopReason};
 use super::{DbClock, Decision, WorkerContext};
 use crate::conditions::{self, Fate, HandOverStream, History, RunFacts, SameInput};
@@ -80,6 +82,7 @@ pub(crate) async fn prepare(
         }
     };
 
+    let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
     let limits = &task.spec.limits;
     let turn = turn_key(&run.task_name, limits, run.for_date, &prepared.input_hash, prepared.turn_value.as_deref());
     // Most runs were created with exactly these values; only a linked child and a retried link
@@ -97,11 +100,15 @@ pub(crate) async fn prepare(
             Err(error) => return Err(Decision::database(error)),
         }
     }
-    // The `dates` rules and window functions the conditions call are product code too.
-    // Their questions to the database are not the run's to pay for, so the wait outlasts the longest one.
-    let deciding = decide_conditions(context, run, chain_ignores_conditions, prepared, turn, clock.now());
-    let answered_by = deadline.and_then(|deadline| deadline.checked_add(ANSWER_WITHIN));
-    let (input, fate) = match in_worker(&what, lease, answered_by, &context.shutdown.stop_running, deciding).await {
+    // The `dates` rules and window functions the conditions call are product code too, and get what is
+    // left of the run's timeout. The database's time is not the run's to pay for.
+    let (moves, deadline) = watch::channel(left.and_then(after));
+    let deciding = decide_conditions(context, run, chain_ignores_conditions, prepared, turn, clock.now(), left, moves);
+    let decided = tokio::select! {
+        decided = in_worker(&what, lease, None, &context.shutdown.stop_running, deciding) => decided,
+        () = passed(deadline) => Err(Unfinished::TimedOut),
+    };
+    let (input, fate) = match decided {
         Ok(decided) => decided.map_err(Decision::database)?,
         Err(unfinished) => {
             let facts = super::CallFacts::new(context, task, run, started_at, clock.now());
@@ -125,6 +132,8 @@ pub(crate) async fn prepare(
 }
 
 /// The work of deciding a prepared run by its conditions, for [`in_worker`]: its input and its fate.
+/// Its rules have `left` to run in, by the deadline it `moves`.
+#[expect(clippy::too_many_arguments, reason = "the run's facts, and its time")]
 fn decide_conditions(
     context: &WorkerContext,
     run: &RunRow,
@@ -132,6 +141,8 @@ fn decide_conditions(
     prepared: Evaluated,
     turn: String,
     now: Timestamp,
+    left: Option<Duration>,
+    moves: watch::Sender<Option<Instant>>,
 ) -> impl FnOnce() -> sqlx::Result<(Value, Fate)> + Send + 'static {
     let (registry, pool, run) = (Arc::clone(&context.registry), context.pool.clone(), run.clone());
     let runtime = tokio::runtime::Handle::current();
@@ -150,7 +161,7 @@ fn decide_conditions(
         };
         let history = StoreHistory(&pool);
         let deciding = conditions::decide(&registry, task, &facts, &prepared, now, &history);
-        let fate = runtime.block_on(answered(ANSWER_WITHIN, deciding))?;
+        let fate = runtime.block_on(answered(ANSWER_WITHIN, timed_while_working(left, moves, deciding)))?;
         Ok((prepared.input, fate))
     }
 }

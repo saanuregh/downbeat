@@ -27,7 +27,8 @@ pub struct ScheduleView {
     /// The schedule's input, read as the task's input type reads it: what Run now would start the
     /// task with. Null when it gives no input.
     pub input_now: Option<Value>,
-    /// Set while the schedule cannot fire: its run could not be created since it last fired.
+    /// Set while the schedule cannot fire: since it last fired, a rule failed or has not answered, or its
+    /// run could not be created.
     pub failing: Option<ScheduleFailing>,
 }
 

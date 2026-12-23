@@ -8,7 +8,7 @@ use downbeat::InAppClient;
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{fresh_local_rpc, input};
-use support::{App, Database, SOON, finished, insert_queued, started_app, until_run};
+use support::{App, Database, SOON, finished, insert_queued, insert_queued_with_timeout, started_app, until_run};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -84,18 +84,14 @@ async fn a_slow_dates_rule_obeys_the_timeout_and_a_cancel_and_holds_up_no_other_
     std::fs::write(app.finished_dir.join("slow_rule"), "").unwrap();
 
     // Without a timeout, only the cancel can end it.
-    let cancelled = insert_queued(&database, "has_a_slow_date", json!(null)).await;
-    let change = async |sql: &'static str| {
-        sqlx::query(sql).bind(cancelled).execute(&database.pool).await.unwrap();
-    };
-    change("UPDATE downbeat.run SET timeout_override = interval '0' WHERE run_id = $1").await;
+    let cancelled = insert_queued_with_timeout(&database, "has_a_slow_date", json!(null), Some("0")).await;
     until_run(&database.pool, cancelled, "status = 'running'").await;
-    change("UPDATE downbeat.run SET cancel_requested_by = 'someone' WHERE run_id = $1").await;
+    let cancel = "UPDATE downbeat.run SET cancel_requested_by = 'someone' WHERE run_id = $1";
+    sqlx::query(cancel).bind(cancelled).execute(&database.pool).await.unwrap();
     assert_eq!(finished(&database.pool, cancelled, SOON).await.status, "cancelled");
 
-    // Its one second, and the 75 s the conditions' questions to the database may take.
     let timed_out = insert_queued(&database, "has_a_slow_date", json!(null)).await;
-    let done = finished(&database.pool, timed_out, Duration::from_secs(100)).await;
+    let done = finished(&database.pool, timed_out, SOON).await;
     assert_eq!(done.failed_because.as_deref(), Some("timeout"), "{}", done.reason);
 
     let kept: bool = sqlx::query_scalar(
@@ -114,10 +110,11 @@ async fn a_slow_answer_of_the_database_does_not_use_up_the_runs_timeout() {
     let app = App::with(&database, &["worker"], ScheduleGroup::Base);
     let rule = app.finished_dir.join("slow_rule");
     std::fs::write(&rule, "").unwrap();
-    let run = insert_queued(&database, "has_a_slow_date", json!(null)).await;
+    let run = insert_queued_with_timeout(&database, "has_a_slow_date", json!(null), Some("1.2 seconds")).await;
     until_run(&database.pool, run, "status = 'running'").await;
 
-    // The rule now answers, and what the conditions then ask waits past the run's one second.
+    // The rule now answers, and what the conditions then ask waits past the run's timeout, but not so long
+    // that the run's lease lapses and another try of it hides what this one did.
     let mut slow = database.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE downbeat.run IN ACCESS EXCLUSIVE MODE").execute(&mut *slow).await.unwrap();
     std::fs::remove_file(&rule).unwrap();
@@ -126,4 +123,31 @@ async fn a_slow_answer_of_the_database_does_not_use_up_the_runs_timeout() {
 
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!((done.status.as_str(), done.failures), ("succeeded", 0), "{}", done.reason);
+    let fence: i64 = sqlx::query_scalar("SELECT fence::int8 FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(fence, 2, "claimed once and ended");
+}
+
+// The function has ended, so nothing but these limits can end the wait for `ready_by`.
+#[tokio::test]
+async fn a_ready_by_that_does_not_answer_obeys_the_timeout_and_a_stop() {
+    let database = Database::fresh().await;
+    let app = App::with(&database, &["worker"], ScheduleGroup::Base);
+    std::fs::write(app.finished_dir.join("slow_rule"), "").unwrap();
+    let not_ready = async |timeout: &str| {
+        insert_queued_with_timeout(&database, "waits_for_the_next_time", json!(null), Some(timeout)).await
+    };
+    let timed_out = finished(&database.pool, not_ready("2 seconds").await, SOON).await;
+    assert_eq!(timed_out.status, "failed");
+    assert!(timed_out.reason.contains("its ready_by function took longer"), "{}", timed_out.reason);
+
+    let waiting = not_ready("0").await;
+    until_run(&database.pool, waiting, "function_started_at IS NOT NULL").await;
+    let began = std::time::Instant::now();
+    app.stop();
+    assert!(began.elapsed() < Duration::from_secs(12), "stopped after {:?}", began.elapsed());
+    until_run(&database.pool, waiting, "status = 'queued' AND interruptions = 1 AND failures = 0").await;
 }
