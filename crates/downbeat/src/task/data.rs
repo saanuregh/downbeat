@@ -15,7 +15,8 @@ use sha2::{Digest, Sha256};
 use super::Task;
 use super::shape::Shape;
 
-/// A value a task takes as input, or returns as an output with a form and fields to compare.
+/// A value a task takes as input, or returns as an output with a form and fields to compare. Hold a set in
+/// a `BTreeSet`: a `HashSet` is written in another order each time, so equal values compare as different.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a task's input",
     label = "not a task input",

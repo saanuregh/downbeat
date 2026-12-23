@@ -2,7 +2,8 @@
 //! functions and its task's `dates` rule and time functions, called for each occurrence from
 //! today, the `dates` rule and time functions of each task no schedule starts, called for each day
 //! of the year, and each schedule's `.instead_on` rules, called for each day of the year, so a rule
-//! or time function that panics on some date, a schedule input its task rejects, a date whose
+//! or time function that panics on some date, a schedule input its task rejects, a schedule's or link's
+//! input that does not read back or never hashes the same, a date whose
 //! latest start is not after its `not_before`, a daily time, its own or a special day's, that is
 //! past the latest start, or whose run expires while it waits for the task's `not_before`, on every
 //! date it fires, or a date two `.instead_on` rules of one schedule are true for, shows before a
@@ -20,16 +21,21 @@ use serde_json::Value;
 
 use crate::dates::{Bound, LatestStart, SetBy, Window};
 use crate::not_ready_warnings::ScheduledRuns;
+use crate::pipeline::LinkInput;
 use crate::registry::{Problem, RegisteredTask, Registry};
 use crate::schedule::plan::{self, Decision};
 use crate::schedule::times::resolve;
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, Times};
 use crate::units::format_duration;
 
-/// How many days a `daily_at` schedule is looked at, from today: a year, and a leap day.
+/// How many days a schedule is looked at, from today: a year, and a leap day.
 const DAILY_DAYS: i64 = 366;
-/// How many days an `every` schedule is looked at, from today.
+/// How many days of an `every` schedule's occurrences are all decided, from today; one with no run in
+/// them is looked at for the rest of the year, up to its first run.
 const EVERY_DAYS: i64 = 7;
+/// How many more times a fixed input is hashed to see whether its hash changes: a two-item `HashSet`,
+/// the smallest that can, keeps its order in all of them once in a million.
+const HASHED_AGAIN: usize = 20;
 /// The most occurrences the pass decides for one schedule, so `every(1.seconds())` stays quick.
 const MOST_CALLS: usize = 100_000;
 
@@ -54,6 +60,7 @@ pub(crate) fn check(registry: &Registry, today: Date) -> Found {
             check_special_times(schedule, today, &mut found);
         }
         check_unscheduled(registry, today, &mut found);
+        check_link_inputs(registry, &mut found);
         let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
         found.warnings.extend(crate::not_ready_warnings::warnings(registry, &runs, today, last));
     });
@@ -176,11 +183,47 @@ fn problem(found: &mut Found, schedule: &CompiledSchedule, message: String) {
     found.problems.push(Problem { subject: schedule.name.clone(), message });
 }
 
-/// A schedule's input is the same for every run, so a task whose `accepts` rule rejects it would
-/// skip every run the schedule creates.
+/// The problem with an input written in the pipeline, which every run of its schedule or link gets:
+/// `task`'s input type does not read back what it wrote, such as a list it leaves out when empty, or
+/// its hash changes each time, as a `HashSet`'s order makes it, so no two runs are the same work.
+fn fixed_input_problem(task: &RegisteredTask, input: &Value) -> Option<String> {
+    let hash = |input: &Value| task.spec.keyed(input.clone(), false).map(|keyed| keyed.hash);
+    match hash(input) {
+        Err(error) => Some(format!(
+            "its input cannot be used as {}'s input, so every run would fail: {error}",
+            task.spec.name
+        )),
+        Ok(first) => (0..HASHED_AGAIN).any(|_| hash(input).is_ok_and(|again| again != first)).then(|| {
+            format!(
+                "its input hashes differently each time it is read, so no run is the same work as another; in {}'s input type, hold a set in a BTreeSet, not a HashSet, and mark a field that is new each time #[task_data(not_compared)]",
+                task.spec.name
+            )
+        }),
+    }
+}
+
+/// Each link's `.with_input(…)`, as a schedule's input is checked. One that could not be written is
+/// reported when the definition is built.
+fn check_link_inputs(registry: &Registry, found: &mut Found) {
+    for (name, task) in registry.tasks.iter().filter(|(_, task)| task.off().is_none()) {
+        let mut fixed = task.links.iter().filter_map(|link| match &link.input {
+            LinkInput::Fixed(Ok(input)) => Some(input),
+            LinkInput::Fixed(Err(_)) | LinkInput::HandedOver | LinkInput::Mapped(_) => None,
+        });
+        if let Some(message) = fixed.find_map(|input| fixed_input_problem(task, input)) {
+            found.problems.push(Problem { subject: (*name).to_owned(), message });
+        }
+    }
+}
+
+/// A schedule's input is the same for every run, so one [`fixed_input_problem`] finds fault with would
+/// fail or repeat every run the schedule creates, and a task whose `accepts` rule rejects it would
+/// skip them.
 fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut Found) {
+    if let Some(message) = fixed_input_problem(task, &schedule.input) {
+        return problem(found, schedule, message);
+    }
     let Some(rule) = &task.spec.accepts else { return };
-    // An input that does not fit the task's type is reported when the definition is built.
     let Ok(keyed) = task.spec.keyed(schedule.input.clone(), false) else { return };
     match crate::evaluate::accepts(task, &keyed.input) {
         Ok(true) | Err(crate::evaluate::NotEvaluated::LinkNotTaken { .. }) => {}
@@ -202,8 +245,10 @@ fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut F
 /// run is for, its window, the entry's with its latest start narrowed by the schedule's, is checked
 /// as [`entry_window`] checks the entry's; a daily time past that window's latest start on every
 /// date it fires is reported, because it can never start a run, and so is a daily time whose run
-/// expires while it waits for the entry's `not_before` on every date it fires. Each run is noted in
-/// `runs`, for the warnings about a not-ready wait.
+/// expires while it waits for the entry's `not_before` on every date it fires. A schedule that never
+/// makes a run, or an `every` schedule none of whose runs can start, gets a warning, unless it has more
+/// than [`MOST_CALLS`] occurrences. Each run is noted
+/// in `runs`, for the warnings about a not-ready wait.
 fn check_occurrences<'a>(
     registry: &Registry,
     schedule: &'a CompiledSchedule,
@@ -212,8 +257,8 @@ fn check_occurrences<'a>(
     runs: &mut ScheduledRuns<'a>,
 ) {
     let Some(task) = registry.task(schedule.task) else { return };
-    // An input that does not fit the task's type is reported when the definition is built.
-    let hash = task.spec.keyed(schedule.input.clone(), false).map(|keyed| keyed.hash).ok();
+    // An input that does not fit the task's type is `check_input`'s to report, and no rule can read it.
+    let Ok(hash) = task.spec.keyed(schedule.input.clone(), false).map(|keyed| keyed.hash) else { return };
     let days = match schedule.times {
         Times::DailyAt(_) => DAILY_DAYS,
         Times::Every { .. } => EVERY_DAYS,
@@ -222,6 +267,7 @@ fn check_occurrences<'a>(
     let longest_call = registry.longest_call(task, None);
     let mut calls = 0;
     let mut any_run = false;
+    let mut any_in_time = false;
     let mut off_on_chosen_date = None;
     let mut window_of: Option<(Date, Window)> = None;
     let mut times = DailyTimes::default();
@@ -238,9 +284,7 @@ fn check_occurrences<'a>(
             match plan::decide(registry, schedule, &occurrence) {
                 Ok(Decision::Run { for_date: chosen }) => {
                     any_run = true;
-                    if let Some(hash) = &hash {
-                        runs.saw(schedule, hash, chosen, occurrence.at);
-                    }
+                    runs.saw(schedule, &hash, chosen, occurrence.at);
                     if window_of.as_ref().is_none_or(|(checked, _)| *checked != chosen) {
                         match run_window(registry, task, schedule, chosen, &occurrence) {
                             Ok(window) => window_of = Some((chosen, window)),
@@ -249,10 +293,14 @@ fn check_occurrences<'a>(
                     }
                     if let Some((_, window)) = &window_of {
                         let waiting = expires_while_waiting(task, schedule, &occurrence, chosen, window);
-                        times.saw(schedule, &plan, &occurrence, window.latest_start(longest_call), waiting);
+                        let latest = window.latest_start(longest_call);
+                        any_in_time |=
+                            waiting.is_none() && latest.as_ref().is_none_or(|latest| occurrence.at <= latest.at);
+                        times.saw(schedule, &plan, &occurrence, latest, waiting);
                     }
                 }
-                Ok(Decision::DateOff { date: chosen, rule, .. }) if chosen != occurrence.date => {
+                // Only a schedule that picks its runs' date: another's date is off in its plan.
+                Ok(Decision::DateOff { rule, .. }) => {
                     off_on_chosen_date.get_or_insert(rule);
                 }
                 Ok(_) => {}
@@ -263,14 +311,73 @@ fn check_occurrences<'a>(
     for message in times.never_in_time(today, last).into_iter().chain(times.always_expire(today, last)) {
         problem(found, schedule, message);
     }
-    // Only a warning: a task whose dates have not begun yet, such as a market that opens next
+    // Only warnings: a task whose dates have not begun yet, such as a market that opens next
     // year, is right to have no run in the window.
-    if !any_run && let Some(rule) = off_on_chosen_date {
+    if any_run {
+        if !any_in_time && matches!(schedule.times, Times::Every { .. }) {
+            found.warnings.push(format!(
+                "{}: every run it would make from {today} to {last} is past its latest start or expires before {}'s not_before, so none can start; give it a window its times fall in",
+                schedule.name, schedule.task
+            ));
+        }
+        return;
+    }
+    let year_end = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
+    match runs_between(registry, schedule, last, year_end, &mut off_on_chosen_date) {
+        Err(message) => return problem(found, schedule, message),
+        Ok(true) => return,
+        Ok(false) => {}
+    }
+    if let Some(rule) = off_on_chosen_date {
         found.warnings.push(format!(
-            "{}: the date its runs are for (from its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
+            "{}: the date its runs are for (from its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {year_end}, so it never runs",
             schedule.name, schedule.task
         ));
+    } else {
+        found.warnings.extend(never_runs(task, schedule, today, year_end));
     }
+}
+
+/// Whether `schedule`, which made no run up to `after`, makes one on a later date up to `last`. Its rules
+/// read only the date, so one occurrence of each is asked about, up to the first that runs. An error is
+/// the first date a rule fails on. A picked date the task's rule turns off is noted in
+/// `off_on_chosen_date`.
+fn runs_between(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    after: Date,
+    last: Date,
+    off_on_chosen_date: &mut Option<&'static str>,
+) -> Result<bool, String> {
+    for date in crate::dates::days_through(after, last).skip(1) {
+        let on_date = |error: String| format!("on {date}, {error}");
+        let (plan, _) = plan::plan_for(registry, schedule, &[], date).map_err(on_date)?;
+        let Some(first) = schedule.occurrences_after(date, &plan, None).next() else { continue };
+        match plan::decide(registry, schedule, &first).map_err(on_date)? {
+            Decision::DateOff { rule, .. } => {
+                off_on_chosen_date.get_or_insert(rule);
+            }
+            decision if decision.runs() => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// The warning about a schedule with no date to run on, naming the rules that leave none.
+fn never_runs(task: &RegisteredTask, schedule: &CompiledSchedule, today: Date, last: Date) -> Option<String> {
+    let on = schedule.on.as_ref().map(|rule| rule.name);
+    // A schedule that picks its runs' date fires whatever the task's rule says about its own.
+    let dates = task.spec.dates.as_ref().filter(|_| schedule.date_picker.is_none()).map(|rule| rule.name);
+    let why = match (on, dates) {
+        (Some(on), Some(dates)) => {
+            format!("its .on rule {on} and {}'s dates rule {dates} are both true", schedule.task)
+        }
+        (Some(on), None) => format!("its .on rule {on} is true"),
+        (None, Some(dates)) => format!("{}'s dates rule {dates} is true", schedule.task),
+        (None, None) => return None,
+    };
+    Some(format!("{}: there is no date from {today} to {last} on which {why}, so it never runs", schedule.name))
 }
 
 /// The window of a run `schedule` makes for `date`, the entry's with its latest start narrowed by

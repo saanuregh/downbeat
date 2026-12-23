@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::routing::get;
-use maud::{Markup, html};
+use maud::{Html, html};
 use uuid::Uuid;
 
 use super::title;
@@ -88,7 +88,7 @@ fn mark_page(
     errors: &FieldErrors,
     note: &str,
     refused: Option<&str>,
-) -> Markup {
+) -> Html {
     let action = format!("/runs/{run}/mark-succeeded");
     let back = format!("/runs/{run}");
     let with_output = if form.is_empty() { "" } else { " with this output" };

@@ -13,7 +13,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query};
 use axum::routing::get;
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -142,7 +142,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     })
 }
 
-fn task_facts(clock: Clock<'_>, now: Timestamp, shown: &TaskView, schedules: &[ScheduleView]) -> Markup {
+fn task_facts(clock: Clock<'_>, now: Timestamp, shown: &TaskView, schedules: &[ScheduleView]) -> Html {
     html! {
         div.facts {
             div.fact {
@@ -171,7 +171,7 @@ fn task_facts(clock: Clock<'_>, now: Timestamp, shown: &TaskView, schedules: &[S
 }
 
 /// What starts the task, its limits, and its input and output.
-fn about(shown: &TaskView) -> Markup {
+fn about(shown: &TaskView) -> Html {
     html! {
         h2 { "What starts it" }
         (sentences(&shown.triggers, "Only a person or a program starts it."))
@@ -198,7 +198,7 @@ fn subtitle(shown: &TaskView) -> String {
 }
 
 /// The task's actions.
-fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Markup {
+fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Html {
     // A task that is off refuses every start, so none is offered.
     let on = shown.off.is_none();
     let can_backfill = on && !shown.latest_date_only;
@@ -223,7 +223,7 @@ fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Markup {
 }
 
 /// Why the task is held back: whether it is off here, its pause, and whether it is overdue.
-fn held_back(clock: Clock<'_>, shown: &TaskView) -> Markup {
+fn held_back(clock: Clock<'_>, shown: &TaskView) -> Html {
     html! {
         @if let Some(reason) = &shown.off {
             p.message.paused data-test="off" { "Off in this deployment: " (reason.as_str()) "." }
@@ -258,7 +258,7 @@ fn no_next(schedules: &[ScheduleView], off: bool) -> &'static str {
 }
 
 /// The task's schedules, each with Run now and Pause or Resume.
-fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool) -> Markup {
+fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool) -> Html {
     let (clock, now) = (page.clock(), Timestamp::now());
     data_table(
         "schedules",
@@ -314,7 +314,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
     )
 }
 
-fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Markup {
+fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Html {
     let started = page.clock().short(backfill.created_at, now);
     let id = backfill.backfill_id;
     html! {
@@ -344,7 +344,7 @@ fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Markup 
     }
 }
 
-fn sentences(items: &[String], empty: &str) -> Markup {
+fn sentences(items: &[String], empty: &str) -> Html {
     html! {
         @if items.is_empty() {
             p.muted { (empty) }
@@ -359,7 +359,7 @@ fn sentences(items: &[String], empty: &str) -> Markup {
 }
 
 /// A task's published input or output shape: its type and, for a struct, its fields.
-fn shape(value: &Value) -> Markup {
+fn shape(value: &Value) -> Html {
     let type_name = value.get("type_name").and_then(Value::as_str).map(str::to_owned);
     let fields: Vec<(String, String, Option<String>)> = value
         .get("fields")

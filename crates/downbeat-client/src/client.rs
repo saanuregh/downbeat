@@ -106,17 +106,12 @@ impl Client {
     /// A client of the server at `base_url` (such as `https://server.example`), calling with
     /// `key`, a key it trusts. The key goes in every call, so the client calls only
     /// over HTTPS, except to this machine (`http://127.0.0.1:7400`), and never follows HTTP
-    /// redirects; a call to another host over plain HTTP fails as [`Error::Unreachable`]. A call
-    /// that has not answered after 30 seconds fails the same way.
+    /// redirects; a call to another host over plain HTTP fails as [`Error::Unreachable`]. So does a
+    /// call that has not answered after 30 seconds, and one over HTTPS when this machine had no CA
+    /// certificates as the client was made. A call to this machine never goes through a proxy.
     pub fn new(base_url: &str, key: impl Into<String>) -> Client {
-        let http = reqwest::Client::builder()
-            .https_only(!is_this_machine(base_url))
-            .timeout(CALL_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("a client with only these settings always builds");
         Client {
-            http,
+            http: http_client(is_this_machine(base_url)),
             url: format!("{}/rpc", base_url.trim_end_matches('/')),
             key: key.into(),
             next_id: Arc::new(AtomicU64::new(1)),
@@ -242,6 +237,23 @@ async fn read_bounded(mut response: reqwest::Response, status: u16, max_bytes: u
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+/// What calls are made with, for a server on `this_machine` or another host. A proxy would read a call
+/// to this machine, and its key, in plain text. Where no CA certificates load it trusts none, so a
+/// call over HTTPS fails with an untrusted certificate, rather than the process with a panic.
+fn http_client(this_machine: bool) -> reqwest::Client {
+    let settings = || {
+        let client = reqwest::Client::builder()
+            .https_only(!this_machine)
+            .timeout(CALL_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none());
+        if this_machine { client.no_proxy() } else { client }
+    };
+    settings()
+        .build()
+        .or_else(|_| settings().tls_certs_only([]).build())
+        .expect("a client that loads no certificates always builds")
 }
 
 /// Whether `base_url` names this machine, where plain HTTP never leaves it.

@@ -9,7 +9,7 @@ use axum::extract::Query;
 use axum::extract::rejection::QueryRejection;
 use axum::routing::get;
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 
 use crate::console::components::{Clock, data_table, duration, heading, path_segment, with_query};
@@ -120,7 +120,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
 }
 
 /// What each day's cell shows when pointed at, folded away, for reading without a pointer.
-fn days_in_words(tasks: &[TaskReport]) -> Markup {
+fn days_in_words(tasks: &[TaskReport]) -> Html {
     let tasks: Vec<&TaskReport> = tasks.iter().filter(|task| ran(task)).collect();
     html! {
         @if !tasks.is_empty() {
@@ -145,7 +145,7 @@ fn days_in_words(tasks: &[TaskReport]) -> Markup {
 }
 
 /// Yesterday's failed, expired or warned runs.
-fn yesterday_table(test: &str, empty: &str, runs: &[ReportedRun], clock: Clock<'_>, now: Timestamp) -> Markup {
+fn yesterday_table(test: &str, empty: &str, runs: &[ReportedRun], clock: Clock<'_>, now: Timestamp) -> Html {
     data_table(
         test,
         runs.len(),

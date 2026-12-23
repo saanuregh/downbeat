@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::get;
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 use url::form_urlencoded;
 
 use super::humanize;
@@ -54,7 +54,7 @@ async fn list(ctx: PageCtx) -> PageResult {
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for.
 /// `empty` is the text shown when there are none.
-pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, empty: &str) -> Markup {
+pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, empty: &str) -> Html {
     let now = Timestamp::now();
     let rows: Vec<Row> = runs.iter().map(|run| Row::of(run, clock, now)).collect();
     data_table(
@@ -237,7 +237,7 @@ fn instant(text: &str, zone: &IanaZone) -> Result<Timestamp, Error> {
 }
 
 /// The filter form; it submits by `GET`, so the filters land in the address and start a new list.
-fn filter_form(filters: &Filters, zone: &IanaZone) -> Markup {
+fn filter_form(filters: &Filters, zone: &IanaZone) -> Html {
     let zone = zone.name();
     let status = filters.text("status");
     let started_by = filters.text("started_by");

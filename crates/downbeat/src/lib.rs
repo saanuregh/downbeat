@@ -134,7 +134,7 @@ pub fn child_process<S>(definition: fn() -> Definition<S>) -> Option<std::proces
 ///
 /// When the database is not a Postgres URL, gives its password twice, or a variable the database
 /// library would read (`PGHOST`, `PGPASSWORD`…) is set; when it cannot be reached, runs a Postgres
-/// older than 17, or a migration fails.
+/// older than 16, or a migration fails.
 pub async fn migrate(database: impl Into<Postgres>) -> std::result::Result<(), Error> {
     let options = database.into().connect_options_here()?;
     store::Store::connect(options, 1, Migrations::Automatic).await.map(|_| ())

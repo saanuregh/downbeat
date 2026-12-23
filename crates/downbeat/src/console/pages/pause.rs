@@ -10,7 +10,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post};
 use jiff::Timestamp;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::queues::QUEUES;
 use super::task::task_path;
@@ -130,7 +130,7 @@ async fn resume(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Field
 
 /// The form that starts a pause: why, and until when, filled with what `typed` posted, under why it
 /// was `refused` when it was.
-fn pause_form(page: &Page, target: &Target, typed: &Fields, refused: Option<&str>) -> Markup {
+fn pause_form(page: &Page, target: &Target, typed: &Fields, refused: Option<&str>) -> Html {
     let ends = format!("Ends at ({})", page.zone().name());
     let until_resumed = typed.get(UNTIL_RESUMED_FIELD).is_some();
     html! {

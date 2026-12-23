@@ -11,7 +11,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde_json::Value;
 
 use super::start::check;
@@ -164,7 +164,7 @@ fn backfill_page(
     range: &Range,
     filled_from: Option<&str>,
     refused: Option<&str>,
-) -> Markup {
+) -> Html {
     let path = task_path(&task.name);
     let passed_over = task.dates.as_ref().map(|rule| format!(" Dates {rule} turns off are passed over."));
     let (from_error, to_error) = (errors.of(FROM), errors.of(TO));
