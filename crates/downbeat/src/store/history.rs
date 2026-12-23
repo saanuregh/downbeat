@@ -42,6 +42,29 @@ macro_rules! succeeded_at {
 }
 pub(super) use succeeded_at;
 
+/// The latest retry of a run that did not do its work: the last run of its task in its chain that did the
+/// work, failed at it, or may still do it, an unfinished one first. No row for any other run, nor for one
+/// whose retries were skipped, cancelled or expired, so that they hide no failure. The argument is the
+/// run's alias, with its id, chain, task, status and creation time. A macro, as `fresh_success`.
+macro_rules! latest_retry {
+    ($run:literal) => {
+        concat!(
+            "SELECT r.* FROM downbeat.run r WHERE ",
+            $run,
+            ".status IN ('failed', 'expired', 'cancelled') AND r.chain_id = ",
+            $run,
+            ".chain_id AND r.task_name = ",
+            $run,
+            ".task_name AND r.run_id <> ",
+            $run,
+            ".run_id AND r.created_at > ",
+            $run,
+            ".created_at AND r.status IN ('queued', 'running', 'succeeded', 'failed')
+             ORDER BY r.finished_at IS NULL DESC, r.finished_at DESC LIMIT 1"
+        )
+    };
+}
+
 /// The task's latest real success, not a dry run, for this date, through the link after
 /// `parents`: when it finished, and what its parent runs handed over, in the link's order. A
 /// success came through the link when its parent runs are of the link's tasks, in its order.
@@ -419,6 +442,29 @@ pub(crate) async fn of_occurrence_keys(
     .await
 }
 
+/// A retry of the run `retried`.
+#[derive(sqlx::FromRow)]
+pub(crate) struct RetryRow {
+    pub(crate) retried: Uuid,
+    #[sqlx(flatten)]
+    pub(crate) run: RunRow,
+}
+
+/// The latest retry of each of these runs that has one, by `latest_retry`, through the `run_chain` index.
+pub(crate) async fn latest_retries(
+    executor: impl sqlx::PgExecutor<'_>,
+    run_ids: &[Uuid],
+) -> sqlx::Result<Vec<RetryRow>> {
+    sqlx::query_as(concat!(
+        "SELECT o.run_id AS retried, retry.* FROM downbeat.run o CROSS JOIN LATERAL (",
+        latest_retry!("o"),
+        ") retry WHERE o.run_id = ANY($1)"
+    ))
+    .bind(run_ids)
+    .fetch_all(executor)
+    .await
+}
+
 /// How many occurrences of a schedule became a run of one status, as [`outcomes_by_status`] counts
 /// them.
 #[derive(Debug, sqlx::FromRow)]
@@ -438,9 +484,11 @@ pub(crate) struct OutcomeRow {
 /// came later (the request on a tie), as the calendar's `became` decides for one occurrence. A
 /// request that joined a run counts as that run's status, any other request as skipped, and a
 /// request whose reason this build does not know is left out, as [`schedules::no_runs_at`] leaves
-/// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them. Reads every
-/// outcome in the ranges, through the `run_schedule` index and the `occurrence_without_run` key, and
-/// every unfinished run, through `run_unfinished`, but answers at most one row per schedule and status.
+/// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them; one that was
+/// retried counts as its latest retry, as [`latest_retries`] finds it. Reads every outcome in the
+/// ranges, through the `run_schedule` index and the `occurrence_without_run` key, every unfinished
+/// run, through `run_unfinished`, and the chain of each that failed, expired or was cancelled,
+/// through `run_chain`, but answers at most one row per schedule and status.
 pub(crate) async fn outcomes_by_status(
     executor: impl sqlx::PgExecutor<'_>,
     schedules: &[&str],
@@ -449,38 +497,43 @@ pub(crate) async fn outcomes_by_status(
 ) -> sqlx::Result<Vec<OutcomeRow>> {
     // Each occurrence's latest run is picked inside its schedule's own read, which keeps that read on
     // `run_schedule`: joined freely, for a page of schedules the planner may read the whole table.
-    sqlx::query_as(
+    sqlx::query_as(concat!(
         "WITH w AS (
             SELECT * FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
          ), ran AS (
-            SELECT w.schedule, h.due_at, h.status, h.finished_at AS at, 0 AS request
+            SELECT w.schedule, h.due_at, h.status, h.run_id, h.chain_id, h.task_name, h.created_at,
+                   h.finished_at AS at, 0 AS request
               FROM w CROSS JOIN LATERAL (
-                    SELECT DISTINCT ON (due_at) due_at, status, finished_at FROM downbeat.run
+                    SELECT DISTINCT ON (due_at) due_at, status, run_id, chain_id, task_name, created_at, finished_at
+                      FROM downbeat.run
                      WHERE schedule = w.schedule AND due_at BETWEEN w.first_at AND w.last_at
                        AND finished_at IS NOT NULL AND started_by = 'schedule'
                      ORDER BY due_at, finished_at DESC) h
          ), unfinished AS (
-            SELECT h.schedule, h.due_at, h.status, h.created_at AS at, 0 AS request
+            SELECT h.schedule, h.due_at, h.status, h.run_id, h.chain_id, h.task_name, h.created_at,
+                   h.created_at AS at, 0 AS request
               FROM w JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
              WHERE h.finished_at IS NULL AND h.started_by = 'schedule'
          ), requested AS (
             SELECT o.schedule, o.due_at,
                    CASE WHEN o.skipped_because = 'joined' THEN coalesce(j.status, 'skipped') ELSE 'skipped' END,
-                   o.recorded_at, 1
+                   j.run_id, j.chain_id, j.task_name, j.created_at, o.recorded_at, 1
               FROM w JOIN downbeat.occurrence_without_run o
                        ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at
               LEFT JOIN downbeat.run j ON j.run_id = o.run_id AND o.skipped_because = 'joined'
              WHERE o.skipped_because = ANY($4)
          ), became AS (
-            SELECT DISTINCT ON (schedule, due_at) schedule, due_at, status
+            SELECT DISTINCT ON (schedule, due_at) schedule, due_at, status, run_id, chain_id, task_name, created_at
               FROM (SELECT * FROM ran UNION ALL SELECT * FROM unfinished UNION ALL SELECT * FROM requested) outcome
              ORDER BY schedule, due_at, at DESC, request DESC
          )
-         SELECT schedule, status, count(*) AS count, count(*) FILTER (WHERE due_at > $5) AS later,
-                max(due_at) AS latest
-           FROM became
-          GROUP BY schedule, status",
-    )
+         SELECT o.schedule, coalesce(retry.status, o.status) AS status, count(*) AS count,
+                count(*) FILTER (WHERE o.due_at > $5) AS later, max(o.due_at) AS latest
+           FROM became o LEFT JOIN LATERAL (",
+        latest_retry!("o"),
+        ") retry ON true
+          GROUP BY 1, 2"
+    ))
     .bind(schedules)
     .bind(pg_time::timestamps(firsts))
     .bind(pg_time::timestamps(lasts))

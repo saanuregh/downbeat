@@ -145,6 +145,8 @@ pub(crate) mod deliveries;
 pub(crate) mod ending;
 pub(crate) mod history;
 pub(crate) mod idempotency;
+#[cfg(feature = "console")]
+pub(crate) mod manual_runs;
 pub(crate) mod overrides;
 pub(crate) mod pauses;
 pub(crate) mod pg_time;

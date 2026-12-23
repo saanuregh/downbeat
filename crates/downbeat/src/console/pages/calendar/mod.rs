@@ -1,7 +1,7 @@
 //! What runs on a date, and what ran. The board ([`board`]) has a row for each schedule under its
 //! pipeline: its times, what they became, the tasks that start after it, and why it is off;
 //! `?find=`, `?show=` and `?fold=` narrow it, and go along from day to day. `?schedule=` lists one
-//! schedule's occurrences one by one, a page at a time. Turning a date off for the ticked schedules,
+//! schedule's occurrences one by one, a page at a time, then the runs a person started beside it. Turning a date off for the ticked schedules,
 //! and back on, is in [`overrides`].
 
 mod board;
@@ -22,14 +22,16 @@ use serde::Deserialize;
 
 use board::{Board, Ticked};
 
+use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{CURSOR, Clock, data_table, heading, pager, path_segment, status_badge, with_query};
 use crate::console::forms::action::refusal;
 use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
+use crate::operations::calendar::manual::{self, ManualList};
 use crate::operations::{self, Error, calendar};
 use crate::registry::{RegisteredTask, Registry};
-use crate::rpc::types::{CalendarEntry, PageRequest, RunSummary};
+use crate::rpc::types::{CalendarEntry, PageRequest, RunSummary, StartedBy};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     overrides::register(router.route("/calendar", get(calendar)))
@@ -42,6 +44,8 @@ const SCHEDULE_FIELD: &str = "schedule";
 const FIND_FIELD: &str = "find";
 const SHOW_FIELD: &str = "show";
 const FOLD_FIELD: &str = "fold";
+/// The id of the section of a schedule's page that lists the runs a person started.
+const MANUAL: &str = "manual";
 
 /// Today's board searched for this task; none when no schedule leads to it.
 pub(super) fn board_of_task(registry: &Registry, task: &str) -> Option<String> {
@@ -197,9 +201,10 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
     let empty = if cursor.is_some() { "No more occurrences on this date." } else { "No occurrences on this date." };
     let listed = PageRequest { limit: None, cursor };
     let only = [schedule];
-    let (found, turned_off) = tokio::try_join!(
+    let (found, turned_off, manual) = tokio::try_join!(
         calendar::occurrences(page.ops(), Some(date), Some(schedule), None, &listed),
         operations::overrides::on_date(page.ops(), date, &only),
+        manual::of_schedule(page.ops(), date, schedule),
     )
     .map_err(|error| page.err(error))?;
     let (clock, now) = (page.clock(), Timestamp::now());
@@ -223,7 +228,32 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
         // Each page names the date, so one shown as today goes on with the same day after midnight,
         // as its cursors do.
         (pager(&address, CURSOR, found.next_cursor.as_deref()))
+        (started_by_a_person(page, schedule, &manual))
     })
+}
+
+/// The runs a person started beside `schedule`, when there are any, and the way to the rest.
+fn started_by_a_person(page: &Page, schedule: &str, manual: &ManualList) -> Html {
+    let Some(first) = manual.runs.first() else { return html! {} };
+    let zone = page.zone();
+    let address = with_query("/runs", "task", Some(&first.task));
+    let address = with_query(&address, "started_by", Some(StartedBy::Person.as_str()));
+    let all = [("from", manual.day.0), ("to", manual.day.1)].into_iter().fold(address, |address, (name, at)| {
+        with_query(&address, name, Some(&zone.local(at).strftime("%Y-%m-%dT%H:%M").to_string()))
+    });
+    html! {
+        div.section-head id=(MANUAL) data-test="started-by-a-person" {
+            h2 { "Started by a person" }
+            span.muted data-test="started-by-which" {
+                "Run now of " (schedule)
+                @if manual.unnamed { ", and starts of " (first.task) " that name no schedule" }
+            }
+        }
+        (run_table(page.clock(), &manual.runs, false, ""))
+        @if manual.more {
+            p { a href=(all) data-test="manual-more" { "All runs of " (first.task) " a person started that day" } }
+        }
+    }
 }
 
 /// One occurrence: when, and what it became.
@@ -240,6 +270,7 @@ fn entry_row(entry: &CalendarEntry, clock: Clock<'_>, date: Date, now: Timestamp
                 @match &entry.run {
                     Some(run) => {
                         (run_result(run, clock, date))
+                        @if let Some(who) = &entry.retried_by { " " span.muted { "retried by " (who) } }
                         @if let Some(why) = why(run) { " " span.muted { (why) } }
                     }
                     None if entry.at > now => { span.muted { "to come" } }

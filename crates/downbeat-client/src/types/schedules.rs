@@ -81,7 +81,8 @@ pub enum ScheduleDayState {
         /// Its last occurrence.
         last: Timestamp,
         /// What its occurrences became: one count per status, `queued` and `running` included, in the
-        /// statuses' order, a status with none left out. A start that joined another run counts as that run's status.
+        /// statuses' order, a status with none left out. A start that joined another run counts as that run's status,
+        /// and a run that was retried as its latest retry's, as [`CalendarEntry::run`] has it.
         outcomes: Vec<OutcomeCount>,
         /// Past occurrences that made no run and left no record of why.
         no_run: u32,
@@ -89,6 +90,10 @@ pub enum ScheduleDayState {
         upcoming: u32,
         /// What its latest occurrence with an outcome became.
         latest: Option<RunSummary>,
+        /// Who retried it, when `latest` is a retry of its run, as [`CalendarEntry::retried_by`]. Absent from
+        /// an older server, which read as not retried.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latest_retried_by: Option<String>,
     },
     /// None of its occurrences runs on the date.
     Off {
@@ -121,8 +126,12 @@ pub struct CalendarEntry {
     pub at: Timestamp,
     /// Whether the schedule is paused.
     pub paused: bool,
-    /// For a past occurrence: its run, if it had one, finished or not.
+    /// For a past occurrence: its run, if it had one, finished or not. When that run failed, expired or was
+    /// cancelled and was then retried, the latest retry, unless that did no work either.
     pub run: Option<RunSummary>,
+    /// Who retried it, when `run` is such a retry. Absent from an older server, which read as not retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_by: Option<String>,
 }
 
 /// A dated override: a schedule turned off on one date.

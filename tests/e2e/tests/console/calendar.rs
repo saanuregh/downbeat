@@ -18,7 +18,7 @@ use support::{Console, Database, fresh_local_console, utc_at, utc_date, utc_toda
 const DAY: &str = "/calendar?date=2030-01-07";
 
 /// The text of every element `selector` (CSS) matches, its runs of spaces as one.
-fn texts(page: &Page, selector: &str) -> Vec<String> {
+pub(super) fn texts(page: &Page, selector: &str) -> Vec<String> {
     let selector = Selector::parse(selector).unwrap();
     let text = |element: scraper::ElementRef<'_>| element.text().collect::<String>();
     page.html.select(&selector).map(|element| text(element).split_whitespace().collect::<Vec<_>>().join(" ")).collect()
@@ -47,7 +47,7 @@ async fn last_audit(database: &Database) -> (String, String) {
 }
 
 /// The latest weekday before today, whose occurrences are all past.
-fn last_weekday() -> Date {
+pub(super) fn last_weekday() -> Date {
     let yesterday = utc_date(Timestamp::now()).yesterday().unwrap();
     std::iter::successors(Some(yesterday), |day| day.yesterday().ok())
         .find(|day| !matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday))

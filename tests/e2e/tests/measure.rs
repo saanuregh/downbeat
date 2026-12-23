@@ -297,11 +297,24 @@ async fn seed_todays_occurrences(database: &Database, count: usize, every_second
          INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, schedule, chain_id,
                                            created_at, calls, status, reason, started_at, finished_at, for_date)
          SELECT gen_random_uuid(), 'on_many_schedules', 'default', 0, due, 'schedule', schedule, chain_id, due, 1,
-                'succeeded', 'Succeeded.', due, due + interval '1 second', due::date
+                CASE WHEN extract(epoch FROM due)::bigint / 60 % 20 = 0 THEN 'failed' ELSE 'succeeded' END, 'Ended.',
+                due, due + interval '1 second', due::date
            FROM o",
     )
     .bind(i32::try_from(count).unwrap())
     .bind(i32::try_from(every_second).unwrap())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, actor, chain_id,
+                                   created_at, calls, status, reason, started_at, finished_at, for_date)
+         SELECT gen_random_uuid(), task_name, queue, 0, at, 'person', 'asha', chain_id, at, 1,
+                'succeeded', 'Succeeded.', at, at, for_date
+           FROM (SELECT *, finished_at + interval '1 second' AS at FROM downbeat.run
+                  WHERE status = 'failed' AND started_by = 'schedule') failed
+          WHERE extract(epoch FROM due_at)::bigint / 60 % 200 = 0",
+    )
     .execute(&database.pool)
     .await
     .unwrap();

@@ -316,8 +316,22 @@
 }
 
 /* Beside who turned the rest of the date off, what already ran stays whole. */
-.board .cell > .became:not(:last-child) {
+.board .cell:has(> .why) > .became {
   flex: none;
+}
+
+/* The runs a person started, beside what the schedule's own became. */
+.manual {
+  flex: none;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* A row with more than fits takes a second line, as on a narrow screen, instead of losing any of it. */
+.board .cell:has(> .why):has(> .manual) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding: var(--space-1) 0;
 }
 
 .board .became:empty {
@@ -386,6 +400,14 @@
 .board tr:has(> .tick > input:checked) {
   background: var(--row-focus);
   box-shadow: inset 3px 0 0 var(--accent);
+}
+
+@media (max-width: 1200px) {
+  .board .cell:has(> .why, > .manual) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding: var(--space-1) 0;
+  }
 }
 
 /* The bar may take two lines here. */
@@ -474,6 +496,7 @@
 
   .board .rows td.now .cell {
     flex-wrap: wrap;
+    padding: 0;
   }
 
   .board .rows tr.follow-on td.when:not(:empty),
