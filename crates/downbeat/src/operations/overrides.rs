@@ -95,18 +95,31 @@ pub(crate) async fn add_override(
     Ok(Acted::Done(Done { message: effects.join(" "), ids, ..Done::default() }))
 }
 
+/// One override, by id.
+#[cfg(feature = "console")]
+pub(crate) async fn an_override(ops: &Operations, id: i64) -> Result<OverrideView, Error> {
+    Ok(override_view(stored(ops, id).await?))
+}
+
+async fn stored(ops: &Operations, id: i64) -> Result<OverrideRow, Error> {
+    overrides::get(&ops.pool, id).await?.ok_or_else(|| gone(id))
+}
+
+fn gone(id: i64) -> Error {
+    Error::NotFound(format!("there is no override {id}"))
+}
+
 /// Removes an override, restoring the schedule's usual times on its date. An override of a
 /// schedule this build no longer has is removed too, so one left by a removed schedule can be
 /// cleared.
 pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
-    let gone = || Error::NotFound(format!("there is no override {id}"));
-    let row = overrides::get(&ops.pool, id).await?.ok_or_else(gone)?;
+    let row = stored(ops, id).await?;
     let known = ops.registry.schedules.contains_key(&row.schedule);
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     // Another removal may have taken it since it was read; only the one that removes it is audited.
     if !overrides::remove(&mut transaction, id).await? {
-        return Err(gone());
+        return Err(gone(id));
     }
     if known {
         schedules::due_now(&mut transaction, &row.schedule).await?;

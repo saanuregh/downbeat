@@ -39,13 +39,13 @@ async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRe
         subtitle: subtitle.as_deref(),
         confirm: "Cancel the run",
         tone: Tone::Danger,
-        back: &back,
         note: Note::Absent,
     };
     let done = back.clone();
     Ok(act(
         &page,
         &action,
+        &back,
         &fields,
         move |mode| async move { runs::cancel_run(ops, &actor, mode, run).await },
         move |_| done,
@@ -64,7 +64,6 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
         subtitle: subtitle.as_deref(),
         confirm: "Check now",
         tone: Tone::Primary,
-        back: &back,
         note: Note::Absent,
     };
     let done = back.clone();
@@ -72,6 +71,7 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
     Ok(confirm_then_act(
         &page,
         &action,
+        &back,
         &fields,
         effect,
         move || async move { runs::check_now(ops, &actor, run).await },
@@ -91,12 +91,12 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
         subtitle: subtitle.as_deref(),
         confirm: "Retry",
         tone: Tone::Primary,
-        back: &back,
         note: Note::Absent,
     };
     let stay = back.clone();
     let done = move |done: crate::rpc::types::Done| done.run_id.map_or(stay, |new| format!("/runs/{new}"));
-    Ok(act(&page, &action, &fields, move |mode| async move { runs::retry(ops, &actor, mode, run).await }, done).await)
+    Ok(act(&page, &action, &back, &fields, move |mode| async move { runs::retry(ops, &actor, mode, run).await }, done)
+        .await)
 }
 
 /// Starts the run's task again with the same input and date, in a new chain, even if the same
@@ -122,12 +122,11 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
         subtitle: Some(&subtitle),
         confirm: if run.dry_run { "Restart as a dry run" } else { "Restart" },
         tone: Tone::Primary,
-        back: &back,
         note: Note::Absent,
     };
     let done = |started: crate::rpc::types::Started| format!("/runs/{}", started.run_id());
     let restart = move |mode| async move { start(ops, &actor, mode, &task, &request, idempotency).await };
-    Ok(act(&page, &action, &fields, restart, done).await)
+    Ok(act(&page, &action, &back, &fields, restart, done).await)
 }
 
 /// Where Back goes, and, for a preview, the line naming the run; a confirm goes straight on.

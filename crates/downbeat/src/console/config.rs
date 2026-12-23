@@ -151,6 +151,7 @@ impl Config {
             |variable: &str| Error::Secret { variable: variable.to_owned(), problem: "is not set".to_owned() };
         let client_secret = ClientSecret::new(client_secret.ok_or_else(|| not_set(env::OIDC_CLIENT_SECRET))?);
         let cookie_key = parse_cookie_key(&cookie_key.ok_or_else(|| not_set(env::COOKIE_KEY))?)?;
+        let idle_hours = args.session_idle_hours.unwrap_or(1);
         Ok(Some(Config {
             public_url: url.trim_end_matches('/').to_owned(),
             sign_in: SignIn {
@@ -163,8 +164,8 @@ impl Config {
             },
             client_secret,
             cookie_key,
-            session_idle: Duration::from_hours(args.session_idle_hours.unwrap_or(1)),
-            session_absolute: Duration::from_hours(args.session_absolute_hours.unwrap_or(3)),
+            session_idle: Duration::from_hours(idle_hours),
+            session_absolute: Duration::from_hours(args.session_absolute_hours.unwrap_or(idle_hours.max(3))),
             loopback_http,
         }))
     }
@@ -245,8 +246,12 @@ mod tests {
 
     /// The console's settings with this URL, issuer, allowed domains and groups, and both secrets.
     fn read_with_issuer(url: &str, issuer: &str, domains: &[&str], groups: &[&str]) -> Result<Config, super::Error> {
+        checked(settings(url, issuer, domains, groups))
+    }
+
+    fn settings(url: &str, issuer: &str, domains: &[&str], groups: &[&str]) -> Settings {
         let list = |items: &[&str]| (!items.is_empty()).then(|| items.join(","));
-        let args = Settings {
+        Settings {
             console_url: Some(url.to_owned()),
             oidc_issuer: Some(issuer.to_owned()),
             oidc_client_id: Some("console".to_owned()),
@@ -255,7 +260,10 @@ mod tests {
             groups_claim: None,
             session_idle_hours: None,
             session_absolute_hours: None,
-        };
+        }
+    }
+
+    fn checked(args: Settings) -> Result<Config, super::Error> {
         let key = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
         Config::check(args, Some("secret".to_owned()), Some(key)).map(Option::unwrap)
     }
@@ -282,6 +290,21 @@ mod tests {
             let error = read(refused, BY_DOMAIN, &[]).expect_err(refused).to_string();
             assert!(error.contains("DOWNBEAT_CONSOLE_URL must be https"), "{refused}: {error}");
         }
+    }
+
+    #[test]
+    fn a_longer_idle_limit_alone_lengthens_the_session() {
+        let limits = |idle, absolute| {
+            let args = settings("https://console.example.com", "https://id.example.com", BY_DOMAIN, &[]);
+            let args = Settings { session_idle_hours: idle, session_absolute_hours: absolute, ..args };
+            let config = checked(args).unwrap();
+            [config.session_idle, config.session_absolute].map(|limit| limit.as_secs() / 3600)
+        };
+        assert_eq!(limits(None, None), [1, 3]);
+        assert_eq!(limits(Some(2), None), [2, 3]);
+        assert_eq!(limits(Some(8), None), [8, 8]);
+        assert_eq!(limits(Some(8), Some(4)), [8, 4], "a limit that is set stands");
+        assert_eq!(limits(None, Some(12)), [1, 12]);
     }
 
     #[test]

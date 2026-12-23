@@ -245,6 +245,10 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
         Some("output.text"),
         "named apart from the action's own fields, such as note"
     );
+    let typed = [("output.text", "fixed"), ("note", "repaired by hand")];
+    let back = console.back(&console.preview(&mark, &typed).await).await;
+    let kept = |field: &str| back.attribute(&format!("[data-test=output-form] {field}"), "value");
+    assert_eq!((kept("#output-text").as_deref(), kept("#note").as_deref()), (Some("fixed"), Some("repaired by hand")));
     let no_note = console.preview(&mark, &[("output.text", "fixed")]).await;
     assert_eq!(no_note.status, 400);
     assert!(no_note.text("refused").unwrap().starts_with("Marking a run as succeeded needs a note saying why"));

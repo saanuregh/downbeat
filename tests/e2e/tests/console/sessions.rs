@@ -6,7 +6,7 @@ use crate::fake_provider;
 use crate::support;
 use crate::support::console::{Console, open, seal, set_cookies};
 
-use fake_provider::{BY_DOMAIN, SESSION, SIGN_IN, setup, setup_at, sign_in};
+use fake_provider::{BY_DOMAIN, SESSION, setup, setup_at, sign_in, sign_in_cookies};
 use serde_json::json;
 use support::Database;
 
@@ -70,7 +70,7 @@ async fn a_tampered_or_foreign_session_cookie_is_refused() {
     let session = open(&console.cookie_key, &cookie).unwrap();
     let foreign = seal(&[9; 64], SESSION, &session);
     assert_eq!(overview(base, &foreign).await.0, 303, "the same session sealed with another key");
-    let other_name = seal(&console.cookie_key, SIGN_IN, &session);
+    let other_name = seal(&console.cookie_key, "downbeat_sign_in_x", &session);
     let renamed = format!("{SESSION}={}", other_name.split_once('=').unwrap().1);
     assert_eq!(overview(base, &renamed).await.0, 303, "sealed by the console's key as another cookie");
     let resealed = seal(&console.cookie_key, SESSION, &session);
@@ -103,7 +103,7 @@ async fn without_a_session_the_icon_and_logo_are_served() {
         assert!(answer.url().as_str().ends_with(&icon), "{path} ends at {}", answer.url());
         assert_eq!(answer.headers()["content-type"], "image/svg+xml", "{path}");
         assert_eq!(answer.headers()["cache-control"], "public, max-age=31536000, immutable", "{path}");
-        assert!(set_cookies(&answer, SIGN_IN).is_empty(), "{path}");
+        assert!(sign_in_cookies(answer.headers()).is_empty(), "{path}");
         assert!(answer.text().await.unwrap().starts_with("<svg"), "{path}");
     }
 }
@@ -117,7 +117,7 @@ async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in
     assert!(refresh.headers().get("location").is_none());
     assert_eq!(refresh.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
     assert!(
-        set_cookies(&refresh, SIGN_IN).is_empty(),
+        sign_in_cookies(refresh.headers()).is_empty(),
         "a sign-in in progress in another tab keeps its cookie until the page itself goes to sign in"
     );
 }
@@ -179,8 +179,9 @@ async fn the_sign_in_cookie_is_cleared_at_the_callback_and_a_replayed_callback_i
     let callback = back.headers()["location"].to_str().unwrap().to_owned();
     let signed_in = http.get(&callback).header("cookie", &pending).send().await.unwrap();
     assert!(signed_in.status().is_redirection(), "{}", signed_in.status());
-    let [cleared] = set_cookies(&signed_in, SIGN_IN).try_into().unwrap();
-    assert!(cleared.starts_with(&format!("{SIGN_IN}=;")) && cleared.contains("Max-Age=0"), "{cleared}");
+    let [cleared] = sign_in_cookies(signed_in.headers()).try_into().unwrap();
+    let name = pending.split('=').next().unwrap();
+    assert!(cleared.starts_with(&format!("{name}=;")) && cleared.contains("Max-Age=0"), "{cleared}");
     assert_eq!(set_cookies(&signed_in, SESSION).len(), 1);
 
     let replayed = http.get(&callback).send().await.unwrap();
@@ -200,7 +201,7 @@ async fn the_sign_in_cookie_is_cleared_at_the_callback_and_a_replayed_callback_i
     assert_eq!(crossed.status(), 401, "a callback with another sign-in's cookie");
     let mut too_old = open(&console.cookie_key, &pending).unwrap();
     too_old["created_at"] = json!(now() - 601);
-    let too_old = seal(&console.cookie_key, SIGN_IN, &too_old);
+    let too_old = seal(&console.cookie_key, pending.split('=').next().unwrap(), &too_old);
     let late = http.get(&callback).header("cookie", &too_old).send().await.unwrap();
     assert_eq!(late.status(), 401, "a sign-in started more than ten minutes ago");
     let in_time = http.get(&callback).header("cookie", &pending).send().await.unwrap();
@@ -213,7 +214,8 @@ async fn at_an_https_address_the_cookies_are_secure_and_bound_to_the_host() {
     let (_provider, console) = setup_at(&database, "https://console.example.com").await;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let to_provider = http.get(format!("{}/auth/sign-in", console.base)).send().await.unwrap();
-    let [pending] = set_cookies(&to_provider, &format!("__Host-{SIGN_IN}")).try_into().unwrap();
+    let [pending] = sign_in_cookies(to_provider.headers()).try_into().unwrap();
+    assert!(pending.starts_with("__Host-"), "{pending}");
     for attribute in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
         assert!(pending.contains(attribute), "{attribute}: {pending}");
     }

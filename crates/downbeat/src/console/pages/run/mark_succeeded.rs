@@ -24,15 +24,17 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/runs/{id}/mark-succeeded", get(mark_form).post(mark))
 }
 
+const TITLE: &str = "Mark the run as succeeded?";
+
 async fn mark_form(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
-    let page = ctx.section(Section::Runs);
+    let page = ctx.section(Section::Runs).titled(TITLE);
     let run: Uuid = page.parse_path(&raw)?;
     let (subtitle, form) = output_form_of(&page, run).await.map_err(|error| page.err(error))?;
     page.ok(mark_page(&page, run, &subtitle, &form, &FieldErrors::default(), "", None))
 }
 
 async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
-    let page = ctx.section(Section::Runs);
+    let page = ctx.section(Section::Runs).titled(TITLE);
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, zone) = (page.ops(), page.zone());
     let actor = page.session().actor();
@@ -46,25 +48,22 @@ async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResu
             return page.status(StatusCode::UNPROCESSABLE_ENTITY, shown);
         }
     };
-    let back = format!("/runs/{run}");
     let title = format!("Mark run {} as succeeded?", crate::reasons::short(run));
     let action = Action {
         title: &title,
         subtitle: Some(&subtitle),
         confirm: "Mark as succeeded",
         tone: Tone::Primary,
-        back: &back,
         note: Note::Required,
     };
     let request = MarkSucceededRequest::new(note.clone()).output(output);
-    let done = back.clone();
     let mark_succeeded = move |mode| async move { runs::mark_succeeded(ops, &actor, mode, run, request).await };
-    let refill = |status, message: String| {
+    let refill = |status, refused: Option<String>| {
         let form = form.refilled(&fields);
-        let shown = mark_page(&page, run, &subtitle, &form, &FieldErrors::default(), &note, Some(&message));
+        let shown = mark_page(&page, run, &subtitle, &form, &FieldErrors::default(), &note, refused.as_deref());
         std::future::ready(page.render(status, shown))
     };
-    Ok(act_or_form(&page, &action, &fields, mark_succeeded, move |_| done, refill).await)
+    Ok(act_or_form(&page, &action, &fields, mark_succeeded, |_| format!("/runs/{run}"), refill).await)
 }
 
 /// The line naming the run, and the form for its task's output, filled from the run's output so
@@ -94,10 +93,8 @@ fn mark_page(
     let back = format!("/runs/{run}");
     let with_output = if form.is_empty() { "" } else { " with this output" };
     html! {
-        (heading(page.clock(), "Mark the run as succeeded?", Some(subtitle)))
-        @if let Some(refused) = refused {
-            (refusal(refused))
-        }
+        (heading(page.clock(), TITLE, Some(subtitle)))
+        (refusal(refused))
         form.panel method="post" action=(action) data-test="output-form" {
             (csrf_field(page.session()))
             p { "Records the run as succeeded" (with_output) "; what follows it then starts." }

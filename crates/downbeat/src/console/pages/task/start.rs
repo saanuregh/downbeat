@@ -20,7 +20,7 @@ use maud::{Markup, html};
 use serde::Deserialize;
 
 use super::task_path;
-use crate::console::components::{csrf_field, heading, with_query};
+use crate::console::components::{csrf_field, error_id, field_error, heading, with_query};
 use crate::console::forms::action::{Action, Note, Tone, act, act_or_form, refusal};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
@@ -94,12 +94,17 @@ struct StartQuery {
     schedule: Option<String>,
 }
 
+/// The start form's heading.
+fn title(name: &str) -> String {
+    format!("Start {name}")
+}
+
 async fn start_form(
     ctx: PageCtx,
     Path(name): Path<String>,
     query: Result<Query<StartQuery>, QueryRejection>,
 ) -> PageResult {
-    let page = ctx.section(Section::Tasks);
+    let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
     let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
         .map_err(|error| page.err(error))?;
@@ -128,7 +133,7 @@ async fn start_form(
 }
 
 async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
-    let page = ctx.section(Section::Tasks);
+    let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
@@ -146,18 +151,16 @@ async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageRe
     let actor = page.session().actor();
     let idempotency = posted_key.map(|key| Idempotency::of(&actor, key));
     let title = format!("Start {name}?");
-    let back = format!("{}/start", task_path(&name));
     let confirm = if request.dry_run { "Start a dry run" } else { "Start" };
-    let action =
-        Action { title: &title, subtitle: None, confirm, tone: Tone::Primary, back: &back, note: Note::Absent };
+    let action = Action { title: &title, subtitle: None, confirm, tone: Tone::Primary, note: Note::Absent };
     let task = name.clone();
     let (page_ref, fields_ref) = (&page, &fields);
-    let refill = |status, message: String| async move {
+    let refill = |status, refused: Option<String>| async move {
         let form = form.refilled(fields_ref);
         // A conflict made no run, and may be of this key itself, which the person cannot change.
         let key = if status == StatusCode::CONFLICT { random_token() } else { key };
         let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &key };
-        start_again(page_ref, &name, &shown, status, Some(&message)).await
+        start_again(page_ref, &name, &shown, status, refused.as_deref()).await
     };
     Ok(act_or_form(
         &page,
@@ -206,7 +209,6 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
         subtitle: Some(&subtitle),
         confirm: "Run now",
         tone: Tone::Primary,
-        back: &back,
         note: Note::Absent,
     };
     let request = StartRequest::default();
@@ -215,6 +217,7 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     act(
         &page,
         &action,
+        &back,
         &fields,
         move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, idempotency).await },
         |started| format!("/runs/{}", started.run_id()),
@@ -238,7 +241,6 @@ fn start_page(
 ) -> Markup {
     let Shown { form, errors, options, key } = *shown;
     let path = task_path(&task.name);
-    let title = format!("Start {}", task.name);
     let fills: Vec<&str> = if form.is_empty() {
         Vec::new()
     } else {
@@ -248,13 +250,11 @@ fn start_page(
             .map(|schedule| schedule.name.as_str())
             .collect()
     };
-    let date_error = errors.of(FOR_DATE).map(|error| error.to_string());
+    let date_error = errors.of(FOR_DATE);
     let takes_input = !form.is_empty();
     html! {
-        (heading(page.clock(), &title, task.description.as_deref().and_then(|text| text.split("\n\n").next())))
-        @if let Some(refused) = refused {
-            (refusal(refused))
-        }
+        (heading(page.clock(), &title(&task.name), task.description.as_deref().and_then(|text| text.split("\n\n").next())))
+        (refusal(refused))
         form.panel method="post" action=(format!("{path}/start")) data-test="start-form" {
             (csrf_field(page.session()))
             input type="hidden" name=(START_KEY) value=(key);
@@ -265,13 +265,12 @@ fn start_page(
                 name=(FOR_DATE)
                 value=(options.for_date.as_str())
                 data-test="for-date"
-                aria-invalid=[date_error.is_some().then_some("true")];
+                aria-invalid=[date_error.is_some().then_some("true")]
+                aria-describedby=[date_error.is_some().then(|| error_id("for-date"))];
             p.hint {
                 "Left empty, the run is for the task's latest date up to today. Its children run for the same date."
             }
-            @if let Some(error) = date_error {
-                p.field-error data-test="field-error" { (error) }
-            }
+            (field_error("for-date", date_error))
             @if takes_input {
                 h2 { "Input" }
                 @if !fills.is_empty() {

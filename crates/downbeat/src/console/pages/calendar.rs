@@ -22,7 +22,9 @@ use serde::Deserialize;
 use crate::console::components::{
     CURSOR, Clock, csrf_field, data_table, heading, pager, path_segment, status_badge, with_query,
 };
-use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act_or_form, confirm_then_act, refusal};
+use crate::console::forms::action::{
+    Action, CONFIRM_FIELD, NOTE_FIELD, Note, Tone, act_or_form, confirm_then_act, refusal,
+};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::session::Session;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -45,7 +47,8 @@ const OVERRIDES_CURSOR: &str = "overrides_cursor";
 
 #[derive(Deserialize)]
 struct CalendarQuery {
-    date: Option<Date>,
+    /// Empty when the day picker's date was cleared, which shows today.
+    date: Option<String>,
     /// Where the list of schedules, or of the one schedule's occurrences, continues.
     cursor: Option<String>,
     overrides_cursor: Option<String>,
@@ -53,12 +56,25 @@ struct CalendarQuery {
     schedule: Option<String>,
 }
 
+impl CalendarQuery {
+    /// The date asked for, if any.
+    fn asked(&self) -> Result<Option<Date>, Error> {
+        match self.date.as_deref() {
+            None | Some("") => Ok(None),
+            Some(text) => {
+                parse_date(text).map(Some).ok_or_else(|| Error::BadRequest(format!("`{text}` is not a date")))
+            }
+        }
+    }
+}
+
 async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejection>) -> PageResult {
     let page = ctx.section(Section::Calendar);
     let query = page.query(query)?;
     let ops = page.ops();
     let today = page.zone().date(Timestamp::now());
-    let date = query.date.unwrap_or(today);
+    let asked = query.asked().map_err(|error| page.err(error))?;
+    let date = asked.unwrap_or(today);
     let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
     let overrides_listed = PageRequest { limit: None, cursor: query.overrides_cursor.clone() };
     let each = query.schedule.as_deref();
@@ -89,7 +105,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
     let schedules_cursor = query.cursor.as_deref().filter(|_| each.is_none());
     // The pagers name the date, so a page shown as today goes on with the same day after midnight,
     // as its cursors do.
-    let address = match query.date {
+    let address = match asked {
         Some(_) => page.address().to_owned(),
         None => with_query(page.address(), DATE_FIELD, Some(&date_text)),
     };
@@ -302,11 +318,14 @@ fn override_form(
             @if let Some(cursor) = cursor {
                 input type="hidden" name=(CURSOR) value=(cursor);
             }
-            p.muted { "The chosen schedules have no runs on " (date_text) ". Schedules on this page:" }
-            @for schedule in schedules {
-                label {
-                    input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule) checked[chosen.contains(schedule)];
-                    (schedule)
+            p.muted { "The chosen schedules have no runs on " (date_text) "." }
+            fieldset.choices {
+                legend { "Schedules on this page" }
+                @for schedule in schedules {
+                    label.choice {
+                        input type="checkbox" name=(SCHEDULE_FIELD) value=(schedule) checked[chosen.contains(schedule)];
+                        (schedule)
+                    }
                 }
             }
             label for="override-note" { "Why" }
@@ -376,19 +395,25 @@ async fn add_override(ctx: PageCtx, fields: Fields) -> PageResult {
         subtitle: Some(&subtitle).filter(|text| !text.is_empty()).map(String::as_str),
         confirm: "Add the override",
         tone: Tone::Danger,
-        back: &back,
         note: Note::Required,
     };
     let note = fields.get(NOTE_FIELD).unwrap_or_default().to_owned();
     let request = OverrideRequest::new(schedules, date, note);
     let run = move |mode| async move { overrides::add_override(ops, &actor, mode, request).await };
-    let refill = |status, message: String| override_again(&page, date, &fields, status, message);
+    let refill = |status, refused| override_again(&page, date, &fields, status, refused);
     let done = back.clone();
     Ok(act_or_form(&page, &action, &fields, run, move |_| done, refill).await)
 }
 
-/// The override form again, on a page of its own, with what was posted and why it was refused.
-async fn override_again(page: &Page, date: Date, typed: &Fields, status: StatusCode, refused: String) -> Response {
+/// The override form again, on a page of its own, with what was posted and why it was `refused` when
+/// it was.
+async fn override_again(
+    page: &Page,
+    date: Date,
+    typed: &Fields,
+    status: StatusCode,
+    refused: Option<String>,
+) -> Response {
     let cursor = typed.get(CURSOR);
     let listed = PageRequest { limit: None, cursor: cursor.map(str::to_owned) };
     let days = match calendar::schedules(page.ops(), Some(date), &listed).await {
@@ -402,11 +427,12 @@ async fn override_again(page: &Page, date: Date, typed: &Fields, status: StatusC
     let runs = days.iter().filter(|day| matches!(day.day, ScheduleDayState::Runs { .. }));
     // A chosen schedule stays on the form whatever the list holds now.
     let schedules: BTreeSet<&str> = runs.map(|day| day.schedule.as_str()).chain(typed.all(SCHEDULE_FIELD)).collect();
-    page.render(
+    let title = format!("Turn {date} off");
+    page.titled(title.as_str()).render(
         status,
         html! {
-            (heading(page.clock(), &format!("Turn {date} off"), None))
-            (refusal(&refused))
+            (heading(page.clock(), &title, None))
+            (refusal(refused.as_deref()))
             (override_form(page.session(), date, &schedules, cursor, typed, Some(&day_address(date))))
         },
     )
@@ -417,17 +443,21 @@ async fn remove_override(ctx: PageCtx, Path(raw_id): Path<String>, fields: Field
     let id: i64 = page.parse_path(&raw_id)?;
     let (ops, actor) = (page.ops(), page.session().actor());
     let back = back_to(&fields);
-    let title = format!("Remove override {id}?");
+    // A confirm goes straight on, and shows a refusal with its way back.
+    let effect = if fields.get(CONFIRM_FIELD) == Some("yes") {
+        String::new()
+    } else {
+        let shown = overrides::an_override(ops, id).await.map_err(|error| page.err(error))?;
+        format!("Would remove the override, restoring {}'s usual times on {}.", shown.schedule, shown.date)
+    };
     let action = Action {
-        title: &title,
+        title: "Remove the override?",
         subtitle: None,
         confirm: "Remove the override",
         tone: Tone::Primary,
-        back: &back,
         note: Note::Absent,
     };
-    let effect = "Would remove the override, restoring the schedule's usual times on its date.".to_owned();
     let run = move || async move { overrides::remove_override(ops, &actor, id).await };
     let done = back.clone();
-    Ok(confirm_then_act(&page, &action, &fields, effect, run, move |_| done).await)
+    Ok(confirm_then_act(&page, &action, &back, &fields, effect, run, move |_| done).await)
 }

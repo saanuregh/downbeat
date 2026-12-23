@@ -8,11 +8,13 @@
 //!    nothing, and the page shows what it would do (its `effects`, and any `false_conditions`);
 //!    [`confirm_then_act`] shows the page's own sentence instead. Either way the page has a form
 //!    that posts the same fields again with `confirm=yes`, a note field when the action takes one,
-//!    and a Back link.
+//!    and Back.
 //! 2. With `confirm=yes`, the operation runs (with [`Mode::Apply`]) and the browser is sent on
 //!    (`303 See Other`) to the address `done` gives for its result.
-//! 3. When the operation refuses or fails, the page shows why, with the Back link; with
-//!    [`act_or_form`], the action's own form shows again instead, with why and what was typed.
+//! 3. When the operation refuses or fails, the page shows why, with Back.
+//!
+//! An action posted from a form a person types into uses [`act_or_form`], where a refusal and Back
+//! both show that form again with what was typed.
 
 use std::future::Future;
 
@@ -28,6 +30,8 @@ use crate::operations::{Acted, Error, Mode};
 
 /// The field that says the person confirmed what the preview showed.
 pub(crate) const CONFIRM_FIELD: &str = "confirm";
+/// The field the preview's Back button posts, to see the action's form again.
+const BACK_FIELD: &str = "back";
 /// The field holding the note an action keeps in the audit.
 pub(crate) const NOTE_FIELD: &str = "note";
 
@@ -41,8 +45,6 @@ pub(crate) struct Action<'a> {
     /// The confirm button's label, such as "Cancel the run".
     pub(crate) confirm: &'a str,
     pub(crate) tone: Tone,
-    /// Where Back goes: the page the action was started from.
-    pub(crate) back: &'a str,
     pub(crate) note: Note,
 }
 
@@ -65,10 +67,12 @@ pub(crate) enum Note {
 }
 
 /// Runs the action's preview or, confirmed, the action itself; see the module's description.
-/// `run` calls the operation in the mode it is given; `done` says where to go after it applied.
+/// `back` is where Back goes, the page the action was started from; `run` calls the operation in
+/// the mode it is given; `done` says where to go after it applied.
 pub(crate) async fn act<T, Run, Fut, Done>(
     page: &Page,
     action: &Action<'_>,
+    back: &str,
     fields: &Fields,
     run: Run,
     done: Done,
@@ -80,12 +84,12 @@ where
 {
     match moved_on(fields, run, done).await {
         Ok(moved) => moved,
-        Err(shown) => render_action(page, action, fields, shown),
+        Err(shown) => render_action(page, action, Some(back), fields, shown),
     }
 }
 
-/// As [`act`], for an action posted from a form a person types into: a refusal shows that form
-/// again, as `form` renders it from the refusal's status and sentence, so nothing typed is lost.
+/// As [`act`], for an action posted from a form a person types into: a refusal and Back show that
+/// form again, as `form` renders it with a status and a refusal's sentence, so nothing typed is lost.
 pub(crate) async fn act_or_form<T, Run, Fut, Done, Form, FormFut>(
     page: &Page,
     action: &Action<'_>,
@@ -98,13 +102,16 @@ where
     Run: FnOnce(Mode) -> Fut,
     Fut: Future<Output = Result<Acted<T>, Error>>,
     Done: FnOnce(T) -> String,
-    Form: FnOnce(StatusCode, String) -> FormFut,
+    Form: FnOnce(StatusCode, Option<String>) -> FormFut,
     FormFut: Future<Output = Response>,
 {
+    if fields.get(BACK_FIELD).is_some() {
+        return form(StatusCode::OK, None).await;
+    }
     match moved_on(fields, run, done).await {
         Ok(moved) => moved,
-        Err(Shown::Refused(status, message)) => form(status, message).await,
-        Err(shown) => render_action(page, action, fields, shown),
+        Err(Shown::Refused(status, message)) => form(status, Some(message)).await,
+        Err(shown) => render_action(page, action, None, fields, shown),
     }
 }
 
@@ -126,11 +133,13 @@ where
     }
 }
 
-/// Why a form's action was refused, above the form shown again.
-pub(crate) fn refusal(message: &str) -> maud::Markup {
+/// Why a form's action was refused, when it was, above the form shown again.
+pub(crate) fn refusal(message: Option<&str>) -> maud::Markup {
     html! {
-        div.panel.failed data-test="refused" {
-            p { (message) }
+        @if let Some(message) = message {
+            div.panel.failed data-test="refused" {
+                p { (message) }
+            }
         }
     }
 }
@@ -140,6 +149,7 @@ pub(crate) fn refusal(message: &str) -> maud::Markup {
 pub(crate) async fn confirm_then_act<T, Run, Fut, Done>(
     page: &Page,
     action: &Action<'_>,
+    back: &str,
     fields: &Fields,
     effect: String,
     run: Run,
@@ -158,7 +168,7 @@ where
     } else {
         Shown::Preview { effects: vec![effect], false_conditions: Vec::new() }
     };
-    render_action(page, action, fields, shown)
+    render_action(page, action, Some(back), fields, shown)
 }
 
 fn refused(error: &Error) -> Shown {
@@ -166,8 +176,9 @@ fn refused(error: &Error) -> Shown {
     Shown::Refused(status, message)
 }
 
-/// The action's page: what it would do with the confirm form, or why it was refused.
-fn render_action(page: &Page, action: &Action<'_>, fields: &Fields, shown: Shown) -> Response {
+/// The action's page: what it would do with the confirm form, or why it was refused. Back leads to
+/// `back`, or without one posts the fields back to the action's form.
+fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &Fields, shown: Shown) -> Response {
     let button = match action.tone {
         Tone::Primary => "primary",
         Tone::Danger => "danger",
@@ -180,6 +191,13 @@ fn render_action(page: &Page, action: &Action<'_>, fields: &Fields, shown: Shown
     let status = match &shown {
         Shown::Preview { .. } => StatusCode::OK,
         Shown::Refused(status, _) => *status,
+    };
+    let back = html! {
+        @match back {
+            Some(back) => { a.button href=(back) data-test="back" { "Back" } }
+            // Without `formnovalidate` the browser would ask for a required note before going back.
+            None => { button name=(BACK_FIELD) value="yes" formnovalidate data-test="back" { "Back" } }
+        }
     };
     let body = html! {
         (heading(page.clock(), action.title, action.subtitle))
@@ -205,7 +223,6 @@ fn render_action(page: &Page, action: &Action<'_>, fields: &Fields, shown: Shown
                             input type="hidden" name=(name) value=(value);
                         }
                         (csrf_field(page.session()))
-                        input type="hidden" name=(CONFIRM_FIELD) value="yes";
                         @if action.note != Note::Absent {
                             label for="note" { "Note (kept in the audit)" }
                             input
@@ -217,8 +234,10 @@ fn render_action(page: &Page, action: &Action<'_>, fields: &Fields, shown: Shown
                                 required[action.note == Note::Required];
                         }
                         div.actions {
-                            button class=(button) data-test="confirm" { (action.confirm) }
-                            a.button href=(action.back) data-test="back" { "Back" }
+                            // The button carries the field, so that Back never confirms, even when a server
+                            // that does not know its field answers it, as in a rolling deploy.
+                            button class=(button) name=(CONFIRM_FIELD) value="yes" data-test="confirm" { (action.confirm) }
+                            (back)
                         }
                     }
                 }
@@ -226,12 +245,12 @@ fn render_action(page: &Page, action: &Action<'_>, fields: &Fields, shown: Shown
             Shown::Refused(_, message) => {
                 div.panel.failed data-test="refused" {
                     p { (message) }
-                    a.button href=(action.back) data-test="back" { "Back" }
+                    (back)
                 }
             }
         }
     };
-    page.render(status, body)
+    page.titled(action.title).render(status, body)
 }
 
 /// What the page shows instead of moving on.

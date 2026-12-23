@@ -11,6 +11,7 @@ use super::Fields;
 use super::input::{
     self, Current, Field, FieldError, FieldErrors, Kind, input_from_form, input_from_json_box, local_date_time,
 };
+use crate::console::components::{error_id, field_error};
 use crate::rpc::types::TaskView;
 use crate::task::Shape;
 use crate::zone::IanaZone;
@@ -153,12 +154,11 @@ pub(crate) fn shape_controls(form: &ShapeForm, errors: &FieldErrors, zone: &Iana
                     rows="4"
                     data-test=(json_id.as_str())
                     aria-invalid=[json_error.is_some().then_some("true")]
+                    aria-describedby=[json_error.is_some().then(|| error_id(&json_id))]
                 {
                     (text)
                 }
-                @if let Some(error) = json_error {
-                    p.field-error data-test="field-error" { (error) }
-                }
+                (field_error(&json_id, json_error))
             }
             Controls::Fields(fields) => {
                 @for field in fields {
@@ -174,13 +174,13 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
     let name = format!("{}{}", side.prefix(), field.name);
     let words = field.type_words();
     let invalid = error.is_some().then_some("true");
+    let described_by = error.is_some().then(|| error_id(&id));
+    let described_by = described_by.as_deref();
     let notes = html! {
         @if let Some(description) = &field.description {
             p.hint { (description.as_str()) }
         }
-        @if let Some(error) = error {
-            p.field-error data-test="field-error" { (error) }
-        }
+        (field_error(&id, error))
     };
     let text = match &field.current {
         Current::Text(text) if field.kind == Kind::DateTime => local_date_time(text, zone),
@@ -194,7 +194,7 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
                 Current::Text(_) | Current::Unset => None,
             };
             return html! {
-                fieldset.choices id=(id.as_str()) {
+                fieldset.choices id=(id.as_str()) aria-describedby=[described_by] {
                     legend { (field.name.as_str()) " " span.muted { (words) } }
                     @if picked.is_some() {
                         input type="hidden" name=(name.as_str()) value="";
@@ -227,14 +227,14 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
         },
         // A checkbox cannot say "unset", so an optional yes or no is a choice of three.
         Kind::Boolean => html! {
-            select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
+            select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] aria-describedby=[described_by] {
                 @for (value, label) in [("", "—"), ("true", "yes"), ("false", "no")] {
                     option value=(value) selected[text == value] { (label) }
                 }
             }
         },
         Kind::Choice(values) => html! {
-            select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] {
+            select id=(id.as_str()) name=(name.as_str()) data-test=(id.as_str()) aria-invalid=[invalid] aria-describedby=[described_by] {
                 @if !field.required || text.is_empty() {
                     option value="" { "—" }
                 }
@@ -244,11 +244,11 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
             }
         },
         Kind::Json(_) => html! {
-            textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(id.as_str()) aria-invalid=[invalid] {
+            textarea id=(id.as_str()) name=(name.as_str()) rows="3" data-test=(id.as_str()) aria-invalid=[invalid] aria-describedby=[described_by] {
                 (text)
             }
         },
-        kind => text_control(kind, &id, &name, &text, invalid),
+        kind => text_control(kind, &id, &name, &text, described_by),
     };
     html! {
         label for=(id.as_str()) { (field.name.as_str()) " " span.muted { (words) } }
@@ -257,8 +257,9 @@ fn control(side: Side, field: &Field, error: Option<FieldError>, zone: &IanaZone
     }
 }
 
-/// A one-line control: a date, a time, a date and time, or text.
-fn text_control(kind: &Kind, id: &str, name: &str, text: &str, invalid: Option<&str>) -> Markup {
+/// A one-line control: a date, a time, a date and time, or text; `described_by` is the id of its
+/// error, if it has one.
+fn text_control(kind: &Kind, id: &str, name: &str, text: &str, described_by: Option<&str>) -> Markup {
     // A browser's date and time control holds milliseconds at most, so a finer time is shown as
     // text, which reads back the same.
     let fraction = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
@@ -274,7 +275,15 @@ fn text_control(kind: &Kind, id: &str, name: &str, text: &str, invalid: Option<&
         _ => None,
     };
     html! {
-        input id=(id) type=(control) name=(name) value=(text) step=[step] data-test=(id) aria-invalid=[invalid];
+        input
+            id=(id)
+            type=(control)
+            name=(name)
+            value=(text)
+            step=[step]
+            data-test=(id)
+            aria-invalid=[described_by.is_some().then_some("true")]
+            aria-describedby=[described_by];
     }
 }
 
@@ -313,8 +322,10 @@ mod tests {
         let errors = FieldErrors(vec![("holidays_of".to_owned(), FieldError::ChooseOne)]);
         let rendered = shape_controls(&picked, &errors, &IanaZone::UTC).into_string();
         assert!(
-            rendered.contains(r#"<fieldset class="choices" id="input-holidays_of">"#),
-            "no aria-invalid on fieldset: {rendered}"
+            rendered.contains(
+                r#"<fieldset class="choices" id="input-holidays_of" aria-describedby="input-holidays_of-error">"#
+            ),
+            "described by its error, with no aria-invalid: {rendered}"
         );
         assert!(rendered.contains(r#"<input type="hidden" name="input.holidays_of" value="">"#), "{rendered}");
         assert!(
@@ -323,7 +334,10 @@ mod tests {
             ),
             "{rendered}"
         );
-        assert!(rendered.contains(r#"<p class="field-error" data-test="field-error">"#), "{rendered}");
+        assert!(
+            rendered.contains(r#"<p class="field-error" id="input-holidays_of-error" data-test="field-error">"#),
+            "{rendered}"
+        );
         assert!(rendered.ends_with("</fieldset>"), "hint and error stay inside fieldset: {rendered}");
     }
 }

@@ -19,22 +19,28 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
     let (_app, console) = local_console(&database).await;
 
     let screens = [
-        ("/".to_owned(), "Overview"),
-        ("/tasks".to_owned(), "Tasks"),
-        ("/tasks/echo".to_owned(), "Tasks"),
-        ("/runs".to_owned(), "Runs"),
-        (format!("/runs/{run}"), "Runs"),
-        (format!("/chains/{chain}"), "Runs"),
-        ("/pipelines".to_owned(), "Pipelines"),
-        ("/pipelines/basics".to_owned(), "Pipelines"),
-        ("/queues".to_owned(), "Queues"),
-        ("/calendar".to_owned(), "Calendar"),
-        ("/report".to_owned(), "Report"),
-        ("/audit".to_owned(), "Audit"),
+        ("/".to_owned(), "Overview", "Overview"),
+        ("/tasks".to_owned(), "Tasks", "Tasks"),
+        ("/tasks/echo".to_owned(), "Tasks", "echo"),
+        ("/tasks/echo/start".to_owned(), "Tasks", "Start echo"),
+        ("/tasks/dated/backfill".to_owned(), "Tasks", "Backfill dated"),
+        ("/pauses/task/echo".to_owned(), "Tasks", "Pause task echo"),
+        ("/runs".to_owned(), "Runs", "Runs"),
+        (format!("/runs/{run}"), "Runs", "echo · run "),
+        (format!("/chains/{chain}"), "Runs", "Chain "),
+        ("/pipelines".to_owned(), "Pipelines", "Pipelines"),
+        ("/pipelines/basics".to_owned(), "Pipelines", "basics"),
+        ("/queues".to_owned(), "Queues", "Queues"),
+        ("/calendar".to_owned(), "Calendar", "Calendar"),
+        ("/report".to_owned(), "Report", "Report"),
+        ("/audit".to_owned(), "Audit", "Audit"),
     ];
-    for (path, section) in screens {
+    for (path, section, title) in screens {
         let page = console.page(&path).await;
-        assert_eq!(page.title(), format!("{section} · downbeat"), "{path}");
+        // The tab is named as its page is, so tabs on two tasks tell apart.
+        let title_shown = page.title();
+        assert!(title_shown.starts_with(title) && title_shown.ends_with(" · downbeat"), "{path}: {title_shown}");
+        assert_eq!(Some(title_shown.trim_end_matches(" · downbeat")), page.text("heading").as_deref(), "{path}");
         assert!(page.text("heading").is_some_and(|heading| !heading.is_empty()), "{path} has a heading");
         assert!(page.text("subtitle").unwrap().ends_with("times in UTC"), "{path} names the zone of its times");
         assert!(page.attribute("a.brand > svg.mark", "viewBox").is_some(), "{path} shows the logo");
@@ -65,6 +71,7 @@ async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
         let page = console.get(path).await;
         assert_eq!(page.status, 404, "{path}");
         assert_eq!(page.text("heading").as_deref(), Some("Page not found"), "{path}");
+        assert_eq!(page.title(), "Page not found · downbeat", "{path}");
         assert!(page.text("person").is_some(), "{path} is shown in the frame");
     }
 }
@@ -102,6 +109,12 @@ async fn every_answer_carries_a_strict_content_policy() {
     let keys_js = reqwest::get(format!("{}{keys}", console.base)).await.unwrap();
     assert_eq!(keys_js.headers()["cache-control"], "public, max-age=31536000, immutable");
     assert!(keys_js.text().await.unwrap().contains("palette-items"), "the console keyboard script");
+    // In a rolling deploy an old server may be asked for a new page's script; were its answer kept,
+    // the browser would run the old script under the new address for a year.
+    for address in ["/assets/live.js?v=0123456789abcdef", "/assets/live.js"] {
+        let other = reqwest::get(format!("{}{address}", console.base)).await.unwrap();
+        assert_eq!((other.status().as_u16(), &other.headers()["cache-control"]), (200, &"no-store".parse().unwrap()));
+    }
     // Read as text: the parsed page keeps a template's content out of its tree.
     let frame = reqwest::get(format!("{}/", console.base)).await.unwrap().text().await.unwrap();
     assert!(

@@ -90,7 +90,7 @@ td a.mono {
 }
 
 /* Times and counts read as one value. */
-td.nowrap {
+.nowrap {
   white-space: nowrap;
 }
 

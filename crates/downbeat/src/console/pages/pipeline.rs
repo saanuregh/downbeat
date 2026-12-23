@@ -32,7 +32,7 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
     };
     let mut chains: Vec<_> = view.recent_chains.iter().collect();
     chains.sort_by_key(|chain| std::cmp::Reverse(chain.started_at));
-    page.ok(html! {
+    page.titled(view.name.as_str()).ok(html! {
         (heading(clock, &view.name, Some("Each task's status is from the newest chain that ran it")))
         h2 { "Tasks and links" }
         (data_table("pipeline-tasks", view.tasks.len(), "No tasks.", html! {

@@ -31,6 +31,16 @@ pub(crate) async fn backfills(
     Ok(page_of(items, size, |backfill| backfill.backfill_id.to_string()))
 }
 
+/// One backfill of `task`, by id.
+#[cfg(feature = "console")]
+pub(crate) async fn backfill(ops: &Operations, task: &str, id: i64) -> Result<BackfillView, Error> {
+    // The newest one of the task at or before `id`.
+    let row = backfills::page(&ops.pool, Some(task), Some(id.saturating_add(1)), 1).await?.pop();
+    row.filter(|row| row.backfill_id == id)
+        .map(backfill_view)
+        .ok_or_else(|| Error::NotFound(format!("there is no backfill {id} of {task}")))
+}
+
 fn backfill_view(row: BackfillRow) -> BackfillView {
     BackfillView {
         backfill_id: row.backfill_id,
@@ -139,7 +149,7 @@ pub(crate) async fn start_backfill(
     let mut transaction = ops.pool.begin().await?;
     let id = backfills::create(&mut transaction, &backfill).await.map_err(|error| match &error {
         sqlx::Error::Database(database) if database.constraint() == Some("backfill_once") => already_running(),
-        _ => Error::Database(error),
+        _ => error.into(),
     })?;
     audit::record(
         &mut transaction,

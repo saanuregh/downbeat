@@ -83,20 +83,24 @@ impl Row {
             task: entry.task,
             schedule: entry.schedule,
             run: entry.run_id.map(|id| (format!("/runs/{id}"), format!("run {}", crate::reasons::short(id)))),
-            detail: detail_text(&entry.detail),
+            detail: detail_text(&entry.detail, clock),
         }
     }
 }
 
-/// An entry's detail as short text: `key: value` pairs for an object, its JSON otherwise.
-fn detail_text(detail: &Value) -> String {
+/// An entry's detail as short text: `key: value` pairs for an object, a pause's end in the page's
+/// zone; its JSON otherwise.
+fn detail_text(detail: &Value, clock: Clock<'_>) -> String {
     match detail {
         Value::Null => String::new(),
         Value::Object(pairs) => pairs
             .iter()
             .filter(|(_, value)| !value.is_null())
             .map(|(key, value)| match value {
-                Value::String(text) => format!("{}: {text}", humanize(key)),
+                Value::String(text) => match text.parse() {
+                    Ok(until) if key == "until" => format!("until: {}", clock.full(until)),
+                    _ => format!("{}: {text}", humanize(key)),
+                },
                 other => format!("{}: {other}", humanize(key)),
             })
             .collect::<Vec<_>>()
@@ -109,11 +113,15 @@ fn detail_text(detail: &Value) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::detail_text;
+    use super::{Clock, Value};
+    use crate::zone::IanaZone;
 
     #[test]
     fn a_detail_reads_as_its_pairs() {
+        let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+        let detail_text = |detail: &Value| super::detail_text(detail, Clock::new(&kolkata));
         assert_eq!(detail_text(&json!({ "note": "holiday", "until": null })), "note: holiday");
+        assert_eq!(detail_text(&json!({ "until": "2030-01-07T04:30:00Z" })), "until: 2030-01-07 10:00:00");
         assert_eq!(detail_text(&json!({ "date": "2030-01-07", "count": 2 })), "count: 2 · date: 2030-01-07");
         assert_eq!(detail_text(&json!(null)), "");
         assert_eq!(detail_text(&json!([1])), "[1]");

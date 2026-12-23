@@ -70,8 +70,8 @@ Setting `DOWNBEAT_CONSOLE_URL` enables the web console with OpenID Connect sign-
   servers behind the same console URL.
 - `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in (optional
   `DOWNBEAT_GROUPS_CLAIM`, by default `groups`; `DOWNBEAT_SESSION_IDLE_HOURS`, 1; and
-  `DOWNBEAT_SESSION_ABSOLUTE_HOURS`, 3, which is also how long someone removed at the provider may keep
-  access).
+  `DOWNBEAT_SESSION_ABSOLUTE_HOURS`, 3, or the idle hours when those are more, which is also how long
+  someone removed at the provider may keep access).
 
 Every sign-in asks the provider to show its account chooser (`prompt=select_account`), so a browser
 already signed in to the provider is not signed in to the console without asking.

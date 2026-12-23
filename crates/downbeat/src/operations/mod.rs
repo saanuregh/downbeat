@@ -134,7 +134,21 @@ pub(crate) enum Error {
     #[error("a rule of the product failed, not the request: {0}")]
     RuleFailed(String),
     #[error("the server's database failed")]
-    Database(#[from] sqlx::Error),
+    Database(#[source] sqlx::Error),
+}
+
+impl From<sqlx::Error> for Error {
+    /// A value from the request that Postgres cannot hold is bad input: a date or time outside its
+    /// range (22008), or a NUL character in a text (22021). Trying again would not mend it.
+    fn from(error: sqlx::Error) -> Error {
+        match &error {
+            sqlx::Error::Database(refused) if matches!(refused.code().as_deref(), Some("22008" | "22021")) => {
+                tracing::warn!(%error, "the database refused a value of a request");
+                Error::BadInput(format!("the database cannot hold a value of the request: {}", refused.message()))
+            }
+            _ => Error::Database(error),
+        }
+    }
 }
 
 /// The most items one page returns.

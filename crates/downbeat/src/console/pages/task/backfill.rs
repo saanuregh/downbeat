@@ -2,31 +2,34 @@
 //! input every date's run takes (filled from the first schedule's input now), and whether to go on
 //! past a failed date. It posts to `POST /tasks/{name}/backfill`, which shows the form again with
 //! each field's error or why the backfill was refused, or the preview, then starts the backfill on
-//! confirm and goes back to the task's page.
+//! confirm and goes back to the task's page. `POST /tasks/{name}/backfills/{id}/cancel` previews and,
+//! confirmed, cancels a running one.
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::Path;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use maud::{Markup, html};
 use serde_json::Value;
 
 use super::start::check;
 use super::task_path;
-use crate::console::components::{csrf_field, heading};
-use crate::console::forms::action::{Action, Note, Tone, act_or_form, refusal};
+use crate::console::components::{csrf_field, error_id, field_error, heading};
+use crate::console::forms::action::{Action, Note, Tone, act_or_form, confirm_then_act, refusal};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, shape_controls};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::backfills::start_backfill;
+use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, start_backfill};
 use crate::operations::{schedules, tasks};
 use crate::rpc::types::{BackfillRequest, TaskView};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
-    router.route("/tasks/{name}/backfill", get(backfill_form).post(backfill))
+    router
+        .route("/tasks/{name}/backfill", get(backfill_form).post(backfill))
+        .route("/tasks/{name}/backfills/{id}/cancel", post(cancel))
 }
 
 const FROM: &str = "from";
@@ -73,8 +76,13 @@ impl Range {
     }
 }
 
+/// The backfill form's heading.
+fn title(name: &str) -> String {
+    format!("Backfill {name}")
+}
+
 async fn backfill_form(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
-    let page = ctx.section(Section::Tasks);
+    let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
     let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
         .map_err(|error| page.err(error))?;
@@ -87,7 +95,7 @@ async fn backfill_form(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
 }
 
 async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
-    let page = ctx.section(Section::Tasks);
+    let page = ctx.section(Section::Tasks).titled(title(&name));
     let (ops, zone) = (page.ops(), page.zone());
     let task = tasks::task(ops, &name).await.map_err(|error| page.err(error))?;
     let form = ShapeForm::input(&task, None);
@@ -104,20 +112,16 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
     };
     let actor = page.session().actor();
     let title = format!("Backfill {name}?");
-    let back = task_path(&name);
-    let again = format!("{back}/backfill");
     let action = Action {
         title: &title,
         subtitle: None,
         confirm: "Start the backfill",
         tone: Tone::Primary,
-        back: &again,
         note: Note::Absent,
     };
-    let done = back.clone();
-    let refill = |status, message: String| {
+    let refill = |status, refused: Option<String>| {
         let form = form.refilled(&fields);
-        let shown = backfill_page(&page, &task, &form, &FieldErrors::default(), &range, None, Some(&message));
+        let shown = backfill_page(&page, &task, &form, &FieldErrors::default(), &range, None, refused.as_deref());
         std::future::ready(page.render(status, shown))
     };
     Ok(act_or_form(
@@ -125,10 +129,31 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
         &action,
         &fields,
         move |mode| async move { start_backfill(ops, &actor, mode, request).await },
-        move |_| done,
+        |_| task_path(&name),
         refill,
     )
     .await)
+}
+
+/// Says what cancelling the backfill does, then on confirm cancels it.
+async fn cancel(ctx: PageCtx, Path((name, raw_id)): Path<(String, String)>, fields: Fields) -> PageResult {
+    let page = ctx.section(Section::Tasks);
+    let id: i64 = page.parse_path(&raw_id)?;
+    let (ops, actor) = (page.ops(), page.session().actor());
+    let shown = stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?;
+    let (title, back) = (format!("Cancel backfill {id}?"), task_path(&name));
+    let subtitle = format!("{name}, {} to {}", shown.from, shown.to);
+    let action = Action {
+        title: &title,
+        subtitle: Some(&subtitle),
+        confirm: "Cancel the backfill",
+        tone: Tone::Danger,
+        note: Note::Absent,
+    };
+    let effect =
+        "Would stop the backfill and cancel the date it is running now. Dates that already ran stay as they are.";
+    let run = || async move { cancel_backfill(ops, &actor, id).await };
+    Ok(confirm_then_act(&page, &action, &back, &fields, effect.to_owned(), run, |_| back.clone()).await)
 }
 
 fn backfill_page(
@@ -141,16 +166,12 @@ fn backfill_page(
     refused: Option<&str>,
 ) -> Markup {
     let path = task_path(&task.name);
-    let title = format!("Backfill {}", task.name);
     let passed_over = task.dates.as_ref().map(|rule| format!(" Dates {rule} turns off are passed over."));
-    let (from_error, to_error) =
-        (errors.of(FROM).map(|error| error.to_string()), errors.of(TO).map(|error| error.to_string()));
+    let (from_error, to_error) = (errors.of(FROM), errors.of(TO));
     let takes_input = !form.is_empty();
     html! {
-        (heading(page.clock(), &title, None))
-        @if let Some(refused) = refused {
-            (refusal(refused))
-        }
+        (heading(page.clock(), &title(&task.name), None))
+        (refusal(refused))
         form.panel method="post" action=(format!("{path}/backfill")) data-test="backfill-form" {
             (csrf_field(page.session()))
             p.muted {
@@ -167,10 +188,9 @@ fn backfill_page(
                 name=(FROM)
                 value=(range.from.as_str())
                 data-test="from"
-                aria-invalid=[from_error.is_some().then_some("true")];
-            @if let Some(error) = from_error {
-                p.field-error data-test="field-error" { (error) }
-            }
+                aria-invalid=[from_error.is_some().then_some("true")]
+                aria-describedby=[from_error.is_some().then(|| error_id("from"))];
+            (field_error("from", from_error))
             label for="to" { "Last date" }
             input
                 id="to"
@@ -178,10 +198,9 @@ fn backfill_page(
                 name=(TO)
                 value=(range.to.as_str())
                 data-test="to"
-                aria-invalid=[to_error.is_some().then_some("true")];
-            @if let Some(error) = to_error {
-                p.field-error data-test="field-error" { (error) }
-            }
+                aria-invalid=[to_error.is_some().then_some("true")]
+                aria-describedby=[to_error.is_some().then(|| error_id("to"))];
+            (field_error("to", to_error))
             @if takes_input {
                 h2 { "Input, the same for every date" }
                 @if let Some(filled_from) = filled_from {

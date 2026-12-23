@@ -28,8 +28,9 @@ use crate::operations::Actor;
 
 /// The session cookie's name, before any prefix.
 pub(super) const SESSION: &str = "downbeat_session";
-/// The sign-in-in-progress cookie's name, before any prefix.
-pub(super) const SIGN_IN: &str = "downbeat_sign_in";
+/// What starts the name of a sign-in-in-progress cookie, before any prefix; the sign-in's `state`
+/// ends it, so sign-ins in two windows of one browser each have their own.
+pub(super) const SIGN_IN: &str = "downbeat_sign_in_";
 /// How old, in seconds, a session's `last_used_at` may get before a request sends the cookie again.
 const RENEW_AFTER: i64 = 60;
 /// The form field every POST to a console page carries the session's CSRF token in.
@@ -137,6 +138,13 @@ pub(super) fn open<T: DeserializeOwned>(headers: &HeaderMap, key: &Key, config: 
     serde_json::from_str(cookie.value()).ok()
 }
 
+/// The names, before any prefix, of the request's cookies that start with `base`.
+pub(super) fn names_starting(headers: &HeaderMap, config: &Config, base: &str) -> Vec<String> {
+    let start = cookie_name(config, base);
+    let names = read_jar(headers);
+    names.iter().filter_map(|cookie| Some(format!("{base}{}", cookie.name().strip_prefix(&start)?))).collect()
+}
+
 /// A `Set-Cookie` header sealing `value` into cookie `base` for `max_age` seconds.
 pub(super) fn seal_header(key: &Key, config: &Config, base: &str, value: &impl Serialize, max_age: i64) -> HeaderValue {
     let json = serde_json::to_string(value).expect("a cookie's fields serialise");
@@ -177,8 +185,8 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
             else {
                 let target = sign_in_address(request.method(), request.uri());
                 // A live section's refresh would follow a redirect in the background, and sign-in
-                // would then replace the sign-in cookie of one in progress in another tab; the
-                // script instead loads this address as the whole page.
+                // would then leave a sign-in cookie nobody uses at every refresh; the script
+                // instead loads this address as the whole page.
                 if partial {
                     let header = HeaderValue::from_str(&target).expect("sign-in target is valid ASCII");
                     return ([(REDIRECT_HEADER, header)], "").into_response();
@@ -216,7 +224,7 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
 
 /// The session the request carries, within its limits, returning a renewed `Set-Cookie` header
 /// when `renew` is true and `last_used_at` is a minute old.
-fn current_session(
+pub(super) fn current_session(
     headers: &HeaderMap,
     key: &Key,
     config: &Config,
