@@ -116,7 +116,7 @@ fn base_cookie(config: &Config, base: &str, value: String) -> CookieBuilder<'sta
         .same_site(SameSite::Lax)
 }
 
-fn read_jar(headers: &HeaderMap) -> CookieJar {
+pub(super) fn read_jar(headers: &HeaderMap) -> CookieJar {
     let mut jar = CookieJar::new();
     for header in headers.get_all(header::COOKIE) {
         if let Ok(raw) = header.to_str() {

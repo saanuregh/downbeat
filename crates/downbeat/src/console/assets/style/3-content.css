@@ -328,10 +328,6 @@ td .lead .summary {
   margin-right: var(--space-2);
 }
 
-.status-card .live {
-  margin-left: var(--space-1);
-}
-
 .status-card .actions {
   margin: 0;
 }

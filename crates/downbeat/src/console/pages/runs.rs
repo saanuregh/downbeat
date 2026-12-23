@@ -1,6 +1,5 @@
 //! Runs, filtered and paged in the database. The filters and the page live in the address, so a
-//! view can be shared and Back returns to the page before. The list refreshes itself while it
-//! shows a queued or running run.
+//! view can be shared and Back returns to the page before.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -13,9 +12,9 @@ use url::form_urlencoded;
 
 use super::humanize;
 use crate::console::components::{
-    CURSOR, Clock, breakable, data_table, heading, live, live_mark, pager, path_segment, status_badge, took,
+    CURSOR, Clock, breakable, data_table, heading, live, pager, path_segment, status_badge, took,
 };
-use crate::console::forms::{parse_date, wall_time, wall_time_in_zone};
+use crate::console::forms::{parse_date, refuse_nul, wall_time, wall_time_in_zone};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 use crate::reasons;
@@ -38,14 +37,13 @@ async fn list(ctx: PageCtx) -> PageResult {
     let filters = Filters::parse(query);
     let runs_query = filters.runs_query(page.zone()).map_err(|error| page.err(error))?;
     let runs_page = runs::runs(page.ops(), &runs_query).await.map_err(|error| page.err(error))?;
-    let unfinished = runs_page.items.iter().any(|run| run.status.is_unfinished());
     let next_cursor = runs_page.next_cursor;
     let items = runs_page.items;
     page.ok(html! {
         (heading(page.clock(), "Runs", None))
         (filter_form(&filters, page.zone()))
-        (live(page.address(), "runs", unfinished, html! {
-            h2 { "Runs" (live_mark(unfinished)) }
+        (live(page.address(), "runs", html! {
+            h2 { "Runs" }
             (run_table(page.clock(), &items, true, "No runs match these filters."))
             (pager(page.address(), CURSOR, next_cursor.as_deref()))
         }))
@@ -171,6 +169,7 @@ impl Filters {
     /// The operation's query for these filters; times are read in `zone`. A date is used only
     /// with a task, since each task has its own dates.
     fn runs_query(&self, zone: &IanaZone) -> Result<RunsQuery, Error> {
+        refuse_nul(self.0.iter().map(|(_, value)| value.as_str()))?;
         let mut query = RunsQuery::new().limit(PAGE_SIZE);
         if let Some(task) = self.get("task") {
             query = query.task(task);
@@ -398,7 +397,9 @@ mod tests {
 
     #[test]
     fn a_word_outside_its_set_is_refused() {
-        for address in ["status=faild", "why=failed_because%3Anope", "why=nope", "input=day", "from=yesterday"] {
+        for address in
+            ["status=faild", "why=failed_because%3Anope", "why=nope", "input=day", "from=yesterday", "queue=%00"]
+        {
             assert!(Filters::parse(address).runs_query(&IanaZone::UTC).is_err(), "{address}");
         }
     }

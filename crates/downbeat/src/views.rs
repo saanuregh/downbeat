@@ -240,6 +240,7 @@ pub(crate) fn summary(row: &RunRow) -> RunSummary {
         status: row.status,
         reason: row.reason.clone().unwrap_or_default(),
         at: row.finished_at.unwrap_or(row.created_at),
+        started_at: row.started_at,
         needs_attention: facts.needs_attention(),
     }
 }

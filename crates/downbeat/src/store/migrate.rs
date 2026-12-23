@@ -14,13 +14,21 @@ struct Migration {
     breaking: bool,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 2,
-    name: "one_run_table",
-    sql: include_str!("../../migrations/0002_one_run_table.sql"),
-    // 0.1 and 0.2 know only version 1, which this replaces, so they must stop at this one.
-    breaking: true,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 2,
+        name: "one_run_table",
+        sql: include_str!("../../migrations/0002_one_run_table.sql"),
+        // 0.1 and 0.2 know only version 1, which this replaces, so they must stop at this one.
+        breaking: true,
+    },
+    Migration {
+        version: 3,
+        name: "audit_at",
+        sql: include_str!("../../migrations/0003_audit_at.sql"),
+        breaking: false,
+    },
+];
 
 /// Arbitrary, fixed: the advisory lock that serialises migrations across processes.
 const MIGRATION_LOCK: i64 = 0x646f_776e_6265_6174; // "downbeat"

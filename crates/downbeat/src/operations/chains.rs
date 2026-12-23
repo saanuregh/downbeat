@@ -163,6 +163,7 @@ fn summary(run: &RunInChain) -> RunSummary {
         status: run.status,
         reason: run.reason.clone(),
         at: run.at,
+        started_at: run.started_at,
         needs_attention: !run.unfinished && facts.needs_attention(),
     }
 }

@@ -174,6 +174,11 @@ pub struct RunSummary {
     /// When it finished; for an unfinished run, when it was created; for a scheduled start that
     /// joined another run, or found its work already done, when that was recorded.
     pub at: Timestamp,
+    /// When its function was first called, so a finished run took from then to `at`; null for a run
+    /// that has not started and for a start that made no run. Absent from servers before it was
+    /// added, which read as null.
+    #[serde(default)]
+    pub started_at: Option<Timestamp>,
     /// Whether the run needs attention, by [`RunView::needs_attention`]; false for an unfinished
     /// run and a start that made no run. Absent from servers before it was added, which read as
     /// false.

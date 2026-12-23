@@ -155,8 +155,22 @@ label.choice {
   cursor: pointer;
 }
 
-label.choice input[type="checkbox"] {
+label.choice :is(input[type="checkbox"], input[type="radio"]) {
   margin: 0;
+  accent-color: var(--text);
+}
+
+/* A choice with a field of its own, which shows once it is chosen; its room is always kept. A
+   half-typed value keeps showing, because the browser refuses the form over it and has to say where. */
+.another {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.another:not(:has(input[type="radio"]:checked)) > input:valid {
+  visibility: hidden;
 }
 
 input[aria-invalid="true"],

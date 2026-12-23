@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use maud::html;
 
 use super::pipelines::latest_statuses;
-use crate::console::components::{data_table, heading, path_segment, status_badge};
+use crate::console::components::{data_table, heading, live, path_segment, status_badge};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::pipelines;
 use crate::rpc::types::ChainSummary;
@@ -34,57 +34,59 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
     chains.sort_by_key(|chain| std::cmp::Reverse(chain.started_at));
     page.titled(view.name.as_str()).ok(html! {
         (heading(clock, &view.name, Some("Each task's status is from the newest chain that ran it")))
-        h2 { "Tasks and links" }
-        (data_table("pipeline-tasks", view.tasks.len(), "No tasks.", html! {
-            tr { th { "Task" } th { "Runs" } th { "Schedules" } th { "Latest status" } }
-            @for node in &view.tasks {
-                tr data-test="pipeline-task" {
-                    td { a href=(format!("/tasks/{}", path_segment(&node.task))) data-test="task" { (node.task) } }
-                    td data-test="link" {
-                        @if node.links.is_empty() {
-                            span.muted { "first" }
-                        }
-                        @for (number, each) in node.links.iter().enumerate() {
-                            @if number > 0 { "; or " }
-                            "after all of "
-                            @for (index, parent) in each.parents.iter().enumerate() {
-                                @if index > 0 { ", " }
-                                a href=(format!("/tasks/{}", path_segment(parent))) { (parent) }
+        (live(page.address(), "pipeline", html! {
+            h2 { "Tasks and links" }
+            (data_table("pipeline-tasks", view.tasks.len(), "No tasks.", html! {
+                tr { th { "Task" } th { "Runs" } th { "Schedules" } th { "Latest status" } }
+                @for node in &view.tasks {
+                    tr data-test="pipeline-task" {
+                        td { a href=(format!("/tasks/{}", path_segment(&node.task))) id=(format!("task-{}", path_segment(&node.task))) data-test="task" { (node.task) } }
+                        td data-test="link" {
+                            @if node.links.is_empty() {
+                                span.muted { "first" }
                             }
-                            @if let Some(when) = &each.when {
-                                " when " span.mono { (when) }
+                            @for (number, each) in node.links.iter().enumerate() {
+                                @if number > 0 { "; or " }
+                                "after all of "
+                                @for (index, parent) in each.parents.iter().enumerate() {
+                                    @if index > 0 { ", " }
+                                    a href=(format!("/tasks/{}", path_segment(parent))) id=(format!("link-{}-{number}-{}", path_segment(&node.task), path_segment(parent))) { (parent) }
+                                }
+                                @if let Some(when) = &each.when {
+                                    " when " span.mono { (when) }
+                                }
                             }
                         }
-                    }
-                    td { (node.schedules.join(", ")) }
-                    td {
-                        @if let Some(status) = statuses.get(&node.task) {
-                            (status_badge(*status, None))
-                        } @else {
-                            span.muted { "—" }
+                        td { (node.schedules.join(", ")) }
+                        td {
+                            @if let Some(status) = statuses.get(&node.task) {
+                                (status_badge(*status, None))
+                            } @else {
+                                span.muted { "—" }
+                            }
                         }
                     }
                 }
-            }
-        }))
-        h2 { "Recent chains" }
-        (data_table("chains", chains.len(), "No chains yet.", html! {
-            tr { th { "Began" } th { "First task" } th { "Tasks" } th { "Chain" } }
-            @for chain in &chains {
-                tr data-test="chain" {
-                    td { (clock.short(chain.started_at, now)) }
-                    td { (chain.first_task) }
-                    td {
-                        @for (task, status) in steps(chain) {
-                            (task) " " (status_badge(status, None)) " "
+            }))
+            h2 { "Recent chains" }
+            (data_table("chains", chains.len(), "No chains yet.", html! {
+                tr { th { "Began" } th { "First task" } th { "Tasks" } th { "Chain" } }
+                @for chain in &chains {
+                    tr data-test="chain" {
+                        td { (clock.short(chain.started_at, now)) }
+                        td { (chain.first_task) }
+                        td {
+                            @for (task, status) in steps(chain) {
+                                (task) " " (status_badge(status, None)) " "
+                            }
+                            @if chain.cancelled {
+                                span.badge.neutral { "chain cancelled" }
+                            }
                         }
-                        @if chain.cancelled {
-                            span.badge.neutral { "chain cancelled" }
-                        }
+                        td { a.mono href=(format!("/chains/{}", chain.chain_id)) id=(format!("chain-{}", chain.chain_id)) { (crate::reasons::short(chain.chain_id)) } }
                     }
-                    td { a.mono href=(format!("/chains/{}", chain.chain_id)) { (crate::reasons::short(chain.chain_id)) } }
                 }
-            }
+            }))
         }))
     })
 }

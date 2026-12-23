@@ -96,11 +96,30 @@ async fn migrate_refuses_a_schema_with_a_newer_breaking_migration() {
     assert!(error.to_string().contains("deploy a newer build"), "{error}");
 }
 
+#[tokio::test]
+async fn migrating_a_schema_of_0_6_adds_the_index_on_the_audits_time() {
+    let database = Database::fresh().await;
+    sqlx::raw_sql("DROP INDEX downbeat.audit_at; DELETE FROM downbeat.migration WHERE version = 3")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let error = InAppClient::connect(definition_with_manual_migrations, &database.url).await.err().unwrap();
+    assert!(matches!(error, Error::OlderSchema { found: 2, .. }), "{error}");
+
+    downbeat::migrate(&database.url).await.unwrap();
+    let added: bool = sqlx::query_scalar("SELECT to_regclass('downbeat.audit_at') IS NOT NULL")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(added);
+    InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
+}
+
 // 0.2 and older made schema version 1, and its tables are not these.
 #[tokio::test]
 async fn a_schema_made_by_0_2_or_older_is_refused_by_migrate_and_at_start() {
     let database = Database::fresh().await;
-    sqlx::query("UPDATE downbeat.migration SET version = 1, name = 'initial', breaking = false")
+    sqlx::query("UPDATE downbeat.migration SET version = 1, name = 'initial', breaking = false WHERE version = 2")
         .execute(&database.pool)
         .await
         .unwrap();

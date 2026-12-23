@@ -13,7 +13,7 @@ use maud::html;
 use serde::Deserialize;
 
 use super::says_more;
-use crate::console::components::{breakable, data_table, heading, path_segment, status_badge};
+use crate::console::components::{breakable, data_table, heading, live, path_segment, status_badge};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::tasks::tasks as all_tasks;
 use crate::rpc::types::TaskView;
@@ -43,14 +43,14 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
             }
             button { "Find" }
         }
-        (data_table("tasks", shown.len(), empty, html! {
+        (live(page.address(), "tasks-list", data_table("tasks", shown.len(), empty, html! {
             tr { th { "Task" } th { "Last run" } th { "Next" } th { "Pipeline" } th { "Queue" } }
             @for task in &shown {
                 tr data-test="task-row" {
                     td.text {
                         // One line: the name, its flags, then as much of the summary as fits.
                         div.lead {
-                            a href=(format!("/tasks/{}", path_segment(&task.name))) data-test="task-name" {
+                            a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("task-{}", path_segment(&task.name))) data-test="task-name" {
                                 (breakable(&task.name))
                             }
                             @if let Some(off) = task.off.as_deref() {
@@ -86,11 +86,11 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
                             None => { span.muted { "Not scheduled" } }
                         }
                     }
-                    td { a href=(format!("/pipelines/{}", path_segment(&task.pipeline))) { (task.pipeline.as_str()) } }
+                    td { a href=(format!("/pipelines/{}", path_segment(&task.pipeline))) id=(format!("pipeline-of-{}", path_segment(&task.name))) { (task.pipeline.as_str()) } }
                     td { (task.queue.as_str()) }
                 }
             }
-        }))
+        })))
     })
 }
 

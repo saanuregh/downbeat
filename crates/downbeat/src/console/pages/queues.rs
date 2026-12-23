@@ -9,9 +9,7 @@ use maud::html;
 
 use super::humanize;
 use super::pause::pause_path;
-use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, live_mark, path_segment, with_query,
-};
+use crate::console::components::{Clock, csrf_field, data_table, duration, heading, live, path_segment, with_query};
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::pauses;
 use crate::operations::{Error, Operations};
@@ -28,23 +26,22 @@ async fn queues(ctx: PageCtx) -> PageResult {
     let ops = page.ops();
     let (found, everything) = tokio::try_join!(crate::operations::queues::queues(ops), pause_of_everything(ops))
         .map_err(|error| page.err(error))?;
-    let unfinished = found.iter().any(|queue| queue.queued > 0 || queue.running > 0);
     let clock = page.clock();
     let everything = everything.map(|pause| everything_paused(&pause, clock));
     let everything_path = pause_path(PauseKind::All, PauseKind::EVERYTHING);
     page.ok(html! {
         (heading(clock, "Queues", Some("What waits on each queue, and why")))
-        div.actions {
-            @if everything.is_some() {
-                form.inline method="post" action=(format!("{everything_path}/resume")) {
-                    (csrf_field(page.session()))
-                    button data-test="resume-everything" { "Resume everything" }
+        (live(page.address(), "queues", html! {
+            div.actions {
+                @if everything.is_some() {
+                    form.inline method="post" action=(format!("{everything_path}/resume")) {
+                        (csrf_field(page.session()))
+                        button id="everything-resume" data-test="resume-everything" { "Resume everything" }
+                    }
+                } @else {
+                    a.button href=(everything_path) id="everything-pause" data-test="pause-everything" { "Pause everything…" }
                 }
-            } @else {
-                a.button href=(everything_path) data-test="pause-everything" { "Pause everything…" }
             }
-        }
-        (live(page.address(), "queues", unfinished, html! {
             @if let Some(everything) = everything {
                 p.message.paused data-test="paused-everything" { (everything) }
             }
@@ -57,7 +54,6 @@ async fn queues(ctx: PageCtx) -> PageResult {
                     div.section-head {
                         h2 {
                             span data-test="name" { (queue.name) }
-                            (live_mark(queue.queued > 0 || queue.running > 0))
                         }
                         div.actions {
                             @if queue.paused.is_some() {
