@@ -3,7 +3,7 @@
 use crate::support;
 
 use downbeat_e2e::*;
-use support::{ALL_DELIVERED, Database, SOON, age_every_chain, eventually, finished, started_app};
+use support::{ALL_DELIVERED, Database, SOON, age_every_chain, chain_of, eventually, finished, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -64,12 +64,7 @@ async fn a_change_committed_between_pruning_s_two_steps_keeps_the_chain() {
     eventually(&database.pool, ALL_DELIVERED, SOON).await;
     app.stop();
     age_every_chain(&database).await;
-    let old: Uuid =
-        sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
-            .bind(runs[0])
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let old = chain_of(&database, runs[0]).await;
 
     // Between taking the locks and removing, another connection commits a change that makes the
     // old chain one that may not go: a delivery its first run still owes.

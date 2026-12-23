@@ -5,7 +5,7 @@ use crate::support;
 
 use super::chains;
 
-use downbeat::{InAppClient, measure};
+use downbeat::measure;
 use downbeat_e2e::{definition, *};
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
@@ -70,12 +70,12 @@ async fn old_chains_go_unless_they_are_unfinished_awaiting_a_callback_or_a_lates
 #[tokio::test]
 async fn the_latest_success_kept_is_the_one_overdue_checks_read() {
     let database = Database::fresh().await;
-    let runs = successes_in_their_own_chains(&database, 2).await;
-    let [marked, older] = [chain_of(&database, runs[0]).await, chain_of(&database, runs[1]).await];
+    let marked = finished_chain(&database.pool, "basics", "echo", &[2], false).await;
+    let older = finished_chain(&database.pool, "basics", "echo", &[1], false).await;
     sqlx::query(
-        "UPDATE downbeat.run SET marked_by = 'alice', marked_at = now() + interval '1 minute' WHERE run_id = $1",
+        "UPDATE downbeat.run SET marked_by = 'alice', marked_at = now() + interval '1 minute' WHERE chain_id = $1",
     )
-    .bind(runs[0])
+    .bind(marked)
     .execute(&database.pool)
     .await
     .unwrap();
@@ -92,10 +92,10 @@ async fn the_latest_success_kept_is_the_one_overdue_checks_read() {
 #[tokio::test]
 async fn a_dry_run_that_ended_last_does_not_replace_the_latest_success() {
     let database = Database::fresh().await;
-    let runs = successes_in_their_own_chains(&database, 2).await;
-    let [real, dry] = [chain_of(&database, runs[0]).await, chain_of(&database, runs[1]).await];
-    sqlx::query("UPDATE downbeat.run SET dry_run = true WHERE run_id = $1")
-        .bind(runs[1])
+    let real = finished_chain(&database.pool, "basics", "echo", &[2], false).await;
+    let dry = finished_chain(&database.pool, "basics", "echo", &[1], false).await;
+    sqlx::query("UPDATE downbeat.run SET dry_run = true WHERE chain_id = $1")
+        .bind(dry)
         .execute(&database.pool)
         .await
         .unwrap();
@@ -107,27 +107,6 @@ async fn a_dry_run_that_ended_last_does_not_replace_the_latest_success() {
         sqlx::query_scalar("SELECT chain_id FROM downbeat.chain").fetch_all(&database.pool).await.unwrap();
     assert!(kept.contains(&real), "the last real success stays");
     assert!(!kept.contains(&dry), "the dry run goes");
-}
-
-/// Runs `child_pid`, which starts nothing after it, `count` times one after the other, so each
-/// chain holds one succeeded run, and waits until every callback is delivered.
-async fn successes_in_their_own_chains(database: &Database, count: i64) -> Vec<Uuid> {
-    let client = InAppClient::connect(definition, &database.url).await.unwrap();
-    let app = App::start(database);
-    let mut runs = Vec::new();
-    for n in 1..=count {
-        let run = client.start(child_pid, Number { n }).await.unwrap().run_id();
-        finished(&database.pool, run, SOON).await;
-        runs.push(run);
-    }
-    eventually(
-        &database.pool,
-        "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL) AND NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)",
-        SOON,
-    )
-    .await;
-    app.stop();
-    runs
 }
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {

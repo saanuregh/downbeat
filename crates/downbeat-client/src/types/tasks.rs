@@ -67,8 +67,7 @@ pub struct TaskView {
     /// its latest run that is not a dry run. Empty otherwise, and for a task that is off.
     pub recent_dates: Vec<RecentDate>,
     /// Why the task is off in this deployment (`.off_if(condition, reason)`), so every start is
-    /// refused and its schedules never fire; null when it is on. Absent from an older server, which read as on.
-    #[serde(default)]
+    /// refused and its schedules never fire; null when it is on.
     pub off: Option<String>,
 }
 
@@ -103,9 +102,7 @@ pub struct PipelineNode {
     pub parents: Vec<String>,
     /// The names of its schedules.
     pub schedules: Vec<String>,
-    /// Its links, in the order written: `.after(…)`, then each `.or_after(…)`. Absent from servers
-    /// before it was added, which read as none.
-    #[serde(default)]
+    /// Its links, in the order written: `.after(…)`, then each `.or_after(…)`.
     pub links: Vec<LinkView>,
 }
 

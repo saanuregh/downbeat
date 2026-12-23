@@ -8,10 +8,6 @@ use crate::store::audit::{self, StoredEvent};
 use crate::store::history::{self, Watched};
 
 pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    overdue_tasks(pool, registry).await
-}
-
-async fn overdue_tasks(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
     let watched: Vec<Watched> = registry.tasks.values().filter_map(RegisteredTask::watched).collect();
     let waits = history::waits_for_success(pool, &watched).await?;
     let all_tasks: Vec<&RegisteredTask> = registry.tasks.values().collect();

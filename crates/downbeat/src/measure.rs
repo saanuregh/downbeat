@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::definition::Definition;
 use crate::registry::Registry;
 use crate::server::decisions::Decisions;
-use crate::store::claim::{self, Counts, Held, Requeue, Requeued};
+use crate::store::claim::{self, Held, Requeue, Requeued};
 use crate::store::ending::{self, Ending};
 use crate::store::runs;
 
@@ -107,16 +107,7 @@ pub async fn heartbeat(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<
 /// Sends a claimed run back to the queue, as a worker does when its function is not ready. False
 /// when the run had changed hands.
 pub async fn requeue(pool: &PgPool, run_id: Uuid, fence: i64) -> sqlx::Result<bool> {
-    let requeue = Requeue {
-        delay: Duration::ZERO,
-        until: None,
-        park: false,
-        because: QueuedBecause::NotReady,
-        reason: "Not ready.".to_owned(),
-        counts: Counts::Neither,
-        call: None,
-        claimed_run_at: None,
-    };
+    let requeue = Requeue::new(QueuedBecause::NotReady, "Not ready.".to_owned());
     Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
 }
 
@@ -131,13 +122,8 @@ pub async fn requeue_waiting_for_task(
 ) -> sqlx::Result<bool> {
     let requeue = Requeue {
         delay: crate::task_waits::LOOK_EVERY,
-        until: None,
-        park: false,
-        because: QueuedBecause::WaitingForTask,
-        reason: "Waiting for a task.".to_owned(),
-        counts: Counts::Neither,
-        call: None,
         claimed_run_at: Some(claimed_run_at),
+        ..Requeue::new(QueuedBecause::WaitingForTask, "Waiting for a task.".to_owned())
     };
     Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
 }

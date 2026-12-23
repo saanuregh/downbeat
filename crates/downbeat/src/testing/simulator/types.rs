@@ -199,7 +199,6 @@ pub(super) struct SimRun {
     pub(super) turn_key: Option<String>,
     pub(super) joins_queued_work: bool,
     pub(super) timeout_override: Option<crate::store::runs::Timeout>,
-    pub(super) seq: u64,
     pub(super) waiting_turn_blocked: bool,
 }
 

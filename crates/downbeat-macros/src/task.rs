@@ -56,7 +56,14 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         )]),
     );
 
-    let marker_impls = marker_impls(handle, &conditions, signature.dry_run);
+    // The marker trait `.dry_run()` on a typed start and `TestRun` ask for.
+    let supports_dry_run = signature.dry_run.then(|| {
+        quote! {
+            #(#conditions)*
+            #[allow(deprecated)]
+            impl ::downbeat::SupportsDryRun for #handle {}
+        }
+    });
     let erased = function_parts(&function, &signature, &input_type, output_type);
     let runs_with = runs_with(handle, signature.state.as_ref());
     let parents = parents_impl(handle, &conditions, output_type, &name);
@@ -114,7 +121,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
 
         #parents
 
-        #marker_impls
+        #supports_dry_run
     })
 }
 
@@ -163,19 +170,6 @@ fn is_unit_type(ty: &Type) -> bool {
     }
 }
 
-/// The marker trait `.dry_run()` on a typed start and `TestRun` ask for: `SupportsDryRun`, for a
-/// task whose function takes `dry_run: DryRun`.
-fn marker_impls(handle: &syn::Ident, conditions: &[&syn::Attribute], supports_dry_run: bool) -> TokenStream {
-    let dry_run = supports_dry_run.then(|| {
-        quote! {
-            #(#conditions)*
-            #[allow(deprecated)]
-            impl ::downbeat::SupportsDryRun for #handle {}
-        }
-    });
-    quote! { #dry_run }
-}
-
 // Where a task's `run: Run`, `date: ForDate` and `dry_run: DryRun` go, said wherever another place
 // is used.
 const RUN_PLACE: &str = "a task takes `run: Run` first, by value, and only when it uses it";
@@ -194,7 +188,7 @@ fn function_signature(function: &ItemFn) -> syn::Result<Signature> {
     let reads_date = parameters.next_if(|parameter| is_by_value(parameter, "ForDate")).is_some();
     let dry_run = parameters.next_if(|parameter| is_by_value(parameter, "DryRun")).is_some();
     let (input, state) = input_and_state(parameters)?;
-    let output = result_output(&function.sig.output, "TaskResult")?;
+    let output = result_output(&function.sig.output)?;
     Ok(Signature { takes_run, reads_date, dry_run, input, state, output })
 }
 
@@ -288,17 +282,17 @@ fn runs_with(handle: &syn::Ident, state: Option<&Type>) -> TokenStream {
     }
 }
 
-/// `Out` from a return type written as `Wrapper<Out>`.
-fn result_output(output: &ReturnType, wrapper: &str) -> syn::Result<Type> {
-    let message = format!("the function must return `{wrapper}<Output>`");
+/// `Out` from a return type written as `TaskResult<Out>`.
+fn result_output(output: &ReturnType) -> syn::Result<Type> {
+    let message = "the function must return `TaskResult<Output>`";
     let ReturnType::Type(_, ty) = output else {
         return Err(syn::Error::new_spanned(output, message));
     };
     let Type::Path(path) = &**ty else {
         return Err(syn::Error::new_spanned(ty, message));
     };
-    let segment = path.path.segments.last().ok_or_else(|| syn::Error::new_spanned(ty, &message))?;
-    if segment.ident != wrapper {
+    let segment = path.path.segments.last().ok_or_else(|| syn::Error::new_spanned(ty, message))?;
+    if segment.ident != "TaskResult" {
         return Err(syn::Error::new_spanned(ty, message));
     }
     match &segment.arguments {

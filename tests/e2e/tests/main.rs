@@ -20,6 +20,5 @@ mod rpc;
 mod same_work;
 mod schedules;
 mod sign_in;
-mod starting;
 mod views;
 mod watching;

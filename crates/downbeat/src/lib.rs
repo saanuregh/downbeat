@@ -137,7 +137,7 @@ pub fn child_process<S>(definition: fn() -> Definition<S>) -> Option<std::proces
 /// older than 16, or a migration fails.
 pub async fn migrate(database: impl Into<Postgres>) -> std::result::Result<(), Error> {
     let options = database.into().connect_options_here()?;
-    store::Store::connect(options, 1, Migrations::Automatic).await.map(|_| ())
+    store::connect(options, 1, Migrations::Automatic).await.map(|_| ())
 }
 
 /// Everything a product's task and pipeline code uses, in one import.

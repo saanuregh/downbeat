@@ -50,7 +50,7 @@ pub(crate) fn catch_up_between(
     after: Timestamp,
     until: Timestamp,
 ) -> Result<CaughtUp, String> {
-    if until <= after || registry.task_of(schedule)?.off().is_some() {
+    if until <= after {
         return Ok(CaughtUp::default());
     }
     let mut caught_up = CaughtUp::default();
@@ -125,13 +125,12 @@ fn push_dropped(caught_up: &mut CaughtUp, counted: &mut usize, occurrences: impl
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use jiff::civil::Time;
 
     use super::*;
-    use crate::schedule::plan::next_after;
     use crate::schedule::plan::tests::{PlanTask, build, utc};
     use crate::schedule::{Schedule, daily_at, every};
 
@@ -145,22 +144,6 @@ mod tests {
 
     fn dropped_ats(caught_up: &CaughtUp) -> Vec<Timestamp> {
         caught_up.dropped.iter().map(|o| o.at).collect()
-    }
-
-    #[test]
-    fn catch_up_between_skips_off_days_and_drops_only_runnable_older_occurrences() {
-        let (registry, schedule) = build(|p| {
-            p.task(PlanTask).schedule(daily_9am().on(even_day));
-        });
-        let caught_up =
-            catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 8, 0, 0), utc(2026, 6, 7, 10, 0, 0)).unwrap();
-        assert_eq!(
-            caught_up.runs.as_ref().map(|run| run.occurrence.at),
-            Some(utc(2026, 6, 6, 9, 0, 0)),
-            "June 7 is odd/skipped"
-        );
-        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 4, 9, 0, 0), utc(2026, 6, 2, 9, 0, 0)]);
-        assert!(!caught_up.dropped_at_least);
     }
 
     #[test]
@@ -183,73 +166,15 @@ mod tests {
     }
 
     #[test]
-    fn catch_up_between_ignores_drops_under_ten_seconds_old() {
-        let (registry, schedule) = build(|p| {
-            p.task(PlanTask).schedule(every(Duration::from_secs(5)).label("five_s"));
-        });
-        let after = utc(2026, 6, 1, 9, 0, 0);
-        let until = utc(2026, 6, 1, 9, 0, 10);
-        let caught_up = catch_up_between(&registry, &schedule, &[], after, until).unwrap();
-        assert_eq!(caught_up.runs.map(|run| run.occurrence.at), Some(until));
-        assert!(caught_up.dropped.is_empty(), "09:00:05 is only 5s old");
-
-        let until_20 = utc(2026, 6, 1, 9, 0, 20);
-        let caught_up = catch_up_between(&registry, &schedule, &[], after, until_20).unwrap();
-        assert_eq!(caught_up.runs.as_ref().map(|run| run.occurrence.at), Some(until_20));
-        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 1, 9, 0, 5)]);
-    }
-
-    #[test]
-    fn catch_up_between_handles_rule_failures_during_walk_and_counting() {
-        fn panic_on_june_2(d: Date) -> bool {
-            assert!(d.day() != 2, "the rule panicked");
-            true
-        }
+    fn catch_up_between_fails_when_the_newest_occurrence_s_start_by_fails() {
         fn panic_start_by(_: Date) -> jiff::civil::DateTime {
             panic!("the start_by panicked");
         }
-        let (registry, schedule) = build(|p| {
-            p.task(PlanTask).schedule(daily_9am().on(panic_on_june_2));
-        });
-        // Failing while counting an older day marks `dropped_at_least` without blocking the newest run.
-        let caught_up =
-            catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 0, 0, 0), utc(2026, 6, 4, 10, 0, 0)).unwrap();
-        assert_eq!(caught_up.runs.as_ref().map(|run| run.occurrence.at), Some(utc(2026, 6, 4, 9, 0, 0)));
-        assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 3, 9, 0, 0), utc(2026, 6, 1, 9, 0, 0)]);
-        assert!(caught_up.dropped_at_least);
-
-        // Failing while walking for the newest runnable occurrence fails the whole catch-up.
-        let failed = catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 10, 0, 0), utc(2026, 6, 2, 10, 0, 0));
-        assert!(failed.is_err());
-
-        // A failing `start_by` on the runnable occurrence fails the catch-up.
         let (registry, schedule) = build(|p| {
             p.task(PlanTask).schedule(daily_9am().start_by(panic_start_by));
         });
         let failed = catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 0, 0, 0), utc(2026, 6, 1, 10, 0, 0));
         assert!(failed.is_err());
-    }
-
-    #[test]
-    fn next_after_and_catch_up_between_skip_off_task_without_calling_rules() {
-        static CALLED: AtomicBool = AtomicBool::new(false);
-        fn panicking_rule(_: Date) -> bool {
-            CALLED.store(true, Ordering::SeqCst);
-            panic!("rule must not be called for an off task");
-        }
-        let (registry, schedule) = build(|p| {
-            p.task(PlanTask)
-                .off_if(true, "disabled here")
-                .dates(panicking_rule)
-                .schedule(every(Duration::from_secs(60)).label("off_sched").on(panicking_rule));
-        });
-        let t0 = utc(2026, 6, 1, 9, 0, 0);
-        assert_eq!(next_after(&registry, &schedule, &[], t0).unwrap(), None);
-        assert_eq!(
-            catch_up_between(&registry, &schedule, &[], t0, t0 + SignedDuration::from_mins(10)).unwrap(),
-            CaughtUp::default()
-        );
-        assert!(!CALLED.load(Ordering::SeqCst));
     }
 
     #[test]

@@ -85,8 +85,7 @@ pub struct RunView {
     /// The date the run is for.
     pub for_date: Date,
     /// Set on an expired run whose task's entry or schedule says `.expire_quietly()`: it needs no
-    /// attention. Absent from servers before it was added, which read as false.
-    #[serde(default)]
+    /// attention.
     pub expired_quietly: bool,
     /// Only in the detail view.
     /// Absent otherwise.
@@ -141,9 +140,7 @@ pub struct RunDetail {
     pub parents: Vec<Uuid>,
     /// The runs that follow it in its chain.
     pub children: Vec<Uuid>,
-    /// The backfill whose chain the run is in; null when no backfill started its chain. Absent
-    /// from servers before it was added, which read as null.
-    #[serde(default)]
+    /// The backfill whose chain the run is in; null when no backfill started its chain.
     pub backfill_id: Option<i64>,
 }
 
@@ -177,12 +174,9 @@ pub struct RunSummary {
     /// When its function was first called, so a finished run took from then to `at`; null for a run
     /// that has not started and for a start that made no run. Absent from servers before it was
     /// added, which read as null.
-    #[serde(default)]
     pub started_at: Option<Timestamp>,
     /// Whether the run needs attention, by [`RunView::needs_attention`]; false for an unfinished
-    /// run and a start that made no run. Absent from servers before it was added, which read as
-    /// false.
-    #[serde(default)]
+    /// run and a start that made no run.
     pub needs_attention: bool,
 }
 

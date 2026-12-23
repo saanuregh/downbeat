@@ -125,18 +125,12 @@ pub(crate) async fn run_once(
     dry_run: bool,
     ignore_conditions: bool,
 ) -> Result<ExitCode, ProcessError> {
-    let task = found.spec.name;
     crate::starting::refuse_off(found)?;
     crate::starting::refuse_dry_run(found, dry_run).map_err(ProcessError::Refused)?;
-    let input: Value = match input {
-        Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
-        None => Value::Null,
-    };
-    let input = (found.spec.input_ops.normalize)(input, true)
-        .map_err(|error| crate::Error::input(format!("the input does not fit {task}: {error}")))?;
+    let input = crate::cli::read_input(found, input.unwrap_or("null"))?;
     let date = registry
         .start_date(found, date, Some(&input), Timestamp::now())
-        .map_err(|error| crate::Error::Dates { task: task.to_owned(), error })?;
+        .map_err(|error| crate::Error::Dates { task: found.spec.name.to_owned(), error })?;
     if !ignore_conditions && let Some(stopped) = stopped_by_task_rules(registry, found, date, &input) {
         return Ok(print_outcome(&stopped));
     }

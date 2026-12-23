@@ -75,20 +75,16 @@ pub(crate) struct Console {
     /// The definition's zone: the console shows every time in it.
     pub(crate) zone: IanaZone,
     pub(crate) access: Access,
-    pub(crate) cookie_key: cookie::Key,
 }
 
 /// The console with these settings, or for `DOWNBEAT_LOCAL` when `None`: discovers the identity
 /// provider, and returns the console as an axum [`Router`] to merge.
 pub(crate) async fn service(config: Option<Config>, operations: Operations, zone: IanaZone) -> Result<Router, Error> {
-    let (access, cookie_key) = match config {
-        Some(config) => {
-            let key = config.cookie_key.clone();
-            (Access::SignIn(Box::new(sign_in::Provider::discover(config).await?)), key)
-        }
-        None => (Access::Local { csrf_token: session::random_token() }, cookie::Key::generate()),
+    let access = match config {
+        Some(config) => Access::SignIn(Box::new(sign_in::Provider::discover(config).await?)),
+        None => Access::Local { csrf_token: session::random_token() },
     };
-    Ok(router(Arc::new(Console { operations, zone, access, cookie_key })))
+    Ok(router(Arc::new(Console { operations, zone, access })))
 }
 
 fn router(state: Arc<Console>) -> Router {
@@ -208,12 +204,6 @@ impl Page {
     #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn ok(&self, body: Html) -> PageResult {
         Ok(self.render(StatusCode::OK, body))
-    }
-
-    /// Renders `body` inside the console's shell with `status`.
-    #[allow(clippy::unnecessary_wraps)]
-    pub(crate) fn status(&self, status: StatusCode, body: Html) -> PageResult {
-        Ok(self.render(status, body))
     }
 
     /// Renders `body` directly into a [`Response`] inside the console's shell.

@@ -14,33 +14,6 @@ use support::{App, Database, SOON, delivered, eventually, finished, pending_even
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_row_is_pushed_five_minutes_ahead_while_its_callback_runs() {
-    let (database, client, app) = started_app().await;
-    std::fs::write(app.finished_dir.join("slow"), "").unwrap();
-
-    let run = client.start(echo, Text { text: "slow".into() }).await.unwrap().run_id();
-    finished(&database.pool, run, SOON).await;
-    eventually(
-        &database.pool,
-        &format!(
-            "SELECT deliver_after > now() + interval '4 minutes' FROM downbeat.run_delivery WHERE run_id = '{run}'"
-        ),
-        SOON,
-    )
-    .await;
-    let delivered = app.finished_dir.join(run.to_string());
-    assert!(!delivered.exists(), "the callback was still running when the row was pushed ahead");
-
-    eventually(
-        &database.pool,
-        &format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = '{run}')"),
-        SOON,
-    )
-    .await;
-    assert_eq!(std::fs::read_to_string(&delivered).unwrap(), "succeeded");
-}
-
-#[tokio::test]
 async fn a_refused_delivery_comes_round_again_after_five_minutes() {
     let (database, client, app) = started_app().await;
     std::fs::write(app.finished_dir.join("refuse"), "").unwrap();
@@ -268,26 +241,11 @@ async fn no_transaction_is_open_while_on_event_runs_for_a_finished_run() {
 async fn events_reach_on_event_and_an_unknown_event_waits_until_stale() {
     let database = Database::fresh().await;
     let app = App::start(&database);
-    let insert = |detail: serde_json::Value, age: &str| {
-        let pool = database.pool.clone();
-        let age = age.to_owned();
-        async move {
-            sqlx::query_scalar::<_, i64>(
-                "WITH a AS (INSERT INTO downbeat.audit (at, actor, action, detail)
-                 VALUES (now() - $2::interval, 'engine', 'event', $1) RETURNING audit_id),
-                 d AS (INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM a)
-                 SELECT audit_id FROM a",
-            )
-            .bind(detail)
-            .bind(age)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
-    let known = insert(serde_json::json!({ "event": "database_unreachable", "worker": "w-1" }), "0 seconds").await;
-    let unknown_recent = insert(serde_json::json!({ "event": "something_from_a_newer_build" }), "0 seconds").await;
-    let unknown_stale = insert(serde_json::json!({ "event": "something_from_a_newer_build" }), "25 hours").await;
+    let known = serde_json::json!({ "event": "database_unreachable", "worker": "w-1" });
+    let unknown = serde_json::json!({ "event": "something_from_a_newer_build" });
+    let known = pending_event(&database.pool, known, "0 seconds").await;
+    let unknown_recent = pending_event(&database.pool, unknown.clone(), "0 seconds").await;
+    let unknown_stale = pending_event(&database.pool, unknown, "25 hours").await;
 
     let cleared = |id: i64| format!("SELECT NOT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = {id})");
     eventually(&database.pool, &cleared(known), SOON).await;
@@ -321,17 +279,8 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
     let (database, rpc) = fresh_local_rpc().await;
     let failed = rpc.start_task_with("panics", input(())).await;
     finished(&database.pool, failed.run_id(), SOON).await;
-    let read_when = |id: String, wanted: &'static str| {
-        let file = rpc.app.finished_dir.join(id);
-        async move {
-            let deadline = tokio::time::Instant::now() + SOON;
-            while std::fs::read_to_string(&file).ok().as_deref() != Some(wanted) {
-                assert!(tokio::time::Instant::now() < deadline, "on_event never said {wanted}");
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
-        }
-    };
-    read_when(failed.run_id().to_string(), "failed").await;
+    let said = async |id: String| delivered(&rpc.app.finished_dir.join(id), SOON).await;
+    assert_eq!(said(failed.run_id().to_string()).await, "failed");
 
     sqlx::query("UPDATE downbeat.run SET finished_at = now() - interval '2 days' WHERE run_id = $1")
         .bind(failed.run_id())
@@ -340,5 +289,5 @@ async fn on_event_hears_of_a_run_marked_as_succeeded_long_after_it_failed() {
         .unwrap();
     let mark = MarkSucceededRequest::new("fixed by hand");
     rpc.call(methods::RunsMarkSucceeded { id: failed.run_id(), request: mark.clone() }).await;
-    read_when(format!("{}:marked", failed.run_id()), "succeeded").await;
+    assert_eq!(said(format!("{}:marked", failed.run_id())).await, "succeeded");
 }

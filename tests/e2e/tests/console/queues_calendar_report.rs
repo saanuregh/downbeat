@@ -6,7 +6,7 @@
 use super::calendar::texts;
 use crate::support;
 
-use support::{Database, Ended, ended_yesterday, fresh_local_console, local_console, seed_queued, utc_today};
+use support::{Database, Ended, ended_yesterday, fresh_local_console, local_console, seed_queued, snapshot, utc_today};
 
 /// The stand-in person `DOWNBEAT_LOCAL` acts as.
 const PERSON: &str = "local@localhost";
@@ -23,15 +23,6 @@ async fn last_audit(database: &Database) -> (String, String) {
     .fetch_one(&database.pool)
     .await
     .unwrap()
-}
-
-/// How many rows the tables an action could write hold, to show a preview wrote none.
-async fn written(database: &Database) -> (i64, i64, i64) {
-    (
-        count(database, "SELECT count(*) FROM downbeat.audit").await,
-        count(database, "SELECT count(*) FROM downbeat.pause").await,
-        count(database, "SELECT count(*) FROM downbeat.schedule_override").await,
-    )
 }
 
 #[tokio::test]
@@ -154,7 +145,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     assert!(console.page("/pauses/all/all").await.text("pause-form").is_some());
 
     let fields = [("note", "disk maintenance"), ("until_resumed", "true")];
-    let before = written(&database).await;
+    let before = snapshot(&database).await;
     let preview = console.preview("/pauses/all/all", &fields).await;
     assert_eq!(preview.status, 200);
     let effects = preview.text("effects").unwrap();
@@ -162,7 +153,7 @@ async fn pausing_everything_previews_then_applies_and_the_queues_refresh_as_a_fr
     assert_eq!(preview.attribute("[data-test=note]", "value").as_deref(), Some("disk maintenance"));
     let misnamed = console.preview("/pauses/all/everything", &fields).await;
     assert_eq!(misnamed.status, 404, "any other name would hold every run and show nowhere");
-    assert_eq!(written(&database).await, before, "a preview writes nothing");
+    assert_eq!(snapshot(&database).await, before, "a preview writes nothing");
 
     let after = console.act("/pauses/all/all", &fields).await;
     assert_eq!(after.text("heading").as_deref(), Some("Queues"), "the confirmed pause goes back to the queues");
@@ -208,10 +199,10 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
     );
     assert_eq!(form.attribute("form[data-test=pause-form]", "action").as_deref(), Some("/pauses/queue/default"));
     let fields = [("note", "nightly copy"), ("until", "2099-01-02T03:04")];
-    let before = written(&database).await;
+    let before = snapshot(&database).await;
     let preview = console.preview("/pauses/queue/default", &fields).await;
     assert!(preview.text("effects").unwrap().starts_with("Would hold every run on queue default until"));
-    assert_eq!(written(&database).await, before, "a preview writes nothing");
+    assert_eq!(snapshot(&database).await, before, "a preview writes nothing");
 
     let after = console.act("/pauses/queue/default", &fields).await;
     assert_eq!(
@@ -244,7 +235,7 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
 #[tokio::test]
 async fn a_refused_action_shows_why_and_writes_nothing() {
     let (database, _app, console) = fresh_local_console().await;
-    let before = written(&database).await;
+    let before = snapshot(&database).await;
 
     let no_note = console.preview("/pauses/all/all", &[("note", " "), ("until_resumed", "true")]).await;
     assert_eq!(no_note.status, 400);
@@ -257,7 +248,7 @@ async fn a_refused_action_shows_why_and_writes_nothing() {
     assert!(bad_time.text("refused").unwrap().starts_with("Soon is not a date and time"));
     let unknown = console.preview("/pauses/queue/nobody", &[("note", "x"), ("until_resumed", "true")]).await;
     assert_eq!(unknown.status, 404);
-    assert_eq!(written(&database).await, before, "a refusal writes nothing");
+    assert_eq!(snapshot(&database).await, before, "a refusal writes nothing");
 }
 
 #[tokio::test]

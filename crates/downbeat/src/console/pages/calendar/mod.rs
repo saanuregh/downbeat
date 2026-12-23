@@ -244,7 +244,7 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
         }))
         // Each page names the date, so one shown as today goes on with the same day after midnight,
         // as its cursors do.
-        (pager(&address, CURSOR, found.next_cursor.as_deref()))
+        (pager(&address, found.next_cursor.as_deref()))
     })
 }
 

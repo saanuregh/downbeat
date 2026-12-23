@@ -14,7 +14,7 @@ use downbeat_e2e::program_steps::{passes_a_value_to_a_step, step_prints_secrets}
 use downbeat_e2e::{DEFINITION_ENV, Number, Text, child_pid, definition};
 use serde_json::{Value, json};
 use support::rpc::fresh_local_rpc;
-use support::{App, Database, SOON, finished, one_slot, started_app};
+use support::{App, Database, SOON, finished, gone_within, one_slot, started_app};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -120,17 +120,9 @@ async fn a_program_that_exits_takes_its_background_process_with_it() {
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}", done.reason);
 
-    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
-    let proc_entry = std::path::PathBuf::from(format!("/proc/{pid}"));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while proc_entry.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let survived = proc_entry.exists();
-    if survived {
-        let _ = std::process::Command::new("kill").args(["-KILL", &pid]).status();
-    }
-    assert!(!survived, "the helper {pid} outlived its program");
+    let helper = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let left = gone_within(&[helper], Duration::from_secs(2)).await;
+    assert!(left.is_empty(), "the helper {helper} outlived its program");
 }
 
 #[tokio::test]

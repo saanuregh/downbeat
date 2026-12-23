@@ -19,34 +19,26 @@ use crate::definition::Migrations;
 pub(crate) use answered::answered;
 pub(crate) use migrate::migrate;
 
-/// The engine's connection to its database.
-#[derive(Debug, Clone)]
-pub(crate) struct Store {
-    pub(crate) pool: PgPool,
-}
-
-impl Store {
-    /// Connects, refuses a server older than Postgres 16, and brings the schema up to date, or
-    /// with [`Migrations::Manual`] checks that it is.
-    pub(crate) async fn connect(
-        options: PgConnectOptions,
-        connections: u32,
-        migrations: Migrations,
-    ) -> Result<Store, crate::Error> {
-        let pool = open(options, connections, ANSWER_WITHIN).await?;
-        let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
-            .fetch_one(&pool)
-            .await
-            .map_err(crate::Error::database)?;
-        if let Some(refusal) = too_old(version) {
-            return Err(crate::Error::database(sqlx::Error::Configuration(refusal.into())));
-        }
-        match migrations {
-            Migrations::Automatic => migrate(&pool).await?,
-            Migrations::Manual => migrate::check(&pool).await?,
-        }
-        Ok(Store { pool })
+/// Connects, refuses a server older than Postgres 16, and brings the schema up to date, or with
+/// [`Migrations::Manual`] checks that it is.
+pub(crate) async fn connect(
+    options: PgConnectOptions,
+    connections: u32,
+    migrations: Migrations,
+) -> Result<PgPool, crate::Error> {
+    let pool = open(options, connections, ANSWER_WITHIN).await?;
+    let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
+        .fetch_one(&pool)
+        .await
+        .map_err(crate::Error::database)?;
+    if let Some(refusal) = too_old(version) {
+        return Err(crate::Error::database(sqlx::Error::Configuration(refusal.into())));
     }
+    match migrations {
+        Migrations::Automatic => migrate(&pool).await?,
+        Migrations::Manual => migrate::check(&pool).await?,
+    }
+    Ok(pool)
 }
 
 /// The refusal of a server whose `server_version_num` is this, when it is older than Postgres 16.

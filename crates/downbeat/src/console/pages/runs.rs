@@ -1,7 +1,6 @@
 //! Runs, filtered and paged in the database. The filters and the page live in the address, so a
 //! view can be shared and Back returns to the page before.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Router;
@@ -47,7 +46,7 @@ async fn list(ctx: PageCtx) -> PageResult {
         (live(page.address(), "runs", html! {
             h2 { "Runs" }
             (run_table(page.clock(), &items, true, "No runs match these filters."))
-            (pager(page.address(), CURSOR, next_cursor.as_deref()))
+            (pager(page.address(), next_cursor.as_deref()))
         }))
     })
 }
@@ -69,10 +68,9 @@ pub(super) fn runs_of_day(zone: &IanaZone, task: &str, status: RunStatus, date: 
 /// `empty` is the text shown when there are none.
 pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, empty: &str) -> Html {
     let now = Timestamp::now();
-    let rows: Vec<Row> = runs.iter().map(|run| Row::of(run, clock, now)).collect();
     data_table(
         "runs-table",
-        rows.len(),
+        runs.len(),
         empty,
         html! {
             thead {
@@ -88,75 +86,34 @@ pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, emp
                 }
             }
             tbody {
-                @for row in rows {
+                @for run in runs {
                     tr data-test="run-row" {
                         td.mono {
-                            a href=(row.href) id=(format!("run-{}", row.id)) data-test="run-link" { (row.short_id) }
+                            a href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-link" { (reasons::short(run.run_id)) }
                         }
-                        td { (status_badge(row.status, None)) }
+                        td { (status_badge(run.status, None)) }
                         @if show_task {
                             td.name {
-                                a href=(row.task_href) id=(format!("run-task-{}", row.id)) data-test="run-task" {
-                                    (breakable(&row.task))
+                                a href=(format!("/tasks/{}", path_segment(&run.task))) id=(format!("run-task-{}", run.run_id)) data-test="run-task" {
+                                    (breakable(&run.task))
                                 }
                             }
                         }
-                        td.nowrap { (row.for_date) }
-                        td data-test="started-by" { (row.started_by) }
-                        td.nowrap title=(row.created_full) { (row.created) }
-                        td.nowrap { (row.took) }
-                        td.text data-test="run-reason" { (row.reason) }
+                        td.nowrap { (run.for_date) }
+                        td data-test="started-by" { (run.actor.as_deref().unwrap_or(run.started_by.as_str())) }
+                        td.nowrap title=(clock.full(run.created_at)) { (clock.short(run.created_at, now)) }
+                        td.nowrap { (took(run.started_at, run.finished_at, now)) }
+                        td.text {
+                            (run.reason)
+                            @if !run.warnings.is_empty() { " · " (run.warnings.len()) " warning(s)" }
+                            @if run.slow { " · slow" }
+                            @if run.dry_run { " · dry run" }
+                        }
                     }
                 }
             }
         },
     )
-}
-
-/// One run's row, as text.
-struct Row {
-    id: uuid::Uuid,
-    href: String,
-    short_id: String,
-    status: RunStatus,
-    task: String,
-    task_href: String,
-    for_date: String,
-    started_by: String,
-    created: String,
-    created_full: String,
-    took: String,
-    reason: String,
-}
-
-impl Row {
-    fn of(run: &RunView, clock: Clock<'_>, now: Timestamp) -> Row {
-        let took = took(run.started_at, run.finished_at, now);
-        let mut reason = run.reason.clone();
-        if !run.warnings.is_empty() {
-            let _ = write!(reason, " · {} warning(s)", run.warnings.len());
-        }
-        if run.slow {
-            reason.push_str(" · slow");
-        }
-        if run.dry_run {
-            reason.push_str(" · dry run");
-        }
-        Row {
-            id: run.run_id,
-            href: format!("/runs/{}", run.run_id),
-            short_id: reasons::short(run.run_id),
-            status: run.status,
-            task: run.task.clone(),
-            task_href: format!("/tasks/{}", path_segment(&run.task)),
-            for_date: run.for_date.to_string(),
-            started_by: run.actor.clone().unwrap_or_else(|| run.started_by.as_str().to_owned()),
-            created: clock.short(run.created_at, now),
-            created_full: clock.full(run.created_at),
-            took,
-            reason,
-        }
-    }
 }
 
 /// The filters as the address holds them, each as written, empty ones left out.
@@ -270,7 +227,7 @@ fn filter_form(filters: &Filters, zone: &IanaZone) -> Html {
         ("failed_because", "Failed because", FailedBecause::ALL.iter().map(|word| word.as_str()).collect()),
     ];
     html! {
-        form.filters method="get" action="/runs" data-test="filters" {
+        form.filters method="get" action="/runs" {
             div {
                 label for="filter-status" { "Status" }
                 select id="filter-status" name="status" {
@@ -287,7 +244,7 @@ fn filter_form(filters: &Filters, zone: &IanaZone) -> Html {
                     input id=(id.as_str()) name=(name) value=(value);
                 }
             }
-            details open[open] data-test="more-filters" {
+            details open[open] {
                 summary { (summary) }
                 div.more {
                     div {
@@ -338,8 +295,8 @@ fn filter_form(filters: &Filters, zone: &IanaZone) -> Html {
                 }
             }
             div.actions {
-                button.primary data-test="apply" { "Apply" }
-                a.button href="/runs" data-test="clear" { "Clear" }
+                button.primary { "Apply" }
+                a.button href="/runs" { "Clear" }
             }
         }
     }

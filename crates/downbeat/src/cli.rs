@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::definition::Definition;
 use crate::env;
 use crate::registry::{RegisteredTask, Registry};
-use crate::store::{self, Store};
+use crate::store;
 use crate::worker::Shutdown;
 
 /// The after-help of every command that reads settings.
@@ -125,18 +125,6 @@ struct StartArgs {
     /// Print what the start would do, and the conditions that are false now; start nothing.
     #[arg(long)]
     preview: bool,
-}
-
-/// The settings every role and `health` read.
-struct Common {
-    /// The product's Postgres; the engine's tables are in its `downbeat` schema.
-    database: PgConnectOptions,
-}
-
-impl Common {
-    fn read() -> Result<Common, ProcessError> {
-        Ok(Common { database: crate::postgres::from_environment()? })
-    }
 }
 
 /// The most connections the engine's pool opens, when set.
@@ -329,11 +317,11 @@ async fn dispatch_async<S>(
             crate::check::run_once(&registry, found, input.as_deref(), date, dry_run, ignore_conditions).await
         }
         Command::Migrate => {
-            Store::connect(crate::postgres::from_environment()?, 1, crate::Migrations::Automatic).await?;
+            store::connect(crate::postgres::from_environment()?, 1, crate::Migrations::Automatic).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Start(args) => start(args, definition(), binary).await,
-        Command::Health => health(&Common::read()?, definition()).await,
+        Command::Health => health(crate::postgres::from_environment()?, definition()).await,
         Command::Check
         | Command::Schedules { .. }
         | Command::Tasks { .. }
@@ -347,8 +335,8 @@ async fn dispatch_async<S>(
     }
 }
 
-/// `--input` for `task`: JSON its input type reads, as `run-once` reads it.
-fn read_input(task: &RegisteredTask, text: &str) -> Result<serde_json::Value, ProcessError> {
+/// `--input` for `task`: JSON its input type reads.
+pub(crate) fn read_input(task: &RegisteredTask, text: &str) -> Result<serde_json::Value, ProcessError> {
     let input = serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?;
     Ok((task.spec.input_ops.normalize)(input, true)
         .map_err(|error| crate::Error::input(format!("the input does not fit {}: {error}", task.spec.name)))?)
@@ -383,20 +371,20 @@ async fn serve<S>(
     if let Err(error) = crate::process::forbid_inspection() {
         tracing::warn!(%error, "could not stop other processes from reading this one's memory and environment");
     }
-    let common = Common::read()?;
+    let database = crate::postgres::from_environment()?;
     let connections = connections()?;
     let registry = build_registry(definition())?;
     // Every setting is read and checked before the database is reached.
     let listening = listen.as_ref().map(listening).transpose()?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
     let connections = connections.unwrap_or_else(|| crate::store::engine_connections(slots));
-    let store = Store::connect(common.database.clone(), connections, registry.migrations).await?;
+    let engine_pool = store::connect(database.clone(), connections, registry.migrations).await?;
     let shutdown = Shutdown::default();
     let stop_server = CancellationToken::new();
     tokio::spawn(wait_for_signal(shutdown.clone(), stop_server.clone()));
 
     let mut roles = tokio::task::JoinSet::new();
-    let (pool, stop) = (store.pool.clone(), stop_server.clone());
+    let (pool, stop) = (engine_pool.clone(), stop_server.clone());
     let reaper_registry = Arc::clone(&registry);
     roles.spawn(async move {
         crate::reaper::serve(pool, reaper_registry, stop).await;
@@ -405,7 +393,7 @@ async fn serve<S>(
     if let Some((local, console, config)) = listening {
         if let Some(config) = config {
             let listener_pool =
-                store::open(common.database.clone(), store::LISTENER_CONNECTIONS, store::ANSWER_WITHIN).await?;
+                store::open(database.clone(), store::LISTENER_CONNECTIONS, store::ANSWER_WITHIN).await?;
             #[cfg(feature = "console")]
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(listener_pool.clone(), Arc::clone(&registry));
@@ -423,13 +411,13 @@ async fn serve<S>(
             roles.spawn(serving);
         }
         let schedules = registry.schedules.keys().cloned().collect();
-        tokio::spawn(crate::store::unknown_names::warn_about(store.pool.clone(), registry.task_names(), schedules));
-        let server = crate::server::serve(store.pool.clone(), Arc::clone(&registry), stop_server.clone());
+        tokio::spawn(crate::store::unknown_names::warn_about(engine_pool.clone(), registry.task_names(), schedules));
+        let server = crate::server::serve(engine_pool.clone(), Arc::clone(&registry), stop_server.clone());
         roles.spawn(async move { Ok(server.await?) });
     }
     if let Some(queues) = queues {
-        let leases = store::open(common.database.clone(), store::LEASE_CONNECTIONS, store::LEASE_ANSWER_WITHIN).await?;
-        let worker = crate::worker::serve(store.pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
+        let leases = store::open(database.clone(), store::LEASE_CONNECTIONS, store::LEASE_ANSWER_WITHIN).await?;
+        let worker = crate::worker::serve(engine_pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
         roles.spawn(async move { Ok(worker.await?) });
     }
     let mut first_error = None;
@@ -582,9 +570,9 @@ fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, St
     Ok((url, key))
 }
 
-async fn health<S>(common: &Common, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
+async fn health<S>(database: PgConnectOptions, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
     let registry = build_registry(definition)?;
-    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(common.database.clone()).await?;
+    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(database).await?;
     // Seen within two heartbeats: one late heartbeat is not a failed check.
     let fresh =
         crate::store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2)

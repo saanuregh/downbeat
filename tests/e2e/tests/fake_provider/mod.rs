@@ -5,7 +5,6 @@
 
 use downbeat_e2e::ScheduleGroup;
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -238,44 +237,28 @@ impl ConsoleUnderTest {
         seal(&self.cookie_key, SESSION, &changed)
     }
 
-    /// Everything the server has logged so far, without the colours it writes even to a file.
+    /// Everything the server has logged so far.
     pub fn log(&self) -> String {
-        let log = std::fs::read_to_string(self.app.finished_dir.join("app.log")).unwrap_or_default();
-        let mut plain = String::with_capacity(log.len());
-        let mut rest = log.as_str();
-        while let Some(start) = rest.find("\x1b[") {
-            plain.push_str(&rest[..start]);
-            rest = rest[start..].split_once('m').map_or("", |(_, after)| after);
-        }
-        plain.push_str(rest);
-        plain
+        self.app.log()
     }
 
     /// Starts another server with the same console settings and this cookie key (unset when
     /// `None`), expecting it to refuse to start; returns what it wrote.
     pub fn refusal(&self, cookie_key: Option<&str>) -> String {
-        refused_start(&self.variables, &self.database_url, cookie_key, "the server started with a bad cookie key")
+        refused_start(&self.variables, &self.database_url, cookie_key)
     }
 }
 
 /// Starts a server with these console variables and cookie key (unset when `None`), expecting it to
 /// refuse to start; returns what it wrote.
-fn refused_start(variables: &[(String, String)], database_url: &str, cookie_key: Option<&str>, stuck: &str) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_e2e-app"));
+fn refused_start(variables: &[(String, String)], database_url: &str, cookie_key: Option<&str>) -> String {
     let listen = format!("127.0.0.1:{}", support::free_port());
-    command
-        .arg("server")
-        .env("DOWNBEAT_LISTEN", &listen)
-        .envs(variables.iter().map(|(name, value)| (name, value)))
-        .env("DOWNBEAT_DATABASE_URL", database_url)
-        .env("RUST_LOG", "warn");
-    match cookie_key {
-        Some(key) => command.env("DOWNBEAT_COOKIE_KEY", key),
-        None => command.env_remove("DOWNBEAT_COOKIE_KEY"),
-    };
-    let (status, stderr) = support::run_to_exit(command, stuck);
-    assert!(!status.success(), "{stderr}");
-    stderr
+    let mut env: Vec<(&str, &str)> = variables.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+    env.extend([("DOWNBEAT_LISTEN", listen.as_str()), ("DOWNBEAT_DATABASE_URL", database_url)]);
+    env.extend(cookie_key.map(|key| ("DOWNBEAT_COOKIE_KEY", key)));
+    let output = support::run_app(&["server"], &env);
+    assert!(!output.succeeded(), "{}", output.stderr);
+    output.stderr
 }
 
 /// Starts a server whose provider's discovery document lists these signature algorithms,
@@ -287,11 +270,7 @@ pub async fn refusal_listing(database: &Database, listed: &[&str]) -> String {
     let key = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
     let database_url = database.url.clone();
     // The server discovers the provider, which answers on this runtime, so wait elsewhere.
-    tokio::task::spawn_blocking(move || {
-        refused_start(&variables, &database_url, Some(&key), "the server started with a provider it should refuse")
-    })
-    .await
-    .unwrap()
+    tokio::task::spawn_blocking(move || refused_start(&variables, &database_url, Some(&key))).await.unwrap()
 }
 
 /// The console's variables for a server at `public_url` signing in through this provider, all
@@ -351,8 +330,7 @@ async fn start(
     let app = support::App::logging_with_env(database, &["server", "worker"], ScheduleGroup::Base, &env);
     let deadline = tokio::time::Instant::now() + SOON;
     while reqwest::get(format!("{base}/healthz")).await.is_err() {
-        let log = std::fs::read_to_string(app.finished_dir.join("app.log")).unwrap_or_default();
-        assert!(tokio::time::Instant::now() < deadline, "the server did not come up:\n{log}");
+        assert!(tokio::time::Instant::now() < deadline, "the server did not come up:\n{}", app.log());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let console = ConsoleUnderTest { app, base, database_url: database.url.clone(), variables, cookie_key };

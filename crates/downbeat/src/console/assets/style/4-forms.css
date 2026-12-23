@@ -129,7 +129,6 @@ textarea {
 }
 
 input[type="checkbox"] {
-  width: auto;
   margin-right: var(--space-1);
   accent-color: var(--text);
 }

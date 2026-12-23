@@ -55,12 +55,13 @@ pub(crate) fn without_panic_messages<T>(call: impl FnOnce() -> T) -> T {
 
 /// The text of a panic in the code `what` names.
 pub(crate) fn panicked(what: &str, panic: &(dyn std::any::Any + Send)) -> String {
-    let message = panic
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "no message".to_owned());
+    let message = panic_text(panic).unwrap_or_else(|| "no message".to_owned());
     format!("{what} panicked: {message}")
+}
+
+/// The text a panic was raised with, when it was raised with one.
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> Option<String> {
+    panic.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| panic.downcast_ref::<String>().cloned())
 }
 
 #[cfg(test)]

@@ -54,7 +54,6 @@
   --wait: #b45309;
   --wait-text: #92400e;
   --skip: #8a8a8a;
-  --neutral: #8a8a8a;
   /* The fill of a destructive confirm button, under white text. */
   --danger: #dc2626;
   --danger-hover: #b91c1c;
@@ -92,9 +91,7 @@
     --wait: #e0a43a;
     --wait-text: #f2bf62;
     --skip: #6f6f75;
-    --neutral: #6f6f75;
     --danger: #cd2b31;
-    --danger-hover: #b91c1c;
   }
 }
 
@@ -158,14 +155,8 @@ li + li {
   margin-top: var(--space-1);
 }
 
-b,
-strong {
+b {
   font-weight: 500;
-}
-
-/* A date and time is read as one value, so it never breaks across lines. */
-time {
-  white-space: nowrap;
 }
 
 kbd {

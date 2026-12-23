@@ -39,36 +39,12 @@ pub(crate) async fn record(
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(crate) enum StoredEvent {
-    WorkerLost {
-        run_id: Uuid,
-        task: String,
-        worker: String,
-    },
-    TaskOverdue {
-        task: String,
-        last_success: Option<Timestamp>,
-    },
-    TaskRecovered {
-        task: String,
-        overdue_since: Timestamp,
-    },
-    OccurrencesDropped {
-        schedule: String,
-        count: i64,
-        #[serde(default)]
-        at_least: bool,
-        #[serde(default)]
-        quiet: bool,
-        first: Timestamp,
-        last: Timestamp,
-    },
-    ScheduleFailed {
-        schedule: String,
-        error: String,
-    },
-    DatabaseUnreachable {
-        worker: String,
-    },
+    WorkerLost { run_id: Uuid, task: String, worker: String },
+    TaskOverdue { task: String, last_success: Option<Timestamp> },
+    TaskRecovered { task: String, overdue_since: Timestamp },
+    OccurrencesDropped { schedule: String, count: i64, at_least: bool, quiet: bool, first: Timestamp, last: Timestamp },
+    ScheduleFailed { schedule: String, error: String },
+    DatabaseUnreachable { worker: String },
 }
 
 impl From<StoredEvent> for Event {
@@ -304,29 +280,6 @@ mod tests {
             assert_eq!(decoded, stored, "{json}");
             assert_eq!(Event::from(decoded), expected_event, "{json}");
         }
-    }
-
-    #[test]
-    fn stored_event_defaults_at_least_and_rejects_non_persisted_variants() {
-        let legacy = json!({
-            "event": "occurrences_dropped",
-            "schedule": "hourly",
-            "count": 2,
-            "first": at(1),
-            "last": at(2),
-        });
-        let decoded: StoredEvent = serde_json::from_value(legacy).expect("legacy occurrences_dropped decodes");
-        assert_eq!(
-            decoded,
-            StoredEvent::OccurrencesDropped {
-                schedule: "hourly".into(),
-                count: 2,
-                at_least: false,
-                quiet: false,
-                first: at(1),
-                last: at(2),
-            }
-        );
 
         assert!(serde_json::from_value::<StoredEvent>(json!({ "event": "finished" })).is_err());
         assert!(serde_json::from_value::<StoredEvent>(json!({ "event": "request_refused" })).is_err());

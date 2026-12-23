@@ -43,7 +43,8 @@ async fn cancel_retry_and_mark_as_succeeded_wait_for_the_chain_lock() {
     let chain = chain_of(&database, queued).await;
     let cancel = admin.call(methods::RunsCancel { id: queued });
     waits_for_the_chain_lock(&database, chain, cancel).await;
-    assert_eq!(finished(&database.pool, queued, SOON).await.status, "cancelled");
+    let cancelled = finished(&database.pool, queued, SOON).await;
+    assert_eq!((cancelled.status.as_str(), cancelled.calls), ("cancelled", 0), "a queued run is never claimed");
 
     let failed = rpc.start("panics", &()).send().await.unwrap().run_id();
     assert_eq!(finished(&database.pool, failed, SOON).await.status, "failed");

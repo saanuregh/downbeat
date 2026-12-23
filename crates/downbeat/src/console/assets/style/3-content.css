@@ -16,11 +16,23 @@ pre {
 
 /* A reason cut to one line; the task's and run's pages show it whole. */
 .one-line {
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 36ch;
+}
+
+/* The look of a card: tables, facts, side lists, stats, panels and the calendar's board. */
+table,
+.facts,
+.lines,
+.stats,
+.panel,
+.board {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
 }
 
 /* Tables: a card of rows. */
@@ -33,10 +45,6 @@ table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow);
   font-variant-numeric: tabular-nums;
 }
 
@@ -114,7 +122,6 @@ td .lead {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  min-width: 0;
 }
 
 /* The name gives way only once the summary is gone, then breaks after its underscores. */
@@ -168,8 +175,8 @@ td .lead .summary {
 .badge.wait::before,
 .badge.skip::before { background: none; box-shadow: inset 0 0 0 1.5px var(--tone); }
 .badge.wait { --tone: var(--wait); }
-.badge.skip { --tone: var(--skip); }
-.badge.neutral { --tone: var(--neutral); }
+.badge.skip,
+.badge.neutral { --tone: var(--skip); }
 .badge.neutral::before { height: 3px; border-radius: 1px; }
 
 /* A flag on a row, such as "paused", "off", "slow" or "overdue": quiet text in a thin outline. */
@@ -193,10 +200,6 @@ td .lead .summary {
 /* Facts and side lists: cards with one labelled value or item a line, in a detail page's side column. */
 .facts,
 .lines {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow);
   padding: var(--space-1) var(--space-4);
 }
 
@@ -247,10 +250,6 @@ td .lead .summary {
 .stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow);
 }
 
 .stat {
@@ -307,7 +306,6 @@ td .lead .summary {
 
 .status-card .reason {
   flex: 1 1 320px;
-  margin: 0;
   min-width: 0;
 }
 
@@ -340,8 +338,7 @@ td .lead .summary {
   align-items: start;
 }
 
-.detail-main > :first-child,
-.detail-side > :first-child {
+.detail-main > :first-child {
   margin-top: 0;
 }
 
@@ -355,7 +352,6 @@ td .lead .summary {
 /* An empty list says so in a quiet line where the table would be. */
 .empty {
   color: var(--muted);
-  margin: 0 0 var(--space-3);
 }
 
 .pager {
@@ -385,18 +381,12 @@ td .lead .summary {
 /* Panels: the preview of an action, a refusal, a message. */
 
 .panel {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow);
   padding: var(--space-5);
   max-width: 640px;
   overflow-wrap: anywhere;
 }
 
 /* A panel's first heading or field sits at its top edge, after any hidden fields. */
-.panel > :first-child,
-.panel > form > :first-child,
 .panel > input[type="hidden"] + :not(input[type="hidden"]),
 .panel > form > input[type="hidden"] + :not(input[type="hidden"]) {
   margin-top: 0;

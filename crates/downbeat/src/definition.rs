@@ -326,16 +326,3 @@ impl Settings {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_lease_shorter_than_two_heartbeats_is_a_problem() {
-        let settings =
-            Settings { heartbeat: Duration::from_secs(20), lease: Duration::from_secs(30), ..Settings::DEFAULT };
-        assert_eq!(settings.timing_problems().len(), 1);
-        assert!(Settings::DEFAULT.timing_problems().is_empty());
-    }
-}

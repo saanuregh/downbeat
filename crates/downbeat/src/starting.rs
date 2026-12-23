@@ -18,7 +18,7 @@ use crate::store::idempotency::{self, Earlier, KeyedRequest};
 use crate::store::runs::{self, Created, NewRun, Place};
 use crate::task::{KeyedInput, Limits, Started, Turn};
 
-/// A request to start a task, with its input already checked and hashed.
+/// A request to start a task, with its input already checked and hashed, and its options checked.
 #[derive(Debug, Clone)]
 pub(crate) struct CheckedStart {
     pub(crate) task: String,
@@ -197,14 +197,13 @@ pub(crate) fn refuse_dry_run(task: &RegisteredTask, dry_run: bool) -> Result<(),
     }
 }
 
-/// Starts a run, or refuses as an operation does: a task not in the definition, a dry run the task does not support, or a `dates` rule that failed.
+/// Starts a run, or refuses as an operation does: a task not in the definition, or a `dates` rule that failed.
 pub(crate) async fn start(
     pool: &PgPool,
     registry: &Registry,
     request: CheckedStart,
 ) -> Result<Started, operations::Error> {
     let task = operations::task(registry, &request.task)?;
-    refuse_dry_run(task, request.options.dry_run).map_err(operations::Error::BadInput)?;
     let now = match request.for_date {
         Some(_) => Timestamp::now(),
         None => crate::store::database_now(pool).await?,

@@ -73,9 +73,6 @@ async fn status_before_the_body(listen: &str, length: usize) -> u16 {
 async fn a_call_with_no_key_is_unauthorized_whatever_the_size_of_its_body() {
     let (_database, rpc) = fresh_local_rpc().await;
     let listen = rpc.base.trim_start_matches("http://");
-    let (status, answer) = rpc.post(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#, None).await;
-    assert_eq!(status, 401, "{answer}");
-    assert_eq!(answer["error"]["data"]["code"], "unauthenticated", "{answer}");
     for length in [300 * 1024, 64 << 20] {
         assert_eq!(status_before_the_body(listen, length).await, 401, "a body of {length} bytes announced");
     }

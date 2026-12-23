@@ -12,7 +12,6 @@ use super::input::{
     self, Current, Field, FieldError, FieldErrors, Kind, input_from_form, input_from_json_box, local_date_time,
 };
 use crate::console::components::{error_id, field_error};
-use crate::rpc::types::TaskView;
 use crate::task::Shape;
 use crate::zone::IanaZone;
 
@@ -73,12 +72,7 @@ enum Controls {
 }
 
 impl ShapeForm {
-    /// The form for `task`'s input, filled from `earlier` when given.
-    pub(crate) fn input(task: &TaskView, earlier: Option<&Value>) -> ShapeForm {
-        ShapeForm::of(Side::Input, &task.input_shape, earlier)
-    }
-
-    /// The form for a static in-memory `Shape`, avoiding `Shape -> Value -> Shape` round-trips.
+    /// The form for a value of this `shape`, filled from `earlier` when given.
     pub(crate) fn from_shape(side: Side, shape: &Shape, earlier: Option<&Value>) -> ShapeForm {
         let controls = if shape.type_name == "()" {
             Controls::None
@@ -91,13 +85,6 @@ impl ShapeForm {
             }
         };
         ShapeForm { side, controls }
-    }
-
-    fn of(side: Side, shape: &Value, earlier: Option<&Value>) -> ShapeForm {
-        match serde_json::from_value::<Shape>(shape.clone()) {
-            Ok(shape) => ShapeForm::from_shape(side, &shape, earlier),
-            Err(_) => ShapeForm { side, controls: Controls::Json(earlier.map_or_else(String::new, Value::to_string)) },
-        }
     }
 
     /// Whether the form has no controls, for a task that takes or returns nothing.

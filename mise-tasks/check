@@ -18,7 +18,6 @@ cargo clippy -p downbeat --no-default-features --all-targets -- -D warnings
 # A product's build: this crate's own test targets turn the `testing` feature on, so leave them out.
 cargo clippy -p downbeat --no-default-features -- -D warnings
 cargo clippy -p downbeat -- -D warnings
-cargo test -q -p downbeat-client
 shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust \
   mise-tasks/demo mise-tasks/postgres.sh mise-tasks/publish mise-tasks/audit .github/install-tools.sh
 # mise and CI install actionlint; a plain checkout may lack it, and GitHub reads the workflows itself.

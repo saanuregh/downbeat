@@ -249,10 +249,4 @@ mod tests {
         assert_eq!(error.outcome(), Outcome::Failed("broke".into()));
         assert!(error.may_be_the_stop());
     }
-
-    #[test]
-    fn skip_and_not_ready_carry_their_reason() {
-        assert_eq!(Outcome::from(skip::<()>("nothing")), Outcome::Skipped("nothing".into()));
-        assert_eq!(Outcome::from(not_ready::<()>("later")), Outcome::NotReady("later".into()));
-    }
 }

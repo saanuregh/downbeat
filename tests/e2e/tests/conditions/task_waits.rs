@@ -13,11 +13,13 @@ use downbeat::rpc::types::{BackfillRequest, Done, MarkSucceededRequest, Preview}
 use downbeat_e2e::condition_tasks::*;
 use sqlx::PgPool;
 use support::rpc::{input, local_rpc, local_rpc_without_worker};
-use support::{App, Database, SOON, date, eventually, finished, started_app, until_run, utc_today, waiting_for_a_lock};
+use support::{
+    App, Database, SOON, chain_of, date, eventually, finished, started_app, until_run, utc_today, waiting_for_a_lock,
+};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn a_waiting_run_starts_after_the_awaited_success() {
+async fn a_waiting_run_starts_within_a_second_of_the_awaited_success() {
     let (database, client, _app) = started_app().await;
     let waiter = client.start(waits_for_awaited, ()).await.unwrap().run_id();
     until_run(&database.pool, waiter, "queued_because = 'waiting_for_task' AND calls = 0").await;
@@ -38,6 +40,16 @@ async fn a_waiting_run_starts_after_the_awaited_success() {
     assert_eq!(finished(&database.pool, awaited, SOON).await.status, "succeeded");
     let done = finished(&database.pool, waiter, SOON).await;
     assert_eq!((done.status.as_str(), done.calls), ("succeeded", 1), "{}", done.reason);
+    let gap: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM w.started_at - a.finished_at)::float8
+           FROM downbeat.run w, downbeat.run a WHERE w.run_id = $1 AND a.run_id = $2",
+    )
+    .bind(waiter)
+    .bind(awaited)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!((0.0..1.0).contains(&gap), "the waiter started {gap}s after the success");
 }
 
 #[tokio::test]
@@ -93,27 +105,6 @@ async fn due(pool: &PgPool, run_id: Uuid) -> bool {
         .fetch_one(pool)
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn a_waiter_starts_within_a_second_of_the_awaited_success() {
-    let (database, client, _app) = started_app().await;
-    let waiter = client.start(waits_for_awaited, ()).await.unwrap().run_id();
-    until_run(&database.pool, waiter, "queued_because = 'waiting_for_task' AND calls = 0").await;
-
-    let awaited = client.start(awaited_by_a_waiter, ()).await.unwrap().run_id();
-    let done = finished(&database.pool, waiter, SOON).await;
-    assert_eq!((done.status.as_str(), done.calls), ("succeeded", 1), "{}", done.reason);
-    let gap: f64 = sqlx::query_scalar(
-        "SELECT extract(epoch FROM w.started_at - a.finished_at)::float8
-           FROM downbeat.run w, downbeat.run a WHERE w.run_id = $1 AND a.run_id = $2",
-    )
-    .bind(waiter)
-    .bind(awaited)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert!((0.0..1.0).contains(&gap), "the waiter started {gap}s after the success");
 }
 
 /// The two waiters let the two wakes lock rows in opposite orders, if the wake did not order them.
@@ -229,11 +220,7 @@ async fn a_chain_with_two_waiters_is_cancelled_while_their_awaited_task_succeeds
         let parent = rpc.start_task("starts_two_waiters", ()).await.run_id();
         let (parent, fence) = (parent, claim(pool, "starts_two_waiters").await.1);
         assert!(engine.finish(pool, parent, fence).await.unwrap());
-        let chain: Uuid = sqlx::query_scalar("SELECT chain_id FROM downbeat.run WHERE run_id = $1")
-            .bind(parent)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+        let chain = chain_of(&database, parent).await;
         rpc.start_task("awaited_by_a_waiter", ()).await;
         let (awaited, awaited_fence) = claim(pool, "awaited_by_a_waiter").await;
 

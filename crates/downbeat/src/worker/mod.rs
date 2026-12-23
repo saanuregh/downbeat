@@ -20,11 +20,12 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::definition::Settings;
 use crate::periodic::restarted;
 use crate::process::Spawner;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::store::claim::{self, Claimed, Counts, FunctionStart, Held, Requeue};
+use crate::store::claim::{self, Claimed, FunctionStart, Held, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::RunRow;
 use crate::store::{ANSWER_WITHIN, LEASE_ANSWER_WITHIN, answered, workers};
@@ -74,28 +75,13 @@ impl Decision {
     fn child_failed(reason: &str) -> Decision {
         Decision::Requeue(Requeue {
             delay: Duration::from_secs(10),
-            until: None,
-            park: false,
-            because: QueuedBecause::NoFreeWorker,
-            reason: reasons::requeued(reason),
-            counts: Counts::Neither,
-            call: None,
-            claimed_run_at: None,
+            ..Requeue::new(QueuedBecause::NoFreeWorker, reasons::requeued(reason))
         })
     }
 
     /// Nothing was called yet, so nothing counts, and the run goes back to be claimed after `delay`.
     fn put_back(delay: Duration, reason: &str) -> Decision {
-        Decision::PutBack(Requeue {
-            delay,
-            until: None,
-            park: false,
-            because: QueuedBecause::NoFreeWorker,
-            reason: reasons::requeued(reason),
-            counts: Counts::Neither,
-            call: None,
-            claimed_run_at: None,
-        })
+        Decision::PutBack(Requeue { delay, ..Requeue::new(QueuedBecause::NoFreeWorker, reasons::requeued(reason)) })
     }
 
     #[allow(clippy::needless_pass_by_value)] // Used as `map_err(Decision::database)`.
@@ -153,7 +139,7 @@ pub(crate) async fn serve(
     let drained = tokio::time::timeout(settings.drain(), async { while slots.join_next().await.is_some() {} }).await;
     if drained.is_err() {
         shutdown.stop_running.cancel();
-        let _ = tokio::time::timeout(settings.time_to_stop + Registry::release_time(), async {
+        let _ = tokio::time::timeout(settings.time_to_stop + Settings::RELEASE_TIME, async {
             while slots.join_next().await.is_some() {}
         })
         .await;
@@ -373,16 +359,7 @@ async fn take_turn(context: &WorkerContext, run: &RunRow, task: &RegisteredTask)
 /// A run that lost the race for its turn goes back at once. Its stored reason names no holder: the
 /// views work out who holds the turn on every read.
 fn waiting_turn(task: &RegisteredTask) -> Decision {
-    Decision::Requeue(Requeue {
-        delay: Duration::ZERO,
-        until: None,
-        park: false,
-        because: QueuedBecause::WaitingTurn,
-        reason: reasons::waiting_turn(None, task.spec.limits.turn),
-        counts: Counts::Neither,
-        call: None,
-        claimed_run_at: None,
-    })
+    Decision::Requeue(Requeue::new(QueuedBecause::WaitingTurn, reasons::waiting_turn(None, task.spec.limits.turn)))
 }
 
 /// `<host>-<process id>-<4 hex digits>`; `health` reads the host back out of it.

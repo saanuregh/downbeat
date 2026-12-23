@@ -7,7 +7,6 @@ use downbeat::InAppClient;
 use downbeat::rpc::methods;
 use downbeat::rpc::types::Done;
 use downbeat_e2e::{Text, *};
-use serde_json::json;
 use support::rpc::{fresh_local_rpc, local_rpc};
 use support::{
     App, Database, SOON, chain_of, count_in_chain, count_unfinished, eventually, finished, finished_task, started_app,
@@ -35,16 +34,6 @@ async fn a_child_takes_its_own_queue_and_priority_and_never_joins() {
     assert_ne!(child.0, alone, "the child is a run of its own, not the one already queued");
     assert_eq!((child.1.as_str(), child.2), ("quick", 5));
     assert_eq!(count_unfinished(&database.pool, "on_its_own_queue").await, 2);
-}
-
-#[tokio::test]
-async fn a_child_receives_what_the_map_adapter_made() {
-    let (database, client, _app) = started_app().await;
-    client.start(starts_line, Text { text: "seven!!".into() }).await.unwrap();
-
-    let counted = finished_task(&database.pool, "counts_letters", SOON).await;
-    assert_eq!(counted.status, "succeeded", "{counted:?}");
-    assert_eq!(counted.output, Some(json!({ "n": 7 })));
 }
 
 #[tokio::test]

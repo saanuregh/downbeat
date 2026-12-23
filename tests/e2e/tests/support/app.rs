@@ -76,6 +76,7 @@ impl App {
             .env(downbeat_e2e::FINISHED_DIR, &finished_dir)
             .env("DOWNBEAT_DATABASE_URL", &database.url)
             .env("RUST_LOG", "warn,downbeat=info")
+            .env("NO_COLOR", "1")
             .stdin(Stdio::null());
         if let Some(name) = schedules.name() {
             command.env(downbeat_e2e::SCHEDULES, name);

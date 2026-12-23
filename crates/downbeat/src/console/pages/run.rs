@@ -87,7 +87,7 @@ fn run_body(page: &Page, view: &RunView) -> Html {
         div.detail.side-first {
             div.detail-main { (run_detail(page.clock(), view)) }
             aside.detail-side {
-                div.facts data-test="facts" {
+                div.facts {
                     div.fact { div.k { "Task" } div.v { a href=(task_href) id="task-link" { (view.task.as_str()) } } }
                     div.fact {
                         div.k { "Chain" }
@@ -279,7 +279,7 @@ fn run_actions(session: &Session, view: &RunView) -> Html {
     let mark_href = format!("{base}/mark-succeeded");
     html! {
         @if !buttons.is_empty() || failed {
-            div.actions data-test="actions" {
+            div.actions {
                 @for (href, label, class, action) in buttons {
                     form.inline method="post" action=(href) {
                         (csrf_field(session))

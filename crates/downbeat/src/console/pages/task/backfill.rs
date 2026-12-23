@@ -19,7 +19,7 @@ use super::task_path;
 use crate::console::components::{csrf_field, error_id, field_error, heading};
 use crate::console::forms::action::{Action, Note, Tone, act_or_form, confirm_then_act, refusal};
 use crate::console::forms::input::{FieldError, FieldErrors};
-use crate::console::forms::shape_form::{ShapeForm, shape_controls};
+use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, start_backfill};
@@ -89,7 +89,8 @@ async fn backfill_form(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
     let first = schedules.into_iter().find_map(|schedule| Some((schedule.name, schedule.input_now?)));
     let filled_from =
         first.as_ref().map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now."));
-    let form = ShapeForm::input(&task, first.as_ref().map(|(_, input)| input));
+    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
+    let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), first.as_ref().map(|(_, input)| input));
     let (errors, range) = (FieldErrors::default(), Range::default());
     page.ok(backfill_page(&page, &task, &form, &errors, &range, filled_from.as_deref(), None))
 }
@@ -98,7 +99,8 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let (ops, zone) = (page.ops(), page.zone());
     let task = tasks::task(ops, &name).await.map_err(|error| page.err(error))?;
-    let form = ShapeForm::input(&task, None);
+    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
+    let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let range = Range::posted(&fields);
     let input = form.read(&fields, zone);
     let request = match range.request(&name, input.clone().unwrap_or_default()) {
@@ -107,7 +109,7 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
             let errors = FieldErrors(read.err().into_iter().chain(input.err()).flat_map(|errors| errors.0).collect());
             let form = form.refilled(&fields);
             let shown = backfill_page(&page, &task, &form, &errors, &range, None, None);
-            return page.status(StatusCode::UNPROCESSABLE_ENTITY, shown);
+            return Ok(page.render(StatusCode::UNPROCESSABLE_ENTITY, shown));
         }
     };
     let actor = page.session().actor();

@@ -6,9 +6,9 @@ use crate::support;
 
 use downbeat::rpc::types::{Done, ErrorCode, OverrideRequest, Preview, RunView, StartRequest, Started, TaskView};
 use downbeat::rpc::{Client, Code, Request, methods};
-use downbeat_e2e::Text;
+use downbeat_e2e::{ScheduleGroup, Text};
 use serde_json::{Value, json};
-use support::rpc::{fresh_keyed_rpc, input, refusal};
+use support::rpc::{fresh_keyed_rpc, input, local_rpc_with, refusal};
 use support::{Database, with_api_keys};
 
 downbeat::declare_task!(echo: Text);
@@ -66,6 +66,16 @@ async fn a_call_without_a_listed_key_is_refused_with_401() {
     let stranger = Client::new(&rpc.base, "not-a-listed-key");
     let refused = stranger.call(methods::TasksList {}).await.unwrap_err();
     assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::Unauthenticated)), "{refused}");
+
+    let lower_case = reqwest::Client::new()
+        .post(format!("{}/rpc", rpc.base))
+        .header("content-type", "application/json")
+        .header("authorization", format!("bearer {}", rpc.key))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lower_case.status(), 200, "the scheme is read in any case");
 
     let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
     assert_eq!(health.status(), 200, "the health check needs no key");
@@ -139,38 +149,6 @@ async fn an_override_removed_many_times_at_once_is_removed_once() {
 }
 
 #[tokio::test]
-async fn the_api_keys_listed_are_trusted_and_no_other() {
-    let database = Database::fresh().await;
-    let ((billing_key, billing_hash), (portal_key, portal_hash)) = (support::rpc::new_key(), support::rpc::new_key());
-    // Whitespace around an item and empty items are ignored.
-    let (_app, base) = with_api_keys(&database, &format!(" billing={billing_hash} ,, portal={portal_hash},")).await;
-    let billing_key_again = billing_key.clone();
-    for key in [billing_key, portal_key] {
-        let tasks: Vec<TaskView> = Client::new(&base, key).call(methods::TasksList {}).await.unwrap();
-        assert!(!tasks.is_empty());
-    }
-    let (other, _) = support::rpc::new_key();
-    let unlisted = reqwest::Client::new()
-        .post(format!("{base}/rpc"))
-        .header("content-type", "application/json")
-        .bearer_auth(other)
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unlisted.status(), 401, "another key is refused");
-    let lower_case = reqwest::Client::new()
-        .post(format!("{base}/rpc"))
-        .header("content-type", "application/json")
-        .header("authorization", format!("bearer {billing_key_again}"))
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tasks.list"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(lower_case.status(), 200, "the scheme is read in any case");
-}
-
-#[tokio::test]
 async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
     use base64::Engine;
 
@@ -197,37 +175,14 @@ async fn keygen_prints_a_key_and_the_api_keys_item_that_trusts_it() {
 #[tokio::test]
 async fn concurrent_runs_get_under_a_tiny_connection_pool_does_not_deadlock() {
     let database = Database::fresh().await;
-    let (key, hash) = support::rpc::new_key();
-    let api_keys = format!("caller={hash}");
-    let listen = format!("127.0.0.1:{}", support::free_port());
-    let _app = support::App::with_env(
-        &database,
-        &["server", "worker"],
-        downbeat_e2e::ScheduleGroup::Base,
-        &[
-            ("DOWNBEAT_QUEUES", "default=1"),
-            ("DOWNBEAT_CONNECTIONS", "2"),
-            ("DOWNBEAT_LISTEN", &listen),
-            ("DOWNBEAT_API_KEYS", &api_keys),
-        ],
-    );
-    let base = format!("http://{listen}");
-    support::wait_until_up(&base).await;
-    let client = Client::new(&base, key);
-    let started: Started = client
-        .call(methods::TasksStart {
-            name: "echo".into(),
-            request: input(json!({ "text": "pool-stress" })),
-            idempotency_key: None,
-        })
-        .await
-        .unwrap();
-    let run_id = started.run_id();
+    let env = [("DOWNBEAT_QUEUES", "default=1"), ("DOWNBEAT_CONNECTIONS", "2")];
+    let rpc = local_rpc_with(&database, &["server", "worker"], ScheduleGroup::Base, &env).await;
+    let run_id = rpc.start_task("echo", json!({ "text": "pool-stress" })).await.run_id();
     support::finished(&database.pool, run_id, support::SOON).await;
 
     let mut calls = tokio::task::JoinSet::new();
     for _ in 0..20 {
-        let client = client.clone();
+        let client = rpc.client.clone();
         calls.spawn(async move { client.call(methods::RunsGet { id: run_id }).await });
     }
     let all = tokio::time::timeout(std::time::Duration::from_secs(10), async move {

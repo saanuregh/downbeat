@@ -8,7 +8,7 @@ use std::time::Duration;
 use downbeat::InAppClient;
 use downbeat_e2e::process_tasks::{function_times_out_with_a_helper, has_no_deadline};
 use downbeat_e2e::{Text, *};
-use support::{App, Database, SOON, finished, started_app};
+use support::{App, Database, SOON, finished, gone_within, started_app};
 
 #[tokio::test]
 async fn a_timed_out_program_leaves_no_helper_process_behind() {
@@ -20,17 +20,9 @@ async fn a_timed_out_program_leaves_no_helper_process_behind() {
     assert_eq!(done.status, "failed", "{}", done.reason);
     assert_eq!(done.failed_because.as_deref(), Some("timeout"));
 
-    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
-    let proc_entry = std::path::PathBuf::from(format!("/proc/{pid}"));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while proc_entry.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let survived = proc_entry.exists();
-    if survived {
-        let _ = std::process::Command::new("kill").args(["-KILL", &pid]).status();
-    }
-    assert!(!survived, "the helper {pid} outlived its program's timeout");
+    let helper = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let left = gone_within(&[helper], Duration::from_secs(5)).await;
+    assert!(left.is_empty(), "the helper {helper} outlived its program's timeout");
 }
 
 // A function's child leads its own process group, and stopping the call
@@ -49,16 +41,8 @@ async fn a_timed_out_function_leaves_no_helper_process_behind() {
     let written = std::fs::read_to_string(&pid_file).unwrap();
     let [helper, child, group]: [&str; 3] = written.split_whitespace().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!(child, group, "the function's child leads its own process group");
-    let proc_entry = std::path::PathBuf::from(format!("/proc/{helper}"));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while proc_entry.exists() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let survived = proc_entry.exists();
-    if survived {
-        let _ = std::process::Command::new("kill").args(["-KILL", helper]).status();
-    }
-    assert!(!survived, "the helper {helper} outlived its function's timeout");
+    let left = gone_within(&[helper.parse().unwrap()], Duration::from_secs(5)).await;
+    assert!(left.is_empty(), "the helper {helper} outlived its function's timeout");
 }
 
 #[tokio::test]

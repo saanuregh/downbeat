@@ -55,23 +55,12 @@ async fn when_changed_skips_a_child_whose_parent_handed_over_what_it_last_succee
         async |value: &str| ending(&rebuilt_after(&rpc, pool, "reads_source", value, "09:00", FIRST_DAY).await);
 
     assert_eq!(rebuilt("a").await, ran(), "no success to compare with yet");
-    let skipped = rebuilt_after(&rpc, pool, "reads_source", "a", "09:00", FIRST_DAY).await;
-    assert_eq!(ending(&skipped), unchanged(), "the input is fixed, so only the parent's output can differ");
+    let skipped = rebuilt_after(&rpc, pool, "reads_source", "a", "10:00", FIRST_DAY).await;
+    assert_eq!(ending(&skipped), unchanged(), "the input is fixed, and `read_at` is not compared");
     let reason = "Skipped: what reads_source handed over is unchanged since the run at";
     assert!(skipped.reason.starts_with(reason), "{}", skipped.reason);
     assert_eq!(rebuilt("b").await, ran(), "the parent's output differs");
     assert_eq!(rebuilt("a").await, ran(), "the latest success came after `b`, so `a` counts as changed");
-}
-
-#[tokio::test]
-async fn a_field_left_out_of_the_comparison_does_not_make_a_parent_s_output_differ() {
-    let database = Database::fresh().await;
-    let (rpc, pool) = (local_rpc(&database).await, &database.pool);
-    let rebuilt =
-        async |read_at: &str| ending(&rebuilt_after(&rpc, pool, "reads_source", "a", read_at, FIRST_DAY).await);
-
-    assert_eq!(rebuilt("09:00").await, ran());
-    assert_eq!(rebuilt("10:00").await, unchanged(), "`read_at` is not compared");
 }
 
 #[tokio::test]

@@ -172,7 +172,7 @@ impl Rpc {
     /// then send or preview.
     pub fn start_schedule(&self, schedule: &str) -> Start {
         let request = StartRequest::default();
-        Start { client: self.client.clone(), target: Target::Schedule(schedule.to_owned()), request, key: None }
+        Start { client: self.client.clone(), target: Target::Schedule(schedule.to_owned()), request }
     }
 
     /// One run; it must exist.
@@ -255,13 +255,12 @@ pub struct Start {
     client: Client,
     target: Target,
     request: StartRequest,
-    key: Option<String>,
 }
 
 impl Start {
     /// A start of `task` with this input by `client`, such as a second caller's.
     pub fn task(client: &Client, task: &str, input: &impl Serialize) -> Start {
-        Start { client: client.clone(), target: Target::Task(task.to_owned()), request: self::input(input), key: None }
+        Start { client: client.clone(), target: Target::Task(task.to_owned()), request: self::input(input) }
     }
 
     pub fn for_date(mut self, date: Date) -> Self {
@@ -289,24 +288,23 @@ impl Start {
         self
     }
 
-    pub fn idempotency_key(mut self, key: &str) -> Self {
-        self.key = Some(key.to_owned());
-        self
-    }
-
     pub async fn send(self) -> Result<Started, Error> {
-        let Start { client, target, request, key: idempotency_key } = self;
+        let Start { client, target, request } = self;
         match target {
-            Target::Task(name) => client.call(methods::TasksStart { name, request, idempotency_key }).await,
-            Target::Schedule(name) => client.call(methods::SchedulesRunNow { name, request, idempotency_key }).await,
+            Target::Task(name) => client.call(methods::TasksStart { name, request, idempotency_key: None }).await,
+            Target::Schedule(name) => {
+                client.call(methods::SchedulesRunNow { name, request, idempotency_key: None }).await
+            }
         }
     }
 
     pub async fn preview(self) -> Result<Preview, Error> {
-        let Start { client, target, request, key: idempotency_key } = self;
+        let Start { client, target, request } = self;
         match target {
-            Target::Task(name) => client.preview(methods::TasksStart { name, request, idempotency_key }).await,
-            Target::Schedule(name) => client.preview(methods::SchedulesRunNow { name, request, idempotency_key }).await,
+            Target::Task(name) => client.preview(methods::TasksStart { name, request, idempotency_key: None }).await,
+            Target::Schedule(name) => {
+                client.preview(methods::SchedulesRunNow { name, request, idempotency_key: None }).await
+            }
         }
     }
 }

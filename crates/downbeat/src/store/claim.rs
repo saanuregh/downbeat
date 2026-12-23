@@ -209,6 +209,22 @@ pub(crate) struct Requeue {
     pub(crate) claimed_run_at: Option<Timestamp>,
 }
 
+impl Requeue {
+    /// Due again at once, with nothing counted and no call to log.
+    pub(crate) fn new(because: QueuedBecause, reason: String) -> Self {
+        Requeue {
+            delay: Duration::ZERO,
+            until: None,
+            park: false,
+            because,
+            reason,
+            counts: Counts::Neither,
+            call: None,
+            claimed_run_at: None,
+        }
+    }
+}
+
 /// Which of a run's counters a requeue adds one to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Counts {

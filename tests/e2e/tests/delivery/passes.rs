@@ -3,7 +3,6 @@
 
 use crate::support;
 
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use downbeat::InAppClient;
@@ -39,27 +38,10 @@ async fn a_stale_delivery_is_dropped_with_an_error_in_the_log() {
         .unwrap();
     }
 
-    // Started here rather than with `App`, to keep its standard error.
-    let dir = std::env::temp_dir().join(format!("stale-delivery-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let log = dir.join("stderr.log");
-    let mut process = Command::new(env!("CARGO_BIN_EXE_e2e-app"))
-        .arg("server")
-        .env(FINISHED_DIR, &dir)
-        .env("DOWNBEAT_DATABASE_URL", &database.url)
-        .env("RUST_LOG", "warn,downbeat=info")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
+    let app = App::logging(&database, &["server"], ScheduleGroup::Base);
     eventually(pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery)", SOON).await;
-    let _ = process.kill();
-    let _ = process.wait();
-
-    let text = std::fs::read_to_string(&log).unwrap();
-    let called = [stale, recent].map(|run| dir.join(run.to_string()).exists());
-    let _ = std::fs::remove_dir_all(&dir);
+    let called = [stale, recent].map(|run| app.finished_dir.join(run.to_string()).exists());
+    let text = app.log();
     assert_eq!(called, [false, true], "only the run that finished within a day is delivered");
     let line = text.lines().find(|line| line.contains(&stale.to_string()));
     assert!(

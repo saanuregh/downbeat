@@ -8,7 +8,7 @@ use downbeat::InAppClient;
 use downbeat::rpc::methods;
 use downbeat_e2e::runtime_tasks::checkpoints_marks_then_waits;
 use downbeat_e2e::*;
-use support::rpc::{fresh_local_rpc, input};
+use support::rpc::{LOCAL, fresh_local_rpc, input};
 use support::{App, Database, SOON, eventually, finished, started_app, until_run};
 use uuid::Uuid;
 
@@ -24,7 +24,7 @@ async fn a_cancel_asks_the_function_to_stop_before_killing_it() {
     let done = finished(&database.pool, started.run_id(), SOON).await;
     let asked = marker.exists();
     let _ = std::fs::remove_file(&marker);
-    assert_eq!(done.status, "cancelled", "{}", done.reason);
+    assert_eq!((done.status.as_str(), done.reason), ("cancelled", format!("Cancelled by {LOCAL}.")));
     assert!(asked, "the function was asked to stop and had time to answer");
 }
 

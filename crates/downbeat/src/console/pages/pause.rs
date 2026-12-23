@@ -149,8 +149,7 @@ fn pause_form(page: &Page, target: &Target, typed: &Fields, refused: Option<&str
                     type="checkbox"
                     name=(UNTIL_RESUMED_FIELD)
                     value="true"
-                    checked[until_resumed]
-                    data-test="until-resumed";
+                    checked[until_resumed];
                 "Until someone resumes it"
             }
             p.hint { "Otherwise the pause ends at the time above." }

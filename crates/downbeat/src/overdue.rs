@@ -19,12 +19,9 @@ use crate::store::history::Wait;
 use crate::store::{overrides, pauses};
 use crate::zone::IanaZone;
 
-/// Upper bound on how many local days back overdue evaluation walks, matching the planner's
-/// look-ahead bound ([`plan::MOST_DAYS_AHEAD`]).
-pub(crate) const MAX_LOOKBACK_DAYS: u64 = plan::MOST_DAYS_AHEAD;
-
 /// Evaluates which of `tasks` are currently overdue against Postgres, sharing one batched pause
 /// read and one bounded override read across all candidates that pass the wall-clock pre-filter.
+/// `waits` holds only watched tasks ([`RegisteredTask::watched`]), so none that is off.
 pub(crate) async fn evaluate_db(
     pool: &PgPool,
     registry: &Registry,
@@ -33,9 +30,6 @@ pub(crate) async fn evaluate_db(
 ) -> sqlx::Result<HashSet<String>> {
     let mut candidates: Vec<(&RegisteredTask, Duration, Wait)> = Vec::new();
     for task in tasks {
-        if task.off().is_some() {
-            continue;
-        }
         let Some(every) = task.spec.limits.expect_success_every else { continue };
         let Some(&wait) = waits.get(task.spec.name) else { continue };
         if wait.now > crate::time::plus(wait.since, every) {
@@ -79,9 +73,6 @@ pub(crate) async fn evaluate_db(
             && (task.schedules.is_empty()
                 || task.schedules.iter().any(|name| !paused_schedules.contains(name.as_str())))
     });
-    if candidates.is_empty() {
-        return Ok(HashSet::new());
-    }
 
     // Fetch dated overrides only for non-quiet scheduled candidates, bounded to lookback_days.
     let mut override_schedules: Vec<&str> = Vec::new();
@@ -175,8 +166,10 @@ pub(crate) fn is_overdue(
     }
 }
 
+/// How many local days back overdue evaluation walks: the planner's look-ahead bound, or more for a
+/// longer `every`.
 fn lookback_days(every: Duration) -> u64 {
-    MAX_LOOKBACK_DAYS.max((every.as_secs() / 86_400).saturating_add(2))
+    plan::MOST_DAYS_AHEAD.max((every.as_secs() / 86_400).saturating_add(2))
 }
 
 fn lookback_duration(every: Duration) -> Duration {

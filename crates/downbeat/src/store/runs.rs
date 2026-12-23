@@ -422,19 +422,13 @@ pub(crate) async fn take_back_for_retry(
 
 /// Asks the worker holding a run to stop it; seen at its next heartbeat. A request for the same work no
 /// longer joins the run, because it is about to end without doing it.
-pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, actor: &str) -> sqlx::Result<bool> {
-    let done =
-        sqlx::query("UPDATE downbeat.run SET cancel_requested_by = $2, joins_queued_work = false WHERE run_id = $1")
-            .bind(run_id)
-            .bind(actor)
-            .execute(connection)
-            .await?;
-    Ok(done.rows_affected() == 1)
-}
-
-/// Whether "check now" applies to this run: it is queued, waiting on a check.
-pub(crate) fn waits_on_a_check(run: &RunRow) -> bool {
-    run.status == RunStatus::Queued && run.queued_because.is_some_and(QueuedBecause::waits_on_a_check)
+pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, actor: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE downbeat.run SET cancel_requested_by = $2, joins_queued_work = false WHERE run_id = $1")
+        .bind(run_id)
+        .bind(actor)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 /// Makes a waiting run due now ("check now"), if it still waits on a check.

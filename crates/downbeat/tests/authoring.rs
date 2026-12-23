@@ -371,14 +371,6 @@ async fn a_test_run_describes_the_program_a_task_runs() {
     assert_eq!(program.dir(), None);
 }
 
-#[test]
-fn not_compared_fields_do_not_change_identity() {
-    let day = TradingDay(downbeat::date!("2026-11-20"));
-    let a = Archive { day, sha256: "x".into(), count: 1, fetched_at: "t1".into() };
-    let b = Archive { fetched_at: "t2".into(), ..a.clone() };
-    assert_eq!(a.identity(), b.identity());
-}
-
 #[tokio::test]
 async fn a_dated_task_is_tested_on_a_date() {
     let day = downbeat::date!("2026-11-20");

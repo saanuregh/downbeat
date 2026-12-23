@@ -13,7 +13,9 @@ use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use support::rpc::local_rpc_with;
-use support::schedules::{assert_each_day_tallies_its_occurrences, calendar_run, due_today, fire_today, firing};
+use support::schedules::{
+    assert_each_day_tallies_its_occurrences, calendar_run, due_today, expire, fire_today, firing,
+};
 use support::{Database, utc_at, utc_date, utc_midnight, utc_today, waiting_for_a_lock};
 use uuid::Uuid;
 
@@ -43,56 +45,10 @@ pub(super) async fn no_runs(pool: &PgPool) -> Vec<(String, Timestamp, Uuid, Stri
     rows.into_iter().map(|(schedule, due_at, run_id, because)| (schedule, due_at.to_jiff(), run_id, because)).collect()
 }
 
-/// Moves the run's expiry into the past, sweeps with this definition, and returns how it ended and
-/// whether quietly.
-async fn expire<S>(pool: &PgPool, definition: downbeat::Definition<S>, run: Uuid) -> (String, bool) {
-    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1")
-        .bind(run)
-        .execute(pool)
-        .await
-        .unwrap();
-    let engine = measure::Engine::new(definition).unwrap();
-    assert_eq!(engine.sweep(pool).await, Vec::<String>::new());
-    sqlx::query_as("SELECT status, expired_quietly FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1")
-        .bind(run)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-// A schedule's next occurrence takes over its queued run, keeping the higher priority
-// and never shrinking the run's expiry.
-#[tokio::test]
-async fn a_scheduled_occurrence_that_takes_over_a_run_keeps_the_higher_priority() {
-    let database = Database::fresh().await;
-    measure::register_schedules(&database.pool, definition_for(ScheduleGroup::Ticker)).await.unwrap();
-    let fire = || measure::fire_due_schedules(&database.pool, definition_for(ScheduleGroup::Ticker));
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    fire().await.unwrap();
-    let (first, ..) = the_ticker_run(&database.pool).await;
-    let far_expiry: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE downbeat.run SET priority = 9, due_at = now() - interval '1 hour', expires_at = now() + interval '2 hours'
-          WHERE run_id = $1
-        RETURNING expires_at",
-    )
-    .bind(first)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    let far_expiry = far_expiry.to_jiff();
-
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    fire().await.unwrap();
-    let (run, priority, due_at, expires_at) = the_ticker_run(&database.pool).await;
-    assert_eq!((run, priority), (first, 9), "the second occurrence took over the queued run, keeping its priority");
-    let second = Timestamp::now() - SignedDuration::from_mins(1);
-    assert!(due_at > second, "the run is due at the second occurrence, not an hour before: {due_at}");
-    assert_eq!(expires_at, Some(far_expiry), "take-over never shrinks an existing later expiry");
-}
-
 // One schedule: its next occurrence takes over its queued run. The run is due
 // at the later occurrence and expires one interval after it, still quietly; the earlier
-// occurrence is the one recorded as having made no run.
+// occurrence is the one recorded as having made no run. A take-over keeps the higher priority and
+// never shrinks the run's expiry.
 #[tokio::test]
 async fn a_schedule_s_next_occurrence_takes_over_its_queued_run() {
     let database = Database::fresh().await;
@@ -113,6 +69,24 @@ async fn a_schedule_s_next_occurrence_takes_over_its_queued_run() {
     assert!(due_at > first_due, "the run is the later occurrence's: {due_at}, first {first_due}");
     assert_eq!(expires_at, Some(due_at + SignedDuration::from_secs(1)), "one interval after the later occurrence");
     assert_eq!(no_runs(pool).await, vec![("ticker".to_owned(), first_due, run, "taken_over".to_owned())]);
+
+    let far_expiry: jiff_sqlx::Timestamp = sqlx::query_scalar(
+        "UPDATE downbeat.run SET priority = 9, due_at = now() - interval '1 hour', expires_at = now() + interval '2 hours'
+          WHERE run_id = $1
+        RETURNING expires_at",
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    fire().await.unwrap();
+    let (taken, priority, due_at, expires_at) = the_ticker_run(pool).await;
+    assert_eq!((taken, priority), (run, 9), "the third occurrence took over the queued run, keeping its priority");
+    let third = Timestamp::now() - SignedDuration::from_mins(1);
+    assert!(due_at > third, "the run is due at the third occurrence, not an hour before: {due_at}");
+    assert_eq!(expires_at, Some(far_expiry.to_jiff()), "take-over never shrinks an existing later expiry");
+
     let ended = expire(pool, definition_for(ScheduleGroup::Ticker), run).await;
     assert_eq!(ended, ("expired".to_owned(), true), "an `every` run still expires quietly");
 }

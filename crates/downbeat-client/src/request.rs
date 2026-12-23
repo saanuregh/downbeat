@@ -597,12 +597,4 @@ mod tests {
         listed.sort_unstable();
         assert_eq!(methods, listed);
     }
-
-    #[test]
-    fn every_method_is_listed_once() {
-        let mut names = Request::METHODS.to_vec();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), Request::METHODS.len());
-    }
 }

@@ -7,21 +7,9 @@ use downbeat::measure;
 use downbeat::rpc::types::{Done, ErrorCode, MarkSucceededRequest, PauseKind, PauseRequest, StartRequest, Started};
 use downbeat::rpc::{Code, methods};
 use downbeat_e2e::{Text, definition};
-use serde_json::{Value, json};
+use serde_json::json;
 use support::rpc::{LOCAL, fresh_local_rpc, input, local_rpc_without_worker, pause, refusal, resume};
-use support::{Database, SOON, finished, finished_task};
-
-#[tokio::test]
-async fn cancelling_a_queued_run_ends_it_as_cancelled() {
-    let (database, rpc) = fresh_local_rpc().await;
-    database.hold("echo").await;
-    let started = rpc.start_task("echo", Text { text: "never".into() }).await;
-
-    let _: Done = rpc.call(methods::RunsCancel { id: started.run_id() }).await;
-    let done = finished(&database.pool, started.run_id(), SOON).await;
-    assert_eq!(done.status, "cancelled");
-    assert_eq!(done.calls, 0, "a queued run is never claimed");
-}
+use support::{Database, SOON, finished, finished_task, until_run};
 
 #[tokio::test]
 async fn a_chain_is_cancelled_once() {
@@ -129,11 +117,7 @@ async fn a_run_that_would_go_back_to_the_queue_with_a_cancel_pending_ends_cancel
     let (database, rpc) = fresh_local_rpc().await;
     let signal = std::env::temp_dir().join(format!("not-ready-{}", uuid::Uuid::new_v4()));
     let started = rpc.start_task("not_ready_when_told", Text { text: signal.display().to_string() }).await;
-    let running = format!(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE finished_at IS NULL AND run_id = '{}' AND function_started_at IS NOT NULL)",
-        started.run_id()
-    );
-    support::eventually(&database.pool, &running, SOON).await;
+    until_run(&database.pool, started.run_id(), "function_started_at IS NOT NULL").await;
 
     // Hold the run's row with a cancel already written, so the function's "not ready" reaches
     // the re-queue before any heartbeat can see the cancel.
@@ -296,30 +280,6 @@ async fn the_single_run_view_lists_the_children_in_the_runs_chain() {
     assert_eq!(children, expected);
 }
 
-// Chain action 3: marking as succeeded clears `failed_because` and stores the note and output.
-#[tokio::test]
-async fn marking_a_failed_run_as_succeeded_clears_why_it_failed_and_keeps_the_note() {
-    let (database, rpc) = fresh_local_rpc().await;
-    let started = rpc.start_task("may_fail", Text { text: "fail, then be fixed".into() }).await;
-    let failed = finished(&database.pool, started.run_id(), SOON).await;
-    assert_eq!(failed.failed_because.as_deref(), Some("error"));
-
-    let mark = MarkSucceededRequest::new("repaired the rows by hand").output(json!({ "text": "fixed" }));
-    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: started.run_id(), request: mark }).await;
-
-    let marked: (String, Option<String>, Option<String>, Option<Value>) = sqlx::query_as(
-        "SELECT status, failed_because, note, output FROM downbeat.run WHERE finished_at IS NOT NULL AND run_id = $1",
-    )
-    .bind(started.run_id())
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        marked,
-        ("succeeded".to_owned(), None, Some("repaired the rows by hand".to_owned()), Some(json!({ "text": "fixed" })))
-    );
-}
-
 // 7, chain action 3: the output is checked strictly against the output type.
 #[tokio::test]
 async fn marking_as_succeeded_refuses_an_output_with_an_unknown_field() {
@@ -362,6 +322,7 @@ async fn marking_as_succeeded_starts_children_unless_the_run_was_started_without
     let marked = rpc.call(methods::RunsGet { id: alone.run_id() }).await;
     assert_eq!(marked.marked_by.as_deref(), Some(LOCAL));
     assert!(marked.marked_at.is_some(), "the run says when it was marked");
+    assert_eq!(marked.failed_because, None, "why it failed is cleared");
 
     let linked = rpc.start_task_with("panics", input(()).even_if_queued()).await;
     assert_eq!(finished(&database.pool, linked.run_id(), SOON).await.status, "failed");

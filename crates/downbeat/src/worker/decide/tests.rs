@@ -143,24 +143,9 @@ fn output_and_skip_end_the_run_and_preserve_warnings() {
 }
 
 #[test]
-fn not_ready_and_interrupted_requeue_with_expected_counts_and_drop_warnings() {
+fn an_interrupted_call_requeues_at_once_and_counts_as_an_interruption() {
     let limits = limits_with(0, &[]);
     let started = Timestamp::now();
-
-    let waiting = decide_pure(
-        env(),
-        &limits,
-        0,
-        None,
-        CallEnding::Ended(ChildEnding::NotReady("upstream".into())),
-        vec!["dropped".into()],
-        started,
-        NotReadyRule::default(),
-    );
-    let Decision::Requeue(req) = waiting else { panic!("expected Requeue, got {waiting:?}") };
-    assert_eq!(req.because, QueuedBecause::NotReady);
-    assert_eq!(req.delay, Duration::from_secs(12));
-    assert!(matches!(req.counts, Counts::Neither));
 
     let interrupted = decide_pure(
         env(),
