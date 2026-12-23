@@ -35,6 +35,12 @@ pub(crate) fn succeeded() -> String {
     "Succeeded.".to_owned()
 }
 
+/// What a list says of an unfinished run when working out why it waits costs more than the list spends:
+/// its status alone.
+pub(crate) fn unfinished(status: RunStatus) -> &'static str {
+    if status == RunStatus::Running { "Running." } else { "Queued." }
+}
+
 /// `count` is how many warnings the run kept, its last "and N more" line included.
 pub(crate) fn succeeded_with_warnings(count: usize, first: &str) -> String {
     let first = first_line(first.trim_start()).trim();

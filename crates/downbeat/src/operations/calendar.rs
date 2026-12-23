@@ -2,7 +2,8 @@
 //! the occurrences in time order ([`occurrences`]). Both plan the date in memory, after overrides,
 //! the schedules' rules and the tasks' dates rules, and read what past occurrences became by exact
 //! (schedule, due time) pairs, so a page's reads grow with the page, not with the day; only the
-//! counts per status of [`schedules`] read each schedule's day, in one aggregate statement per page.
+//! counts per status of [`schedules`] read each schedule's day, in one aggregate statement per page,
+//! as does another for the schedules turned off on the date ([`ended_early`]), whatever the page.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -34,7 +35,8 @@ use crate::zone::IanaZone;
 /// status (a request that joined a run counting as that run's status), the past ones with no
 /// outcome, the later ones still to come, and what its latest occurrence with an outcome became.
 /// Every schedule's day is planned to order the list; the database is read for this page's
-/// schedules only: overrides, pauses, one aggregate of outcomes and the latest outcomes' pairs.
+/// schedules only: overrides, pauses, one aggregate of outcomes and the latest outcomes' pairs. A date
+/// turned off once it had begun keeps what already ran, read for every schedule off ([`ended_early`]).
 /// `date` is today in the product's zone when neither it nor the cursor gives one.
 pub(crate) async fn schedules(
     ops: &Operations,
@@ -48,11 +50,16 @@ pub(crate) async fn schedules(
     let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
     let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
     let now = Timestamp::now();
+    let ended = ended_early(ops, &overrides, now).await?;
     let mut days = Vec::new();
     for schedule in registry.schedules.values() {
+        let day = match ended.get(&schedule.name) {
+            Some(last) => day_of(registry, schedule, &[], date).map(|day| day.until(*last)),
+            None => day_of(registry, schedule, &overrides, date),
+        };
         // A rule that fails costs only its own schedule: it is listed as off, with why, and every
         // other schedule is shown as usual.
-        let planned = match day_of(registry, schedule, &overrides, date) {
+        let planned = match day {
             Ok(Day::Runs(occurrences)) => Planned::fires(&occurrences, now),
             Ok(Day::None) => continue,
             Ok(Day::Off(reason)) => Planned::Off(reason),
@@ -80,7 +87,8 @@ pub(crate) async fn schedules(
             Planned::Off(_) => None,
         })
         .collect();
-    let outcomes = outcomes_of(ops, &firing, now).await?;
+    let windows: Vec<Window<'_>> = firing.iter().map(|(name, fires)| (*name, fires.first, fires.last)).collect();
+    let outcomes = outcomes_of(ops, &windows, now).await?;
     let latest: Vec<OccurrenceKey> = outcomes
         .iter()
         .filter_map(|(name, rows)| Some((name.clone(), rows.iter().map(|row| row.latest).max()?)))
@@ -114,9 +122,10 @@ pub(crate) async fn schedules(
 /// day of a schedule's `.instead_on` rules lists its special times. An occurrence on a date the
 /// schedule's `.on` rule is false for, or whose run's date is off, is left out, as are the
 /// occurrences of a schedule whose day could not be planned, and a schedule's occurrences from the
-/// first whose rule fails on. An occurrence that joined another run shows that run's status. Each
+/// first whose rule fails on. A date turned off once it had begun lists what already ran,
+/// read for every schedule off ([`ended_early`]). An occurrence that joined another run shows that run's status. Each
 /// schedule's day is planned and its occurrences decided only as far as the page reaches; the
-/// database is read for the page's occurrences only: overrides, pauses, finished runs, requests
+/// database is read for the page's occurrences only: overrides, pauses, their runs, requests
 /// that made no run, and the runs they joined. `date` is today in the product's zone when neither
 /// it nor the cursor gives one; a cursor must come with the `schedule` and `from` it was made with.
 pub(crate) async fn occurrences(
@@ -142,9 +151,14 @@ pub(crate) async fn occurrences(
     };
     let names: Vec<&str> = chosen.iter().map(|schedule| schedule.name.as_str()).collect();
     let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
-    let plans: Vec<(&CompiledSchedule, DayPlan)> = chosen
+    let ended = ended_early(ops, &overrides, Timestamp::now()).await?;
+    let plans: Vec<PlannedDay<'_>> = chosen
         .into_iter()
-        .filter_map(|schedule| Some((schedule, plan::plan_for(registry, schedule, &overrides, date).ok()?.0)))
+        .filter_map(|schedule| {
+            let until = ended.get(&schedule.name).copied();
+            let overrides = if until.is_some() { &[][..] } else { &overrides[..] };
+            Some(PlannedDay { schedule, plan: plan::plan_for(registry, schedule, overrides, date).ok()?.0, until })
+        })
         .collect();
     let start = match &cursor {
         Some(cursor) => Start::After(cursor.at, cursor.schedule.as_str()),
@@ -182,6 +196,30 @@ fn date_of(registry: &Registry, asked: Option<Date>, cursor: Option<Date>) -> Re
     }
 }
 
+/// For the schedules turned off on the overrides' date once it had begun: the due time of the latest
+/// occurrence that already became something. Their day is their usual one, ending there, because a
+/// person who turns a date off changes only what has not run. Nothing is read when no schedule is
+/// turned off.
+async fn ended_early(
+    ops: &Operations,
+    overrides: &[ScheduleOverride],
+    now: Timestamp,
+) -> Result<HashMap<String, Timestamp>, Error> {
+    let registry = &ops.registry;
+    let mut windows: Vec<Window<'_>> = Vec::new();
+    for turned_off in overrides {
+        let Some(schedule) = registry.schedules.get(&turned_off.schedule) else { continue };
+        // A rule that fails leaves the schedule off, as its override says.
+        if let Ok(Day::Runs(occurrences)) = day_of(registry, schedule, &[], turned_off.date)
+            && occurrences[0].at <= now
+        {
+            windows.push((&schedule.name, occurrences[0].at, occurrences[occurrences.len() - 1].at));
+        }
+    }
+    let outcomes = outcomes_of(ops, &windows, now).await?;
+    Ok(outcomes.into_iter().filter_map(|(name, rows)| Some((name, rows.iter().map(|row| row.latest).max()?))).collect())
+}
+
 /// A schedule's day on the calendar.
 enum Day {
     /// The occurrences that run.
@@ -190,6 +228,19 @@ enum Day {
     None,
     /// Off, with the reason and what said so.
     Off(String),
+}
+
+impl Day {
+    /// The day with only its occurrences up to `last`.
+    fn until(self, last: Timestamp) -> Day {
+        match self {
+            Day::Runs(mut occurrences) => {
+                occurrences.retain(|occurrence| occurrence.at <= last);
+                if occurrences.is_empty() { Day::None } else { Day::Runs(occurrences) }
+            }
+            day => day,
+        }
+    }
 }
 
 /// What a schedule does on `date`: its plan, then each occurrence decided as firing decides it.
@@ -279,19 +330,22 @@ impl Fires {
     }
 }
 
+/// A schedule, and the first and last due time to read what its occurrences became.
+type Window<'a> = (&'a str, Timestamp, Timestamp);
+
 /// What the occurrences of these schedules between their first and last of the day became,
 /// counted per status, by schedule; nothing is read for none.
 async fn outcomes_of(
     ops: &Operations,
-    firing: &[(&str, &Fires)],
+    windows: &[Window<'_>],
     now: Timestamp,
 ) -> Result<HashMap<String, Vec<OutcomeRow>>, Error> {
-    if firing.is_empty() {
+    if windows.is_empty() {
         return Ok(HashMap::new());
     }
-    let names: Vec<&str> = firing.iter().map(|(name, _)| *name).collect();
-    let firsts: Vec<Timestamp> = firing.iter().map(|(_, fires)| fires.first).collect();
-    let lasts: Vec<Timestamp> = firing.iter().map(|(_, fires)| fires.last).collect();
+    let names: Vec<&str> = windows.iter().map(|(name, ..)| *name).collect();
+    let firsts: Vec<Timestamp> = windows.iter().map(|(_, first, _)| *first).collect();
+    let lasts: Vec<Timestamp> = windows.iter().map(|(.., last)| *last).collect();
     let rows = history::outcomes_by_status(&ops.pool, &names, (&firsts, &lasts), now).await?;
     let mut by_schedule: HashMap<String, Vec<OutcomeRow>> = HashMap::new();
     for row in rows {
@@ -395,12 +449,20 @@ enum Start<'a> {
     After(Timestamp, &'a str),
 }
 
+/// A schedule's plan for the day.
+struct PlannedDay<'a> {
+    schedule: &'a CompiledSchedule,
+    plan: DayPlan,
+    /// The last due time to list, when the day ended early ([`ended_early`]).
+    until: Option<Timestamp>,
+}
+
 /// The first `limit` occurrences that run from `start`, in time order then by schedule name, of
 /// these schedules' days. Each schedule's occurrences are decided one by one as the merge reaches
 /// them, and stop at the first whose rule fails.
 fn merge<'a>(
     registry: &'a Registry,
-    plans: &'a [(&'a CompiledSchedule, DayPlan)],
+    plans: &'a [PlannedDay<'a>],
     date: Date,
     start: &Start<'a>,
     limit: i64,
@@ -412,10 +474,11 @@ fn merge<'a>(
     };
     let mut walks: Vec<Box<dyn Iterator<Item = Timestamp> + 'a>> = plans
         .iter()
-        .map(|(schedule, plan)| {
+        .map(|PlannedDay { schedule, plan, until }| {
             let schedule: &'a CompiledSchedule = schedule;
             let walk = schedule
                 .occurrences_after(date, plan, after)
+                .take_while(move |occurrence| until.is_none_or(|until| occurrence.at <= until))
                 .skip_while(move |occurrence| past.is_some_and(|past| (occurrence.at, schedule.name.as_str()) <= past))
                 .map_while(move |occurrence| Some((plan::decide(registry, schedule, &occurrence).ok()?, occurrence.at)))
                 .filter_map(|(decision, at)| decision.runs().then_some(at));
@@ -425,7 +488,7 @@ fn merge<'a>(
     let mut next: BinaryHeap<Reverse<(Timestamp, &str, usize)>> = BinaryHeap::new();
     for (index, walk) in walks.iter_mut().enumerate() {
         if let Some(at) = walk.next() {
-            next.push(Reverse((at, plans[index].0.name.as_str(), index)));
+            next.push(Reverse((at, plans[index].schedule.name.as_str(), index)));
         }
     }
     let limit = usize::try_from(limit).unwrap_or(0);
@@ -433,9 +496,9 @@ fn merge<'a>(
     while found.len() < limit
         && let Some(Reverse((at, _, index))) = next.pop()
     {
-        found.push((at, plans[index].0));
+        found.push((at, plans[index].schedule));
         if let Some(at) = walks[index].next() {
-            next.push(Reverse((at, plans[index].0.name.as_str(), index)));
+            next.push(Reverse((at, plans[index].schedule.name.as_str(), index)));
         }
     }
     found
@@ -449,7 +512,7 @@ fn just_before(at: Timestamp) -> Option<Timestamp> {
 /// An occurrence: its schedule and due time.
 type OccurrenceKey = (String, Timestamp);
 
-/// What each of these occurrences became that has an outcome ([`became`]): its latest finished
+/// What each of these occurrences became that has an outcome ([`became`]): its latest
 /// run, the request of it that made no run, and the run that request joined, read by exact pairs
 /// in at most three statements; none for no occurrences.
 async fn what_became(ops: &Operations, keys: &[OccurrenceKey]) -> Result<HashMap<OccurrenceKey, RunSummary>, Error> {
@@ -502,7 +565,15 @@ fn became(
     joined: &HashMap<Uuid, &RunRow>,
     zone: &IanaZone,
 ) -> Option<RunSummary> {
-    let run = run.map(views::summary);
+    let run = run.map(|run| {
+        let summary = views::summary(run);
+        // As for an unfinished run it joined, below: why it waits costs more than the calendar spends.
+        if run.finished_at.is_some() {
+            summary
+        } else {
+            RunSummary { reason: reasons::unfinished(run.status).to_owned(), ..summary }
+        }
+    });
     let no_run = no_run.map(|no_run| {
         let (status, reason) = match no_run.because {
             // A finished run says what it became, as an occurrence's own run does, whether it

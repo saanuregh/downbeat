@@ -9,6 +9,8 @@ use uuid::Uuid;
 use super::{Acted, Actor, Error, Mode, Operations};
 use crate::reasons::{self, NotInChain, ParentRun};
 use crate::registry::RegisteredTask;
+#[cfg(feature = "console")]
+use crate::store::chains::RunBeside;
 use crate::store::chains::{self, ChainRow, RunInChain};
 use crate::store::ending::lock_chain;
 use crate::store::runs;
@@ -17,6 +19,15 @@ use crate::views;
 
 /// The most runs of one task a chain's view lists, newest first.
 const RUNS_PER_TASK: i64 = 20;
+
+/// Each task's latest run in the chain of each of these runs; nothing is read for none.
+#[cfg(feature = "console")]
+pub(crate) async fn runs_beside(ops: &Operations, run_ids: &[Uuid]) -> Result<Vec<RunBeside>, Error> {
+    if run_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(chains::runs_beside(&ops.pool, run_ids).await?)
+}
 
 /// The chain, with a node for every task it could reach, in order from its first task, and the
 /// newest [`RUNS_PER_TASK`] runs of each.

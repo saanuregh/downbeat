@@ -30,10 +30,9 @@ async fn back_from_a_preview_shows_the_form_as_it_was_filled_in() {
 
     let typed = [("date", "2030-01-07"), ("schedule", "report"), ("note", "holiday")];
     let form = console.back(&console.preview("/calendar/overrides", &typed).await).await;
-    assert_eq!(form.attribute("#override-note", "value").as_deref(), Some("holiday"));
+    assert_eq!(form.text("heading").as_deref(), Some("Calendar"), "the form is the board");
+    assert_eq!(form.attribute("#turn-off [name=note]", "value").as_deref(), Some("holiday"));
     assert!(form.attribute("[name=schedule][value=report]", "checked").is_some());
-    let day = form.attribute("[data-test=back]", "href");
-    assert_eq!(day.as_deref(), Some("/calendar?date=2030-01-07"), "and Back again leaves the form");
 }
 
 #[tokio::test]

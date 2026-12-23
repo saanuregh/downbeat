@@ -14,10 +14,13 @@ use crate::task::{ProgramEnv, TaskSpec, Turn};
 
 mod checks;
 mod dates;
+mod follow_ons;
 mod schedules;
 mod waits;
 
 use checks::check_graph;
+#[cfg(feature = "console")]
+pub(crate) use follow_ons::FollowOn;
 use schedules::add_schedule;
 
 /// A task with everything the pipelines say about it.

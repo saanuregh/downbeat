@@ -1,11 +1,15 @@
 // The console's keyboard: the command palette (Ctrl K, ⌘K, / or ?), "g" then a section's key to go
-// there, j and k to move between the rows of the page's tables, f to the page's first filter, and
-// [ and ] to the first and the next page of a list. The pages work without it.
+// there, j and k to move between the rows of the page's tables, x to tick the row, f to the page's
+// first filter, [ and ] to the first and the next page of a list, and on a page about a day p, n and
+// t to the day before, the day after and today. It also ticks several rows at once. The pages work
+// without it.
 (() => {
   // A whole run id, or the short one the pages show: its last eight characters.
   const RUN_ID = /^(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
   const MAX_MATCHES = 50;
   const GO_PREFIX_MS = 1200;
+  // The keys that follow a link of the page, by the link's id.
+  const LINK_KEYS = { "[": "pager-first", "]": "pager-next", p: "previous-day", n: "next-day", t: "today" };
 
   const sections = [...document.querySelectorAll("nav[data-test=sections] a[data-key]")].map((link) => ({
     label: link.textContent.trim(),
@@ -62,7 +66,8 @@
     foot.className = "palette-foot";
     foot.append(
       keycap("↑"), keycap("↓"), " to move  ", keycap("↵"), " to open  ", keycap("esc"), " to close",
-      " · on a page: ", keycap("j"), keycap("k"), " rows  ", keycap("f"), " filter  ", keycap("["), keycap("]"), " pages",
+      " · on a page: ", keycap("j"), keycap("k"), " rows  ", keycap("f"), " filter  ", keycap("["), keycap("]"), " pages  ",
+      keycap("x"), " tick  ", keycap("p"), keycap("n"), keycap("t"), " days",
     );
     dialog.append(input, list, foot);
     document.body.append(dialog);
@@ -213,7 +218,8 @@
   function rowLinks() {
     return [...document.querySelectorAll("main table tr")]
       .map((row) => row.querySelector("a[href]:not(.button)"))
-      .filter((link) => link !== null);
+      // A row folded away cannot take the focus; a browser that cannot tell keeps every row.
+      .filter((link) => link && (link.checkVisibility?.() ?? true));
   }
 
   function moveRow(step) {
@@ -224,6 +230,41 @@
     links[next].focus();
     links[next].closest("tr")?.scrollIntoView({ block: "nearest" });
   }
+
+  // --- Ticking rows ---
+
+  // A box with `data-ticks` ticks every row box in the part of the page it heads. It does nothing
+  // without this script, so the page leaves it hidden.
+  const tickers = [...document.querySelectorAll("input[data-ticks]")].map((all) => ({
+    all,
+    part: all.closest(".pipeline, .board"),
+  }));
+
+  function rowBoxes(part) {
+    return [...part.querySelectorAll("td.tick input[type=checkbox]")];
+  }
+
+  function countTicks() {
+    for (const { all, part } of tickers) {
+      const boxes = rowBoxes(part);
+      const ticked = boxes.filter((box) => box.checked).length;
+      all.hidden = boxes.length === 0;
+      all.checked = ticked > 0 && ticked === boxes.length;
+      all.indeterminate = ticked > 0 && ticked < boxes.length;
+    }
+    // Those ticked before that have no row now are posted too.
+    const count = document.querySelectorAll("td.tick input:checked, .choices input:checked").length;
+    for (const said of document.querySelectorAll("[data-ticked]")) said.textContent = count ? `${count} ticked` : "";
+  }
+
+  document.addEventListener("change", (event) => {
+    const ticker = tickers.find(({ all }) => all === event.target);
+    if (ticker) for (const box of rowBoxes(ticker.part)) box.checked = ticker.all.checked;
+    if (ticker || event.target.closest?.("td.tick, .choices")) countTicks();
+  });
+  // The browser may bring ticks back when the reader comes back to the page.
+  window.addEventListener("pageshow", countTicks);
+  countTicks();
 
   // --- The keys ---
 
@@ -280,9 +321,20 @@
         }
         break;
       }
+      case "x": {
+        const box = document.activeElement?.closest("tr")?.querySelector("td.tick input[type=checkbox]");
+        if (box) {
+          event.preventDefault();
+          box.click();
+        }
+        break;
+      }
       case "[":
-      case "]": {
-        const link = document.getElementById(event.key === "[" ? "pager-first" : "pager-next");
+      case "]":
+      case "p":
+      case "n":
+      case "t": {
+        const link = document.getElementById(LINK_KEYS[event.key]);
         if (link) {
           event.preventDefault();
           link.click();
