@@ -184,9 +184,8 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
                 current_session(request.headers(), &console.cookie_key, provider.config(), !partial)
             else {
                 let target = sign_in_address(request.method(), request.uri());
-                // A live section's refresh would follow a redirect in the background, and sign-in
-                // would then leave a sign-in cookie nobody uses at every refresh; the script
-                // instead loads this address as the whole page.
+                // A live section's refresh would follow a redirect in the background, where nobody
+                // sees the sign-in page; the script instead loads this address as the whole page.
                 if partial {
                     let header = HeaderValue::from_str(&target).expect("sign-in target is valid ASCII");
                     return ([(REDIRECT_HEADER, header)], "").into_response();

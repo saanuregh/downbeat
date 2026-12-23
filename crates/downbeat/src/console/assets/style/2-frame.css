@@ -174,22 +174,24 @@ main {
 
 /* A page outside the frame, such as sign-in: one card in the middle. */
 main.plain {
-  max-width: 480px;
-  margin: 12vh auto 0;
+  max-width: 420px;
+  margin: 16vh auto 0;
   padding: var(--space-5);
 }
 
 main.plain .brand {
+  justify-content: center;
   padding: 0;
-  margin-bottom: var(--space-6);
+  margin-bottom: var(--space-5);
 }
 
-main.plain h1 {
-  margin-bottom: var(--space-4);
+main.plain .panel p {
+  margin: var(--space-2) 0 var(--space-5);
+  color: var(--text-2);
 }
 
-main.plain .panel {
-  margin-bottom: var(--space-4);
+main.plain .button {
+  width: 100%;
 }
 
 /* The command palette (keys.js). */

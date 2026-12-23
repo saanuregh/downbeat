@@ -80,10 +80,29 @@ async fn a_tampered_or_foreign_session_cookie_is_refused() {
 #[tokio::test]
 async fn without_a_session_a_page_sends_the_browser_to_sign_in_and_back() {
     let database = Database::fresh().await;
-    let (_provider, console) = setup(&database, BY_DOMAIN).await;
-    let page = Console::new(&console.base).get("/runs?status=failed").await;
+    let (provider, console) = setup(&database, BY_DOMAIN).await;
+    let browser = Console::new(&console.base);
+    let page = browser.get("/runs?status=failed").await;
     assert_eq!(page.status, 303);
     assert_eq!(page.headers["location"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
+
+    // The page waits for a click before anything goes to the provider, and says where that leads.
+    let page = browser.page("/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed").await;
+    assert_eq!(page.text("heading").as_deref(), Some("Sign in"));
+    assert!(page.text("message").unwrap().contains("127.0.0.1"), "{:?}", page.text("message"));
+    assert!(sign_in_cookies(&page.headers).is_empty(), "no sign-in has started");
+    let button = page.attribute("[data-test=continue]", "href").unwrap();
+    assert_eq!(button, "/auth/start?return=%2Fruns%3Fstatus%3Dfailed");
+    let to_provider = browser.get(&button).await;
+    assert!(to_provider.headers["location"].to_str().unwrap().starts_with(&provider.base));
+
+    let page = browser.page("/auth/sign-in?return=https://evil.example").await;
+    assert_eq!(page.attribute("[data-test=continue]", "href").as_deref(), Some("/auth/start?return=%2F"));
+
+    // Another window signed in meanwhile, so a reload goes on.
+    let session = signed_in(&provider, &console.base, "asha@example.com").await;
+    let page = Console::with_cookie(&console.base, &session).get("/auth/sign-in?return=/runs").await;
+    assert_eq!((page.status, page.headers["location"].to_str().unwrap()), (303, "/runs"));
 }
 
 #[tokio::test]
@@ -95,8 +114,7 @@ async fn without_a_session_the_icon_and_logo_are_served() {
     let icon = page.attribute("link[rel=\"icon\"]", "href").unwrap();
     assert!(icon.starts_with("/assets/favicon.svg?v="), "{icon}");
 
-    // Browsers ask for /favicon.ico by themselves: sent to sign in, that request would replace the
-    // sign-in cookie of one in progress.
+    // Browsers ask for /favicon.ico by themselves, also on the pages of signing in.
     for path in [icon.as_str(), "/favicon.ico"] {
         let answer = reqwest::get(format!("{}{path}", console.base)).await.unwrap();
         assert_eq!(answer.status(), 200, "{path}");
@@ -116,10 +134,7 @@ async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in
     assert_eq!(refresh.status(), 200, "no redirect for the background fetch to follow");
     assert!(refresh.headers().get("location").is_none());
     assert_eq!(refresh.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
-    assert!(
-        sign_in_cookies(refresh.headers()).is_empty(),
-        "a sign-in in progress in another tab keeps its cookie until the page itself goes to sign in"
-    );
+    assert!(sign_in_cookies(refresh.headers()).is_empty(), "a sign-in in progress in another tab keeps its cookie");
 }
 
 #[tokio::test]
@@ -213,7 +228,7 @@ async fn at_an_https_address_the_cookies_are_secure_and_bound_to_the_host() {
     let database = Database::fresh().await;
     let (_provider, console) = setup_at(&database, "https://console.example.com").await;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let to_provider = http.get(format!("{}/auth/sign-in", console.base)).send().await.unwrap();
+    let to_provider = http.get(format!("{}/auth/start", console.base)).send().await.unwrap();
     let [pending] = sign_in_cookies(to_provider.headers()).try_into().unwrap();
     assert!(pending.starts_with("__Host-"), "{pending}");
     for attribute in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {

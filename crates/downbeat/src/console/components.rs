@@ -143,7 +143,7 @@ pub(crate) fn csrf_field(session: &Session) -> Html {
 pub(crate) const LOGO: Html = Html::from_already_escaped_const(include_str!("assets/logo.svg"));
 
 /// A whole page outside the console's frame, for sign-in: a heading, a sentence, and a link on.
-pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>) -> Html {
+pub(crate) fn plain_page(title: &str, message: &str, (href, label): (&str, &str)) -> Html {
     let page_title = format!("{title} · downbeat");
     html! {
         (DOCTYPE)
@@ -158,10 +158,10 @@ pub(crate) fn plain_page(title: &str, message: &str, link: Option<(&str, &str)>)
             body {
                 main.plain {
                     div.brand { (LOGO) "downbeat" }
-                    h1 data-test="heading" { (title) }
-                    p.panel data-test="message" { (message) }
-                    @if let Some((href, label)) = link {
-                        p { a.button href=(href) { (label) } }
+                    div.panel {
+                        h1 data-test="heading" { (title) }
+                        p data-test="message" { (message) }
+                        a.button.primary href=(href) data-test="continue" { (label) }
                     }
                 }
             }
