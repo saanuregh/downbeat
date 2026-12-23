@@ -274,11 +274,16 @@ async fn opens_desks(_run: Run, _input: Desks) -> TaskResult<()> {
     Ok(())
 }
 
+fn has_tags(_date: Date, input: &Tagged) -> bool {
+    !input.tags.is_empty()
+}
+
 #[test]
 fn check_refuses_a_fixed_input_that_does_not_read_back_or_never_hashes_the_same() {
     let definition = Definition::new("UTC").pipeline("p", |p: &mut Pipeline| {
         let desks = ["north", "south"].map(String::from).into();
-        p.task(tags).schedule(daily_at(time!("09:00")).with_input(Tagged { tags: Vec::new() }));
+        // Its rule reads the input too, and says nothing more about it.
+        p.task(tags).dates(has_tags).schedule(daily_at(time!("09:00")).with_input(Tagged { tags: Vec::new() }));
         p.task(second);
         p.task(tags_after).after(second.with_input(Tagged { tags: Vec::new() }));
         p.task(opens_desks).schedule(daily_at(time!("09:00")).with_input(Desks { desks }));

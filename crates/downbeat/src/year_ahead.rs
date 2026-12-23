@@ -28,9 +28,10 @@ use crate::schedule::times::resolve;
 use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, Times};
 use crate::units::format_duration;
 
-/// How many days a `daily_at` schedule is looked at, from today: a year, and a leap day.
+/// How many days a schedule is looked at, from today: a year, and a leap day.
 const DAILY_DAYS: i64 = 366;
-/// How many days an `every` schedule is looked at, from today.
+/// How many days of an `every` schedule's occurrences are all decided, from today; one with no run in
+/// them is looked at for the rest of the year, up to its first run.
 const EVERY_DAYS: i64 = 7;
 /// How many more times a fixed input is hashed to see whether its hash changes: a two-item `HashSet`,
 /// the smallest that can, keeps its order in all of them once in a million.
@@ -256,8 +257,8 @@ fn check_occurrences<'a>(
     runs: &mut ScheduledRuns<'a>,
 ) {
     let Some(task) = registry.task(schedule.task) else { return };
-    // An input that does not fit the task's type is `check_input`'s to report.
-    let hash = task.spec.keyed(schedule.input.clone(), false).map(|keyed| keyed.hash).ok();
+    // An input that does not fit the task's type is `check_input`'s to report, and no rule can read it.
+    let Ok(hash) = task.spec.keyed(schedule.input.clone(), false).map(|keyed| keyed.hash) else { return };
     let days = match schedule.times {
         Times::DailyAt(_) => DAILY_DAYS,
         Times::Every { .. } => EVERY_DAYS,
@@ -283,9 +284,7 @@ fn check_occurrences<'a>(
             match plan::decide(registry, schedule, &occurrence) {
                 Ok(Decision::Run { for_date: chosen }) => {
                     any_run = true;
-                    if let Some(hash) = &hash {
-                        runs.saw(schedule, hash, chosen, occurrence.at);
-                    }
+                    runs.saw(schedule, &hash, chosen, occurrence.at);
                     if window_of.as_ref().is_none_or(|(checked, _)| *checked != chosen) {
                         match run_window(registry, task, schedule, chosen, &occurrence) {
                             Ok(window) => window_of = Some((chosen, window)),
@@ -353,7 +352,7 @@ fn runs_between(
     for date in crate::dates::days_through(after, last).skip(1) {
         let on_date = |error: String| format!("on {date}, {error}");
         let (plan, _) = plan::plan_for(registry, schedule, &[], date).map_err(on_date)?;
-        let Some(first) = schedule.occurrences_on(date, &plan).into_iter().next() else { continue };
+        let Some(first) = schedule.occurrences_after(date, &plan, None).next() else { continue };
         match plan::decide(registry, schedule, &first).map_err(on_date)? {
             Decision::DateOff { rule, .. } => {
                 off_on_chosen_date.get_or_insert(rule);

@@ -152,7 +152,7 @@ fn input(takes_input: bool, shape: &Shape) -> String {
     text
 }
 
-/// Whether an input must hold the field. A form need not have it filled in where the type takes `null`.
+/// Whether an input must hold the field. A form sends an `Option` left unset as `null`, so it asks for less.
 fn is_required(field: &Field, declared: &FieldShape) -> bool {
     field.required || declared.is_required()
 }
@@ -173,7 +173,7 @@ fn whole_value(shape: &Shape) -> Field {
 }
 
 /// An input to start from, as JSON: a struct's required fields in order, each a choice's first
-/// value, an empty list, `false`, a `null` it takes, or a placeholder in angle brackets to replace.
+/// value, an empty list, `false`, or a placeholder in angle brackets to replace.
 fn example_input(takes_input: bool, shape: &Shape) -> Option<String> {
     if !takes_input {
         return None;
@@ -185,10 +185,7 @@ fn example_input(takes_input: bool, shape: &Shape) -> Option<String> {
         .iter()
         .zip(&shape.fields)
         .filter(|(field, declared)| is_required(field, declared))
-        .map(|(field, _)| {
-            let value = if field.required { example_value(field) } else { serde_json::Value::Null };
-            format!("{}:{value}", serde_json::Value::String(field.name.clone()))
-        })
+        .map(|(field, _)| format!("{}:{}", serde_json::Value::String(field.name.clone()), example_value(field)))
         .collect();
     Some(format!("{{{}}}", pairs.join(",")))
 }
@@ -209,13 +206,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_option_read_by_a_function_is_required_and_may_be_null() {
+    fn an_option_read_by_a_function_is_required() {
         let field = |name: &str| FieldShape::new(name, "Option<u32>");
         let shape = Shape::with_fields("Limits", vec![field("limit").__read_by_function(), field("plain")]);
         let usage = input(true, &shape);
         let says = |line: &str, word: &str| line.split_whitespace().nth(1) == Some(word);
         assert!(says(usage.lines().nth(1).unwrap(), "required"), "{usage}");
         assert!(says(usage.lines().nth(2).unwrap(), "optional"), "{usage}");
-        assert_eq!(example_input(true, &shape).unwrap(), r#"{"limit":null}"#);
+        assert_eq!(example_input(true, &shape).unwrap(), r#"{"limit":"<whole number, 0 or more>"}"#);
     }
 }
