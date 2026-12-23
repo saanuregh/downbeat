@@ -4,10 +4,11 @@
 use crate::support;
 
 use downbeat::Event;
-use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest};
+use downbeat::rpc::types::{Done, ErrorCode, FailedBecause, MarkSucceededRequest, RunStatus};
 use downbeat::rpc::{Code, methods};
 use downbeat_e2e::{Number, Text};
-use support::rpc::{fresh_local_rpc, input, refusal};
+use support::rpc::{fresh_local_rpc, input, local_rpc_without_worker, refusal};
+use support::schedules::seed_retry;
 use support::{Database, Ended, SOON, ended_yesterday, eventually, finished, seed_history};
 use uuid::Uuid;
 
@@ -138,6 +139,59 @@ async fn every_run_of_yesterday_that_needs_attention_is_listed_once_and_no_other
     let order: Vec<&str> = report.tasks.iter().map(|row| row.task.as_str()).collect();
     assert_eq!(order[..2], ["single", "shout"], "failures first, then expiries that need attention");
     assert!(order[2..].is_sorted(), "then the rest by name, warned runs not moving a task up: {order:?}");
+}
+
+/// Yesterday's failures say what became of their latest retry, whenever it was made. The counts stay: a
+/// failure happened, fixed or not.
+#[tokio::test]
+async fn the_report_says_what_became_of_a_retried_failure() {
+    let database = Database::fresh().await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let pool = &database.pool;
+    let console = support::Console::new(&rpc.base);
+    let failed = async || ended_yesterday(pool, Ended::new("single", "failed")).await;
+    let (open, fixed, undone, waiting, twice) =
+        (failed().await, failed().await, failed().await, failed().await, failed().await);
+    let fix = seed_retry(pool, fixed, "asha@example.com", RunStatus::Succeeded).await;
+    seed_retry(pool, undone, "asha@example.com", RunStatus::Cancelled).await;
+    let queued = seed_retry(pool, waiting, "asha@example.com", RunStatus::Queued).await;
+    let again = seed_retry(pool, twice, "ravi@example.com", RunStatus::Failed).await;
+    // The second try failed yesterday too, a run of its own in the list.
+    sqlx::query("UPDATE downbeat.run SET finished_at = (SELECT finished_at FROM downbeat.run WHERE run_id = $2) WHERE run_id = $1")
+        .bind(again)
+        .bind(twice)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let report = rpc.call(methods::ReportGet { days: Some(7) }).await;
+    let became = |id: Uuid| {
+        let run = report.failed_yesterday.iter().find(|run| run.run_id == id).unwrap();
+        (run.retry.as_ref().map(|retry| (retry.run_id, retry.status)), run.retried_by.as_deref())
+    };
+    assert_eq!(became(open), (None, None));
+    assert_eq!(became(fixed), (Some((fix, RunStatus::Succeeded)), Some("asha@example.com")));
+    assert_eq!(became(undone), (None, None), "a cancelled retry did nothing");
+    assert_eq!(became(waiting), (Some((queued, RunStatus::Queued)), Some("asha@example.com")));
+    assert_eq!(became(twice), (Some((again, RunStatus::Failed)), Some("ravi@example.com")));
+    assert_eq!(became(again), (None, None));
+    let single = report.tasks.iter().find(|row| row.task == "single").unwrap();
+    assert_eq!(single.days[5].failed, 6, "fixed or not");
+
+    let page = console.page("/report").await;
+    assert_eq!(page.text("failed-now").as_deref(), Some("3 still failed · 1 being retried · 1 fixed"));
+    let retried = page.texts("retried");
+    assert_eq!(retried.len(), 6, "a line a failed run: {retried:?}");
+    assert!(retried.iter().any(|text| text.starts_with("succeeded ") && text.ends_with(" · by asha")), "{retried:?}");
+    assert_eq!(retried.iter().filter(|text| *text == "–").count(), 3, "{retried:?}");
+    assert!(page.texts("retry").is_empty(), "a report has nothing to press");
+
+    // The list stops at fifty, and says so.
+    for _ in 6..51 {
+        failed().await;
+    }
+    let full = console.page("/report").await.text("failed-now").unwrap();
+    assert!(full.starts_with("newest 50 · "), "{full}");
 }
 
 // The index holds only runs that need attention, so each list reads a handful of entries instead

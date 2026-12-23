@@ -1,7 +1,7 @@
 //! One run: the reason first, then its facts, what it was given and returned, its calls, and
 //! what can be done to it.
 
-mod actions;
+pub(super) mod actions;
 mod mark_succeeded;
 
 use std::sync::Arc;

@@ -31,21 +31,14 @@ pub(crate) struct RunFilters<'a> {
 }
 
 /// The columns a list shows, with an empty call log, no error chain or standard error, and a stand-in
-/// for a checkpoint that says only whether there is one; and the database's time. A [`ReadRun`]. A macro,
-/// not a constant, so a statement that holds it can stay one literal text.
-macro_rules! listed_columns {
-    () => {
-        "run_id, task_name, queue, priority, status, due_at, started_by, schedule, chain_id,
+/// for a checkpoint that says only whether there is one; and the database's time.
+const LISTED_COLUMNS: &str = "run_id, task_name, queue, priority, status, due_at, started_by, schedule, chain_id,
     parents, input, input_hash, for_date, turn_key, joins_queued_work, dry_run, ignore_conditions, without_children,
     calls, failures, interruptions, '[]'::jsonb AS call_log, actor, created_at, started_at, reason, run_at, timeout_override, fence,
     lease_owner, function_started_at, queued_because, progress,
     CASE WHEN checkpoint IS NOT NULL THEN 'true'::jsonb END AS checkpoint, finished_at, skipped_because,
     failed_because, NULL::text[] AS error_chain, output, NULL::text AS stderr_tail, warnings, marked_by, marked_at,
-    note, expired_quietly, now() AS read_at"
-    };
-}
-#[cfg(feature = "console")]
-pub(super) use listed_columns;
+    note, expired_quietly, now() AS read_at";
 
 /// A run, and the database's time when it was read, which says how long a running one has run.
 #[derive(sqlx::FromRow)]
@@ -106,8 +99,7 @@ fn query(
         Half::Unfinished => ("created_at", "finished_at IS NULL"),
         Half::Finished => ("finished_at", "finished_at IS NOT NULL"),
     };
-    let mut sql =
-        QueryBuilder::<Postgres>::new(format!("SELECT {} FROM downbeat.run WHERE {finished}", listed_columns!()));
+    let mut sql = QueryBuilder::<Postgres>::new(format!("SELECT {LISTED_COLUMNS} FROM downbeat.run WHERE {finished}"));
     if let Some(tasks) = filters.tasks {
         sql.push(" AND task_name = ANY(").push_bind(tasks.clone()).push(")");
     }

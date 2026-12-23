@@ -13,7 +13,7 @@ use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, lock_chain};
 use crate::store::run_lists::{self, Half, ReadRun, RunFilters};
 use crate::store::runs::{self, NewRun, Place, RunRow};
-use crate::store::{audit, chains};
+use crate::store::{audit, chains, history};
 use crate::views;
 
 /// Where a page of runs continues: in the unfinished runs, in the finished ones, or at the start of the
@@ -245,6 +245,10 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
             );
         } else {
             effects.insert(0, format!("{again}; children that have not run yet would then start."));
+        }
+        // The page or answer it was chosen from may be old.
+        if let Some(already) = history::latest_retries(&ops.pool, &[row.run_id]).await?.pop() {
+            effects.insert(0, reasons::already_retried(already.run.actor.as_deref(), already.run.status));
         }
         return Ok(Acted::preview(effects, Vec::new()));
     }

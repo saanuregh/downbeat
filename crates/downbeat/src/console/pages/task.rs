@@ -27,7 +27,9 @@ use crate::console::components::{
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
-use crate::rpc::types::{BackfillState, BackfillView, PageRequest, PauseKind, RunsQuery, ScheduleView, TaskView};
+use crate::rpc::types::{
+    BackfillState, BackfillView, PageRequest, PauseKind, RunsQuery, ScheduleView, StartedBy, TaskView,
+};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = router.route("/tasks/{name}", get(task));
@@ -110,6 +112,12 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                     p {
                         a href=(with_query("/runs", "task", Some(&name))) id="all-runs" {
                             "All runs of " (name.as_str()) " →"
+                        }
+                        " · "
+                        a href=(with_query(&with_query("/runs", "task", Some(&name)), "started_by", Some(StartedBy::Person.as_str())))
+                            id="started-by-a-person" data-test="started-by-a-person"
+                        {
+                            "Started by a person →"
                         }
                     }
 

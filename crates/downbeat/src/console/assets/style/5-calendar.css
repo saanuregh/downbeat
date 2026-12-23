@@ -320,20 +320,6 @@
   flex: none;
 }
 
-/* The runs a person started, beside what the schedule's own became. */
-.manual {
-  flex: none;
-  color: var(--text-2);
-  white-space: nowrap;
-}
-
-/* A row with more than fits takes a second line, as on a narrow screen, instead of losing any of it. */
-.board .cell:has(> .why):has(> .manual) {
-  flex-wrap: wrap;
-  row-gap: 2px;
-  padding: var(--space-1) 0;
-}
-
 .board .became:empty {
   display: none;
 }
@@ -380,7 +366,7 @@
   display: table-row;
 }
 
-.board tr.follow-on .cell::before {
+.board tr.follow-on .name .cell::before {
   content: "";
   flex: none;
   width: 7px;
@@ -402,8 +388,9 @@
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+/* A turned-off row takes a second line here, as on a narrow screen, instead of losing its button. */
 @media (max-width: 1200px) {
-  .board .cell:has(> .why, > .manual) {
+  .board .cell:has(> .why) {
     flex-wrap: wrap;
     row-gap: 2px;
     padding: var(--space-1) 0;
@@ -497,6 +484,20 @@
   .board .rows td.now .cell {
     flex-wrap: wrap;
     padding: 0;
+  }
+
+  /* Text takes more lines, so that the button stays on the status's and nothing said is cut off. */
+  .board .rows td.now .cell:not(:has(> .why)) {
+    flex-wrap: nowrap;
+  }
+
+  .board .rows td.now .became {
+    white-space: normal;
+  }
+
+  /* A follow-on task's condition gives way to what it became. */
+  .board .rows tbody:has(details.starts[open]) > tr.follow-on {
+    grid-template-columns: var(--tick) minmax(0, 1fr) auto;
   }
 
   .board .rows tr.follow-on td.when:not(:empty),

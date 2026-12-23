@@ -32,7 +32,8 @@ async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRe
     let page = ctx.section(Section::Runs);
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
-    let (back, subtitle) = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
+    let back = format!("/runs/{run}");
+    let subtitle = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Cancel run {}?", crate::reasons::short(run));
     let action = Action {
         title: &title,
@@ -57,7 +58,8 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
     let page = ctx.section(Section::Runs);
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
-    let (back, subtitle) = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
+    let back = format!("/runs/{run}");
+    let subtitle = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Check run {} now?", crate::reasons::short(run));
     let action = Action {
         title: &title,
@@ -84,15 +86,10 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
     let page = ctx.section(Section::Runs);
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
-    let (back, subtitle) = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
+    let back = format!("/runs/{run}");
+    let subtitle = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
-    let action = Action {
-        title: &title,
-        subtitle: subtitle.as_deref(),
-        confirm: "Retry",
-        tone: Tone::Primary,
-        note: Note::Absent,
-    };
+    let action = retry_action(&title, subtitle.as_deref());
     let stay = back.clone();
     let done = move |done: crate::rpc::types::Done| done.run_id.map_or(stay, |new| format!("/runs/{new}"));
     Ok(act(&page, &action, &back, &fields, move |mode| async move { runs::retry(ops, &actor, mode, run).await }, done)
@@ -129,12 +126,15 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     Ok(act(&page, &action, &back, &fields, restart, done).await)
 }
 
-/// Where Back goes, and, for a preview, the line naming the run; a confirm goes straight on.
-async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<(String, Option<String>), Error> {
-    let back = format!("/runs/{run}");
+/// What retrying a run asks, wherever it is asked.
+pub(in crate::console::pages) fn retry_action<'a>(title: &'a str, subtitle: Option<&'a str>) -> Action<'a> {
+    Action { title, subtitle, confirm: "Retry", tone: Tone::Primary, note: Note::Absent }
+}
+
+/// For a preview, the line naming the run; a confirm goes straight on.
+pub(in crate::console::pages) async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Option<String>, Error> {
     if fields.get(CONFIRM_FIELD) == Some("yes") {
-        return Ok((back, None));
+        return Ok(None);
     }
-    let view = runs::run(page.ops(), run).await?;
-    Ok((back, Some(title(&view))))
+    Ok(Some(title(&runs::run(page.ops(), run).await?)))
 }

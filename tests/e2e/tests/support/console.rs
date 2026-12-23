@@ -176,6 +176,16 @@ impl Page {
         self.html.select(&selector).map(|element| element.text().collect::<String>().trim().to_owned()).collect()
     }
 
+    /// The name and value of every field `selector` (CSS) matches, but for boxes that are not ticked.
+    pub fn fields(&self, selector: &str) -> Vec<(String, String)> {
+        let selector = Selector::parse(selector).unwrap();
+        let fields = self.html.select(&selector).map(|field| field.value());
+        fields
+            .filter(|field| field.attr("type") != Some("checkbox") || field.attr("checked").is_some())
+            .map(|field| (field.attr("name").unwrap().to_owned(), field.attr("value").unwrap_or_default().to_owned()))
+            .collect()
+    }
+
     /// The attribute `name` of the first element `selector` (CSS) matches.
     pub fn attribute(&self, selector: &str, name: &str) -> Option<String> {
         let selector = Selector::parse(selector).unwrap();

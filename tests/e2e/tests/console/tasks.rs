@@ -273,6 +273,8 @@ async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error()
 async fn a_schedule_runs_now_from_the_tasks_page() {
     let (database, _app, console) = fresh_local_console().await;
     let task = console.page("/tasks/report").await;
+    let by_people = task.attribute("[data-test=started-by-a-person]", "href");
+    assert_eq!(by_people.as_deref(), Some("/runs?task=report&started_by=person"));
     let schedule = task.text("schedule-name").expect("report has a schedule");
     let path = format!("/tasks/report/schedules/{schedule}/run-now");
 

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::codes::FailedBecause;
+use super::runs::RunSummary;
 
 /// `report.get`: each task's recent days, and yesterday's runs that need attention: failures,
 /// expiries that were not quiet, and warned runs. Days are calendar days in the definition's zone.
@@ -86,4 +87,11 @@ pub struct ReportedRun {
     pub finished_at: Timestamp,
     /// A link to the run's logs, when the definition makes one.
     pub log_link: Option<String>,
+    /// For a failed run, its latest retry, unless that did no work: was skipped, cancelled or expired. Absent
+    /// from an older server, which read as not retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RunSummary>,
+    /// Who made that retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_by: Option<String>,
 }

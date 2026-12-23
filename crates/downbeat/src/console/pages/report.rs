@@ -1,7 +1,8 @@
 //! How each task did over the last days (failure rate, yesterday's timing, each day's runs), then
-//! yesterday's failed runs, the runs that expired and need attention, and the runs that succeeded
-//! with warnings.
+//! yesterday's failed runs and what became of those retried, the runs that expired and need
+//! attention, and the runs that succeeded with warnings.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -11,10 +12,14 @@ use axum::routing::get;
 use jiff::Timestamp;
 use maud::{Html, html};
 use serde::Deserialize;
+use uuid::Uuid;
 
-use crate::console::components::{Clock, data_table, duration, heading, path_segment, with_query};
+use crate::console::components::{
+    Clock, data_table, duration, heading, path_segment, short_name, status_badge, with_query,
+};
 use crate::console::{Console, PageCtx, PageResult, Section};
-use crate::rpc::types::{DayReport, ReportedRun, TaskReport};
+use crate::operations::report::MAX_LISTED;
+use crate::rpc::types::{DayReport, ReportedRun, RunStatus, TaskReport};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/report", get(report))
@@ -98,8 +103,16 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             }
         }))
         (days_in_words(&report.tasks))
-        h2 { "Failed yesterday" }
-        (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &report.failed_yesterday, clock, now))
+        div.section-head {
+            h2 { "Failed yesterday" }
+            span.muted data-test="failed-now" {
+                @if usize::try_from(MAX_LISTED).is_ok_and(|most| report.failed_yesterday.len() >= most) {
+                    "newest " (MAX_LISTED) " · "
+                }
+                (failed_now(&report.failed_yesterday))
+            }
+        }
+        (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &report.failed_yesterday, clock, now, true))
         h2 { "Expired yesterday" }
         (yesterday_table(
             "expired-yesterday",
@@ -107,6 +120,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             &report.expired_yesterday,
             clock,
             now,
+            false,
         ))
         h2 { "Warned yesterday" }
         (yesterday_table(
@@ -115,6 +129,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             &report.warned_yesterday,
             clock,
             now,
+            false,
         ))
     })
 }
@@ -144,15 +159,41 @@ fn days_in_words(tasks: &[TaskReport]) -> Html {
     }
 }
 
-/// Yesterday's failed, expired or warned runs.
-fn yesterday_table(test: &str, empty: &str, runs: &[ReportedRun], clock: Clock<'_>, now: Timestamp) -> Html {
+/// How yesterday's failures stand now, such as "2 still failed · 1 fixed": each by its last try, so one that
+/// was retried and failed again, which is two of the runs, counts once.
+fn failed_now(runs: &[ReportedRun]) -> String {
+    let last: BTreeMap<Uuid, RunStatus> = runs
+        .iter()
+        .map(|run| run.retry.as_ref().map_or((run.run_id, RunStatus::Failed), |retry| (retry.run_id, retry.status)))
+        .collect();
+    let count = |is: fn(RunStatus) -> bool| last.values().filter(|status| is(**status)).count();
+    let failed = count(|status| status == RunStatus::Failed);
+    let fixed = count(|status| status == RunStatus::Succeeded);
+    [(failed, "still failed"), (count(RunStatus::is_unfinished), "being retried"), (fixed, "fixed")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, words)| format!("{count} {words}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Yesterday's failed, expired or warned runs, for failed ones (`retried`) with what became of their latest
+/// retry.
+fn yesterday_table(
+    test: &str,
+    empty: &str,
+    runs: &[ReportedRun],
+    clock: Clock<'_>,
+    now: Timestamp,
+    retried: bool,
+) -> Html {
     data_table(
         test,
         runs.len(),
         empty,
         html! {
-            tr { th { "Reason" } th { "Task" } th { "Ended" } th { "Run" } }
-            @for ReportedRun { run_id: id, task, reason, finished_at, log_link, .. } in runs {
+            tr { th { "Reason" } th { "Task" } th { "Ended" } th { "Run" } @if retried { th { "Retried" } } }
+            @for ReportedRun { run_id: id, task, reason, finished_at, log_link, retry, retried_by, .. } in runs {
                 tr {
                     td { (reason) }
                     td { a href=(format!("/tasks/{}", path_segment(task))) { (task) } }
@@ -162,6 +203,18 @@ fn yesterday_table(test: &str, empty: &str, runs: &[ReportedRun], clock: Clock<'
                         @if let Some(log) = log_link {
                             " "
                             a href=(log) rel="noreferrer" { "Logs" }
+                        }
+                    }
+                    @if retried {
+                        td.nowrap data-test="retried" {
+                            @match retry {
+                                Some(retry) => {
+                                    (status_badge(retry.status, None))
+                                    " " a href=(format!("/runs/{}", retry.run_id)) { (clock.short(retry.at, now)) }
+                                    @if let Some(who) = retried_by { span.muted { " · by " (short_name(who)) } }
+                                }
+                                None => { span.muted { "–" } }
+                            }
                         }
                     }
                 }
