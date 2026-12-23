@@ -41,6 +41,7 @@ async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let view = runs::run(page.ops(), id).await.map_err(|error| page.err(error))?;
     let title = title(&view);
     let unfinished = view.status.is_unfinished();
+    let page = page.titled(title.as_str());
     page.ok(html! {
         (heading(page.clock(), &title, view.pipeline.as_deref()))
         (live(page.address(), "run", unfinished, run_body(&page, &view, unfinished)))

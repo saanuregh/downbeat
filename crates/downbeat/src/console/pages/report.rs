@@ -97,6 +97,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
                 }
             }
         }))
+        (days_in_words(&report.tasks))
         h2 { "Failed yesterday" }
         (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &report.failed_yesterday, clock, now))
         h2 { "Expired yesterday" }
@@ -116,6 +117,31 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             now,
         ))
     })
+}
+
+/// What each day's cell shows when pointed at, folded away, for reading without a pointer.
+fn days_in_words(tasks: &[TaskReport]) -> Markup {
+    let tasks: Vec<&TaskReport> = tasks.iter().filter(|task| ran(task)).collect();
+    html! {
+        @if !tasks.is_empty() {
+            details.fold data-test="report-days" {
+                summary { "Each day in words" }
+                (data_table("days-in-words", tasks.len(), "", html! {
+                    tr { th { "Task" } th { "Days it ran" } }
+                    @for task in tasks {
+                        tr {
+                            td { (task.task) }
+                            td.text {
+                                @for day in task.days.iter().rev().filter(|day| total_runs(day) > 0) {
+                                    div { (describe(day)) }
+                                }
+                            }
+                        }
+                    }
+                }))
+            }
+        }
+    }
 }
 
 /// Yesterday's failed, expired or warned runs.
@@ -237,7 +263,8 @@ fn describe(day: &DayReport) -> String {
         (Some(median), None) => format!("; typical {}", seconds(median)),
         _ => String::new(),
     };
-    format!("{}: {total} runs ({counts}){rate}{time}", day.date)
+    let runs = if total == 1 { "run" } else { "runs" };
+    format!("{}: {total} {runs} ({counts}){rate}{time}", day.date)
 }
 
 /// A timing the report measures in fractional seconds, as people read it.

@@ -85,7 +85,12 @@ async fn queues(ctx: PageCtx) -> PageResult {
                             span.muted { " · longest wait " (duration(wait)) }
                         }
                     }
+                    @let counted: i64 = queue.queued_because.values().sum();
                     @if !queue.queued_because.is_empty() {
+                        // The server looks into only so many of a long queue's runs.
+                        @if counted < queue.queued {
+                            p.muted data-test="reasons-of" { "Of the " (counted) " that have waited longest:" }
+                        }
                         ul data-test="queued-because" {
                             @for (reason, count) in &queue.queued_because {
                                 li { b { (count) } " " (humanize(reason.as_str())) }

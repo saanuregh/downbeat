@@ -8,6 +8,7 @@ use jiff::civil::Date;
 use maud::{DOCTYPE, Markup, PreEscaped, Render, html};
 use url::form_urlencoded;
 
+use super::forms::input::FieldError;
 use super::session::{CSRF_FIELD, Session};
 use crate::operations::Error;
 use crate::rpc::types::RunStatus;
@@ -100,8 +101,8 @@ pub(crate) const CURSOR: &str = "cursor";
 
 /// A part of a page that shows unfinished work: while `unfinished`, `live.js` fetches the same
 /// page every five seconds and swaps in this section's new copy by `id`, which stops the refresh
-/// once nothing in it is unfinished; it waits while text of the section is selected, and keeps the
-/// focus of an element with an `id`. The layout answers such a request with the page alone,
+/// once nothing in it is unfinished; it waits while text of the section is selected, saying so in the
+/// section's [`live_mark`]s, and keeps the focus of an element with an `id`. The layout answers such a request with the page alone,
 /// without its frame. `id` must be unique on the page; it is also the `data-test` hook.
 pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Render) -> Markup {
     html! {
@@ -116,13 +117,29 @@ pub(crate) fn live(address: &str, id: &str, unfinished: bool, content: impl Rend
     }
 }
 
-/// The `· live` mark beside a heading whose section refreshes itself.
+/// The `· live` mark beside a heading whose section refreshes itself. `live.js` writes there why the
+/// section stands still when it does.
 pub(crate) fn live_mark(unfinished: bool) -> Markup {
     html! {
         @if unfinished {
             span.live data-test="live" { " · live" }
         }
     }
+}
+
+/// What is wrong with the value of the control with the id `control`, under it. The control names it
+/// in `aria-describedby` with [`error_id`], so a screen reader says it with the control.
+pub(crate) fn field_error(control: &str, error: Option<FieldError>) -> Markup {
+    html! {
+        @if let Some(error) = error {
+            p.field-error id=(error_id(control)) data-test="field-error" { (error) }
+        }
+    }
+}
+
+/// The id of the control's [`field_error`].
+pub(crate) fn error_id(control: &str) -> String {
+    format!("{control}-error")
 }
 
 /// The hidden field that carries the session's CSRF token: every form that posts to the console

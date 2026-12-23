@@ -76,7 +76,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let everything = everything.map(|pause| everything_paused(&pause, clock));
     let last_reason =
         shown.last_run.as_ref().filter(|last| says_more(last.status, &last.reason)).map(|last| last.reason.clone());
-    page.ok(html! {
+    page.titled(name.as_str()).ok(html! {
         (heading(clock, &name, Some(subtitle.as_str())))
         @if let Some(description) = &shown.description {
             p data-test="description" { (description.as_str()) }
@@ -122,9 +122,9 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                     @if show_backfills {
                         h2 { "Backfills" }
                         (data_table("backfills", backfills.items.len(), "No more backfills.", html! {
-                            tr { th { "Backfill" } th { "Dates" } th { "State" } th { "Reached" } th { "By" } th { "Started" } }
+                            tr { th { "Backfill" } th { "Dates" } th { "State" } th { "Reached" } th { "By" } th { "Started" } th {} }
                             @for backfill in &backfills.items {
-                                (backfill_row(clock, now, backfill))
+                                (backfill_row(&page, now, backfill))
                             }
                         }))
                         (pager(page.address(), CURSOR, next_cursor.as_deref()))
@@ -314,21 +314,32 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
     )
 }
 
-fn backfill_row(clock: Clock<'_>, now: Timestamp, backfill: &BackfillView) -> Markup {
-    let started = clock.short(backfill.created_at, now);
+fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Markup {
+    let started = page.clock().short(backfill.created_at, now);
+    let id = backfill.backfill_id;
     html! {
         tr data-test="backfill-row" {
-            td.mono { (backfill.backfill_id) }
-            td { (backfill.from.to_string()) " to " (backfill.to.to_string()) }
+            td.mono { (id) }
+            td { span.nowrap { (backfill.from) } " to " span.nowrap { (backfill.to) } }
             td {
                 (backfill.state.as_str())
                 @if let Some(reason) = &backfill.reason {
                     div.muted { (reason.as_str()) }
                 }
             }
-            td { (backfill.reached.to_string()) }
+            td.nowrap { (backfill.reached) }
             td { (backfill.created_by.as_str()) }
             td { (started) }
+            td {
+                @if backfill.state == BackfillState::Running {
+                    div.actions {
+                        form.inline method="post" action=(format!("{}/backfills/{id}/cancel", task_path(&backfill.task))) {
+                            (csrf_field(page.session()))
+                            button.danger-quiet id=(format!("cancel-backfill-{id}")) data-test="cancel-backfill" { "Cancel…" }
+                        }
+                    }
+                }
+            }
         }
     }
 }

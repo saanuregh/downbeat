@@ -1,8 +1,8 @@
 //! Signing in with OpenID Connect, which starts a session (`session.rs`), and signing out.
 //!
 //! Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce` (RFC 9700). What
-//! the callback must check waits in the `__Host-downbeat_sign_in` cookie for ten minutes, encrypted
-//! like the session cookie. Every sign-in asks for the provider's account chooser
+//! the callback must check waits for ten minutes in a cookie named `__Host-downbeat_sign_in_` and the
+//! sign-in's `state`, encrypted like the session cookie. Every sign-in asks for the provider's account chooser
 //! (`prompt=select_account`), because without it a provider signs in a browser's only account
 //! without asking. Whoever the provider vouches for, with a verified email in an allowed domain or a
 //! membership of an allowed group, may do everything in the console.
@@ -32,6 +32,10 @@ use super::{Access, Console, Error, components};
 
 /// How long a sign-in may take, in seconds.
 const SIGN_IN_LIFETIME: i64 = 600;
+
+/// The most sign-ins a browser keeps in progress; one more forgets the others, so that sign-ins
+/// never finished do not pile up in the headers of its requests.
+const MAX_SIGN_INS: usize = 5;
 
 /// The one algorithm an identity token may be signed with, whatever else the provider lists: OpenID
 /// Connect's default, which every provider supports, because a shared-secret token could be forged
@@ -165,6 +169,7 @@ pub(super) struct LoginQuery {
 /// `GET /auth/sign-in`: sends the browser to the identity provider, to come back to `return`.
 pub(super) async fn login(
     State(console): State<Arc<Console>>,
+    headers: HeaderMap,
     query: Result<Query<LoginQuery>, QueryRejection>,
 ) -> Response {
     let Query(query) = match query {
@@ -194,10 +199,23 @@ pub(super) async fn login(
         return_to,
         created_at: now(),
     };
-    let cookie = session::seal_header(&console.cookie_key, provider.config(), SIGN_IN, &pending, SIGN_IN_LIFETIME);
+    let config = provider.config();
+    let name = sign_in_cookie(&pending.state);
+    let cookie = session::seal_header(&console.cookie_key, config, &name, &pending, SIGN_IN_LIFETIME);
     let mut response = Redirect::to(url.as_str()).into_response();
     response.headers_mut().append(header::SET_COOKIE, cookie);
+    let others = session::names_starting(&headers, config, SIGN_IN);
+    if others.len() >= MAX_SIGN_INS {
+        for other in others {
+            response.headers_mut().append(header::SET_COOKIE, session::remove_header(config, &other));
+        }
+    }
     response
+}
+
+/// The name of the cookie of the sign-in with this `state`.
+fn sign_in_cookie(state: &str) -> String {
+    format!("{SIGN_IN}{state}")
 }
 
 /// Only paths on this console, so the return address cannot send the browser elsewhere, and no
@@ -227,7 +245,7 @@ pub(super) struct CallbackQuery {
     error_description: Option<String>,
 }
 
-/// `GET /auth/callback`: checks the provider's answer and starts a session. The sign-in cookie is
+/// `GET /auth/callback`: checks the provider's answer and starts a session. The sign-in's cookie is
 /// cleared whatever the answer, so a callback cannot be used twice from the same browser.
 pub(super) async fn callback(
     State(console): State<Arc<Console>>,
@@ -237,16 +255,24 @@ pub(super) async fn callback(
     let Some(provider) = provider(&console) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let signed_in = match query {
-        Ok(Query(query)) => sign_in(&console, &headers, provider, &query).await,
-        Err(error) => Err(Refusal::logged(
-            StatusCode::BAD_REQUEST,
-            None,
-            &format!("the callback's query could not be read: {error}"),
-            "the identity provider's answer could not be read; try again",
-        )),
+    let config = provider.config();
+    let (signed_in, used) = match query {
+        Ok(Query(query)) => {
+            let name = query.state.as_deref().map(sign_in_cookie);
+            let pending = name.as_deref().and_then(|name| session::open(&headers, &console.cookie_key, config, name));
+            let used = name.filter(|_| pending.is_some());
+            (sign_in(&console, &headers, provider, &query, pending).await, used)
+        }
+        Err(error) => {
+            let refusal = Refusal::logged(
+                StatusCode::BAD_REQUEST,
+                None,
+                &format!("the callback's query could not be read: {error}"),
+                "the identity provider's answer could not be read; try again",
+            );
+            (Err(refusal), None)
+        }
     };
-    let remove_sign_in = session::remove_header(provider.config(), SIGN_IN);
     let mut response = match signed_in {
         Ok((return_to, session_cookie)) => {
             let mut response = Redirect::to(&return_to).into_response();
@@ -255,7 +281,9 @@ pub(super) async fn callback(
         }
         Err(refusal) => refused(&refusal),
     };
-    response.headers_mut().append(header::SET_COOKIE, remove_sign_in);
+    if let Some(used) = used {
+        response.headers_mut().append(header::SET_COOKIE, session::remove_header(config, &used));
+    }
     response
 }
 
@@ -264,13 +292,12 @@ async fn sign_in(
     headers: &HeaderMap,
     provider: &Provider,
     query: &CallbackQuery,
+    pending: Option<SignInCookie>,
 ) -> Result<(String, HeaderValue), Refusal> {
     let config = provider.config();
-    let Some(pending) =
-        session::open::<SignInCookie>(headers, &console.cookie_key, config, SIGN_IN).filter(|pending| {
-            query.state.as_deref() == Some(pending.state.as_str()) && now() - pending.created_at <= SIGN_IN_LIFETIME
-        })
-    else {
+    let Some(pending) = pending.filter(|pending| {
+        query.state.as_deref() == Some(pending.state.as_str()) && now() - pending.created_at <= SIGN_IN_LIFETIME
+    }) else {
         return Err(Refusal::logged(
             StatusCode::UNAUTHORIZED,
             None,
@@ -348,7 +375,11 @@ async fn sign_in(
         ));
     }
     let started = now();
-    let cookie = SessionCookie { email, csrf_token: random_token(), issued_at: started, last_used_at: started };
+    // Signing in again, as a second window does, keeps the token, so the forms already open still post.
+    let csrf_token = session::current_session(headers, &console.cookie_key, config, false)
+        .filter(|(session, _)| session.email == email)
+        .map_or_else(random_token, |(session, _)| session.csrf_token);
+    let cookie = SessionCookie { email, csrf_token, issued_at: started, last_used_at: started };
     let header = session::send_header(&console.cookie_key, config, &cookie);
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
     Ok((pending.return_to, header))

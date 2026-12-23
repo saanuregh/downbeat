@@ -1,5 +1,6 @@
 //! The console, read and used as a person does, with no browser.
 
+mod forms;
 mod pages;
 mod queues_calendar_report;
 mod runs;

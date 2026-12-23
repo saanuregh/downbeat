@@ -90,7 +90,13 @@ async fn the_calendar_report_and_audit_render() {
     assert_eq!(report.attribute("[data-test=all-schedules]", "href").as_deref(), Some("/calendar?date=2030-01-07"));
     assert!(day.text("override-form").is_some(), "a date can be turned off");
     assert_eq!(day.attribute("[data-test=next-day]", "href").as_deref(), Some("/calendar?date=2030-01-08"));
-    assert_eq!(console.get("/calendar?date=not-a-date").await.status, 400);
+    let unread = console.get("/calendar?date=not-a-date").await;
+    assert_eq!((unread.status, unread.text("error").as_deref()), (400, Some("`not-a-date` is not a date")));
+    let cleared = console.page("/calendar?date=").await;
+    let shown = cleared.attribute("#date", "value");
+    assert_eq!(shown, Some(utc_today().to_string()), "an emptied date shows today");
+    let group = "[data-test=override-form] fieldset > legend + label.choice input[name=schedule]";
+    assert!(day.attribute(group, "value").is_some(), "the schedules to choose from are one named group");
 
     let report = console.page("/report").await;
     assert!(report.text("shown").unwrap().starts_with("0 of "), "no task ran yet: {:?}", report.text("shown"));
@@ -310,6 +316,8 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
     console.act("/pauses/queue/default/resume", &[]).await;
     assert_eq!(count(&database, "SELECT count(*) FROM downbeat.pause").await, 0);
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "resume queue".to_owned()));
+    let details = console.page("/audit").await.texts("detail");
+    assert!(details[1].contains("until: 2099-01-02 03:04:00"), "in the page's zone, as its other times: {details:?}");
 }
 
 #[tokio::test]
@@ -369,10 +377,44 @@ async fn an_override_turns_a_date_off_and_is_removed() {
     let confirm = console.preview(&remove, &[("date", "2030-01-07")]).await;
     assert_eq!(
         confirm.text("effects").as_deref(),
-        Some("Would remove the override, restoring the schedule's usual times on its date.")
+        Some("Would remove the override, restoring report's usual times on 2030-01-07.")
     );
     let day = console.act(&remove, &[("date", "2030-01-07")]).await;
     assert!(day.text("overrides").is_none(), "no override is left on the date");
     assert_eq!(count(&database, "SELECT count(*) FROM downbeat.schedule_override").await, 0);
+    let again = console.preview(&remove, &[("date", "2030-01-07"), ("confirm", "yes")]).await;
+    assert_eq!(again.status, 404);
+    let back = again.attribute("[data-test=refused] [data-test=back]", "href");
+    assert_eq!(back.as_deref(), Some("/calendar?date=2030-01-07"), "a second confirm still leads back to the day");
     assert_eq!(last_audit(&database).await, (PERSON.to_owned(), "remove_override".to_owned()));
+}
+
+#[tokio::test]
+async fn a_long_queue_says_its_reasons_are_of_the_longest_waiting() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 501).await;
+    sqlx::query("UPDATE downbeat.run SET queue = 'quick'").execute(&database.pool).await.unwrap();
+    let (_app, console) = local_console(&database).await;
+
+    let queues = console.page("/queues").await;
+    assert_eq!(queues.texts("queued").iter().filter(|count| *count == "501").count(), 1);
+    assert_eq!(queues.texts("reasons-of"), ["Of the 500 that have waited longest:"], "{}", queues.html.html());
+}
+
+#[tokio::test]
+async fn the_report_says_each_day_in_words_without_a_pointer() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console(&database).await;
+    console.act("/tasks/echo/start", &[("input.text", "x")]).await;
+    support::eventually(
+        &database.pool,
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE status = 'succeeded')",
+        support::SOON,
+    )
+    .await;
+
+    let report = console.page("/report").await;
+    let words = report.texts("report-days");
+    assert_eq!(words.len(), 1, "one fold");
+    assert!(words[0].contains(&format!("{}: 1 run (1 succeeded)", utc_today())), "{words:?}");
 }

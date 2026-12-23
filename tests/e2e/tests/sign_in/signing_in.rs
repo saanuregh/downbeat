@@ -6,7 +6,7 @@ use crate::fake_provider;
 use crate::support;
 
 use crate::support::console::{Console, open, set_cookies};
-use fake_provider::{BY_DOMAIN, SESSION, setup, sign_in, sign_in_returning_to};
+use fake_provider::{BY_DOMAIN, SESSION, setup, sign_in, sign_in_cookies, sign_in_returning_to};
 use support::Database;
 
 #[tokio::test]
@@ -111,4 +111,51 @@ async fn a_live_refresh_does_not_renew_the_session_idle_timer() {
     let full = http.get(format!("{}/runs", console.base)).header("cookie", &stale).send().await.unwrap();
     assert_eq!(full.status(), 200);
     assert_eq!(set_cookies(&full, SESSION).len(), 1, "a full page request renews the stale session");
+}
+
+/// Where a redirect leads.
+fn location(answer: &reqwest::Response) -> String {
+    answer.headers()["location"].to_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn two_windows_of_one_browser_sign_in_at_once() {
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, BY_DOMAIN).await;
+    let base = &console.base;
+    provider.next("asha@example.com");
+    let browser =
+        reqwest::Client::builder().cookie_store(true).redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let get = |address: String| async { browser.get(address).send().await.unwrap() };
+    let csrf = || async { get(format!("{base}/")).await.text().await.unwrap() };
+    let csrf_token = |page: String| page.split("csrf-token\" content=\"").nth(1).unwrap()[..43].to_owned();
+
+    let first = get(format!("{base}/auth/sign-in?return=/runs")).await;
+    let second = get(format!("{base}/auth/sign-in?return=/tasks")).await;
+    let first = get(location(&get(location(&first)).await)).await;
+    assert_eq!((first.status().as_u16(), location(&first).as_str()), (303, "/runs"));
+    let token = csrf_token(csrf().await);
+    let second = get(location(&get(location(&second)).await)).await;
+    assert_eq!((second.status().as_u16(), location(&second).as_str()), (303, "/tasks"));
+    assert_eq!(csrf_token(csrf().await), token, "a form open in the first window still posts");
+}
+
+#[tokio::test]
+async fn sign_ins_never_finished_do_not_pile_up_in_the_browser() {
+    let database = Database::fresh().await;
+    let (_provider, console) = setup(&database, BY_DOMAIN).await;
+    let browser = Console::new(&console.base);
+    let mut kept = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        let answer = browser.request("/auth/sign-in").await;
+        for cookie in sign_in_cookies(&answer) {
+            let name = cookie.split('=').next().unwrap().to_owned();
+            if cookie.contains("Max-Age=0") {
+                kept.remove(&name)
+            } else {
+                kept.insert(name)
+            };
+        }
+        assert!(kept.len() <= 5, "{kept:?}");
+    }
 }

@@ -52,7 +52,8 @@ impl Target {
         };
         let page = ctx.section(section);
         pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
-        Ok((page, Target { kind, name }))
+        let target = Target { kind, name };
+        Ok((page.titled(target.pause_title()), target))
     }
 
     fn words(&self) -> String {
@@ -60,6 +61,10 @@ impl Target {
             PauseKind::All => "everything".to_owned(),
             kind => format!("{} {}", kind.as_str(), self.name),
         }
+    }
+
+    fn pause_title(&self) -> String {
+        format!("Pause {}", self.words())
     }
 
     /// What its pause holds.
@@ -98,20 +103,14 @@ async fn form(ctx: PageCtx, Path(named): Path<(String, String)>) -> PageResult {
 async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields) -> PageResult {
     let (page, target) = Target::of(ctx, named)?;
     let (title, back) = (format!("Pause {}?", target.words()), target.page(&page));
-    let action = Action {
-        title: &title,
-        subtitle: None,
-        confirm: "Pause",
-        tone: Tone::Danger,
-        back: &back,
-        note: Note::Required,
-    };
+    let action = Action { title: &title, subtitle: None, confirm: "Pause", tone: Tone::Danger, note: Note::Required };
     let (ops, actor) = (page.ops(), page.session().actor());
     let request = pause_request(&fields, page.zone());
     let (kind, name) = (target.kind, target.name.as_str());
     let run = |mode| async move { pauses::pause(ops, &actor, mode, kind, name, request?).await };
-    let shown_again = |message: &str| pause_form(&page, &target, &fields, Some(message));
-    let refill = |status, message: String| std::future::ready(page.render(status, shown_again(&message)));
+    let refill = |status, refused: Option<String>| {
+        std::future::ready(page.render(status, pause_form(&page, &target, &fields, refused.as_deref())))
+    };
     Ok(act_or_form(&page, &action, &fields, run, |_| back.clone(), refill).await)
 }
 
@@ -119,21 +118,14 @@ async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields
 async fn resume(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields) -> PageResult {
     let (page, target) = Target::of(ctx, named)?;
     let (title, back) = (format!("Resume {}?", target.words()), target.page(&page));
-    let action = Action {
-        title: &title,
-        subtitle: None,
-        confirm: "Resume",
-        tone: Tone::Primary,
-        back: &back,
-        note: Note::Absent,
-    };
+    let action = Action { title: &title, subtitle: None, confirm: "Resume", tone: Tone::Primary, note: Note::Absent };
     let effect = format!(
         "Would resume {}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired.",
         target.words()
     );
     let (ops, actor) = (page.ops(), page.session().actor());
     let run = || async { pauses::resume(ops, &actor, target.kind, &target.name).await };
-    Ok(confirm_then_act(&page, &action, &fields, effect, run, |_| back.clone()).await)
+    Ok(confirm_then_act(&page, &action, &back, &fields, effect, run, |_| back.clone()).await)
 }
 
 /// The form that starts a pause: why, and until when, filled with what `typed` posted, under why it
@@ -142,10 +134,8 @@ fn pause_form(page: &Page, target: &Target, typed: &Fields, refused: Option<&str
     let ends = format!("Ends at ({})", page.zone().name());
     let until_resumed = typed.get(UNTIL_RESUMED_FIELD).is_some();
     html! {
-        (heading(page.clock(), &format!("Pause {}", target.words()), None))
-        @if let Some(refused) = refused {
-            (refusal(refused))
-        }
+        (heading(page.clock(), &target.pause_title(), None))
+        (refusal(refused))
         form.panel method="post" action=(pause_path(target.kind, &target.name)) data-test="pause-form" {
             (csrf_field(page.session()))
             p.muted { (target.holds()) }

@@ -70,8 +70,12 @@ impl Console {
 
     /// The page at `path`, whatever its status.
     pub async fn get(&self, path: &str) -> Page {
-        let response = self.http.get(format!("{}{path}", self.base)).send().await.unwrap();
-        Page::read(response).await
+        Page::read(self.request(path).await).await
+    }
+
+    /// The answer at `path`, unread.
+    pub async fn request(&self, path: &str) -> reqwest::Response {
+        self.http.get(format!("{}{path}", self.base)).send().await.unwrap()
     }
 
     /// The page at `path`, which must answer 200.
@@ -111,24 +115,22 @@ impl Console {
     pub async fn act(&self, path: &str, fields: &[(&str, &str)]) -> Page {
         let preview = self.preview(path, fields).await;
         assert_eq!(preview.status, 200, "the preview of {path}:\n{}", preview.html.html());
-        let form = Selector::parse("[data-test=\"confirm-form\"]").unwrap();
-        let form =
-            preview.html.select(&form).next().unwrap_or_else(|| panic!("no confirm form:\n{}", preview.html.html()));
-        let action = form.value().attr("action").unwrap_or(path).to_owned();
-        let inputs = Selector::parse("input[name]").unwrap();
-        let confirm: Vec<(String, String)> = form
-            .select(&inputs)
-            .map(|input| {
-                let value = input.value();
-                (value.attr("name").unwrap().to_owned(), value.attr("value").unwrap_or_default().to_owned())
-            })
-            .collect();
-        let confirm: Vec<(&str, &str)> = confirm.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
-        let done = self.post(&action, &confirm).await;
+        let (action, fields) = preview.press("confirm");
+        let done = self.post(&action, &borrowed(&fields)).await;
         assert_eq!(done.status(), 303, "the confirmed {path} redirects to its result");
         let location = done.headers()["location"].to_str().unwrap().to_owned();
         self.get(&location).await
     }
+
+    /// Presses the preview's Back button.
+    pub async fn back(&self, preview: &Page) -> Page {
+        let (action, fields) = preview.press("back");
+        Page::read(self.post(&action, &borrowed(&fields)).await).await
+    }
+}
+
+fn borrowed(fields: &[(String, String)]) -> Vec<(&str, &str)> {
+    fields.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect()
 }
 
 impl Page {
@@ -150,6 +152,21 @@ impl Page {
             let id = element.value().attr("id").unwrap();
             assert!(seen.insert(id), "the id {id:?} is on more than one element");
         }
+    }
+
+    /// Where the preview's confirm form posts, and what it posts when its button with this
+    /// `data-test` hook is pressed: its fields and the button's own.
+    fn press(&self, button: &str) -> (String, Vec<(String, String)>) {
+        let form = Selector::parse("[data-test=\"confirm-form\"]").unwrap();
+        let form = self.html.select(&form).next().unwrap_or_else(|| panic!("no confirm form:\n{}", self.html.html()));
+        let inputs = Selector::parse("input[name]").unwrap();
+        let pressed = Selector::parse(&format!("button[name][data-test=\"{button}\"]")).unwrap();
+        let pressed = form.select(&pressed).next().unwrap_or_else(|| panic!("no button {button} with a field"));
+        let fields = form.select(&inputs).chain([pressed]).map(|input| {
+            let value = input.value();
+            (value.attr("name").unwrap().to_owned(), value.attr("value").unwrap_or_default().to_owned())
+        });
+        (form.value().attr("action").expect("a form's address").to_owned(), fields.collect())
     }
 
     /// The text of the first element with this `data-test` hook, trimmed.

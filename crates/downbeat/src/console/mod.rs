@@ -113,7 +113,7 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; st
      form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Wraps every request the console answers: sets the security headers and defaults `Cache-Control`
-/// to `no-store` (preserving `immutable` on `/assets/*`).
+/// to `no-store` (preserving `immutable` on this build's `/assets/*`).
 async fn security(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -138,7 +138,7 @@ pub(crate) struct PageCtx {
 impl PageCtx {
     /// Binds this request to a sidebar [`Section`].
     pub(crate) fn section(self, section: Section) -> Page {
-        Page { ctx: self, section }
+        Page { ctx: self, section, title: None }
     }
 }
 
@@ -165,12 +165,19 @@ impl FromRequestParts<Arc<Console>> for PageCtx {
 pub(crate) struct Page {
     ctx: PageCtx,
     section: Section,
+    /// What the browser tab names the page; its section when `None`.
+    title: Option<String>,
 }
 
 /// The return type of every console page handler.
 pub(crate) type PageResult = Result<Response, PageError>;
 
 impl Page {
+    /// The page with `title` on its browser tab, for a page about one thing of its section.
+    pub(crate) fn titled(&self, title: impl Into<String>) -> Page {
+        Page { title: Some(title.into()), ..self.clone() }
+    }
+
     pub(crate) fn ops(&self) -> &Operations {
         &self.ctx.console.operations
     }
@@ -211,7 +218,8 @@ impl Page {
 
     /// Renders `body` directly into a [`Response`] inside the console's shell.
     pub(crate) fn render(&self, status: StatusCode, body: Markup) -> Response {
-        layout::shell(&self.ctx, Some(self.section), status, body)
+        let title = self.title.as_deref().unwrap_or_else(|| self.section.title());
+        layout::shell(&self.ctx, Some(self.section), title, status, body)
     }
 
     fn error(&self, kind: PageErrorKind) -> PageError {

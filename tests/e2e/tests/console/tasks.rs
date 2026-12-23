@@ -380,6 +380,39 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
 }
 
 #[tokio::test]
+async fn a_running_backfill_is_cancelled_after_a_preview() {
+    let (database, _app, console) = fresh_local_console().await;
+    // Held, so the backfill stays on its first date.
+    console.act("/pauses/task/dated", &[("note", "hold"), ("until_resumed", "true")]).await;
+    let last = a_recent_weekday();
+    let (from, to) = (last.checked_sub(Span::new().days(6)).unwrap().to_string(), last.to_string());
+    let task = console.act("/tasks/dated/backfill", &[("from", &from), ("to", &to)]).await;
+    let cancel =
+        task.attribute("form:has(> [data-test=cancel-backfill])", "action").expect("a running one is cancelled");
+    let state = || sqlx::query_scalar::<_, String>("SELECT state FROM downbeat.backfill").fetch_one(&database.pool);
+
+    let preview = console.preview(&cancel, &[]).await;
+    assert!(
+        preview.text("subtitle").unwrap().starts_with(&format!("dated, {from} to {to}")),
+        "{:?}",
+        preview.text("subtitle")
+    );
+    assert!(effects(&preview).contains("cancel the date it is running now"), "{}", effects(&preview));
+    assert_eq!(state().await.unwrap(), "running", "a preview cancels nothing");
+
+    let task = console.act(&cancel, &[]).await;
+    assert_eq!(task.text("heading").as_deref(), Some("dated"), "back on the task's page");
+    assert!(task.text("backfill-row").unwrap().contains("cancelled"), "{:?}", task.text("backfill-row"));
+    assert!(task.text("cancel-backfill").is_none(), "an ended backfill offers no cancel");
+    assert_eq!(state().await.unwrap(), "cancelled");
+    let again = console.preview(&cancel, &[("confirm", "yes")]).await;
+    assert_eq!((again.status, again.text("refused").as_deref().is_some()), (409, true));
+    assert_eq!(console.preview("/tasks/dated/backfills/999/cancel", &[]).await.status, 404);
+    let elsewhere = cancel.replace("/dated/", "/echo/");
+    assert_eq!(console.preview(&elsewhere, &[]).await.status, 404, "another task's page does not cancel it");
+}
+
+#[tokio::test]
 async fn a_task_that_is_off_says_why_and_offers_no_start() {
     let (_database, _app, console) = fresh_local_console().await;
 

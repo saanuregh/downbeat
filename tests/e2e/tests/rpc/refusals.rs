@@ -153,3 +153,26 @@ async fn a_value_that_cannot_be_stored_is_refused_before_it_reaches_the_database
     let accepted: Started = rpc.call(keyed("k".repeat(255))).await;
     assert!(matches!(accepted, Started::New(_)), "{accepted:?}");
 }
+
+// Postgres holds dates from 4713 BC on, and no NUL character in text; asking about others is the
+// caller's mistake, which trying again does not mend.
+#[tokio::test]
+async fn a_value_the_database_cannot_hold_is_bad_input_and_no_failure_of_the_server() {
+    let (_database, rpc) = support::rpc::fresh_local_rpc().await;
+    let ancient = "-009999-01-01";
+    let calls = [
+        ("overrides.list", json!({ "date": ancient })),
+        ("runs.list", json!({ "task": "dated", "for_date": ancient })),
+        ("runs.list", json!({ "from": "-009999-01-02T01:59:59Z" })),
+        ("tasks.start", json!({ "name": "dated", "request": { "for_date": ancient } })),
+        ("backfills.start", json!({ "request": { "task": "dated", "from": ancient, "to": "-009999-01-02" } })),
+    ];
+    for (method, params) in calls {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
+        let (_, answer) = rpc.post_as_caller(&call).await;
+        assert_eq!(answer["error"]["data"]["code"], "bad_input", "{method} {params}: {answer}");
+    }
+    let console = support::Console::new(&rpc.base);
+    let page = console.get("/runs?task=%00").await;
+    assert_eq!((page.status, page.text("heading").as_deref()), (422, Some("Not accepted")));
+}

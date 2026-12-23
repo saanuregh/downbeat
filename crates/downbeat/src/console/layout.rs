@@ -14,12 +14,17 @@ use super::components::{LOGO, csrf_field, failure, path_segment};
 use super::{PageCtx, PageErrorKind, Section};
 
 /// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
-/// `status`.
-pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode, body: Markup) -> Response {
+/// `status`; `title` names the browser tab.
+pub(super) fn shell(
+    ctx: &PageCtx,
+    current: Option<Section>,
+    title: &str,
+    status: StatusCode,
+    body: Markup,
+) -> Response {
     let markup = if ctx.partial {
         body
     } else {
-        let title = current.map_or_else(|| "downbeat".to_owned(), |section| format!("{} · downbeat", section.title()));
         let person = &ctx.session;
         let registry = ctx.console.operations.registry();
         html! {
@@ -30,7 +35,7 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, status: StatusCode,
                     meta name="viewport" content="width=device-width, initial-scale=1";
                     // For scripts and tests that post a form they did not read from a page.
                     meta name="csrf-token" content=(person.csrf_token.as_str());
-                    title { (title) }
+                    title { (title) " · downbeat" }
                     link rel="icon" type="image/svg+xml" href=(favicon_url());
                     link rel="stylesheet" href=(style_url());
                     script src=(live_url()) defer {}
@@ -105,7 +110,7 @@ pub(super) fn error_page(ctx: &PageCtx, current: Option<Section>, kind: &PageErr
         p.panel data-test="error" { (message) }
         p { a href="/" { "Back to the overview" } }
     };
-    shell(ctx, current, status, body)
+    shell(ctx, current, heading, status, body)
 }
 
 /// Every address no page serves is answered with the not-found page, inside the frame.

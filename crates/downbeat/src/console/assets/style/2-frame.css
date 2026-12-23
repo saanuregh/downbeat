@@ -120,6 +120,10 @@ main {
   font-weight: 400;
 }
 
+.live.still {
+  color: var(--wait-text);
+}
+
 .muted {
   color: var(--muted);
 }

@@ -31,7 +31,7 @@ async fn chain(ctx: PageCtx, Path(raw_id): Path<String>) -> PageResult {
     let subtitle =
         format!("pipeline {}, began with {} at {}", view.pipeline, view.first_task, clock.full(view.started_at));
     let unfinished = moving(&view);
-    page.ok(html! {
+    page.titled(title.as_str()).ok(html! {
         (heading(clock, &title, Some(subtitle.as_str())))
         (live(page.address(), "chain", unfinished, chain_body(&page, &view, unfinished)))
     })
@@ -163,15 +163,9 @@ async fn cancel(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> Pag
     let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/chains/{chain_id}");
     let title = format!("Cancel chain {}?", reasons::short(chain_id));
-    let action = Action {
-        title: &title,
-        subtitle: None,
-        confirm: "Cancel the chain",
-        tone: Tone::Danger,
-        back: &back,
-        note: Note::Absent,
-    };
+    let action =
+        Action { title: &title, subtitle: None, confirm: "Cancel the chain", tone: Tone::Danger, note: Note::Absent };
     let done = back.clone();
     let cancel_chain = move |mode| async move { chains::cancel_chain(ops, &actor, mode, chain_id).await };
-    Ok(act(&page, &action, &fields, cancel_chain, move |_| done).await)
+    Ok(act(&page, &action, &back, &fields, cancel_chain, move |_| done).await)
 }
