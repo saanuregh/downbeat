@@ -10,7 +10,7 @@ mod cli;
 mod conditions;
 #[cfg(feature = "console")]
 mod console;
-pub mod dates;
+mod dates;
 mod day;
 mod definition;
 mod describe;

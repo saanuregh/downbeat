@@ -13,7 +13,7 @@ use scraper::Selector;
 use support::console::{Page, local_console_in};
 use support::rpc::{fresh_local_rpc, local_rpc_with, local_rpc_without_worker};
 use support::schedules::{seed_follow_on, seed_occurrence, turn_off};
-use support::{Console, Database, fresh_local_console, snapshot, utc_at, utc_date, utc_today};
+use support::{Console, Database, SOON, eventually, fresh_local_console, snapshot, utc_at, utc_date, utc_today};
 
 const DAY: &str = "/calendar?date=2030-01-07";
 
@@ -200,10 +200,13 @@ async fn one_schedules_occurrences_page_by_cursor_and_keep_their_day() {
 #[tokio::test]
 async fn a_day_long_ago_shows_who_turned_it_off() {
     let database = Database::fresh().await;
-    let rpc = local_rpc_without_worker(&database).await;
-    let console = Console::new(&rpc.base);
     let long_ago = utc_today().saturating_sub(60.days());
+    // A server prunes an override this old once at its start, then not for an hour.
     turn_off(&database.pool, "report", &[long_ago]).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.schedule_override)", SOON).await;
+    turn_off(&database.pool, "report", &[long_ago]).await;
+    let console = Console::new(&rpc.base);
 
     let day = console.page(&format!("/calendar?date={long_ago}")).await;
     let row = "tr:has([data-test=schedule][title=report])";

@@ -67,15 +67,15 @@ impl Simulator {
         if schedule.unless_already_done
             && let Some(by) = answered(self.successes.at(self.now).done_for(schedule.task, &work.hash, run.for_date))
         {
-            self.record_no_run(this, by, SimNoRunBecause::AlreadyDone, None);
+            self.record_no_run(this, by, SimNoRunBecause::AlreadyDone);
             return Ok(());
         }
         let new = NewRun::scheduled(&self.registry, schedule, run, work)?;
         let Created::Joined { run_id, taken_from, .. } = self.enqueue_run(new) else { return Ok(()) };
         match taken_from.map(|earlier| (earlier.schedule, earlier.due_at)) {
             Some(earlier) if earlier == this => {}
-            Some(earlier) => self.record_no_run(earlier, run_id, SimNoRunBecause::TakenOver, Some(this)),
-            None => self.record_no_run(this, run_id, SimNoRunBecause::Joined, None),
+            Some(earlier) => self.record_no_run(earlier, run_id, SimNoRunBecause::TakenOver),
+            None => self.record_no_run(this, run_id, SimNoRunBecause::Joined),
         }
         Ok(())
     }

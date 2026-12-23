@@ -49,6 +49,4 @@ pub struct DayReport {
     pub median_seconds: Option<f64>,
     /// The 90th percentile, over the same runs.
     pub p90_seconds: Option<f64>,
-    /// Over succeeded runs still in the history.
-    pub longest_seconds: Option<f64>,
 }

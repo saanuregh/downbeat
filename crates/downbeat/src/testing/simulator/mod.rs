@@ -20,7 +20,7 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jiff::civil::{Date, DateTime, Time};
+use jiff::civil::{Date, Time};
 use jiff::{Span, Timestamp};
 use uuid::Uuid;
 
@@ -345,12 +345,6 @@ impl Simulator {
         self.now
     }
 
-    /// Current simulated local date and time in the definition's zone.
-    #[must_use]
-    pub fn local_now(&self) -> DateTime {
-        self.registry.zone.local(self.now)
-    }
-
     /// Advances the simulated clock to `time`, stepping through every discrete event in order.
     ///
     /// # Panics
@@ -444,13 +438,6 @@ impl Simulator {
         self.run_until_idle().await;
     }
 
-    /// Simulates a full server + worker outage for `duration`, then brings both back online and
-    /// drains catch-up work.
-    pub async fn outage_for(&mut self, duration: Duration) {
-        let target = crate::time::plus(self.now, duration);
-        self.outage_until(target).await;
-    }
-
     /// Every run recorded so far, in creation order, as the API shows it; [`Self::record`] has its times.
     /// A paused queued run keeps its stored reason; `slow`, `expected_seconds`, `interruptions`, `note` are empty.
     #[must_use]
@@ -475,12 +462,6 @@ impl Simulator {
     #[must_use]
     pub fn record(&self, run_id: Uuid) -> Option<SimRecord> {
         self.run_index_by_id.get(&run_id).map(|&idx| self.runs[idx].to_record())
-    }
-
-    /// Every queued or running run right now.
-    #[must_use]
-    pub fn active_runs(&self) -> Vec<RunView> {
-        self.active_run_indices.iter().map(|&idx| self.runs[idx].to_view(&self.registry)).collect()
     }
 
     /// Every scheduled occurrence that produced no run of its own (`Joined`, `TakenOver`, or
