@@ -115,7 +115,7 @@ async fn an_error_from_the_identity_provider_is_logged_explained_and_clears_the_
     assert!(cleared.contains("Max-Age=0"), "the sign-in cookie is cleared: {cleared}");
     let text = refused.text().await.unwrap();
     assert!(text.contains("Sign-in refused") && text.contains("access_denied: The person declined"), "{text}");
-    assert!(text.contains("href=\"/auth/sign-in\"") && text.contains("Try again"), "{text}");
+    assert!(text.contains("href=\"/auth/start\"") && text.contains("Try again"), "{text}");
     let logged = logged(&console.log(), "sign_in_refused");
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(logged[0].contains("access_denied: The person declined"), "{}", logged[0]);

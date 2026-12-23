@@ -24,6 +24,7 @@ use openidconnect::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::components::with_query;
 use super::config::{Config, SignIn};
 use super::forms::Fields;
 use super::provider_http::ProviderHttp;
@@ -166,7 +167,31 @@ pub(super) struct LoginQuery {
     return_to: Option<String>,
 }
 
-/// `GET /auth/sign-in`: sends the browser to the identity provider, to come back to `return`.
+/// Where the pages' buttons start a sign-in. A link and not a form, whose redirect to the provider the
+/// content policy's `form-action` would stop.
+const START: &str = "/auth/start";
+
+/// `GET /auth/sign-in`: where a browser without a session lands. It goes on to the provider only when the
+/// person clicks, and then back to `return`; straight there once another window has signed in.
+pub(super) async fn sign_in_page(
+    State(console): State<Arc<Console>>,
+    headers: HeaderMap,
+    Query(query): Query<LoginQuery>,
+) -> Response {
+    let return_to = safe_return(query.return_to.as_deref());
+    let Some(provider) = provider(&console) else {
+        return Redirect::to(&return_to).into_response();
+    };
+    if session::current_session(&headers, &console.cookie_key, provider.config(), false).is_some() {
+        return Redirect::to(&return_to).into_response();
+    }
+    let host = provider.metadata.issuer().url().host_str().unwrap_or("identity provider");
+    let message = format!("Use your {host} account.");
+    let start = with_query(START, "return", Some(&return_to));
+    components::plain_page("Sign in", &message, (&start, "Sign in")).into_response()
+}
+
+/// `GET /auth/start`: sends the browser to the identity provider, to come back to `return`.
 pub(super) async fn login(
     State(console): State<Arc<Console>>,
     headers: HeaderMap,
@@ -440,7 +465,7 @@ fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
 
 /// The page that says why a sign-in was refused, with its status.
 fn refused(refusal: &Refusal) -> Response {
-    let page = components::plain_page("Sign-in refused", &refusal.message, Some(("/auth/sign-in", "Try again")));
+    let page = components::plain_page("Sign-in refused", &refusal.message, (START, "Try again"));
     (refusal.status, page).into_response()
 }
 
@@ -467,10 +492,9 @@ pub(super) async fn logout(State(console): State<Arc<Console>>, headers: HeaderM
     response
 }
 
-/// `GET /auth/signed-out`: where signing out ends, rather than at a page that would sign the person
-/// straight back in through the provider.
+/// `GET /auth/signed-out`: where signing out ends.
 pub(super) async fn signed_out() -> Response {
-    components::plain_page("Signed out", "You have signed out of the console.", Some(("/", "Sign in"))).into_response()
+    components::plain_page("Signed out", "You have signed out of the console.", (START, "Sign in")).into_response()
 }
 
 #[cfg(test)]

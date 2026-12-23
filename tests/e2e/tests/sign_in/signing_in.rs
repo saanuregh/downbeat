@@ -37,7 +37,7 @@ async fn a_person_signs_in_sees_the_console_and_signs_out() {
 
     let signed_out = logout(vec![("csrf", csrf)]).await;
     assert_eq!(signed_out.status(), 303);
-    assert_eq!(signed_out.headers()["location"], "/auth/signed-out", "not a page that signs straight back in");
+    assert_eq!(signed_out.headers()["location"], "/auth/signed-out");
     let [cleared] = set_cookies(&signed_out, SESSION).try_into().unwrap();
     assert!(cleared.starts_with(&format!("{SESSION}=;")) && cleared.contains("Max-Age=0"), "{cleared}");
     for attribute in ["Path=/", "HttpOnly", "SameSite=Lax"] {
@@ -45,6 +45,7 @@ async fn a_person_signs_in_sees_the_console_and_signs_out() {
     }
     let page = Console::new(base).page("/auth/signed-out").await;
     assert_eq!(page.text("heading").as_deref(), Some("Signed out"));
+    assert_eq!(page.attribute("[data-test=continue]", "href").as_deref(), Some("/auth/start"), "one click, not two");
     let signed_out_lines = console.log().lines().filter(|line| line.contains("action=\"sign_out\"")).count();
     assert_eq!(signed_out_lines, 1, "one sign-out is logged");
 }
@@ -130,8 +131,8 @@ async fn two_windows_of_one_browser_sign_in_at_once() {
     let csrf = || async { get(format!("{base}/")).await.text().await.unwrap() };
     let csrf_token = |page: String| page.split("csrf-token\" content=\"").nth(1).unwrap()[..43].to_owned();
 
-    let first = get(format!("{base}/auth/sign-in?return=/runs")).await;
-    let second = get(format!("{base}/auth/sign-in?return=/tasks")).await;
+    let first = get(format!("{base}/auth/start?return=/runs")).await;
+    let second = get(format!("{base}/auth/start?return=/tasks")).await;
     let first = get(location(&get(location(&first)).await)).await;
     assert_eq!((first.status().as_u16(), location(&first).as_str()), (303, "/runs"));
     let token = csrf_token(csrf().await);
@@ -147,7 +148,7 @@ async fn sign_ins_never_finished_do_not_pile_up_in_the_browser() {
     let browser = Console::new(&console.base);
     let mut kept = std::collections::BTreeSet::new();
     for _ in 0..30 {
-        let answer = browser.get("/auth/sign-in").await;
+        let answer = browser.get("/auth/start").await;
         for cookie in sign_in_cookies(&answer.headers) {
             let name = cookie.split('=').next().unwrap().to_owned();
             if cookie.contains("Max-Age=0") {

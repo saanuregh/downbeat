@@ -359,11 +359,11 @@ async fn start(
     (provider, console)
 }
 
-/// Starts a sign-in at the console, asking to come back to `return_to`: the one sign-in cookie the
+/// Starts a sign-in as the sign-in page's button does, asking to come back to `return_to`: the one sign-in cookie the
 /// console sets, whole, and the provider's authorize URL it redirects to.
 pub async fn begin_sign_in(base: &str, return_to: &str) -> (String, String) {
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let to_provider = http.get(format!("{base}/auth/sign-in?return={return_to}")).send().await.unwrap();
+    let to_provider = http.get(format!("{base}/auth/start?return={return_to}")).send().await.unwrap();
     let [pending] = sign_in_cookies(to_provider.headers()).try_into().unwrap();
     let authorize = to_provider.headers()["location"].to_str().unwrap().to_owned();
     (pending, authorize)
@@ -374,7 +374,7 @@ pub async fn begin_sign_in(base: &str, return_to: &str) -> (String, String) {
 /// set no session cookie.
 pub async fn sign_in_returning_to(base: &str, return_to: &str) -> Result<(String, String), u16> {
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let login = reqwest::Url::parse_with_params(&format!("{base}/auth/sign-in"), [("return", return_to)]).unwrap();
+    let login = reqwest::Url::parse_with_params(&format!("{base}/auth/start"), [("return", return_to)]).unwrap();
     let to_provider = http.get(login).send().await.unwrap();
     let pending = sign_in_cookies(to_provider.headers());
     let pending = pending.first().expect("the console remembers the sign-in in a cookie");
