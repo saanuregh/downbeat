@@ -186,12 +186,21 @@ async fn the_report_says_what_became_of_a_retried_failure() {
     assert_eq!(retried.iter().filter(|text| *text == "–").count(), 3, "{retried:?}");
     assert!(page.texts("retry").is_empty(), "a report has nothing to press");
 
-    // The list stops at fifty, and says so.
+    assert_eq!([page.text("expired-now"), page.text("warned-now")], [None, None], "nothing to say of these");
+
+    // Each list stops at fifty, and says so.
     for _ in 6..51 {
         failed().await;
     }
-    let full = console.page("/report").await.text("failed-now").unwrap();
-    assert!(full.starts_with("newest 50 · "), "{full}");
+    for _ in 0..51 {
+        ended_yesterday(pool, Ended::new("shout", "expired")).await;
+        ended_yesterday(pool, Ended { warned: true, ..Ended::new("single", "succeeded") }).await;
+    }
+    let page = console.page("/report").await;
+    let failed_now = page.text("failed-now").unwrap();
+    assert!(failed_now.starts_with("newest 50 · "), "{failed_now}");
+    assert_eq!(page.text("expired-now").as_deref(), Some("newest 50"));
+    assert_eq!(page.text("warned-now").as_deref(), Some("newest 50"));
 }
 
 // The index holds only runs that need attention, so each list reads a handful of entries instead

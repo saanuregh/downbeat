@@ -103,17 +103,9 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             }
         }))
         (days_in_words(&report.tasks))
-        div.section-head {
-            h2 { "Failed yesterday" }
-            span.muted data-test="failed-now" {
-                @if usize::try_from(MAX_LISTED).is_ok_and(|most| report.failed_yesterday.len() >= most) {
-                    "newest " (MAX_LISTED) " · "
-                }
-                (failed_now(&report.failed_yesterday))
-            }
-        }
+        (yesterday_head("Failed yesterday", "failed-now", &report.failed_yesterday, failed_now(&report.failed_yesterday)))
         (yesterday_table("failed-yesterday", "No failed run from yesterday is in the history.", &report.failed_yesterday, clock, now, true))
-        h2 { "Expired yesterday" }
+        (yesterday_head("Expired yesterday", "expired-now", &report.expired_yesterday, String::new()))
         (yesterday_table(
             "expired-yesterday",
             "No expired run from yesterday that needs attention is in the history.",
@@ -122,7 +114,7 @@ async fn report(ctx: PageCtx, query: Result<Query<ReportQuery>, QueryRejection>)
             now,
             false,
         ))
-        h2 { "Warned yesterday" }
+        (yesterday_head("Warned yesterday", "warned-now", &report.warned_yesterday, String::new()))
         (yesterday_table(
             "warned-yesterday",
             "No run from yesterday that succeeded with warnings is in the history.",
@@ -175,6 +167,20 @@ fn failed_now(runs: &[ReportedRun]) -> String {
         .map(|(count, words)| format!("{count} {words}"))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// The heading of one of yesterday's lists, with what there is to say of its `runs`: that the list is full,
+/// so there may be more, and `summary` when it is not empty.
+fn yesterday_head(title: &str, test: &str, runs: &[ReportedRun], summary: String) -> Html {
+    let full = usize::try_from(MAX_LISTED).is_ok_and(|most| runs.len() >= most);
+    let newest = if full { format!("newest {MAX_LISTED}") } else { String::new() };
+    let said: Vec<String> = [newest, summary].into_iter().filter(|part| !part.is_empty()).collect();
+    html! {
+        div.section-head {
+            h2 { (title) }
+            @if !said.is_empty() { span.muted data-test=(test) { (said.join(" · ")) } }
+        }
+    }
 }
 
 /// Yesterday's failed, expired or warned runs, for failed ones (`retried`) with what became of their latest
