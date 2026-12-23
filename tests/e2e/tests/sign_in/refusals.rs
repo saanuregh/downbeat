@@ -111,7 +111,7 @@ async fn an_error_from_the_identity_provider_is_logged_explained_and_clears_the_
     .unwrap();
     let refused = http.get(callback).header("cookie", &pending).send().await.unwrap();
     assert_eq!(refused.status(), 401);
-    let [cleared] = sign_in_cookies(&refused).try_into().unwrap();
+    let [cleared] = sign_in_cookies(refused.headers()).try_into().unwrap();
     assert!(cleared.contains("Max-Age=0"), "the sign-in cookie is cleared: {cleared}");
     let text = refused.text().await.unwrap();
     assert!(text.contains("Sign-in refused") && text.contains("access_denied: The person declined"), "{text}");

@@ -70,12 +70,8 @@ impl Console {
 
     /// The page at `path`, whatever its status.
     pub async fn get(&self, path: &str) -> Page {
-        Page::read(self.request(path).await).await
-    }
-
-    /// The answer at `path`, unread.
-    pub async fn request(&self, path: &str) -> reqwest::Response {
-        self.http.get(format!("{}{path}", self.base)).send().await.unwrap()
+        let response = self.http.get(format!("{}{path}", self.base)).send().await.unwrap();
+        Page::read(response).await
     }
 
     /// The page at `path`, which must answer 200.

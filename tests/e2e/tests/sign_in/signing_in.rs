@@ -147,8 +147,8 @@ async fn sign_ins_never_finished_do_not_pile_up_in_the_browser() {
     let browser = Console::new(&console.base);
     let mut kept = std::collections::BTreeSet::new();
     for _ in 0..30 {
-        let answer = browser.request("/auth/sign-in").await;
-        for cookie in sign_in_cookies(&answer) {
+        let answer = browser.get("/auth/sign-in").await;
+        for cookie in sign_in_cookies(&answer.headers) {
             let name = cookie.split('=').next().unwrap().to_owned();
             if cookie.contains("Max-Age=0") {
                 kept.remove(&name)

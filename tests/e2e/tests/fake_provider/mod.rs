@@ -30,9 +30,9 @@ pub const SESSION: &str = "downbeat_session";
 /// What starts the name of a sign-in-in-progress cookie, likewise; the sign-in's `state` ends it.
 pub const SIGN_IN: &str = "downbeat_sign_in_";
 
-/// The `Set-Cookie` headers of a response for sign-ins in progress, whole.
-pub fn sign_in_cookies(response: &reqwest::Response) -> Vec<String> {
-    let set = response.headers().get_all("set-cookie").iter().filter_map(|value| value.to_str().ok());
+/// The `Set-Cookie` headers among a response's `headers` for sign-ins in progress, whole.
+pub fn sign_in_cookies(headers: &reqwest::header::HeaderMap) -> Vec<String> {
+    let set = headers.get_all("set-cookie").iter().filter_map(|value| value.to_str().ok());
     set.filter(|value| value.trim_start_matches("__Host-").starts_with(SIGN_IN)).map(str::to_owned).collect()
 }
 
@@ -364,7 +364,7 @@ async fn start(
 pub async fn begin_sign_in(base: &str, return_to: &str) -> (String, String) {
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let to_provider = http.get(format!("{base}/auth/sign-in?return={return_to}")).send().await.unwrap();
-    let [pending] = sign_in_cookies(&to_provider).try_into().unwrap();
+    let [pending] = sign_in_cookies(to_provider.headers()).try_into().unwrap();
     let authorize = to_provider.headers()["location"].to_str().unwrap().to_owned();
     (pending, authorize)
 }
@@ -376,7 +376,7 @@ pub async fn sign_in_returning_to(base: &str, return_to: &str) -> Result<(String
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let login = reqwest::Url::parse_with_params(&format!("{base}/auth/sign-in"), [("return", return_to)]).unwrap();
     let to_provider = http.get(login).send().await.unwrap();
-    let pending = sign_in_cookies(&to_provider);
+    let pending = sign_in_cookies(to_provider.headers());
     let pending = pending.first().expect("the console remembers the sign-in in a cookie");
     let pending = pending.split(';').next().unwrap().to_owned();
     let authorize = to_provider.headers()["location"].to_str().unwrap().to_owned();

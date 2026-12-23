@@ -103,7 +103,7 @@ async fn without_a_session_the_icon_and_logo_are_served() {
         assert!(answer.url().as_str().ends_with(&icon), "{path} ends at {}", answer.url());
         assert_eq!(answer.headers()["content-type"], "image/svg+xml", "{path}");
         assert_eq!(answer.headers()["cache-control"], "public, max-age=31536000, immutable", "{path}");
-        assert!(sign_in_cookies(&answer).is_empty(), "{path}");
+        assert!(sign_in_cookies(answer.headers()).is_empty(), "{path}");
         assert!(answer.text().await.unwrap().starts_with("<svg"), "{path}");
     }
 }
@@ -117,7 +117,7 @@ async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in
     assert!(refresh.headers().get("location").is_none());
     assert_eq!(refresh.headers()["x-downbeat-redirect"], "/auth/sign-in?return=%2Fruns%3Fstatus%3Dfailed");
     assert!(
-        sign_in_cookies(&refresh).is_empty(),
+        sign_in_cookies(refresh.headers()).is_empty(),
         "a sign-in in progress in another tab keeps its cookie until the page itself goes to sign in"
     );
 }
@@ -179,7 +179,7 @@ async fn the_sign_in_cookie_is_cleared_at_the_callback_and_a_replayed_callback_i
     let callback = back.headers()["location"].to_str().unwrap().to_owned();
     let signed_in = http.get(&callback).header("cookie", &pending).send().await.unwrap();
     assert!(signed_in.status().is_redirection(), "{}", signed_in.status());
-    let [cleared] = sign_in_cookies(&signed_in).try_into().unwrap();
+    let [cleared] = sign_in_cookies(signed_in.headers()).try_into().unwrap();
     let name = pending.split('=').next().unwrap();
     assert!(cleared.starts_with(&format!("{name}=;")) && cleared.contains("Max-Age=0"), "{cleared}");
     assert_eq!(set_cookies(&signed_in, SESSION).len(), 1);
@@ -214,7 +214,7 @@ async fn at_an_https_address_the_cookies_are_secure_and_bound_to_the_host() {
     let (_provider, console) = setup_at(&database, "https://console.example.com").await;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let to_provider = http.get(format!("{}/auth/sign-in", console.base)).send().await.unwrap();
-    let [pending] = sign_in_cookies(&to_provider).try_into().unwrap();
+    let [pending] = sign_in_cookies(to_provider.headers()).try_into().unwrap();
     assert!(pending.starts_with("__Host-"), "{pending}");
     for attribute in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
         assert!(pending.contains(attribute), "{attribute}: {pending}");
