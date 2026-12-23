@@ -2,8 +2,8 @@
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::types::{ErrorCode, Preview, StartRequest, Started};
@@ -25,10 +25,7 @@ const MAX_INITIAL_CAPACITY: usize = 64 * 1024;
 /// Calls one server's RPC with one caller's key. Cloning it is cheap and shares its connections.
 #[derive(Clone)]
 pub struct Client {
-    /// Empty when it could not be built, as on a machine without CA certificates: each call then tries
-    /// again, and fails with the reason until one succeeds.
-    http: Arc<OnceLock<reqwest::Client>>,
-    this_machine: bool,
+    http: reqwest::Client,
     url: String,
     key: String,
     next_id: Arc<AtomicU64>,
@@ -110,13 +107,11 @@ impl Client {
     /// `key`, a key it trusts. The key goes in every call, so the client calls only
     /// over HTTPS, except to this machine (`http://127.0.0.1:7400`), and never follows HTTP
     /// redirects; a call to another host over plain HTTP fails as [`Error::Unreachable`]. So does a
-    /// call that has not answered after 30 seconds, and every call on a machine without CA
-    /// certificates. A call to this machine never goes through a proxy.
+    /// call that has not answered after 30 seconds, and one over HTTPS when this machine had no CA
+    /// certificates as the client was made. A call to this machine never goes through a proxy.
     pub fn new(base_url: &str, key: impl Into<String>) -> Client {
-        let this_machine = is_this_machine(base_url);
         Client {
-            http: Arc::new(http_client(this_machine).map_or_else(|_| OnceLock::new(), OnceLock::from)),
-            this_machine,
+            http: http_client(is_this_machine(base_url)),
             url: format!("{}/rpc", base_url.trim_end_matches('/')),
             key: key.into(),
             next_id: Arc::new(AtomicU64::new(1)),
@@ -151,14 +146,8 @@ impl Client {
         let mut body = serde_json::to_value(&request).expect("a request is always JSON");
         body["jsonrpc"] = "2.0".into();
         body["id"] = id.into();
-        let http = if let Some(http) = self.http.get() {
-            http
-        } else {
-            let http = http_client(self.this_machine).map_err(Error::Unreachable)?;
-            self.http.get_or_init(|| http)
-        };
         let response =
-            http.post(&self.url).bearer_auth(&self.key).json(&body).send().await.map_err(Error::Unreachable)?;
+            self.http.post(&self.url).bearer_auth(&self.key).json(&body).send().await.map_err(Error::Unreachable)?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, status, MAX_RESPONSE_BYTES).await?;
         let answer: Answer =
@@ -251,13 +240,20 @@ async fn read_bounded(mut response: reqwest::Response, status: u16, max_bytes: u
 }
 
 /// What calls are made with, for a server on `this_machine` or another host. A proxy would read a call
-/// to this machine, and its key, in plain text.
-fn http_client(this_machine: bool) -> reqwest::Result<reqwest::Client> {
-    let client = reqwest::Client::builder()
-        .https_only(!this_machine)
-        .timeout(CALL_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
-    if this_machine { client.no_proxy() } else { client }.build()
+/// to this machine, and its key, in plain text. Where no CA certificates load it trusts none, so a
+/// call over HTTPS fails with an untrusted certificate, rather than the process with a panic.
+fn http_client(this_machine: bool) -> reqwest::Client {
+    let settings = || {
+        let client = reqwest::Client::builder()
+            .https_only(!this_machine)
+            .timeout(CALL_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none());
+        if this_machine { client.no_proxy() } else { client }
+    };
+    settings()
+        .build()
+        .or_else(|_| settings().tls_certs_only([]).build())
+        .expect("a client that loads no certificates always builds")
 }
 
 /// Whether `base_url` names this machine, where plain HTTP never leaves it.

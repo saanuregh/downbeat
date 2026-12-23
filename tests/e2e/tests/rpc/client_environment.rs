@@ -1,6 +1,7 @@
 //! What the client does with its process's environment, each in a process of its own: this test
 //! binary again, running only `one_call`.
 
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
 
@@ -41,10 +42,27 @@ fn a_call_to_this_machine_never_goes_through_a_proxy() {
 }
 
 #[test]
-fn a_machine_without_ca_certificates_fails_the_call_not_the_process() {
+fn a_machine_without_ca_certificates_still_makes_calls() {
     let empty = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-certificates");
     std::fs::create_dir_all(&empty).unwrap();
     let none = [("SSL_CERT_FILE", "/dev/null"), ("SSL_CERT_DIR", empty.to_str().unwrap())];
-    let answer = call_with("https://server.example", &none);
-    assert!(answer.contains("ANSWER Err(Unreachable(") && answer.contains("Builder"), "{answer}");
+    // Over HTTPS the server is not trusted. This one is never asked to prove itself.
+    let answer = call_with("https://127.0.0.1:1", &none);
+    assert!(answer.contains("ANSWER Err(Unreachable("), "{answer}");
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let request = std::thread::spawn(move || {
+        let (mut call, _) = server.accept().unwrap();
+        let mut start = [0; 9];
+        call.read_exact(&mut start).unwrap();
+        call.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+        // The rest is read, so closing does not reset the answer.
+        let _ = call.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+        let _ = call.read_to_end(&mut Vec::new());
+        start
+    });
+    let answer = call_with(&url, &none);
+    assert!(answer.contains("ANSWER Err(NotAnAnswer { status: 503"), "{answer}");
+    assert_eq!(&request.join().unwrap(), b"POST /rpc");
 }
