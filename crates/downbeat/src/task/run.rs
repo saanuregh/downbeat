@@ -277,12 +277,14 @@ impl RunLink for RunOnceLink {
         run: &'a Run,
         program: ProgramSpec,
     ) -> Pin<Box<dyn Future<Output = TaskResult<()>> + Send + 'a>> {
-        // Nothing stops a run-once run, so the grace period is never used.
+        // Nothing stops a run-once run, so the grace period is never used; `own_process_group` is
+        // false so we never signal the caller's shell process group.
         Box::pin(crate::program_runner::run_step(
             run,
             program,
             &self.program_env,
-            crate::Settings::DEFAULT.time_to_stop,
+            || crate::Settings::DEFAULT.time_to_stop,
+            false,
         ))
     }
 }

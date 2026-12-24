@@ -337,6 +337,9 @@ async fn drive(
 
     let started_at = clock.now();
     let (outcome, warnings) = call::function(context, &mut child, run, task, input.clone(), lease).await;
+    // Tear down the child before `decide` (which may run a `ready_by` rule), so it holds no
+    // memory or downstream pools while the decision runs.
+    drop(child);
     let ended_at = clock.now();
     decide(context, run, chain_ignores_conditions, task, input, outcome, warnings, started_at, ended_at, lease, clock)
         .await

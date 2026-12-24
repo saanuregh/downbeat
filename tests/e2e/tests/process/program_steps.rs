@@ -141,7 +141,7 @@ fn run_once_runs_a_step_for_real() {
 async fn a_step_does_not_inherit_the_childs_socket() {
     let (database, client, _app) = started_app().await;
 
-    let run = client.start(step_looks_for_descriptor_3, ()).await.unwrap().run_id();
+    let run = client.start(step_looks_for_child_socket, ()).await.unwrap().run_id();
     let done = finished(&database.pool, run, SOON).await;
     assert_eq!(done.status, "succeeded", "{}: {:?}", done.reason, done.stderr_tail);
 }

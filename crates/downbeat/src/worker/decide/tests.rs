@@ -228,19 +228,30 @@ fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_f
         &limits,
         0,
         None,
-        CallEnding::Ended(ChildEnding::ProgramFailed { code: Some(2), signal: None, stderr_tail: "err".into() }),
+        CallEnding::Ended(ChildEnding::ProgramFailed {
+            message: "my-tool exited with status 2".into(),
+            code: Some(2),
+            signal: None,
+            stderr_tail: "err".into(),
+        }),
         vec![],
         started,
         NotReadyRule::default(),
     );
-    assert!(matches!(retry, Decision::Requeue(_)));
+    let Decision::Requeue(requeued) = retry else { panic!("expected Requeue") };
+    assert!(requeued.reason.contains("my-tool exited with status 2"), "{}", requeued.reason);
 
     let final_exit = decide_pure(
         env(),
         &limits,
         1,
         None,
-        CallEnding::Ended(ChildEnding::ProgramFailed { code: Some(2), signal: None, stderr_tail: "tail".into() }),
+        CallEnding::Ended(ChildEnding::ProgramFailed {
+            message: "my-tool exited with status 2".into(),
+            code: Some(2),
+            signal: None,
+            stderr_tail: "tail".into(),
+        }),
         vec![],
         started,
         NotReadyRule::default(),
@@ -248,13 +259,19 @@ fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_f
     let Decision::End(end) = final_exit else { panic!("expected End") };
     assert_eq!(end.failed_because, Some(FailedBecause::ExitCode));
     assert_eq!(end.stderr_tail.as_deref(), Some("tail"));
+    assert_eq!(end.error_chain, Some(vec!["my-tool exited with status 2".to_owned()]));
 
     let final_sig = decide_pure(
         env(),
         &limits,
         1,
         None,
-        CallEnding::Ended(ChildEnding::ProgramFailed { code: None, signal: Some(15), stderr_tail: "sig".into() }),
+        CallEnding::Ended(ChildEnding::ProgramFailed {
+            message: "my-tool was killed by signal 15".into(),
+            code: None,
+            signal: Some(15),
+            stderr_tail: "sig".into(),
+        }),
         vec![],
         started,
         NotReadyRule::default(),

@@ -189,8 +189,8 @@ pub(crate) fn decide_pure(
         CallEnding::Ended(ChildEnding::BadInput(error)) => {
             facts.fail(FailedBecause::BadInput, reasons::bad_input(&error), Some(error))
         }
-        CallEnding::Ended(ChildEnding::ProgramFailed { code, signal, stderr_tail }) => {
-            facts.program_failed(code, signal, &stderr_tail)
+        CallEnding::Ended(ChildEnding::ProgramFailed { message, code, signal, stderr_tail }) => {
+            facts.program_failed(&message, code, signal, &stderr_tail)
         }
         CallEnding::Crashed { code, signal } => {
             let reason = reasons::crashed(code, signal, facts.ran_for());
@@ -199,6 +199,11 @@ pub(crate) fn decide_pure(
         CallEnding::BrokenMessage(error) => {
             let detail =
                 format!("the child process sent a message the worker could not read ({error}), so it was killed");
+            let reason = reasons::failed(&detail, facts.attempt, limits.tries());
+            facts.fail_or_retry(Failure::Crash, FailedBecause::Crash, reason, detail)
+        }
+        CallEnding::WriteTimedOut(what) => {
+            let detail = format!("{what}, so the child process was killed");
             let reason = reasons::failed(&detail, facts.attempt, limits.tries());
             facts.fail_or_retry(Failure::Crash, FailedBecause::Crash, reason, detail)
         }
@@ -382,10 +387,11 @@ impl<'a> CallFacts<'a> {
     }
 
     /// `stderr_tail` is already redacted, a line at a time, as it was read.
-    fn program_failed(&self, code: Option<i32>, signal: Option<i32>, stderr_tail: &str) -> Decision {
+    fn program_failed(&self, message: &str, code: Option<i32>, signal: Option<i32>, stderr_tail: &str) -> Decision {
         let failure = if signal.is_some() { FailedBecause::Signal } else { FailedBecause::ExitCode };
         let reason = reasons::command_failed(code, signal);
-        match self.fail_or_retry(Failure::Error, failure, reason.clone(), reason) {
+        let detail = if message.is_empty() { reason.clone() } else { message.to_owned() };
+        match self.fail_or_retry(Failure::Error, failure, reason, detail) {
             Decision::End(mut ending) => {
                 ending.stderr_tail = Some(stderr_tail.to_owned());
                 Decision::End(ending)

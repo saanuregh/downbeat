@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
@@ -34,13 +34,22 @@ fn stripped_downbeat_vars(keys: impl IntoIterator<Item = OsString>) -> Vec<OsStr
         .collect()
 }
 
+/// Why the child's reader task stopped with an error.
+#[derive(Debug, Clone)]
+pub(crate) enum ReadFailure {
+    /// EOF arrived mid-header or mid-body (typically a crash or OOM kill while writing).
+    Truncated(String),
+    /// A malformed, oversized, or non-EOF-failed message.
+    Broken(String),
+}
+
 /// A child, killed with its process group when the handle is dropped.
 pub(crate) struct ChildHandle {
     pub(crate) process: Process,
     writer: OwnedWriteHalf,
     messages: mpsc::Receiver<FromChild>,
     /// Why a message from the child could not be read, once one could not.
-    broken: Arc<OnceLock<String>>,
+    failure: Arc<OnceLock<ReadFailure>>,
 }
 
 impl ChildHandle {
@@ -49,6 +58,7 @@ impl ChildHandle {
     /// the worker's runs; the child is named after the file, as the worker is.
     pub(crate) async fn start(spawner: &Spawner, ready_within: Duration) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+        let socket = crate::process::ensure_non_stdio(OwnedFd::from(theirs))?;
         let mut command = Command::new("/proc/self/exe");
         command.arg0(std::env::current_exe()?);
         // Task code has no use for the engine's database URL, API keys, console secrets, or other
@@ -58,14 +68,14 @@ impl ChildHandle {
         for key in stripped_downbeat_vars(std::env::vars_os().map(|(key, _)| key)) {
             command.env_remove(key);
         }
-        command.env(CHILD_FD, "3").stdin(Stdio::null());
-        let process = spawner.spawn(Launch { command, socket: Some(OwnedFd::from(theirs)), group: Group::Own }).await?;
+        command.env(CHILD_FD, socket.as_raw_fd().to_string()).stdin(Stdio::null());
+        let process = spawner.spawn(Launch { command, socket: Some(socket), group: Group::Own }).await?;
 
         ours.set_nonblocking(true)?;
         let (mut reader, writer) = UnixStream::from_std(ours)?.into_split();
         let (sender, messages) = mpsc::channel(CHILD_MESSAGE_BUFFER);
-        let broken = Arc::new(OnceLock::new());
-        let noted = Arc::clone(&broken);
+        let failure = Arc::new(OnceLock::new());
+        let noted = Arc::clone(&failure);
         tokio::spawn(async move {
             loop {
                 match protocol::read::<_, FromChild>(&mut reader).await {
@@ -76,20 +86,32 @@ impl ChildHandle {
                     }
                     Ok(None) => break,
                     Err(error) => {
-                        tracing::warn!(%error, "a message from the child could not be read; the child will be killed");
-                        let _ = noted.set(error.to_string());
+                        let recorded = if error.kind() == io::ErrorKind::UnexpectedEof {
+                            ReadFailure::Truncated(error.to_string())
+                        } else {
+                            tracing::warn!(%error, "a message from the child could not be read; the child will be killed");
+                            ReadFailure::Broken(error.to_string())
+                        };
+                        let _ = noted.set(recorded);
                         break;
                     }
                 }
             }
         });
-        let mut child = ChildHandle { process, writer, messages, broken };
+        let mut child = ChildHandle { process, writer, messages, failure };
         match tokio::time::timeout(ready_within, child.next()).await {
             Ok(Some(FromChild::Ready)) => Ok(child),
-            Ok(_) if let Some(error) = child.broken_message() => {
-                Err(io::Error::other(format!("the child process sent a message that could not be read ({error})")))
-            }
-            Ok(_) => Err(io::Error::other("the child process stopped before it was ready; see its output above")),
+            Ok(Some(other)) => Err(io::Error::other(format!(
+                "the child process sent an unexpected message before it was ready ({other:?})"
+            ))),
+            Ok(None) => match child.read_failure() {
+                Some(ReadFailure::Broken(error)) => {
+                    Err(io::Error::other(format!("the child process sent a message that could not be read ({error})")))
+                }
+                Some(ReadFailure::Truncated(_)) | None => {
+                    Err(io::Error::other("the child process stopped before it was ready; see its output above"))
+                }
+            },
             Err(_) => Err(io::Error::other(format!("the child process did not become ready within {ready_within:?}"))),
         }
     }
@@ -99,14 +121,14 @@ impl ChildHandle {
     }
 
     /// The next message, or `None` once the child has closed its end (it exited or crashed) or sent
-    /// a message that could not be read ([`ChildHandle::broken_message`]).
+    /// a message that could not be read ([`ChildHandle::read_failure`]).
     pub(crate) async fn next(&mut self) -> Option<FromChild> {
         self.messages.recv().await
     }
 
     /// Why a message from the child could not be read, if one could not.
-    pub(crate) fn broken_message(&self) -> Option<&str> {
-        self.broken.get().map(String::as_str)
+    pub(crate) fn read_failure(&self) -> Option<&ReadFailure> {
+        self.failure.get()
     }
 }
 

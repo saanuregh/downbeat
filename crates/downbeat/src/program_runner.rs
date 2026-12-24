@@ -101,10 +101,12 @@ pub(crate) fn refused_stdin(spec: &ProgramSpec) -> Option<&'static str> {
 
 /// The program's command: a cleared environment with the definition's and its own passed
 /// variables, its `env` variables and the run's `TASK_*` variables, its arguments without a shell,
-/// and its standard streams piped. `TASK_ATTEMPT` is the try's number, 1 for the first.
+/// standard input piped only when `.stdin(…)` gave text, and standard output and error piped.
+/// `TASK_ATTEMPT` is the try's number, 1 for the first.
 fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &Run) -> Command {
     let mut command = Command::new(&spec.program);
-    command.args(&spec.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let stdin = if spec.stdin().is_empty() { Stdio::null() } else { Stdio::piped() };
+    command.args(&spec.args).env_clear().stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
     for name in env.pass.iter().chain(&env.secret).chain(&spec.pass_env).chain(&spec.pass_secret_env) {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -196,13 +198,13 @@ enum ProgramEnding {
 
 impl Running {
     /// How the program ended, from its exit status and the end of its standard error. Waits up to
-    /// two seconds for both output streams to close, which a process the program left running can
-    /// hold open; the tail is then what was read by that time.
-    async fn ended(self, status: std::io::Result<ExitStatus>) -> ProgramEnding {
+    /// `drain_within` (at most two seconds) for both output streams to close, which a process the
+    /// program left running can hold open; the tail is then what was read by that time.
+    async fn ended(self, status: std::io::Result<ExitStatus>, drain_within: Duration) -> ProgramEnding {
         let (tail_reader, tail) = self.tail.map_or((None, None), |(reader, tail)| (Some(reader), Some(tail)));
         let readers: Vec<_> = self.stdout.into_iter().chain(tail_reader).collect();
         let joined = tokio::task::spawn_blocking(move || readers.into_iter().for_each(|reader| drop(reader.join())));
-        let _ = tokio::time::timeout(Duration::from_secs(2), joined).await;
+        let _ = tokio::time::timeout(drain_within.min(Duration::from_secs(2)), joined).await;
         let stderr_tail = tail.map_or_else(String::new, |tail| {
             let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::task::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
@@ -256,8 +258,11 @@ fn pass_on(stream: impl Read, redaction: &Redaction, mut pass: impl FnMut(&[u8])
     }
     let mut reader = std::io::BufReader::new(stream);
     let mut text = Vec::new();
+    // Always read more than `overlap` bytes per piece so even a secret longer than `LONGEST_LINE`
+    // makes forward progress.
+    let piece = LONGEST_LINE.max(u64::try_from(redaction.overlap().saturating_add(1)).unwrap_or(u64::MAX));
     loop {
-        let read = (&mut reader).take(LONGEST_LINE).read_until(b'\n', &mut text);
+        let read = (&mut reader).take(piece).read_until(b'\n', &mut text);
         let at_end = matches!(read, Ok(0) | Err(_));
         let keep = if at_end || text.ends_with(b"\n") { 0 } else { redaction.overlap() };
         let (hidden, rest) = redaction.hide_secrets(&text, keep);
@@ -292,15 +297,23 @@ fn step_spawner() -> &'static Spawner {
 /// Runs a program as one step of a task, in the process the task runs in (its run's child, or
 /// `run-once`), with the text `.stdin(…)` gave on its standard input, to its exit.
 /// The program joins this process's group, so the worker's timeout and final kill of
-/// the run cover it. When the run is asked to stop, the group gets SIGTERM, and the program SIGKILL
-/// after `time_to_stop`. A step called once the run has been asked to stop starts nothing. Its
+/// the run cover it. When the run is asked to stop, the group gets SIGTERM (when
+/// `own_process_group`, i.e. inside a worker's child; otherwise only the program process), and the
+/// program SIGKILL shortly before `time_to_stop()` expires so the child can finish cleanup before
+/// the worker kills it. A step called once the run has been asked to stop starts nothing. Its
 /// standard output and error are redacted.
-pub(crate) async fn run_step(run: &Run, spec: ProgramSpec, env: &ProgramEnv, time_to_stop: Duration) -> TaskResult<()> {
+pub(crate) async fn run_step(
+    run: &Run,
+    spec: ProgramSpec,
+    env: &ProgramEnv,
+    time_to_stop: impl Fn() -> Duration,
+    own_process_group: bool,
+) -> TaskResult<()> {
     if run.asked_to_stop() {
         return fail(format!("{} was not started: the run was asked to stop", spec.program));
     }
     let redaction = Redaction::of(&spec, env);
-    match run_started_step(run, &spec, env, redaction, time_to_stop).await? {
+    match run_started_step(run, &spec, env, redaction, time_to_stop, own_process_group).await? {
         ProgramEnding::Succeeded => Ok(()),
         ProgramEnding::NotReady(reason) => Err(TaskError(TaskEnding::NotReady(reason))),
         ProgramEnding::Skip(reason) => Err(TaskError(TaskEnding::Skip(reason))),
@@ -315,12 +328,24 @@ pub(crate) async fn run_step(run: &Run, spec: ProgramSpec, env: &ProgramEnv, tim
     }
 }
 
+/// Grace budget for killing a stubborn program before the worker's own grace timer kills the
+/// whole child process, leaving room for the child to send `Ended` or run cleanup.
+fn program_grace(worker_grace: Duration) -> Duration {
+    const MARGIN: Duration = Duration::from_millis(250);
+    if worker_grace > Duration::from_millis(500) {
+        worker_grace.saturating_sub(MARGIN)
+    } else {
+        worker_grace.mul_f64(0.75)
+    }
+}
+
 async fn run_started_step(
     run: &Run,
     spec: &ProgramSpec,
     env: &ProgramEnv,
     redaction: Redaction,
-    time_to_stop: Duration,
+    time_to_stop: impl Fn() -> Duration,
+    own_process_group: bool,
 ) -> Result<ProgramEnding, TaskError> {
     let mut running = match start(command(spec, env, run), redaction, spec.stdin().to_owned()).await {
         Ok(running) => running,
@@ -334,23 +359,36 @@ async fn run_started_step(
         () = run.until_asked_to_stop() => {}
         status = running.process.wait() => {
             if run.asked_to_stop() {
-                return ended_during_stop(running, status, stopped()).await;
+                let remaining = program_grace(time_to_stop());
+                return ended_during_stop(running, status, stopped(), remaining).await;
             }
-            return Ok(running.ended(status).await);
+            return Ok(running.ended(status, Duration::from_secs(2)).await);
         }
     }
+    let grace = program_grace(time_to_stop());
+    let deadline = tokio::time::Instant::now().checked_add(grace);
     // Catching SIGTERM keeps this process alive while its group gets it; a caught signal goes
-    // back to its default in a program this process starts.
-    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(_) => process::terminate_own_group(),
-        Err(_) => running.process.signal_group(libc::SIGTERM),
+    // back to its default in a program this process starts. Only signal the whole process group
+    // when this process leads its own group (worker child), never the caller's shell in `run-once`.
+    if own_process_group && tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).is_ok() {
+        process::terminate_own_group();
+    } else {
+        running.process.signal_group(libc::SIGTERM);
     }
-    let Ok(status) = tokio::time::timeout(time_to_stop, running.process.wait()).await else {
-        running.process.kill();
-        let _ = running.process.wait().await;
-        return Err(stopped());
+    let wait = running.process.wait();
+    let status = if let Some(at) = deadline {
+        let Ok(status) = tokio::time::timeout_at(at, wait).await else {
+            running.process.kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), running.process.wait()).await;
+            return Err(stopped());
+        };
+        status
+    } else {
+        wait.await
     };
-    ended_during_stop(running, status, stopped()).await
+    let remaining =
+        deadline.map_or(Duration::from_secs(2), |at| at.saturating_duration_since(tokio::time::Instant::now()));
+    ended_during_stop(running, status, stopped(), remaining).await
 }
 
 /// How a program that exited after its run was asked to stop ended: exit 0, 75 or 76 is its own
@@ -360,9 +398,14 @@ async fn ended_during_stop(
     running: Running,
     status: std::io::Result<ExitStatus>,
     stopped: TaskError,
+    drain_within: Duration,
 ) -> Result<ProgramEnding, TaskError> {
     let code = status.as_ref().ok().and_then(ExitStatus::code);
-    if matches!(code, Some(0 | EXIT_NOT_READY | EXIT_SKIP)) { Ok(running.ended(status).await) } else { Err(stopped) }
+    if matches!(code, Some(0 | EXIT_NOT_READY | EXIT_SKIP)) {
+        Ok(running.ended(status, drain_within).await)
+    } else {
+        Err(stopped)
+    }
 }
 
 /// Why the program could not be started, with a hint when it was named without a path, was not
@@ -404,5 +447,25 @@ mod tests {
         let (start, end) = shown.split_at(before);
         assert!(start.iter().all(|byte| *byte == b'x'));
         assert_eq!(String::from_utf8_lossy(end), "[redacted]yyy\n");
+    }
+
+    #[test]
+    fn a_secret_longer_than_longest_line_makes_progress_and_is_hidden() {
+        let secret = vec![b'S'; usize::try_from(LONGEST_LINE).unwrap() + 128];
+        let redaction = Redaction { secrets: vec![secret.clone()] };
+        let mut line = b"before ".to_vec();
+        line.extend_from_slice(&secret);
+        line.extend_from_slice(b" after\n");
+
+        let shown = shown(&line, &redaction);
+
+        assert_eq!(String::from_utf8_lossy(&shown), "before [redacted] after\n");
+    }
+
+    #[test]
+    fn program_grace_leaves_margin_before_worker_grace() {
+        assert_eq!(program_grace(Duration::from_secs(10)), Duration::from_millis(9_750));
+        assert_eq!(program_grace(Duration::from_millis(400)), Duration::from_millis(300));
+        assert_eq!(program_grace(Duration::ZERO), Duration::ZERO);
     }
 }
