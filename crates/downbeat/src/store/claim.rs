@@ -37,8 +37,8 @@ pub(crate) struct Claimed {
 /// another try of its task with its input runs, whatever its date (the turn rule). A linked run not yet
 /// prepared has neither, so it is claimed and finds a taken turn when its function would start.
 ///
-/// The `run_at` and `expires_at` tests are the rule `conditions::before_claim` states for the test
-/// kit; change them together.
+/// The `run_at` and `expires_at` tests match `testing::Simulator` and `store/sweeps.rs`; change
+/// them together.
 pub(crate) async fn claim(
     executor: impl sqlx::PgExecutor<'_>,
     queue: &str,

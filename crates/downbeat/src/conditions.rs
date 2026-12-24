@@ -3,7 +3,7 @@
 //! schedule's `.unless_already_done()`, needs, task waits ([`crate::task_waits`]) and a link's
 //! `.when_changed()`. The questions about
 //! earlier runs go through [`History`], which the worker answers from the database and
-//! `testing::ChainTest` from its own record, so both decide by this one function. Each question is
+//! `testing::Simulator` from its own record, so both decide by this one function. Each question is
 //! asked only when the conditions before it let the run go on, in this order, so the worker makes
 //! the same round trips, in the same order, as the conditions it checks.
 
@@ -330,24 +330,6 @@ pub(crate) fn expiry(
     scheduled.map_or(latest, |scheduled| scheduled.min(latest))
 }
 
-/// What a queued run's stored times allow at `now`, before any worker may prepare it: past its
-/// `expires_at` the server's sweep ends it, and before its `run_at` no worker claims it. `None`
-/// once it may be claimed. The claim and the sweep test the same times in SQL
-/// (`store/claim.rs`, `store/sweeps.rs`); this is that rule for a caller with no database.
-#[cfg(feature = "testing")]
-pub(crate) fn before_claim(
-    registry: &Registry,
-    due_at: Timestamp,
-    run_at: Timestamp,
-    expires_at: Timestamp,
-    now: Timestamp,
-) -> Option<Fate> {
-    if expires_at <= now {
-        return Some(Fate::Expired { reason: reasons::expired(due_at, expires_at, &registry.zone, None, None) });
-    }
-    (run_at > now).then(|| Fate::WaitsUntil { at: run_at, reason: reasons::queued_until(run_at) })
-}
-
 /// Whether the parents handed over to an earlier run, `earlier`, what they handed over to this
 /// one. Parent runs that are gone, or outputs that no longer read as their types, count as
 /// different: the run goes ahead.
@@ -365,8 +347,7 @@ pub(crate) fn unless_already_done(registry: &Registry, schedule: Option<&str>) -
 
 /// Checks a task's latest start (`start_by`, or `finish_by` less the call's longest duration) against `now`. Returns `Ok(Some(reason))` if `now` is past
 /// the latest start, `Ok(None)` if the call may still start, or `Err(error)` if a window function
-/// failed. Shared by `worker::prepare::check_latest_start_again`, `testing::test_chain`, and
-/// `testing::Simulator`.
+/// failed. Shared by `worker::prepare::check_latest_start_again` and `testing::Simulator`.
 pub(crate) fn check_latest_start(
     registry: &Registry,
     task: &RegisteredTask,

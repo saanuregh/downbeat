@@ -148,7 +148,7 @@ cargo run -- run-once nightly_report --for-date 2026-11-19
 
 ## Testing without a database
 
-`downbeat::testing` provides the items below. `ChainTest` and `Simulator` need the `testing` feature,
+`downbeat::testing` provides the items below. `Simulator` needs the `testing` feature,
 which a product turns on for its tests only:
 
 ```toml
@@ -162,8 +162,8 @@ downbeat = { version = "0.7", features = ["testing"] }
   as `<binary> check` inside `cargo test` (pinned to `today` for deterministic tests). The result
   holds the printed text, the warnings, and `tasks`: each task's pipeline, schedules and settings as
   values.
-- `testing::Schedules` and `testing::ChainTest` to test schedule dates, windows, links, and
-  conditions without Postgres.
+- `testing::Schedules` to test schedule dates and windows without Postgres, and `Checked::followers_of` /
+  `Checked::leads_to` to inspect task links.
 - `testing::Simulator` to run full clock-driven simulations across days, holidays, DST changes,
   outages, retries, overrides, pauses, backfills, and overdue alerts without Postgres.
 

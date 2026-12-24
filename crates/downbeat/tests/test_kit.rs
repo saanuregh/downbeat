@@ -1,10 +1,10 @@
 //! The test kit's whole-day view and typed answers: every schedule's firings on a date, the
-//! schedules each deployment's definition has, a lookup error that names an unknown schedule, and
-//! a test run: its settings as a task function reads them, and what the function did; and a chain
-//! test's record, as a run decided at a past time reads it.
+//! schedules each deployment's definition has, a lookup error that names an unknown schedule, a
+//! test run's settings and records, and `check` / `Simulator` graph and rule assertions.
 
 use downbeat::prelude::*;
-use downbeat::testing::{ChainTest, Firing, ScheduleLookup, Schedules, TestRun, Waiting, WaitingFor, check_from};
+use downbeat::rpc::types::{QueuedBecause, RunStatus};
+use downbeat::testing::{Firing, ScheduleLookup, Schedules, Simulator, TestRun, check, check_from};
 use serde_json::json;
 
 #[task]
@@ -137,16 +137,19 @@ fn late_day(pipeline: &mut Pipeline) {
     pipeline.task(after_four).not_before(four_pm).needs(upstream.done_on_same_date());
 }
 
-#[test]
-fn a_chain_test_decides_a_waiting_run_with_only_the_successes_before_the_time_it_waited_for() {
-    let test = ChainTest::of(definition_for(Deployment::Production)).unwrap();
-    test.clock_at(monday().to_datetime(time!("09:00")));
-    let waits = test.start(after_four, monday());
-    test.clock_at(monday().to_datetime(time!("17:00")));
-    test.start(upstream, monday()).succeeds(upstream, &());
+#[tokio::test]
+async fn a_simulator_decides_a_waiting_run_at_its_not_before_time_before_later_successes() {
+    let mut sim =
+        Simulator::stubbed(definition_for(Deployment::Production), monday().to_datetime(time!("09:00"))).unwrap();
+    sim.set_server_online(false);
+    let waits = sim.start(after_four, ()).for_date(monday()).await.unwrap().run_id();
+    sim.advance_to(monday().to_datetime(time!("17:00"))).await;
+    sim.start(upstream, ()).for_date(monday()).await.unwrap();
+    sim.run_until_idle().await;
 
-    assert_eq!(waits.ready(), Vec::<&str>::new(), "at 16:00, upstream had not succeeded");
-    assert_eq!(waits.why_not(after_four).as_deref(), Some("Skipped: upstream has not succeeded for 2026-11-23."));
+    let waited = sim.run(waits).unwrap();
+    assert_eq!(waited.status, RunStatus::Skipped, "at 16:00, upstream had not succeeded");
+    assert_eq!(waited.reason, "Skipped: upstream has not succeeded for 2026-11-23.");
 }
 
 #[test]
@@ -340,36 +343,38 @@ fn custom_definition(zone: &str, configure: impl Fn(&mut Pipeline) + Send + Sync
     def
 }
 
-#[test]
-fn chain_test_expires_ready_run_past_expiry() {
+#[tokio::test]
+async fn simulator_expires_ready_run_past_expiry() {
     let def = custom_definition("Asia/Kolkata", |p| {
         p.task(upstream)
             .start_by(ten_am)
             .schedule(daily_at(time!("09:00")).label("short_morning").start_within(30.minutes()));
         p.task(after_four);
     });
-    let test = ChainTest::of(def).unwrap();
+    let mut sim = Simulator::stubbed(def, monday().to_datetime(time!("08:59"))).unwrap().only_pipelines(["custom"]);
+    sim.set_workers_online(false);
 
-    // Schedule run with expires_at (09:30): ready at 09:00, expired once clock reaches 09:30.
-    let scheduled = test.fire("upstream_short_morning", monday().to_datetime(time!("09:00")));
-    assert_eq!(scheduled.ready(), ["upstream"]);
-    test.clock_at(monday().to_datetime(time!("09:30")));
-    assert_eq!(scheduled.ready(), Vec::<&str>::new());
-    let reason = scheduled.why_not(upstream).expect("scheduled run expired");
-    assert!(reason.starts_with("Expired:"), "{reason}");
+    // Schedule run with expires_at (09:30): queued at 09:00, expired once clock reaches 09:30.
+    sim.advance_to(monday().to_datetime(time!("09:00"))).await;
+    let scheduled = sim.runs_of(upstream)[0].run_id;
+    assert_eq!(sim.run(scheduled).unwrap().status, RunStatus::Queued);
+    sim.advance_to(monday().to_datetime(time!("09:30"))).await;
+    let expired = sim.run(scheduled).unwrap();
+    assert_eq!(expired.status, RunStatus::Expired);
+    assert!(expired.reason.starts_with("Expired:"), "{}", expired.reason);
 
-    // Manual start without expires_at: ready at 09:00, expired once clock passes 10:00 start_by.
-    test.clock_at(monday().to_datetime(time!("09:00")));
-    let manual = test.start(upstream, monday());
-    assert_eq!(manual.ready(), ["upstream"]);
-    test.clock_at(monday().to_datetime(time!("10:01")));
-    assert_eq!(manual.ready(), Vec::<&str>::new());
-    let reason = manual.why_not(upstream).expect("manual run expired past start_by");
-    assert!(reason.starts_with("Expired:"), "{reason}");
+    // Manual start past 10:00 start_by expires once a worker tries to prepare it.
+    let manual = sim.start(upstream, ()).for_date(monday()).await.unwrap().run_id();
+    sim.advance_to(monday().to_datetime(time!("10:01"))).await;
+    sim.set_workers_online(true);
+    sim.run_until_idle().await;
+    let expired = sim.run(manual).unwrap();
+    assert_eq!(expired.status, RunStatus::Expired);
+    assert!(expired.reason.starts_with("Expired:"), "{}", expired.reason);
 }
 
-#[test]
-fn chain_test_expires_waiting_run_before_not_before_passes() {
+#[tokio::test]
+async fn simulator_expires_waiting_run_before_not_before_passes() {
     let def = custom_definition("Asia/Kolkata", |p| {
         p.task(upstream);
         p.task(after_four)
@@ -377,71 +382,74 @@ fn chain_test_expires_waiting_run_before_not_before_passes() {
             .start_within(1.hours())
             .schedule(daily_at(time!("09:00")).label("early_schedule").start_within(30.minutes()));
     });
-    let test = ChainTest::of(def).unwrap();
+    let mut sim = Simulator::stubbed(def, monday().to_datetime(time!("08:59"))).unwrap().only_pipelines(["custom"]);
 
     // Scheduled run expires at 09:30 (expires_at) while waiting for 16:00 not_before.
-    let scheduled = test.fire("after_four_early_schedule", monday().to_datetime(time!("09:00")));
-    assert_eq!(scheduled.waiting().len(), 1);
-    test.clock_at(monday().to_datetime(time!("09:30")));
-    assert!(scheduled.waiting().is_empty(), "expired before not_before");
-    assert_eq!(scheduled.ready(), Vec::<&str>::new());
-    let reason = scheduled.why_not(after_four).expect("scheduled run expired while waiting");
-    assert!(reason.starts_with("Expired:"), "{reason}");
+    sim.advance_to(monday().to_datetime(time!("09:00"))).await;
+    let scheduled = sim.runs_of(after_four)[0].run_id;
+    assert_eq!(sim.run(scheduled).unwrap().queued_because, Some(QueuedBecause::ScheduledLater));
+    sim.advance_to(monday().to_datetime(time!("09:30"))).await;
+    let expired = sim.run(scheduled).unwrap();
+    assert_eq!(expired.status, RunStatus::Expired);
+    assert!(expired.reason.starts_with("Expired:"), "{}", expired.reason);
 
-    // Manual start expires after 10:00 (start_within = 1h) while waiting for 16:00 not_before.
-    test.clock_at(monday().to_datetime(time!("09:00")));
-    let manual = test.start(after_four, monday());
-    assert_eq!(manual.waiting().len(), 1);
-    test.clock_at(monday().to_datetime(time!("10:01")));
-    assert!(manual.waiting().is_empty(), "expired past start_within before not_before");
-    assert_eq!(manual.ready(), Vec::<&str>::new());
-    let reason = manual.why_not(after_four).expect("manual run expired while waiting");
-    assert!(reason.starts_with("Expired:"), "{reason}");
+    // Manual start expires after 10:30 (start_within = 1h from 09:30) while waiting for 16:00 not_before.
+    let manual = sim.start(after_four, ()).for_date(monday()).await.unwrap().run_id();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(manual).unwrap().queued_because, Some(QueuedBecause::ScheduledLater));
+    sim.advance_to(monday().to_datetime(time!("10:31"))).await;
+    let expired = sim.run(manual).unwrap();
+    assert_eq!(expired.status, RunStatus::Expired);
+    assert!(expired.reason.starts_with("Expired:"), "{}", expired.reason);
 }
 
 // A failing `dates` rule is a failed try, as on a worker: tried again after the task's backoff
 // while retries are left, then failed.
-#[test]
-fn chain_test_tries_a_failing_dates_rule_again_while_retries_are_left() {
+#[tokio::test]
+async fn simulator_tries_a_failing_dates_rule_again_while_retries_are_left() {
     let def = custom_definition("UTC", |p| {
         p.task(upstream).dates(panics_on_mid_2030).retries(1).retry_on([Failure::Error]).retry_after(5.minutes());
         p.task(after_four);
     });
-    let test = ChainTest::of(def).unwrap();
     let day = downbeat::date!("2030-06-15");
-    test.clock_at(day.to_datetime(time!("09:00")));
-    let chain = test.start(upstream, day);
-    let waiting = chain.waiting();
-    assert_eq!(waiting.len(), 1, "{:?}", chain.why_not(upstream));
+    let mut sim = Simulator::stubbed(def, day.to_datetime(time!("09:00"))).unwrap();
+    sim.set_server_online(false);
+    let run = sim.start(upstream, ()).for_date(day).await.unwrap().run_id();
+    sim.run_until_idle().await;
+    let waiting = sim.run(run).unwrap();
+    assert_eq!((waiting.status, waiting.queued_because), (RunStatus::Queued, Some(QueuedBecause::BackingOff)));
     let five_past = downbeat::jiff::tz::TimeZone::UTC.to_timestamp(day.to_datetime(time!("09:05"))).unwrap();
-    assert_eq!(waiting[0].for_what, WaitingFor::Time(five_past), "{waiting:?}");
+    assert_eq!(sim.record(run).unwrap().run_at, five_past);
 
-    test.clock_at(day.to_datetime(time!("09:05")));
-    assert!(chain.waiting().is_empty());
-    let reason = chain.why_not(upstream).expect("failed once its retry failed too");
-    assert!(reason.contains("boom on 2030-06-15"), "{reason}");
+    sim.advance_to(day.to_datetime(time!("09:05"))).await;
+    let failed = sim.run(run).unwrap();
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert!(failed.reason.contains("boom on 2030-06-15"), "{}", failed.reason);
 }
 
-#[test]
-fn a_chain_test_shows_what_a_run_waits_for() {
+#[tokio::test]
+async fn simulator_shows_what_a_run_waits_for() {
     let def = custom_definition("UTC", |p| {
         p.task(upstream);
         p.task(after_four).waits_for(upstream.done_on_same_date());
     });
-    let test = ChainTest::of(def).unwrap();
-    test.clock_at(monday().to_datetime(time!("09:00")));
-    let waits = test.start(after_four, monday());
+    let mut sim = Simulator::stubbed(def, monday().to_datetime(time!("09:00"))).unwrap();
+    sim.set_server_online(false);
+    let waits = sim.start(after_four, ()).for_date(monday()).await.unwrap().run_id();
+    sim.run_until_idle().await;
     let reason = "Waiting for upstream to succeed for 2026-11-23; it starts when it has.";
-    assert_eq!(
-        waits.waiting(),
-        [Waiting { task: "after_four", for_what: WaitingFor::Tasks(vec!["upstream"]), reason: reason.into() }]
-    );
-    assert_eq!(waits.why_not(after_four).as_deref(), Some(reason));
+    let view = sim.run(waits).unwrap();
+    assert_eq!((view.status, view.queued_because), (RunStatus::Queued, Some(QueuedBecause::WaitingForTask)));
+    assert_eq!(view.reason, reason);
 
-    test.clock_at(monday().to_datetime(time!("09:01")));
-    test.start(upstream, monday()).succeeds(upstream, &());
-    assert_eq!(waits.ready(), ["after_four"], "a success in another chain ends the wait at once");
-    assert!(waits.waiting().is_empty());
+    sim.advance_to(monday().to_datetime(time!("09:01"))).await;
+    sim.start(upstream, ()).for_date(monday()).await.unwrap();
+    sim.run_until_idle().await;
+    assert_eq!(
+        sim.run(waits).unwrap().status,
+        RunStatus::Succeeded,
+        "a success in another chain ends the wait at once"
+    );
 }
 
 #[test]
@@ -490,30 +498,45 @@ fn panic_text(act: impl FnOnce()) -> String {
 
 #[test]
 fn a_chain_is_played_by_names_alone() {
-    let test = ChainTest::of(custom_definition("Asia/Kolkata", trades)).unwrap();
-    assert_eq!(test.followers_of("count_trades"), ["report_trades"]);
-    assert_eq!(test.leads_to("count_trades"), ["report_trades"]);
+    let checked = check(custom_definition("Asia/Kolkata", trades)).unwrap();
+    assert_eq!(checked.followers_of("count_trades"), ["report_trades"]);
+    assert_eq!(checked.leads_to("count_trades"), ["report_trades"]);
 
-    let mut chain = test.fire("count_trades", monday().to_datetime(time!("09:00")));
-    assert_eq!(chain.ready(), ["count_trades"]);
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    rt.block_on(async {
+        let mut sim =
+            Simulator::stubbed(custom_definition("Asia/Kolkata", trades), monday().to_datetime(time!("09:00")))
+                .unwrap();
+        sim.set_server_online(false);
+        sim.stub_ok("count_trades", json!(12));
+        sim.run_now("count_trades").await.unwrap();
+        sim.run_until_idle().await;
+        assert_eq!(sim.runs_of("report_trades")[0].input, Some(json!(12)));
+        assert_eq!(sim.runs_of("report_trades")[0].status, RunStatus::Succeeded);
+
+        let started = sim.start("report_trades", json!(3)).for_date(monday()).await.unwrap().run_id();
+        sim.run_until_idle().await;
+        assert_eq!(sim.run(started).unwrap().status, RunStatus::Succeeded);
+    });
+
+    let mut bad =
+        Simulator::stubbed(custom_definition("Asia/Kolkata", trades), monday().to_datetime(time!("09:00"))).unwrap();
+    bad.set_server_online(false);
+    bad.stub_ok("count_trades", json!("twelve"));
     let wrong = panic_text(|| {
-        chain.succeeds("count_trades", &json!("twelve"));
+        rt.block_on(async {
+            bad.run_now("count_trades").await.unwrap();
+            bad.run_until_idle().await;
+        });
     });
     assert!(wrong.contains("count_trades's output type"), "{wrong}");
-    chain.succeeds("count_trades", &json!(12));
-    assert_eq!(chain.input_of("report_trades"), Some(json!(12)));
-    chain.fails("report_trades");
-    assert_eq!(chain.why_not("report_trades"), None);
-
-    let started = test.start_with("report_trades", monday(), &json!(3));
-    assert_eq!(started.ready(), ["report_trades"]);
 }
 
 #[test]
 fn an_unknown_name_panics_and_lists_the_names() {
-    let test = ChainTest::of(custom_definition("Asia/Kolkata", trades)).unwrap();
+    let checked = check(custom_definition("Asia/Kolkata", trades)).unwrap();
     let message = panic_text(|| {
-        test.followers_of("count_trade");
+        checked.followers_of("count_trade");
     });
     assert!(message.starts_with("count_trade is named in no pipeline of this definition; the tasks are "), "{message}");
     assert!(message.contains("count_trades, ") && message.contains("report_trades"), "{message}");
@@ -525,13 +548,17 @@ fn an_unknown_name_panics_and_lists_the_names() {
     assert!(message.contains("the tasks are "), "{message}");
 }
 
-#[test]
-fn fire_takes_a_handle_and_a_label() {
-    let test = ChainTest::of(custom_definition("Asia/Kolkata", trades)).unwrap();
-    let morning = test.fire(count_trades, monday().to_datetime(time!("09:00")));
-    assert_eq!(morning.ready(), ["count_trades"]);
-    let evening = test.fire((count_trades, "evening"), monday().to_datetime(time!("18:00")));
-    assert_eq!(evening.ready(), ["count_trades"]);
+#[tokio::test]
+async fn run_now_takes_a_handle_and_a_label() {
+    let mut sim =
+        Simulator::stubbed(custom_definition("Asia/Kolkata", trades), monday().to_datetime(time!("09:00"))).unwrap();
+    sim.set_server_online(false);
+    sim.stub_ok(count_trades, 5);
+    let morning = sim.run_now(count_trades).await.unwrap().run_id();
+    let evening = sim.run_now((count_trades, "evening")).await.unwrap().run_id();
+    assert_eq!(evening, morning, "same work joins the queued morning run");
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(morning).unwrap().status, RunStatus::Succeeded);
 
     let schedules = Schedules::of(custom_definition("Asia/Kolkata", trades)).unwrap();
     assert_eq!(schedules.on((count_trades, "evening"), monday()).unwrap().len(), 1);
@@ -540,7 +567,7 @@ fn fire_takes_a_handle_and_a_label() {
     assert_eq!(schedules.on(stored.as_str(), monday()).unwrap().len(), 1, "the name it is stored under");
 
     let message = panic_text(|| {
-        test.fire(ping, monday().to_datetime(time!("12:00")));
+        let _ = sim.run_now(ping);
     });
     assert!(message.contains("ping has no schedule without a label"), "{message}");
     assert!(message.contains("ping_hourly_ping, ping_weekday_ping"), "{message}");

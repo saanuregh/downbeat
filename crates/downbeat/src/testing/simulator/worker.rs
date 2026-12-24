@@ -210,6 +210,7 @@ impl Simulator {
         };
         self.runs[idx].status = RunStatus::Running;
         self.runs[idx].queued_because = None;
+        self.runs[idx].woken_while_running = false;
 
         let Some(input) = self.prepare_or_check_retry(idx).await else {
             return true;
@@ -286,9 +287,22 @@ impl Simulator {
             &prepared.input_hash,
             prepared.turn_value.as_deref(),
         );
+        let duplicate_queued = self.runs[idx].joins_queued_work
+            && self.active_run_indices.iter().any(|&other_idx| {
+                let other = &self.runs[other_idx];
+                other_idx != idx
+                    && other.calls == 0
+                    && other.joins_queued_work
+                    && other.task == task_name
+                    && other.for_date == self.runs[idx].for_date
+                    && other.input_hash.as_deref() == Some(prepared.input_hash.as_str())
+            });
         self.runs[idx].input = Some(prepared.input.clone());
         self.runs[idx].input_hash = Some(prepared.input_hash.clone());
         self.runs[idx].turn_key = Some(turn.clone());
+        if duplicate_queued {
+            self.runs[idx].joins_queued_work = false;
+        }
 
         let facts = RunFacts {
             run_id: self.runs[idx].run_id,
@@ -382,7 +396,8 @@ impl Simulator {
             last_checkpoint: run.checkpoints.last().cloned(),
             link: Arc::clone(&records) as Arc<dyn RunLink>,
         };
-        let ending = match tokio::spawn((task.spec.body)(run, input)).await {
+        let body = Arc::clone(&task.spec.body);
+        let ending = match tokio::spawn(async move { body(run, input).await }).await {
             Ok(result) => ending_of(result),
             Err(join) => ChildEnding::Panic(cap_text(panic_message(join))),
         };
@@ -397,13 +412,18 @@ impl Simulator {
                 run.status = RunStatus::Queued;
                 run.queued_because = Some(requeue.because);
                 run.reason = Some(requeue.reason);
-                run.run_at = if requeue.park {
+                let woken = std::mem::take(&mut run.woken_while_running);
+                run.run_at = if requeue.park && !woken {
                     run.expires_at
+                } else if requeue.park {
+                    self.now
                 } else {
                     requeue.until.unwrap_or_else(|| crate::time::plus(self.now, requeue.delay))
                 };
-                if requeue.counts == Counts::Failure {
-                    run.failures += 1;
+                match requeue.counts {
+                    Counts::Failure => run.failures += 1,
+                    Counts::Interruption => run.interruptions += 1,
+                    Counts::Neither => {}
                 }
                 run.waiting_turn_blocked = requeue.because == QueuedBecause::WaitingTurn;
             }
@@ -419,8 +439,21 @@ impl Simulator {
         }
         let chain: Vec<&SimRun> = self.runs_by_chain[&chain_id].iter().map(|&i| &self.runs[i]).collect();
         let has_run = |task: &str| chain.iter().any(|run| run.task == task);
+        // Mirror `store::ending::parents_handing_over`: a parent hands over only when it has no
+        // unfinished run in this chain and its latest finished (or marked) run succeeded.
         let succeeded = |task: &str| {
-            chain.iter().find(|run| run.task == task && run.status == RunStatus::Succeeded).map(|run| run.run_id)
+            let of_task = || chain.iter().enumerate().filter(|(_, run)| run.task == task);
+            if of_task().any(|(_, run)| run.status.is_unfinished()) {
+                return None;
+            }
+            of_task()
+                .filter_map(|(pos, run)| {
+                    let ended_at = run.finished_at.max(run.marked_at)?;
+                    Some(((ended_at, pos), run))
+                })
+                .max_by_key(|(key, _)| *key)
+                .filter(|(_, run)| run.status == RunStatus::Succeeded)
+                .map(|(_, run)| run.run_id)
         };
         for (task, parents) in followers(&self.registry, &self.runs[idx].task, dry_run, has_run, succeeded) {
             let Some(child) = self.registry.task(task) else { continue };

@@ -256,3 +256,44 @@ async fn api_calls_cannot_take_the_engines_connections() {
     }
     assert_eq!(finished(&database.pool, held, SOON).await.status, "cancelled");
 }
+
+#[tokio::test]
+async fn client_enforces_with_timeout_and_rejects_non_200_error_answers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Slow server holds the socket open until the client times out via `Client::with_timeout`.
+    let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow.local_addr().unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let slow_server = tokio::spawn(async move {
+        let (mut stream, _) = slow.accept().await.unwrap();
+        let mut buf = [0_u8; 256];
+        let _ = stream.read(&mut buf).await;
+        let _ = release_rx.await;
+    });
+    let client =
+        Client::new(&format!("http://{slow_addr}"), "secret-key").with_timeout(std::time::Duration::from_millis(50));
+    let err = client.call(methods::TasksList {}).await.expect_err("slow server must time out");
+    assert!(matches!(err, downbeat::rpc::Error::Unreachable(ref src) if src.is_timeout()), "got {err:?}");
+    drop(release_tx);
+    let _ = slow_server.await;
+
+    // HTTP 500 with a JSON-RPC error body is refused as `NotAnAnswer`, not `Refused`.
+    let bad = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_addr = bad.local_addr().unwrap();
+    let bad_server = tokio::spawn(async move {
+        let (mut stream, _) = bad.accept().await.unwrap();
+        let mut buf = [0_u8; 512];
+        let _ = stream.read(&mut buf).await;
+        let body = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"gateway"}}"#;
+        let reply = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(reply.as_bytes()).await;
+    });
+    let err = Client::new(&format!("http://{bad_addr}"), "secret-key").call(methods::TasksList {}).await.unwrap_err();
+    assert!(matches!(err, downbeat::rpc::Error::NotAnAnswer { status: 500, source: None }), "got {err:?}");
+    let _ = bad_server.await;
+}

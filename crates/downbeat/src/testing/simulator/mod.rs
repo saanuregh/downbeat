@@ -71,6 +71,7 @@ pub struct Simulator {
     events: Vec<SimEvent>,
     overrides: Vec<ScheduleOverride>,
     pauses: HashMap<(PauseKind, String), ActivePause>,
+    idempotency_keys: HashMap<(String, String, String), (String, Uuid)>,
     backfills: Vec<ActiveBackfill>,
     queue_slots: HashMap<String, usize>,
     stubs: HashMap<&'static str, ErasedStub>,
@@ -182,6 +183,7 @@ impl Simulator {
             events: Vec::new(),
             overrides: Vec::new(),
             pauses: HashMap::new(),
+            idempotency_keys: HashMap::new(),
             backfills: Vec::new(),
             queue_slots: HashMap::new(),
             stubs: HashMap::new(),
@@ -437,7 +439,7 @@ impl Simulator {
     }
 
     /// Every run recorded so far, in creation order, as the API shows it; [`Self::record`] has its times.
-    /// A paused queued run keeps its stored reason; `slow`, `expected_seconds`, `interruptions`, `note` are empty.
+    /// A paused queued run keeps its stored reason; `slow`, `expected_seconds`, `note` are empty.
     #[must_use]
     pub fn runs(&self) -> Vec<RunView> {
         self.runs.iter().map(|run| run.to_view(&self.registry)).collect()

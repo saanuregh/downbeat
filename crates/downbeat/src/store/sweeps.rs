@@ -84,8 +84,7 @@ pub(crate) async fn lost(
 /// no more particular wait recorded (none, a free worker, or a later start time) is read as
 /// `paused` when a pause holds it now.
 ///
-/// The `expires_at` test is the rule `conditions::before_claim` states for the test kit; change
-/// them together.
+/// The `expires_at` test matches `store/claim.rs` and `testing::Simulator`; change them together.
 pub(crate) async fn expired(
     connection: &mut PgConnection,
     unknown_grace: std::time::Duration,

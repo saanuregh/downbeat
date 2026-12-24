@@ -13,99 +13,48 @@
 macro_rules! start_setters {
     (|$this:ident| $request:expr) => {
         $crate::start_setters!(common, |$this| $request);
-
-        /// A dry run; only a task that takes `DryRun` accepts one, and the server refuses it for
-        /// any other task.
-        #[must_use]
-        pub fn dry_run(mut self) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.dry_run = true;
-            }
-            self
-        }
-
-        /// The date the run is for, in place of the default (the latest valid date).
-        #[must_use]
-        pub fn for_date(mut self, date: $crate::jiff::civil::Date) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.for_date = Some(date);
-            }
-            self
-        }
+        $crate::start_setters!(@each |$this| $request =>
+            /// A dry run; only a task that takes `DryRun` accepts one, and the server refuses it for
+            /// any other task.
+            fn dry_run() { dry_run = true }
+            /// The date the run is for, in place of the default (the latest valid date).
+            fn for_date(date: $crate::jiff::civil::Date) { for_date = Some(date) }
+        );
     };
     (common, |$this:ident| $request:expr) => {
-        /// The run's priority in its queue, any `i16`, in place of the task's limits; higher runs
-        /// first. If the same work is already queued, that run keeps the higher of the two.
-        #[must_use]
-        pub fn priority(mut self, priority: i16) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.priority = Some(priority);
+        $crate::start_setters!(@each |$this| $request =>
+            /// The run's priority in its queue, any `i16`, in place of the task's limits; higher runs
+            /// first. If the same work is already queued, that run keeps the higher of the two.
+            fn priority(priority: i16) { priority = Some(priority) }
+            /// The run waits in the queue until this time.
+            fn wait_until(at: $crate::jiff::Timestamp) { wait_until = Some(at) }
+            /// Start no children when the run ends.
+            fn without_children() { without_children = true }
+            /// Create a run even when the same work is already queued.
+            fn even_if_queued() { even_if_queued = true }
+            /// Run even when the task's conditions are false.
+            fn ignore_conditions() { ignore_conditions = true }
+            /// A timeout for this run only, in place of the task's, in whole seconds (at least one);
+            /// `no_timeout` is for none.
+            fn timeout(timeout: ::std::time::Duration) { timeout_seconds = Some(timeout.as_secs().max(1)) }
+            /// No timeout for this run.
+            fn no_timeout() { timeout_seconds = Some(0) }
+        );
+    };
+    (@each |$this:ident| $request:expr => $(
+        $(#[$doc:meta])*
+        fn $name:ident($($arg:ident: $ty:ty)?) { $field:ident = $value:expr }
+    )*) => {
+        $(
+            $(#[$doc])*
+            #[must_use]
+            pub fn $name(mut self $(, $arg: $ty)?) -> Self {
+                let $this = &mut self;
+                if let Some(request) = $request {
+                    request.$field = $value;
+                }
+                self
             }
-            self
-        }
-
-        /// The run waits in the queue until this time.
-        #[must_use]
-        pub fn wait_until(mut self, at: $crate::jiff::Timestamp) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.wait_until = Some(at);
-            }
-            self
-        }
-
-        /// Start no children when the run ends.
-        #[must_use]
-        pub fn without_children(mut self) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.without_children = true;
-            }
-            self
-        }
-
-        /// Create a run even when the same work is already queued.
-        #[must_use]
-        pub fn even_if_queued(mut self) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.even_if_queued = true;
-            }
-            self
-        }
-
-        /// Run even when the task's conditions are false.
-        #[must_use]
-        pub fn ignore_conditions(mut self) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.ignore_conditions = true;
-            }
-            self
-        }
-
-        /// A timeout for this run only, in place of the task's, in whole seconds (at least one);
-        /// `no_timeout` is for none.
-        #[must_use]
-        pub fn timeout(mut self, timeout: ::std::time::Duration) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.timeout_seconds = Some(timeout.as_secs().max(1));
-            }
-            self
-        }
-
-        /// No timeout for this run.
-        #[must_use]
-        pub fn no_timeout(mut self) -> Self {
-            let $this = &mut self;
-            if let Some(request) = $request {
-                request.timeout_seconds = Some(0);
-            }
-            self
-        }
+        )*
     };
 }

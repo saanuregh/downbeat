@@ -120,81 +120,57 @@ mod input_filter {
     }
 }
 
+/// Generates builder setters for optional fields of [`RunsQuery`].
+macro_rules! query_setters {
+    ($(
+        $(#[$doc:meta])*
+        fn $name:ident($arg:ident: $ty:ty) -> $($field:ident).+ = $value:expr;
+    )*) => {
+        $(
+            $(#[$doc])*
+            #[must_use]
+            pub fn $name(mut self, $arg: $ty) -> Self {
+                self.$($field).+ = Some($value);
+                self
+            }
+        )*
+    };
+}
+
 impl RunsQuery {
     /// Every run, first page.
     pub fn new() -> Self {
         RunsQuery::default()
     }
 
-    /// Only this task's runs.
-    #[must_use]
-    pub fn task(mut self, task: impl Into<String>) -> Self {
-        self.task = Some(task.into());
-        self
-    }
-
-    /// Only runs of tasks in this pipeline.
-    #[must_use]
-    pub fn pipeline(mut self, pipeline: impl Into<String>) -> Self {
-        self.pipeline = Some(pipeline.into());
-        self
-    }
-
-    /// Only runs with this status.
-    #[must_use]
-    pub fn status(mut self, status: RunStatus) -> Self {
-        self.status = Some(status);
-        self
-    }
-
-    /// Only queued runs waiting for this reason. A page can then hold fewer runs than its limit,
-    /// even none, and still have a next page.
-    #[must_use]
-    pub fn queued_because(mut self, because: QueuedBecause) -> Self {
-        self.queued_because = Some(because);
-        self
-    }
-
-    /// Only runs skipped for this reason.
-    #[must_use]
-    pub fn skipped_because(mut self, because: SkippedBecause) -> Self {
-        self.skipped_because = Some(because);
-        self
-    }
-
-    /// Only runs that failed this way.
-    #[must_use]
-    pub fn failed_because(mut self, because: FailedBecause) -> Self {
-        self.failed_because = Some(because);
-        self
-    }
-
-    /// Only runs started this way.
-    #[must_use]
-    pub fn started_by(mut self, started_by: StartedBy) -> Self {
-        self.started_by = Some(started_by);
-        self
-    }
-
-    /// Only runs on this queue.
-    #[must_use]
-    pub fn queue(mut self, queue: impl Into<String>) -> Self {
-        self.queue = Some(queue.into());
-        self
-    }
-
-    /// Only runs whose creation time (unfinished) or finish time (finished) is at or after this.
-    #[must_use]
-    pub fn from(mut self, at: Timestamp) -> Self {
-        self.from = Some(at);
-        self
-    }
-
-    /// Only runs whose creation time (unfinished) or finish time (finished) is before this.
-    #[must_use]
-    pub fn to(mut self, at: Timestamp) -> Self {
-        self.to = Some(at);
-        self
+    query_setters! {
+        /// Only this task's runs.
+        fn task(task: impl Into<String>) -> task = task.into();
+        /// Only runs of tasks in this pipeline.
+        fn pipeline(pipeline: impl Into<String>) -> pipeline = pipeline.into();
+        /// Only runs with this status.
+        fn status(status: RunStatus) -> status = status;
+        /// Only queued runs waiting for this reason. A page can then hold fewer runs than its limit,
+        /// even none, and still have a next page.
+        fn queued_because(because: QueuedBecause) -> queued_because = because;
+        /// Only runs skipped for this reason.
+        fn skipped_because(because: SkippedBecause) -> skipped_because = because;
+        /// Only runs that failed this way.
+        fn failed_because(because: FailedBecause) -> failed_because = because;
+        /// Only runs started this way.
+        fn started_by(started_by: StartedBy) -> started_by = started_by;
+        /// Only runs on this queue.
+        fn queue(queue: impl Into<String>) -> queue = queue.into();
+        /// Only runs whose creation time (unfinished) or finish time (finished) is at or after this.
+        fn from(at: Timestamp) -> from = at;
+        /// Only runs whose creation time (unfinished) or finish time (finished) is before this.
+        fn to(at: Timestamp) -> to = at;
+        /// Only runs for this date. The server refuses it unless `task` is set too.
+        fn for_date(date: Date) -> for_date = date;
+        /// At most this many runs on the page.
+        fn limit(limit: u32) -> page.limit = limit;
+        /// The page after the one whose `next_cursor` this is.
+        fn cursor(cursor: impl Into<String>) -> page.cursor = cursor.into();
     }
 
     /// Only runs whose input's top-level `field` equals `value` as text, such as
@@ -202,27 +178,6 @@ impl RunsQuery {
     #[must_use]
     pub fn input(mut self, field: impl Into<String>, value: impl Into<String>) -> Self {
         self.input = Some((field.into(), value.into()));
-        self
-    }
-
-    /// Only runs for this date. The server refuses it unless `task` is set too.
-    #[must_use]
-    pub fn for_date(mut self, date: Date) -> Self {
-        self.for_date = Some(date);
-        self
-    }
-
-    /// At most this many runs on the page.
-    #[must_use]
-    pub fn limit(mut self, limit: u32) -> Self {
-        self.page.limit = Some(limit);
-        self
-    }
-
-    /// The page after the one whose `next_cursor` this is.
-    #[must_use]
-    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
-        self.page.cursor = Some(cursor.into());
         self
     }
 }

@@ -1,12 +1,10 @@
 //! A special day's times, `Schedule::instead_on(rule, times)`: on the dates a named rule is true
 //! for, a `daily_at` schedule fires at other times under its own name, and everything else about
-//! it holds on both kinds of day. The test kit, `check`, the simulator and `ChainTest` show it, and
+//! it holds on both kinds of day. The test kit, `check`, and the simulator show it, and
 //! `check` refuses each way of writing one that would not do what it says.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use downbeat::prelude::*;
-use downbeat::testing::{ChainTest, Firing, Schedules, Simulator};
+use downbeat::testing::{Firing, Schedules, Simulator};
 
 #[task]
 async fn archive_quotes(_run: Run) -> TaskResult<()> {
@@ -238,20 +236,23 @@ fn a_special_rule_that_panics_names_itself() {
     assert_eq!(problems_of(a_panicking_special_rule), [format!("archive_quotes: on 2026-11-01, {what}")]);
 }
 
-#[test]
-fn chain_test_fires_at_a_special_time_only_on_its_day() {
-    let test = ChainTest::of(definition_of(quotes)).unwrap();
+#[tokio::test]
+async fn simulator_fires_at_a_special_time_only_on_its_day() {
     let late_close = downbeat::date!("2026-11-09");
-    assert_eq!(test.fire("archive_quotes", late_close.to_datetime(time!("20:25"))).ready(), ["archive_quotes"]);
     let usual = downbeat::date!("2026-11-10");
-    assert_eq!(test.fire("archive_quotes", usual.to_datetime(time!("17:00"))).ready(), ["archive_quotes"]);
+    let mut sim = Simulator::stubbed(definition_of(quotes), late_close.to_datetime(time!("00:00"))).unwrap();
+    sim.run_days(late_close, 2).await;
 
-    for (date, at) in [(late_close, time!("17:00")), (usual, time!("20:25"))] {
-        let fired = catch_unwind(AssertUnwindSafe(|| test.fire("archive_quotes", date.to_datetime(at))));
-        let panic = fired.expect_err("no occurrence then");
-        let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
-        assert!(message.contains("archive_quotes has no occurrence at"), "{message}");
-    }
+    let kolkata = downbeat::jiff::tz::TimeZone::get("Asia/Kolkata").unwrap();
+    let fired: Vec<(Date, Time)> = sim
+        .runs_of(archive_quotes)
+        .iter()
+        .map(|run| {
+            let local = kolkata.to_datetime(run.due_at);
+            (local.date(), local.time())
+        })
+        .collect();
+    assert_eq!(fired, [(late_close, time!("20:25")), (usual, time!("17:00"))], "{}", sim.timeline());
 }
 
 fn seven_pm(date: Date) -> civil::DateTime {
