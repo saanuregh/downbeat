@@ -7,7 +7,8 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 
 use crate::registry::Registry;
-use crate::schedule::{CompiledSchedule, Times};
+use crate::schedule::plan::{self, PlannedDay};
+use crate::schedule::{CompiledSchedule, DayTimes, Times};
 use crate::task_on_date::time_on;
 use crate::testing::Firing;
 use crate::testing::schedules::{Kept, firings_on};
@@ -27,8 +28,15 @@ pub(crate) fn timeline(registry: &Registry, date: Date) -> (String, bool) {
         let mut items = Vec::new();
         let mut answered = true;
         for compiled in registry.schedules.values() {
-            match firings_on(registry, compiled, date, Kept::EveryOff) {
-                Ok(firings) => items.extend(of_schedule(registry, compiled, date, &firings)),
+            let result = if let Times::Every { interval } = compiled.times {
+                every_item(registry, compiled, date, interval).map(|item| item.into_iter().collect())
+            } else {
+                firings_on(registry, compiled, date, Kept::EveryOff)
+                    .map(|firings| of_daily_schedule(registry, compiled, date, &firings))
+                    .map_err(|error| error.to_string())
+            };
+            match result {
+                Ok(schedule_items) => items.extend(schedule_items),
                 Err(error) => {
                     answered = false;
                     let at =
@@ -52,35 +60,63 @@ pub(crate) fn timeline(registry: &Registry, date: Date) -> (String, bool) {
     })
 }
 
-/// A schedule's items: one per occurrence, or one for all of an `every` schedule's.
-fn of_schedule(registry: &Registry, compiled: &CompiledSchedule, date: Date, firings: &[Firing]) -> Vec<Item> {
-    let item = |firing: &Firing, line: String| {
-        let mut lines = vec![format!("{}  {}: {line}", clock(firing, date, registry), compiled.name)];
-        if firing.skipped.is_none() {
-            lines.extend(chain(registry, compiled.task));
-        }
-        Item { at: firing.occurrence.at, schedule: compiled.name.clone(), lines }
+/// Summary item for an `every` schedule in O(1) without materialising its ticks.
+fn every_item(
+    registry: &Registry,
+    compiled: &CompiledSchedule,
+    date: Date,
+    interval: std::time::Duration,
+) -> Result<Option<Item>, String> {
+    let day = plan::plan_day(registry, compiled, &[], date)?;
+    let day_times = DayTimes::new(&compiled.zone, date, &compiled.times);
+    let Some((first, last)) = day_times.first().zip(day_times.last()) else {
+        return Ok(None);
     };
-    if let Times::Every { interval } = compiled.times {
-        let (Some(first), Some(last)) = (firings.first(), firings.last()) else { return Vec::new() };
-        let runs = firings.iter().filter(|firing| firing.skipped.is_none()).count();
-        let mut line = format!(
-            "{} every {}, {runs} runs from {} to {}",
-            compiled.task,
-            format_duration(interval),
-            clock(first, date, registry),
-            clock(last, date, registry)
-        );
-        if let Some(reason) = firings.iter().find_map(|firing| firing.skipped.as_deref()) {
-            write!(line, "; {} make no run: {reason}", firings.len() - runs).ok();
+    let total = day_times.len();
+    let (runs, off_reason) = match day {
+        PlannedDay::Runs { for_date, .. } => {
+            // Validate both windows once per day (O(1)) so a panicking time function is still
+            // reported in place of the schedule's summary line, matching `firings_on`.
+            compiled.window_bounds(for_date)?;
+            registry.task_of(compiled)?.window(for_date, Some(&compiled.input), &registry.zone)?;
+            (total, None)
         }
-        let mut summary = item(first, line);
-        if runs == 0 {
-            summary.lines.truncate(1);
-        }
-        return vec![summary];
+        PlannedDay::Off { reason, .. } => (0, Some(reason)),
+    };
+    let mut line = format!(
+        "{} every {}, {runs} runs from {} to {}",
+        compiled.task,
+        format_duration(interval),
+        time_on(first, date, &registry.zone),
+        time_on(last, date, &registry.zone)
+    );
+    if let Some(reason) = off_reason {
+        write!(line, "; {total} make no run: {reason}").ok();
     }
-    firings.iter().map(|firing| item(firing, run_line(registry, compiled, date, firing))).collect()
+    let mut lines = vec![format!("{}  {}: {line}", time_on(first, date, &registry.zone), compiled.name)];
+    if runs > 0 {
+        lines.extend(chain(registry, compiled.task));
+    }
+    Ok(Some(Item { at: first, schedule: compiled.name.clone(), lines }))
+}
+
+/// A daily schedule's items: one per occurrence.
+fn of_daily_schedule(registry: &Registry, compiled: &CompiledSchedule, date: Date, firings: &[Firing]) -> Vec<Item> {
+    firings
+        .iter()
+        .map(|firing| {
+            let mut lines = vec![format!(
+                "{}  {}: {}",
+                clock(firing, date, registry),
+                compiled.name,
+                run_line(registry, compiled, date, firing)
+            )];
+            if firing.skipped.is_none() {
+                lines.extend(chain(registry, compiled.task));
+            }
+            Item { at: firing.occurrence.at, schedule: compiled.name.clone(), lines }
+        })
+        .collect()
 }
 
 /// What one occurrence comes to: the task, the date its run is for, when the run may start and,

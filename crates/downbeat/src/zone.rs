@@ -8,7 +8,7 @@ use std::fmt;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
-use jiff::tz::TimeZone;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 /// A validated IANA time zone with a guaranteed canonical name (`"UTC"`, `"Asia/Kolkata"`, …).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,7 @@ impl IanaZone {
     }
 
     /// The underlying Jiff time zone.
+    #[cfg(any(feature = "console", test))]
     pub(crate) fn tz(&self) -> &TimeZone {
         &self.0
     }
@@ -48,6 +49,31 @@ impl IanaZone {
     pub(crate) fn local(&self, at: Timestamp) -> DateTime {
         self.0.to_datetime(at)
     }
+
+    /// A local wall-clock time as an instant in this zone. Where the time does not exist (clocks
+    /// moved forward), returns the next valid instant (the exact transition, e.g.
+    /// `02:30:45 -> 03:00:00`); where it happens twice (clocks moved back), returns the first.
+    pub(crate) fn resolve(&self, local: DateTime) -> Timestamp {
+        let tz = &self.0;
+        match tz.to_ambiguous_timestamp(local).offset() {
+            AmbiguousOffset::Unambiguous { offset } | AmbiguousOffset::Fold { before: offset, .. } => {
+                offset.to_timestamp(local).unwrap_or_else(|_| clamp_timestamp(local))
+            }
+            AmbiguousOffset::Gap { before, after } => {
+                if let (Ok(lower), Ok(upper)) = (after.to_timestamp(local), before.to_timestamp(local))
+                    && let Some(transition) =
+                        tz.following(lower).take_while(|t| t.timestamp() <= upper).find(|t| t.offset() == after)
+                {
+                    return transition.timestamp();
+                }
+                before.to_timestamp(local).unwrap_or_else(|_| clamp_timestamp(local))
+            }
+        }
+    }
+}
+
+fn clamp_timestamp(local: DateTime) -> Timestamp {
+    if local.year() < 0 { Timestamp::MIN } else { Timestamp::MAX }
 }
 
 impl fmt::Display for IanaZone {
@@ -69,5 +95,26 @@ mod tests {
         assert!(IanaZone::parse("Mars/Olympus_Mons").is_err());
         assert!(IanaZone::parse("Etc/Unknown").is_err());
         assert!(IanaZone::parse("+05:30").is_err());
+    }
+
+    #[test]
+    fn spring_forward_gap_with_seconds_resolves_to_exact_transition() {
+        let ny = IanaZone::parse("America/New_York").unwrap();
+        let resolved = ny.local(ny.resolve(jiff::civil::date(2026, 3, 8).at(2, 30, 45, 0)));
+        assert_eq!(resolved.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2026-03-08 03:00:00");
+
+        // Post-2038 POSIX TZ rule transition.
+        let resolved_future = ny.local(ny.resolve(jiff::civil::date(2040, 3, 11).at(2, 30, 45, 0)));
+        assert_eq!(resolved_future.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2040-03-11 03:00:00");
+
+        // 30-minute spring-forward gap in Australia/Lord_Howe (02:00 -> 02:30).
+        let lh = IanaZone::parse("Australia/Lord_Howe").unwrap();
+        let resolved_lh = lh.local(lh.resolve(jiff::civil::date(2026, 10, 4).at(2, 15, 30, 0)));
+        assert_eq!(resolved_lh.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2026-10-04 02:30:00");
+
+        // Full skipped day in Pacific/Apia (2011-12-30 did not exist; clocks jumped from 12-29 24:00 to 12-31 00:00).
+        let apia = IanaZone::parse("Pacific/Apia").unwrap();
+        let resolved_apia = apia.local(apia.resolve(jiff::civil::date(2011, 12, 30).at(12, 0, 0, 0)));
+        assert_eq!(resolved_apia.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2011-12-31 00:00:00");
     }
 }

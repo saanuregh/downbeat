@@ -1,7 +1,7 @@
 //! The test kit's preview of a schedule's next fires: `next` walks forward through the schedule's
 //! `.on` rule, passing over its dates and the task's off dates, keeps the picked date, and stops
-//! after 1,000 decided occurrences or 400 days. A date the `.on` rule is false for is passed over
-//! whole, so its occurrences are not counted. `of_task` narrows the schedules to one task's.
+//! after 400 days. Off dates are passed over whole in O(1), so frequent schedules with date
+//! pickers never starve on multi-day off stretches. `of_task` narrows the schedules to one task's.
 
 use downbeat::prelude::*;
 use downbeat::testing::{Firing, Schedules};
@@ -113,7 +113,7 @@ fn next_passes_over_the_rule_s_dates_and_off_dates_and_keeps_the_picked_date() {
 }
 
 #[test]
-fn next_stops_after_four_hundred_days_or_a_thousand_occurrences() {
+fn next_stops_after_four_hundred_days_and_skips_off_days_in_o1() {
     let schedules = Schedules::of(definition()).unwrap();
 
     assert!(schedules.next("ping_never_runs", friday_noon(), 1).unwrap().is_empty());
@@ -122,9 +122,11 @@ fn next_stops_after_four_hundred_days_or_a_thousand_occurrences() {
         downbeat::date!("2027-12-01")
     );
     assert!(schedules.next("ping_in_500_days", friday_noon(), 1).unwrap().is_empty(), "past 400 days");
-    assert!(
-        schedules.next("opening_in_two_days_by_the_minute", friday_noon(), 1).unwrap().is_empty(),
-        "Sunday is more than 1,000 decided minutes away"
+    let opened = schedules.next("opening_in_two_days_by_the_minute", friday_noon(), 1).unwrap();
+    assert_eq!(
+        dates(&opened),
+        [(downbeat::date!("2026-11-29"), Some(downbeat::date!("2026-11-29")))],
+        "off days are skipped whole even for every(1m) with a date picker"
     );
     let sunday = schedules.next("ping_on_from_sunday_by_the_minute", friday_noon(), 1).unwrap();
     assert_eq!(dates(&sunday)[0].0, downbeat::date!("2026-11-29"), "the days the rule is false for are not counted");

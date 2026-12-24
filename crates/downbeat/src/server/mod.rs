@@ -46,17 +46,18 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
         }),
         ("firing schedules", tick, |context| {
             Box::pin(async move {
-                fire::fire_due(&context.pool, &context.registry, &context.decisions, &context.build).await
+                fire::fire_due(&context.pool, &context.registry, &context.decisions, &context.build, &context.stop)
+                    .await
             })
         }),
         ("delivering to on_event", delivery_every, |context| {
             Box::pin(async move { delivery::deliver(&context.pool, &context.registry, &context.stop).await })
         }),
         ("driving backfills", tick, |context| {
-            Box::pin(async move { backfill::drive(&context.pool, &context.registry).await })
+            Box::pin(async move { backfill::drive(&context.pool, &context.registry, &context.stop).await })
         }),
         ("watching for overdue tasks", registry.settings.watch_every, |context| {
-            Box::pin(async move { watch::watch_once(&context.pool, &context.registry).await })
+            Box::pin(async move { watch::watch_once(&context.pool, &context.registry, &context.stop).await })
         }),
     ];
     let context = Arc::new(LoopContext {

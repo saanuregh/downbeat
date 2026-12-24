@@ -1,16 +1,10 @@
-//! `check`'s year-ahead pass: every schedule's `.on` rule, its `.instead_on` rules, its own time
-//! functions and its task's `dates` rule and time functions, called for each occurrence from
-//! today, the `dates` rule and time functions of each task no schedule starts, called for each day
-//! of the year, and each schedule's `.instead_on` rules, called for each day of the year, so a rule
-//! or time function that panics on some date, a schedule input its task rejects, a schedule's or link's
-//! input that does not read back or never hashes the same, a date whose
-//! latest start is not after its `not_before`, a daily time, its own or a special day's, that is
-//! past the latest start, or whose run expires while it waits for the task's `not_before`, on every
-//! date it fires, or a date two `.instead_on` rules of one schedule are true for, shows before a
-//! deploy rather than at fire time.
-//! The runs it decides feed the warnings about a not-ready wait ([`crate::not_ready_warnings`]).
+//! `check`'s year-ahead pass: every schedule's `.on`, `.instead_on`, and time functions, plus its
+//! task's `dates` rule and time functions, checked across a full year (366 days) via
+//! [`plan::plan_day`] and O(1) [`DayTimes`], together with the four warnings about not-ready waits.
 //! Only `check` and `testing::check` run it, never [`Registry::build`], because every role and
 //! child builds the definition and must start quickly.
+
+mod not_ready;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -20,24 +14,18 @@ use jiff::{Span, Timestamp};
 use serde_json::Value;
 
 use crate::dates::{Bound, LatestStart, SetBy, Window};
-use crate::not_ready_warnings::ScheduledRuns;
 use crate::pipeline::LinkInput;
 use crate::registry::{Problem, RegisteredTask, Registry};
-use crate::schedule::plan::{self, Decision};
-use crate::schedule::times::resolve;
-use crate::schedule::{CompiledSchedule, DayPlan, Occurrence, Times};
+use crate::schedule::plan::{self, PlanSource, PlannedDay};
+use crate::schedule::{CompiledSchedule, DayTimes, Times};
 use crate::units::format_duration;
+use not_ready::ScheduledRuns;
 
-/// How many days a schedule is looked at, from today: a year, and a leap day.
-const DAILY_DAYS: i64 = 366;
-/// How many days of an `every` schedule's occurrences are all decided, from today; one with no run in
-/// them is looked at for the rest of the year, up to its first run.
-const EVERY_DAYS: i64 = 7;
+/// How many days every schedule and unscheduled task is looked at, from today: a year, and a leap day.
+const YEAR_DAYS: i64 = 366;
 /// How many more times a fixed input is hashed to see whether its hash changes: a two-item `HashSet`,
 /// the smallest that can, keeps its order in all of them once in a million.
 const HASHED_AGAIN: usize = 20;
-/// The most occurrences the pass decides for one schedule, so `every(1.seconds())` stays quick.
-const MOST_CALLS: usize = 100_000;
 
 /// What the pass found.
 #[derive(Debug, Default)]
@@ -46,33 +34,29 @@ pub(crate) struct Found {
     pub(crate) warnings: Vec<String>,
 }
 
-/// Looks at every schedule from `today`, a local date in the definition's zone.
+/// Looks at every schedule and unscheduled task from `today`, a local date in the definition's zone.
 pub(crate) fn check(registry: &Registry, today: Date) -> Found {
-    // A rule that panics is reported as a problem.
     let mut found = Found::default();
     let mut runs = ScheduledRuns::default();
+    let last = today.checked_add(Span::new().days(YEAR_DAYS - 1)).unwrap_or(Date::MAX);
     crate::guard::without_panic_messages(|| {
         for schedule in registry.schedules.values() {
             // A task that is off never runs here, so its schedules and dates rule are not asked.
             let Some(task) = registry.task(schedule.task).filter(|task| task.off().is_none()) else { continue };
             check_input(task, schedule, &mut found);
-            check_occurrences(registry, schedule, today, &mut found, &mut runs);
-            check_special_times(schedule, today, &mut found);
+            check_occurrences(registry, task, schedule, today, last, &mut found, &mut runs);
+            check_special_times(schedule, today, last, &mut found);
         }
-        check_unscheduled(registry, today, &mut found);
+        check_unscheduled(registry, today, last, &mut found);
         check_link_inputs(registry, &mut found);
-        let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
-        found.warnings.extend(crate::not_ready_warnings::warnings(registry, &runs, today, last));
+        found.warnings.extend(not_ready::warnings(registry, &runs, today, last));
     });
     found.problems.sort();
     found
 }
 
-/// `task`'s window on `date`, a date it has, for this input (`None` when it is not known, which
-/// leaves out the time functions that read it), or the problem with it: a time function that fails,
-/// or a latest start that is not after the `not_before`, so every run for the date would wait for
-/// the `not_before` and then expire. The task's `ready_by` is called too, so one that fails shows:
-/// it bounds no call, so no window holds it.
+/// `task`'s window on `date`, a date it has, for this input (`None` when unknown, leaving out time
+/// functions that read it), plus `ready_by`, or the first problem with it.
 fn entry_window(
     registry: &Registry,
     task: &RegisteredTask,
@@ -88,9 +72,7 @@ fn entry_window(
     }
 }
 
-/// The problem with `window`, a window of `task`'s on `date` that the problem names after `name`,
-/// when its latest start is not after its `not_before`: its `start_by`, or its `finish_by` less a
-/// call of the task's own timeout and time to stop.
+/// The problem with `window` on `date` when its latest start is not after its `not_before`.
 fn backwards(registry: &Registry, task: &RegisteredTask, name: &str, window: &Window, date: Date) -> Option<String> {
     let not_before = window.not_before?;
     let latest = window.latest_start(registry.longest_call(task, None))?;
@@ -111,17 +93,16 @@ fn backwards(registry: &Registry, task: &RegisteredTask, name: &str, window: &Wi
                 .longest_call
                 .map_or_else(|| "with no timeout".to_owned(), |call| format!("of up to {}", format_duration(call)))
         )),
-        // A date's window carries no run's `start_within`.
         SetBy::StartWithin(_) => None,
     }
 }
 
-/// A task no schedule starts runs for whatever date a link, a person or a program gives it, so its
-/// `dates` rule and time functions are called for each day of the year. A task whose `dates` rule
-/// reads the input is left out, and so is a time function that reads it, because only a
-/// schedule's input is known before a run exists.
-fn check_unscheduled(registry: &Registry, today: Date, found: &mut Found) {
-    let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
+/// A task no schedule starts runs for whatever date a link, person, or program gives it, so its
+/// `dates` rule and time functions are checked for each day of the year. A task whose `dates` rule
+/// reads the input is skipped because its valid dates are unknown without an input, and input-free
+/// time functions may rely on `dates` having filtered out off days (as `check_date_and_window`
+/// guarantees at runtime).
+fn check_unscheduled(registry: &Registry, today: Date, last: Date, found: &mut Found) {
     for (name, task) in &registry.tasks {
         let spec = &task.spec;
         let has_window =
@@ -144,48 +125,41 @@ fn check_unscheduled(registry: &Registry, today: Date, found: &mut Found) {
     }
 }
 
-/// Two `.instead_on` rules of one schedule true on one date: the first written wins, but which one
-/// the product meant cannot be told, so the first such date in the year is a problem. The search
-/// stops at the first date a rule panics on, which [`check_occurrences`] reports.
-fn check_special_times(schedule: &CompiledSchedule, today: Date, found: &mut Found) {
+/// Reports the first date in the year on which two `.instead_on` rules of one schedule overlap.
+fn check_special_times(schedule: &CompiledSchedule, today: Date, last: Date, found: &mut Found) {
     if schedule.special_times.len() < 2 {
         return;
     }
-    let last = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
-    if let Some(message) = first_overlap(schedule, today, last) {
-        problem(found, schedule, message);
-    }
-}
-
-/// The first date from `today` to `last` on which two of the schedule's `.instead_on` rules are
-/// true, in words; `None` when there is none, or a rule fails first.
-fn first_overlap(schedule: &CompiledSchedule, today: Date, last: Date) -> Option<String> {
     for date in crate::dates::days_through(today, last) {
         let mut true_ones = Vec::new();
         for special in &schedule.special_times {
-            if special.applies(&schedule.name, date).ok()? {
-                true_ones.push(special.rule.name);
+            match special.applies(&schedule.name, date) {
+                Ok(true) => true_ones.push(special.rule.name),
+                Ok(false) => {}
+                Err(_) => return,
             }
         }
         if let [first, rest @ ..] = true_ones.as_slice()
             && !rest.is_empty()
         {
-            return Some(format!(
-                "on {date}, its .instead_on rules {first} and {} are both true, so only {first}'s times apply; make the rules exclusive",
-                rest.join(" and ")
-            ));
+            problem(
+                found,
+                schedule,
+                format!(
+                    "on {date}, its .instead_on rules {first} and {} are both true, so only {first}'s times apply; make the rules exclusive",
+                    rest.join(" and ")
+                ),
+            );
+            return;
         }
     }
-    None
 }
 
 fn problem(found: &mut Found, schedule: &CompiledSchedule, message: String) {
     found.problems.push(Problem { subject: schedule.name.clone(), message });
 }
 
-/// The problem with an input written in the pipeline, which every run of its schedule or link gets:
-/// `task`'s input type does not read back what it wrote, such as a list it leaves out when empty, or
-/// its hash changes each time, as a `HashSet`'s order makes it, so no two runs are the same work.
+/// Checks a fixed pipeline input: decodes back cleanly and hashes deterministically.
 fn fixed_input_problem(task: &RegisteredTask, input: &Value) -> Option<String> {
     let hash = |input: &Value| task.spec.keyed(input.clone(), false).map(|keyed| keyed.hash);
     match hash(input) {
@@ -202,8 +176,6 @@ fn fixed_input_problem(task: &RegisteredTask, input: &Value) -> Option<String> {
     }
 }
 
-/// Each link's `.with_input(…)`, as a schedule's input is checked. One that could not be written is
-/// reported when the definition is built.
 fn check_link_inputs(registry: &Registry, found: &mut Found) {
     for (name, task) in registry.tasks.iter().filter(|(_, task)| task.off().is_none()) {
         let mut fixed = task.links.iter().filter_map(|link| match &link.input {
@@ -216,9 +188,6 @@ fn check_link_inputs(registry: &Registry, found: &mut Found) {
     }
 }
 
-/// A schedule's input is the same for every run, so one [`fixed_input_problem`] finds fault with would
-/// fail or repeat every run the schedule creates, and a task whose `accepts` rule rejects it would
-/// skip them.
 fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut Found) {
     if let Some(message) = fixed_input_problem(task, &schedule.input) {
         return problem(found, schedule, message);
@@ -241,78 +210,89 @@ fn check_input(task: &RegisteredTask, schedule: &CompiledSchedule, found: &mut F
     }
 }
 
-/// Decides each occurrence in the window, stopping at the schedule's first failure. For each date a
-/// run is for, its window, the entry's with its latest start narrowed by the schedule's, is checked
-/// as [`entry_window`] checks the entry's; a daily time past that window's latest start on every
-/// date it fires is reported, because it can never start a run, and so is a daily time whose run
-/// expires while it waits for the entry's `not_before` on every date it fires. A schedule that never
-/// makes a run, or an `every` schedule none of whose runs can start, gets a warning, unless it has more
-/// than [`MOST_CALLS`] occurrences. Each run is noted
-/// in `runs`, for the warnings about a not-ready wait.
+/// Checks every day of the full year (`today..=last`) for `schedule` via [`plan::plan_day`].
+/// `DailyAt` schedules resolve each time directly in O(|times|) per day; `Every` schedules evaluate
+/// their full-year window and liveness in O(1) per day via [`DayTimes`].
 fn check_occurrences<'a>(
     registry: &Registry,
+    task: &RegisteredTask,
     schedule: &'a CompiledSchedule,
     today: Date,
+    last: Date,
     found: &mut Found,
     runs: &mut ScheduledRuns<'a>,
 ) {
-    let Some(task) = registry.task(schedule.task) else { return };
-    // An input that does not fit the task's type is `check_input`'s to report, and no rule can read it.
     let Ok(hash) = task.spec.keyed(schedule.input.clone(), false).map(|keyed| keyed.hash) else { return };
-    let days = match schedule.times {
-        Times::DailyAt(_) => DAILY_DAYS,
-        Times::Every { .. } => EVERY_DAYS,
-    };
-    let last = today.checked_add(Span::new().days(days - 1)).unwrap_or(Date::MAX);
     let longest_call = registry.longest_call(task, None);
-    let mut calls = 0;
     let mut any_run = false;
     let mut any_in_time = false;
     let mut off_on_chosen_date = None;
     let mut window_of: Option<(Date, Window)> = None;
-    let mut times = DailyTimes::default();
+    let mut daily_times = DailyTimes::default();
+
     for date in crate::dates::days_through(today, last) {
-        let plan = match plan::plan_for(registry, schedule, &[], date) {
-            Ok((plan, _)) => plan,
-            Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
-        };
-        for occurrence in schedule.occurrences_on(date, &plan) {
-            if calls == MOST_CALLS {
-                return runs.reached_call_limit(schedule.task);
-            }
-            calls += 1;
-            match plan::decide(registry, schedule, &occurrence) {
-                Ok(Decision::Run { for_date: chosen }) => {
-                    any_run = true;
-                    runs.saw(schedule, &hash, chosen, occurrence.at);
-                    if window_of.as_ref().is_none_or(|(checked, _)| *checked != chosen) {
-                        match run_window(registry, task, schedule, chosen, &occurrence) {
-                            Ok(window) => window_of = Some((chosen, window)),
-                            Err(message) => return problem(found, schedule, message),
-                        }
-                    }
-                    if let Some((_, window)) = &window_of {
-                        let waiting = expires_while_waiting(task, schedule, &occurrence, chosen, window);
-                        let latest = window.latest_start(longest_call);
-                        any_in_time |=
-                            waiting.is_none() && latest.as_ref().is_none_or(|latest| occurrence.at <= latest.at);
-                        times.saw(schedule, &plan, &occurrence, latest, waiting);
-                    }
-                }
-                // Only a schedule that picks its runs' date: another's date is off in its plan.
-                Ok(Decision::DateOff { rule, .. }) => {
+        let (times, chosen) = match plan::plan_day(registry, schedule, &[], date) {
+            Ok(PlannedDay::Runs { times, for_date }) => (times, for_date),
+            Ok(PlannedDay::Off { source: PlanSource::TaskDates { rule, .. }, .. }) => {
+                if schedule.date_picker.is_some() {
                     off_on_chosen_date.get_or_insert(rule);
                 }
-                Ok(_) => {}
-                Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
+                continue;
+            }
+            Ok(PlannedDay::Off { .. }) => continue,
+            Err(error) => return problem(found, schedule, format!("on {date}, {error}")),
+        };
+        match &times {
+            Times::DailyAt(day_times) => {
+                if day_times.is_empty() {
+                    continue;
+                }
+                let window = match cached_window(&mut window_of, registry, task, schedule, chosen) {
+                    Ok(window) => window,
+                    Err(message) => return problem(found, schedule, message),
+                };
+                any_run = true;
+                let latest = window.latest_start(longest_call);
+                for time in day_times {
+                    let at = schedule.zone.resolve(date.to_datetime(*time));
+                    runs.saw(schedule, &hash, chosen, at);
+                    let waiting = expires_while_waiting(task, schedule, at, chosen, window);
+                    let late = latest.filter(|latest| at > latest.at);
+                    any_in_time |= waiting.is_none() && late.is_none();
+                    daily_times.saw(*time, late, waiting);
+                }
+            }
+            Times::Every { .. } => {
+                let dt = DayTimes::new(&schedule.zone, date, &times);
+                let Some((first, last_at)) = dt.first().zip(dt.last()) else { continue };
+                any_run = true;
+                runs.saw(schedule, &hash, chosen, first);
+                runs.saw(schedule, &hash, chosen, last_at);
+                let window = match cached_window(&mut window_of, registry, task, schedule, chosen) {
+                    Ok(window) => window,
+                    Err(message) => return problem(found, schedule, message),
+                };
+                if !any_in_time {
+                    let latest = window.latest_start(longest_call);
+                    let within = effective_start_within(task, schedule);
+                    let candidate = match window.not_before {
+                        Some(nb) => dt.first_after(Some(crate::time::minus(nb.at, within))),
+                        None => Some(first),
+                    };
+                    if let Some(at) = candidate
+                        && expires_while_waiting(task, schedule, at, chosen, window).is_none()
+                        && latest.is_none_or(|latest| at <= latest.at)
+                    {
+                        any_in_time = true;
+                    }
+                }
             }
         }
     }
-    for message in times.never_in_time(today, last).into_iter().chain(times.always_expire(today, last)) {
+
+    for message in daily_times.never_in_time(today, last).into_iter().chain(daily_times.always_expire(today, last)) {
         problem(found, schedule, message);
     }
-    // Only warnings: a task whose dates have not begun yet, such as a market that opens next
-    // year, is right to have no run in the window.
     if any_run {
         if !any_in_time && matches!(schedule.times, Times::Every { .. }) {
             found.warnings.push(format!(
@@ -322,52 +302,18 @@ fn check_occurrences<'a>(
         }
         return;
     }
-    let year_end = today.checked_add(Span::new().days(DAILY_DAYS - 1)).unwrap_or(Date::MAX);
-    match runs_between(registry, schedule, last, year_end, &mut off_on_chosen_date) {
-        Err(message) => return problem(found, schedule, message),
-        Ok(true) => return,
-        Ok(false) => {}
-    }
     if let Some(rule) = off_on_chosen_date {
         found.warnings.push(format!(
-            "{}: the date its runs are for (from its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {year_end}, so it never runs",
+            "{}: the date its runs are for (from its .for_previous_date or its .for_latest_date) is one {}'s dates rule {rule} turns off on every occurrence from {today} to {last}, so it never runs",
             schedule.name, schedule.task
         ));
     } else {
-        found.warnings.extend(never_runs(task, schedule, today, year_end));
+        found.warnings.extend(never_runs(task, schedule, today, last));
     }
 }
 
-/// Whether `schedule`, which made no run up to `after`, makes one on a later date up to `last`. Its rules
-/// read only the date, so one occurrence of each is asked about, up to the first that runs. An error is
-/// the first date a rule fails on. A picked date the task's rule turns off is noted in
-/// `off_on_chosen_date`.
-fn runs_between(
-    registry: &Registry,
-    schedule: &CompiledSchedule,
-    after: Date,
-    last: Date,
-    off_on_chosen_date: &mut Option<&'static str>,
-) -> Result<bool, String> {
-    for date in crate::dates::days_through(after, last).skip(1) {
-        let on_date = |error: String| format!("on {date}, {error}");
-        let (plan, _) = plan::plan_for(registry, schedule, &[], date).map_err(on_date)?;
-        let Some(first) = schedule.occurrences_after(date, &plan, None).next() else { continue };
-        match plan::decide(registry, schedule, &first).map_err(on_date)? {
-            Decision::DateOff { rule, .. } => {
-                off_on_chosen_date.get_or_insert(rule);
-            }
-            decision if decision.runs() => return Ok(true),
-            _ => {}
-        }
-    }
-    Ok(false)
-}
-
-/// The warning about a schedule with no date to run on, naming the rules that leave none.
 fn never_runs(task: &RegisteredTask, schedule: &CompiledSchedule, today: Date, last: Date) -> Option<String> {
     let on = schedule.on.as_ref().map(|rule| rule.name);
-    // A schedule that picks its runs' date fires whatever the task's rule says about its own.
     let dates = task.spec.dates.as_ref().filter(|_| schedule.date_picker.is_none()).map(|rule| rule.name);
     let why = match (on, dates) {
         (Some(on), Some(dates)) => {
@@ -380,23 +326,34 @@ fn never_runs(task: &RegisteredTask, schedule: &CompiledSchedule, today: Date, l
     Some(format!("{}: there is no date from {today} to {last} on which {why}, so it never runs", schedule.name))
 }
 
-/// The window of a run `schedule` makes for `date`, the entry's with its latest start narrowed by
-/// the schedule's (without either `start_within`, which counts from each run's due time), or the
-/// problem with it: a time function that fails, or a latest start not after the entry's
-/// `not_before`, the entry's own named after the task, else the narrowed one named after the
-/// schedule.
+/// Returns the cached [`run_window`] for `chosen`, recomputing it only when `chosen` changes.
+fn cached_window<'a>(
+    cache: &'a mut Option<(Date, Window)>,
+    registry: &Registry,
+    task: &RegisteredTask,
+    schedule: &CompiledSchedule,
+    chosen: Date,
+) -> Result<&'a Window, String> {
+    if cache.as_ref().is_none_or(|(checked, _)| *checked != chosen) {
+        let window = run_window(registry, task, schedule, chosen)?;
+        *cache = Some((chosen, window));
+    }
+    Ok(&cache.as_ref().expect("window populated").1)
+}
+
+/// The window of a run `schedule` makes for `date`, narrowing the entry's `start_by`/`finish_by`
+/// by the schedule's own window bounds.
 fn run_window(
     registry: &Registry,
     task: &RegisteredTask,
     schedule: &CompiledSchedule,
     date: Date,
-    occurrence: &Occurrence,
 ) -> Result<Window, String> {
     let entry = entry_window(registry, task, date, Some(&schedule.input))?;
     if schedule.window.functions().next().is_none() {
         return Ok(entry);
     }
-    let own = schedule.window(date, occurrence.at).map_err(|error| format!("on {date}, {error}"))?;
+    let own = schedule.window_bounds(date).map_err(|error| format!("on {date}, {error}"))?;
     let earlier = |a: Option<Bound>, b: Option<Bound>| a.into_iter().chain(b).min_by_key(|bound| bound.at);
     let narrowed = Window {
         not_before: entry.not_before,
@@ -410,8 +367,11 @@ fn run_window(
     }
 }
 
-/// A run that expires before it may start: due at its occurrence, for `date`, it expires at
-/// `expires`, `within` after it is due, which is not after its `not_before`.
+fn effective_start_within(task: &RegisteredTask, schedule: &CompiledSchedule) -> Duration {
+    let entry = task.spec.limits.start_within;
+    schedule.window.start_within.map_or(entry, |own| own.min(entry))
+}
+
 #[derive(Clone, Copy)]
 struct ExpiresWaiting {
     date: Date,
@@ -420,92 +380,65 @@ struct ExpiresWaiting {
     not_before: Bound,
 }
 
-/// Whether the run `occurrence` makes for `date`, whose window is `window`, expires before it may
-/// start: the server's sweep expires a queued run once it has waited its `start_within` past its
-/// due time, whatever it waits for, and the schedule's own `start_within` expires it sooner when
-/// shorter.
 fn expires_while_waiting(
     task: &RegisteredTask,
     schedule: &CompiledSchedule,
-    occurrence: &Occurrence,
+    at: Timestamp,
     date: Date,
     window: &Window,
 ) -> Option<ExpiresWaiting> {
     let not_before = window.not_before?;
-    let entry_s = task.spec.limits.start_within;
-    let within = schedule.window.start_within.map_or(entry_s, |own| own.min(entry_s));
-    let expires = crate::time::plus(occurrence.at, within);
+    let within = effective_start_within(task, schedule);
+    let expires = crate::time::plus(at, within);
     (expires <= not_before.at).then_some(ExpiresWaiting { date, expires, within, not_before })
 }
 
-/// For each of a `daily_at` schedule's times, its special days' included, whether it fired in the
-/// pass, whether it was past its run's latest start every time it did, and whether its run expired
-/// while it waited every time.
 #[derive(Default)]
 struct DailyTimes(BTreeMap<Time, TimeSeen>);
 
 struct TimeSeen {
     always_late: bool,
-    /// What set the latest start the last time it was late.
     set_by: Option<SetBy>,
     always_expires: bool,
-    /// The first time its run expired while it waited.
     expired: Option<ExpiresWaiting>,
 }
 
 impl DailyTimes {
-    /// Notes an occurrence that runs, whose run's latest start is `latest` and which `waiting` says
-    /// expires while it waits, under each of its date's times, as `plan` gives them, that fires at
-    /// it (two can, where a clock change moves one onto another).
-    fn saw(
-        &mut self,
-        schedule: &CompiledSchedule,
-        plan: &DayPlan,
-        occurrence: &Occurrence,
-        latest: Option<LatestStart>,
-        waiting: Option<ExpiresWaiting>,
-    ) {
-        let DayPlan::Fires(Times::DailyAt(times)) = plan else { return };
-        let late = latest.filter(|latest| occurrence.at > latest.at);
-        for time in times {
-            if resolve(&schedule.zone, occurrence.date.to_datetime(*time)) != occurrence.at {
-                continue;
-            }
-            let seen = self.0.entry(*time).or_insert(TimeSeen {
-                always_late: true,
-                set_by: None,
-                always_expires: true,
-                expired: None,
-            });
-            seen.always_late &= late.is_some();
-            seen.set_by = late.map(|latest| latest.set_by).or(seen.set_by);
-            seen.always_expires &= waiting.is_some();
-            seen.expired = seen.expired.or(waiting);
-        }
+    fn saw(&mut self, time: Time, late: Option<LatestStart>, waiting: Option<ExpiresWaiting>) {
+        let seen = self.0.entry(time).or_insert(TimeSeen {
+            always_late: true,
+            set_by: None,
+            always_expires: true,
+            expired: None,
+        });
+        seen.always_late &= late.is_some();
+        seen.set_by = late.map(|latest| latest.set_by).or(seen.set_by);
+        seen.always_expires &= waiting.is_some();
+        seen.expired = seen.expired.or(waiting);
     }
 
-    /// A problem for each time that was late every time it fired from `today` to `last`.
     fn never_in_time(&self, today: Date, last: Date) -> Vec<String> {
-        let late = self.0.iter().filter(|(_, seen)| seen.always_late);
-        late.map(|(time, seen)| {
-            let set_by = match seen.set_by {
-                Some(SetBy::StartBy(function)) => format!("start_by {function}"),
-                Some(SetBy::FinishBy { function, .. }) => format!("finish_by {function} less one try"),
-                Some(SetBy::StartWithin(_)) | None => "its window".to_owned(),
-            };
-            format!(
-                "its time {} is after the latest start, set by {set_by}, on every date it fires from {today} to {last}, so it can never start a run; move it earlier or remove it",
-                time.strftime("%H:%M")
-            )
-        })
-        .collect()
+        self.0
+            .iter()
+            .filter(|(_, seen)| seen.always_late)
+            .map(|(time, seen)| {
+                let set_by = match seen.set_by {
+                    Some(SetBy::StartBy(function)) => format!("start_by {function}"),
+                    Some(SetBy::FinishBy { function, .. }) => format!("finish_by {function} less one try"),
+                    Some(SetBy::StartWithin(_)) | None => "its window".to_owned(),
+                };
+                format!(
+                    "its time {} is after the latest start, set by {set_by}, on every date it fires from {today} to {last}, so it can never start a run; move it earlier or remove it",
+                    time.strftime("%H:%M")
+                )
+            })
+            .collect()
     }
 
-    /// A problem for each time whose run expired while it waited every time it fired from `today`
-    /// to `last`.
     fn always_expire(&self, today: Date, last: Date) -> Vec<String> {
-        let expiring = self.0.iter().filter(|(_, seen)| seen.always_expires);
-        expiring
+        self.0
+            .iter()
+            .filter(|(_, seen)| seen.always_expires)
             .filter_map(|(time, seen)| Some((time, seen.expired?)))
             .map(|(time, ExpiresWaiting { date, expires, within, not_before })| {
                 format!(

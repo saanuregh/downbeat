@@ -232,12 +232,36 @@ impl Simulator {
         let input = self.runs[idx].input.clone().unwrap_or(Value::Null);
         if !self.runs[idx].ignore_conditions && !chain_ignores {
             let (date, timeout) = (self.runs[idx].for_date, self.runs[idx].timeout_override);
-            let fate = match conditions::check_latest_start(&self.registry, task, date, &input, timeout, self.now) {
-                Ok(None) => return Some(input),
-                Ok(Some(reason)) => Fate::Expired { reason },
-                Err(error) => Fate::DateRuleFailed(error),
-            };
-            self.apply_fate(idx, fate);
+            match conditions::check_latest_start(&self.registry, task, date, &input, timeout, self.now) {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    self.apply_fate(idx, Fate::Expired { reason });
+                    return None;
+                }
+                Err(error) => {
+                    self.apply_fate(idx, Fate::DateRuleFailed(error));
+                    return None;
+                }
+            }
+        }
+        if !self.runs[idx].ignore_conditions
+            && self.runs[idx].started_by == StartedBy::Schedule
+            && conditions::unless_already_done(&self.registry, self.runs[idx].schedule.as_deref())
+            && let Some(hash) = self.runs[idx].input_hash.as_deref()
+            && let Some(by) = crate::testing::record::answered(crate::conditions::History::done_for(
+                &self.successes.at(self.now),
+                task_name,
+                hash,
+                self.runs[idx].for_date,
+            ))
+        {
+            self.apply_fate(
+                idx,
+                Fate::Skipped {
+                    because: crate::rpc::types::SkippedBecause::AlreadyDone,
+                    reason: reasons::already_done(by),
+                },
+            );
             return None;
         }
         Some(input)

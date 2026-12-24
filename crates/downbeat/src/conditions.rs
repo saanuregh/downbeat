@@ -191,7 +191,7 @@ pub(crate) async fn decide<H: History>(
     let latest_start = if run.chain_ignores_conditions {
         None
     } else {
-        match date_and_window(registry, task, run, &prepared.input, now) {
+        match check_date_and_window(registry, task, run.for_date, &prepared.input, run.timeout, now) {
             Ok(latest_start) => latest_start,
             Err(fate) => return Ok(fate),
         }
@@ -289,22 +289,22 @@ pub(crate) async fn fact_holds<H: History>(
 /// The task's `dates` rule and window about the run's date, which every start obeys, each function
 /// called once: a date the rule is false for is skipped, a run whose latest start has passed
 /// expires, and a date whose `not_before` has not come waits. `Ok` with the date's latest start, if
-/// it has one, when they let the run go on.
-fn date_and_window(
+/// it has one, when they let the run go on. Shared by worker preparation and `run-once`.
+pub(crate) fn check_date_and_window(
     registry: &Registry,
     task: &RegisteredTask,
-    run: &RunFacts<'_>,
+    date: Date,
     input: &Value,
+    timeout: Option<Timeout>,
     now: Timestamp,
 ) -> Result<Option<LatestStart>, Fate> {
-    let date = run.for_date;
     match task.date_off_by(date, Some(input)) {
         Err(error) => return Err(Fate::DateRuleFailed(error)),
         Ok(Some(rule)) => return Err(Fate::skipped(SkippedBecause::DateOff, reasons::date_off(date, rule))),
         Ok(None) => {}
     }
     let window = task.window(date, Some(input), &registry.zone).map_err(Fate::DateRuleFailed)?;
-    let longest_call = registry.longest_call(task, run.timeout);
+    let longest_call = registry.longest_call(task, timeout);
     match window.call_at(now, longest_call) {
         CallAt::PastLatestStart(latest) => {
             Err(Fate::Expired { reason: reasons::past_latest_start(date, &latest, &registry.zone) })
@@ -359,7 +359,7 @@ fn handed_over_the_same(compared: &ComparedHandOver, earlier: Option<&[Value]>) 
 
 /// Whether the schedule, in this build, has `.unless_already_done()`. A schedule a deploy removed
 /// has not: its run goes ahead.
-fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
+pub(crate) fn unless_already_done(registry: &Registry, schedule: Option<&str>) -> bool {
     schedule.and_then(|name| registry.schedules.get(name)).is_some_and(|s| s.unless_already_done)
 }
 

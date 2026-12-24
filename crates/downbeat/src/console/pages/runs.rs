@@ -19,7 +19,6 @@ use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 use crate::reasons;
 use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, RunView, RunsQuery, SkippedBecause, StartedBy};
-use crate::schedule::times::resolve;
 use crate::zone::IanaZone;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -54,7 +53,7 @@ async fn list(ctx: PageCtx) -> PageResult {
 /// The address of this page for a task's runs in `status` that finished on `date`.
 pub(super) fn runs_of_day(zone: &IanaZone, task: &str, status: RunStatus, date: Date) -> String {
     let start_of = |date: Date| {
-        let start = resolve(zone, date.to_datetime(Time::MIN));
+        let start = zone.resolve(date.to_datetime(Time::MIN));
         zone.local(start).strftime("%Y-%m-%dT%H:%M").to_string()
     };
     let path = with_query("/runs", "task", Some(task));

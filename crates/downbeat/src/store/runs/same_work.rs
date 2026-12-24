@@ -27,6 +27,21 @@ macro_rules! begun_same_work {
 /// claiming it until the request's transaction ends; a run that ended or was claimed first is read
 /// as it is then.
 pub(super) async fn wake_waiting(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Option<(Uuid, Uuid)>> {
+    let (Some(input_hash), Some(turn_key)) = (run.input_hash.as_deref(), run.turn_key.as_deref()) else {
+        return Ok(None);
+    };
+    wake_waiting_for(connection, &run.task, run.for_date, input_hash, turn_key).await
+}
+
+/// Wakes a begun run of the same work (`task`, `for_date`, `input_hash`, `turn_key`) that is
+/// running or parked as `not_ready`, returning its `(run_id, chain_id)` if one exists.
+pub(crate) async fn wake_waiting_for(
+    connection: &mut PgConnection,
+    task: &str,
+    for_date: Date,
+    input_hash: &str,
+    turn_key: &str,
+) -> sqlx::Result<Option<(Uuid, Uuid)>> {
     sqlx::query_as(concat!(
         "WITH found AS (
             SELECT run_id, chain_id, status FROM downbeat.run
@@ -41,10 +56,10 @@ pub(super) async fn wake_waiting(connection: &mut PgConnection, run: &NewRun) ->
               FROM found WHERE r.run_id = found.run_id)
          SELECT run_id, chain_id FROM found",
     ))
-    .bind(&run.task)
-    .bind(run.for_date.to_sqlx())
-    .bind(&run.input_hash)
-    .bind(&run.turn_key)
+    .bind(task)
+    .bind(for_date.to_sqlx())
+    .bind(input_hash)
+    .bind(turn_key)
     .fetch_optional(connection)
     .await
 }

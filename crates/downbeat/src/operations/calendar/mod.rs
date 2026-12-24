@@ -22,8 +22,8 @@ use outcomes::{OccurrenceKey, Outcome, Window, outcomes_of, what_became};
 
 use super::{Error, Operations, bad_cursor, known_schedule, page_of, page_size};
 use crate::registry::Registry;
-use crate::schedule::plan::{self, PlanSource, ScheduleOverride};
-use crate::schedule::{CompiledSchedule, DayPlan, Occurrence};
+use crate::schedule::plan::{self, PlanSource, PlannedDay, ScheduleOverride};
+use crate::schedule::{CompiledSchedule, DayTimes, Times};
 use crate::store::history::OutcomeRow;
 use crate::store::overrides;
 use crate::views;
@@ -56,25 +56,24 @@ pub(crate) async fn schedules_with_overrides(
 ) -> Result<(CalendarPage<ScheduleDay>, Vec<crate::rpc::types::OverrideView>), Error> {
     let registry = &ops.registry;
     let cursor = page.cursor.as_deref().map(SchedulesCursor::parse).transpose()?;
-    let date = date_of(registry, date, cursor.as_ref().map(|cursor| cursor.date))?;
+    let now = crate::store::database_now(&ops.pool).await?;
+    let date = date_of(registry, date, cursor.as_ref().map(|cursor| cursor.date), now)?;
     let size = page_size(page);
     let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
     let override_rows = overrides::rows_in_range(&ops.pool, &names, date, date).await?;
     let overrides: Vec<ScheduleOverride> = override_rows.iter().cloned().map(ScheduleOverride::from).collect();
-    let now = Timestamp::now();
     let ended = ended_early(ops, &overrides, now).await?;
     let mut days = Vec::new();
     for schedule in registry.schedules.values() {
         let day = match ended.get(&schedule.name) {
-            Some(last) => day_of(registry, schedule, &[], date).map(|day| day.until(*last)),
-            None => day_of(registry, schedule, &overrides, date),
+            Some(&last) => day_of(registry, schedule, &[], date, Some(last), now),
+            None => day_of(registry, schedule, &overrides, date, None, now),
         };
         // A rule that fails costs only its own schedule: it is listed as off, with why, and every
         // other schedule is shown as usual.
         let planned = match day {
-            Ok(Day::Runs(occurrences)) => Planned::fires(&occurrences, now),
-            Ok(Day::None) => continue,
-            Ok(Day::Off(reason)) => Planned::Off(reason),
+            Ok(Some(planned)) => planned,
+            Ok(None) => continue,
             Err(error) => Planned::Off(format!("Its day could not be planned: {error}.")),
         };
         let position = match &planned {
@@ -168,7 +167,8 @@ pub(crate) async fn occurrences(
     {
         return Err(bad_cursor());
     }
-    let date = date_of(registry, date, cursor.as_ref().map(|cursor| cursor.date))?;
+    let now = crate::store::database_now(&ops.pool).await?;
+    let date = date_of(registry, date, cursor.as_ref().map(|cursor| cursor.date), now)?;
     let size = page_size(page);
     let chosen: Vec<&CompiledSchedule> = match only {
         Some(schedule) => vec![schedule],
@@ -176,20 +176,23 @@ pub(crate) async fn occurrences(
     };
     let names: Vec<&str> = chosen.iter().map(|schedule| schedule.name.as_str()).collect();
     let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
-    let ended = ended_early(ops, &overrides, Timestamp::now()).await?;
-    let plans: Vec<PlannedDay<'_>> = chosen
+    let ended = ended_early(ops, &overrides, now).await?;
+    let plans: Vec<ScheduleDayTimes<'_>> = chosen
         .into_iter()
         .filter_map(|schedule| {
             let until = ended.get(&schedule.name).copied();
             let overrides = if until.is_some() { &[][..] } else { &overrides[..] };
-            Some(PlannedDay { schedule, plan: plan::plan_for(registry, schedule, overrides, date).ok()?.0, until })
+            match plan::plan_day(registry, schedule, overrides, date).ok()? {
+                PlannedDay::Runs { times, .. } => Some(ScheduleDayTimes { schedule, times, until }),
+                PlannedDay::Off { .. } => None,
+            }
         })
         .collect();
     let start = match &cursor {
         Some(cursor) => Start::After(cursor.at, cursor.schedule.as_str()),
         None => from.map_or(Start::Midnight, Start::AtOrAfter),
     };
-    let found = merge(registry, &plans, date, &start, size + 1);
+    let found = merge(&plans, date, &start, size + 1);
     let listed =
         page_of(found, size, |(at, schedule)| OccurrencesCursor::text(date, from, only.is_some(), *at, schedule));
 
@@ -220,11 +223,11 @@ pub(crate) async fn occurrences(
 
 /// The date asked for, which must be the cursor's when both are given; the cursor's; or today in
 /// the product's zone.
-fn date_of(registry: &Registry, asked: Option<Date>, cursor: Option<Date>) -> Result<Date, Error> {
+fn date_of(registry: &Registry, asked: Option<Date>, cursor: Option<Date>, now: Timestamp) -> Result<Date, Error> {
     match (asked, cursor) {
         (Some(asked), Some(cursor)) if asked != cursor => Err(bad_cursor()),
         (Some(date), _) | (None, Some(date)) => Ok(date),
-        (None, None) => Ok(registry.zone.date(Timestamp::now())),
+        (None, None) => Ok(registry.zone.date(now)),
     }
 }
 
@@ -242,73 +245,41 @@ async fn ended_early(
     for turned_off in overrides {
         let Some(schedule) = registry.schedules.get(&turned_off.schedule) else { continue };
         // A rule that fails leaves the schedule off, as its override says.
-        if let Ok(Day::Runs(occurrences)) = day_of(registry, schedule, &[], turned_off.date)
-            && occurrences[0].at <= now
-        {
-            windows.push((&schedule.name, occurrences[0].at, occurrences[occurrences.len() - 1].at));
+        if let Ok(PlannedDay::Runs { times, .. }) = plan::plan_day(registry, schedule, &[], turned_off.date) {
+            let day_times = DayTimes::new(&schedule.zone, turned_off.date, &times);
+            if let Some((first, last)) = day_times.first().zip(day_times.last())
+                && first <= now
+            {
+                windows.push((&schedule.name, first, last));
+            }
         }
     }
     let outcomes = outcomes_of(ops, &windows, now).await?;
     Ok(outcomes.into_iter().filter_map(|(name, rows)| Some((name, rows.iter().map(|row| row.latest).max()?))).collect())
 }
 
-/// A schedule's day on the calendar.
-enum Day {
-    /// The occurrences that run.
-    Runs(Vec<Occurrence>),
-    /// Its times have none on this date.
-    None,
-    /// Off, with the reason and what said so.
-    Off(String),
-}
-
-impl Day {
-    /// The day with only its occurrences up to `last`.
-    fn until(self, last: Timestamp) -> Day {
-        match self {
-            Day::Runs(mut occurrences) => {
-                occurrences.retain(|occurrence| occurrence.at <= last);
-                if occurrences.is_empty() { Day::None } else { Day::Runs(occurrences) }
-            }
-            day => day,
-        }
-    }
-}
-
-/// What a schedule does on `date`: its plan, then each occurrence decided as firing decides it.
+/// What a schedule does on `date`, planned once in O(1) for `Every` schedules via [`DayTimes`].
+/// Returns `Ok(None)` when the schedule has no occurrences on `date` (or none up to `limit`).
 fn day_of(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
     date: Date,
-) -> Result<Day, String> {
-    let (day_plan, source) = plan::plan_for(registry, schedule, overrides, date)?;
-    if let DayPlan::Off(reason) = &day_plan {
-        let by = match &source {
-            PlanSource::Override => " (dated override)",
-            // The reason of the `.on` rule and of the task's `dates` rule names the rule.
-            PlanSource::ScheduleRule | PlanSource::TaskDates | PlanSource::Normal => "",
-        };
-        return Ok(Day::Off(format!("{reason}{by}")));
-    }
-    let mut runs = Vec::new();
-    let mut first_reason = None;
-    let occurrences = schedule.occurrences_on(date, &day_plan);
-    if occurrences.is_empty() {
-        return Ok(Day::None);
-    }
-    for occurrence in occurrences {
-        match plan::decide(registry, schedule, &occurrence)?.no_run_reason() {
-            None => runs.push(occurrence),
-            Some(reason) => {
-                first_reason.get_or_insert(reason);
-            }
+    limit: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<Option<Planned>, String> {
+    match plan::plan_day(registry, schedule, overrides, date)? {
+        PlannedDay::Off { reason, source } => {
+            let by = if source == PlanSource::Override { " (dated override)" } else { "" };
+            Ok(Some(Planned::Off(format!("{reason}{by}"))))
+        }
+        PlannedDay::Runs { times, .. } => {
+            let day_times = DayTimes::new(&schedule.zone, date, &times);
+            Ok(day_times.bounds_until(limit, now).map(|(occurrences, first, last, due_by_now)| {
+                Planned::Fires(Fires { occurrences, first, last, due_by_now })
+            }))
         }
     }
-    Ok(match first_reason {
-        Some(reason) if runs.is_empty() => Day::Off(reason),
-        _ => Day::Runs(runs),
-    })
 }
 
 /// A schedule's day as `calendar.schedules` lists it, before the database is read.
@@ -324,19 +295,6 @@ struct Fires {
     last: Timestamp,
     /// How many are due by the `now` they were counted at.
     due_by_now: u32,
-}
-
-impl Planned {
-    /// `occurrences` are in time order, at least one.
-    fn fires(occurrences: &[Occurrence], now: Timestamp) -> Planned {
-        let count = |occurrences: usize| u32::try_from(occurrences).unwrap_or(u32::MAX);
-        Planned::Fires(Fires {
-            occurrences: count(occurrences.len()),
-            first: occurrences[0].at,
-            last: occurrences[occurrences.len() - 1].at,
-            due_by_now: count(occurrences.partition_point(|occurrence| occurrence.at <= now)),
-        })
-    }
 }
 
 impl Fires {
@@ -373,20 +331,18 @@ enum Start<'a> {
     After(Timestamp, &'a str),
 }
 
-/// A schedule's plan for the day.
-struct PlannedDay<'a> {
+/// A schedule's firing times for the day (already decided by [`plan::plan_day`]).
+struct ScheduleDayTimes<'a> {
     schedule: &'a CompiledSchedule,
-    plan: DayPlan,
+    times: Times,
     /// The last due time to list, when the day ended early ([`ended_early`]).
     until: Option<Timestamp>,
 }
 
 /// The first `limit` occurrences that run from `start`, in time order then by schedule name, of
-/// these schedules' days. Each schedule's occurrences are decided one by one as the merge reaches
-/// them, and stop at the first whose rule fails.
+/// these schedules' days.
 fn merge<'a>(
-    registry: &'a Registry,
-    plans: &'a [PlannedDay<'a>],
+    plans: &'a [ScheduleDayTimes<'a>],
     date: Date,
     start: &Start<'a>,
     limit: i64,
@@ -398,14 +354,12 @@ fn merge<'a>(
     };
     let mut walks: Vec<Box<dyn Iterator<Item = Timestamp> + 'a>> = plans
         .iter()
-        .map(|PlannedDay { schedule, plan, until }| {
+        .map(|ScheduleDayTimes { schedule, times, until }| {
             let schedule: &'a CompiledSchedule = schedule;
-            let walk = schedule
-                .occurrences_after(date, plan, after)
-                .take_while(move |occurrence| until.is_none_or(|until| occurrence.at <= until))
-                .skip_while(move |occurrence| past.is_some_and(|past| (occurrence.at, schedule.name.as_str()) <= past))
-                .map_while(move |occurrence| Some((plan::decide(registry, schedule, &occurrence).ok()?, occurrence.at)))
-                .filter_map(|(decision, at)| decision.runs().then_some(at));
+            let walk = DayTimes::new(&schedule.zone, date, times)
+                .into_iter_after(after)
+                .take_while(move |at| until.is_none_or(|until| *at <= until))
+                .skip_while(move |at| past.is_some_and(|past| (*at, schedule.name.as_str()) <= past));
             Box::new(walk) as Box<dyn Iterator<Item = Timestamp> + 'a>
         })
         .collect();

@@ -361,7 +361,7 @@ fn check_warns_about_a_schedule_that_never_does_any_work() {
         [
             format!("second_off_days: {both}"),
             format!("second_off_hours: {both}"),
-            "tags: every run it would make from 2026-11-23 to 2026-11-29 is past its latest start or expires before \
+            "tags: every run it would make from 2026-11-23 to 2027-11-23 is past its latest start or expires before \
              tags's not_before, so none can start; give it a window its times fall in"
                 .to_owned(),
             "waits_on_itself: there is no date from 2026-11-23 to 2027-11-23 on which its .on rule never is true, so it \
@@ -402,4 +402,19 @@ fn check_reports_a_rule_that_fails_after_a_week_without_a_run() {
     assert_eq!(problems.lines().len(), 1, "{problems}");
     let line = &problems.lines()[0];
     assert!(line.starts_with("second: on 2027-01-01, ") && line.contains("no calendar for 2027"), "{line}");
+}
+
+fn fails_on_day_200(date: Date) -> bool {
+    assert!(date != downbeat::date!("2027-06-11"), "day 200 boom");
+    true
+}
+
+#[test]
+fn check_catches_every_schedule_rule_panic_after_the_first_week() {
+    let definition = Definition::new("UTC").pipeline("p", |p: &mut Pipeline| {
+        p.task(second).schedule(every(1.seconds()).on(fails_on_day_200));
+    });
+    let problems = downbeat::testing::check_from(definition, downbeat::date!("2026-11-23")).unwrap_err();
+    let line = &problems.lines()[0];
+    assert!(line.starts_with("second: on 2027-06-11, ") && line.contains("day 200 boom"), "{line}");
 }

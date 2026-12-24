@@ -173,10 +173,9 @@ impl<'a> SimRunNow<'a> {
         let task = self.sim.active_task(schedule.task)?;
         let work = task.spec.keyed(schedule.input.clone(), false).map_err(SimError::BadInput)?;
         let occ = crate::schedule::Occurrence::at_instant(self.sim.now, &schedule.zone);
-        let chosen = match plan::ask(&schedule, task, &occ).map_err(SimError::RuleFailed)? {
-            plan::Decision::Run { for_date } => for_date,
-            no_run => {
-                let reason = no_run.no_run_reason().unwrap_or_default();
+        let chosen = match plan::ask_date(&schedule, task, occ.date()).map_err(SimError::RuleFailed)? {
+            Ok(for_date) => for_date,
+            Err(reason) => {
                 return Err(SimError::Conflict(reasons::run_now_skipped(&schedule.name, &reason, task.spec.name)));
             }
         };

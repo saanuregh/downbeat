@@ -1,14 +1,15 @@
-//! Turning a schedule and a date into occurrences. Pure functions of their arguments, so every
-//! server computes the same times.
+//! Turning a schedule as written into a compiled schedule, its window, and its O(1) day times.
+//! Pure functions of their arguments, so every server computes the same times.
 
 use std::time::Duration;
 
-use jiff::civil::{Date, DateTime, Time};
-use jiff::tz::AmbiguousOffset;
+use jiff::civil::{Date, Time};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
-use super::{DatePicker, Occurrence, OnRule, ScheduleWindow, SpecialTimes};
+use super::{DatePicker, Occurrence, OnRule, ScheduleForm, ScheduleSpec, SpecialTimes, TimeFn};
+use crate::dates::{Bound, StartWithin, Window};
+use crate::registry::{Problems, Registry};
 use crate::zone::IanaZone;
 
 /// A schedule's times, checked.
@@ -16,6 +17,25 @@ use crate::zone::IanaZone;
 pub(crate) enum Times {
     DailyAt(Vec<Time>),
     Every { interval: Duration },
+}
+
+/// A schedule's window settings. Each is `None`, or `false`, when the schedule does not set it; an
+/// `every` schedule's are given its defaults when it is compiled.
+#[derive(Clone, Default)]
+pub(crate) struct ScheduleWindow {
+    pub(crate) start_by: Option<TimeFn>,
+    pub(crate) finish_by: Option<TimeFn>,
+    pub(crate) start_within: Option<Duration>,
+    pub(crate) expire_quietly: bool,
+}
+
+impl ScheduleWindow {
+    /// Each time function it has, with the setting it is for, as `check` names them.
+    pub(crate) fn functions(&self) -> impl Iterator<Item = (&'static str, &TimeFn)> {
+        [("start_by", &self.start_by), ("finish_by", &self.finish_by)]
+            .into_iter()
+            .filter_map(|(setting, function)| function.as_ref().map(|function| (setting, function)))
+    }
 }
 
 /// A schedule ready to fire.
@@ -41,149 +61,406 @@ pub(crate) struct CompiledSchedule {
     pub(crate) window: ScheduleWindow,
 }
 
-/// What happens on one date, after dated overrides, the schedule's `.on` rule, and for a schedule
-/// that picks no date its task's dates rule: no occurrence, for a reason, or the times the date
-/// fires at, its special times on a date one of its `.instead_on` rules is true for, else its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DayPlan {
-    Fires(Times),
-    Off(String),
+/// The stored name of `task`'s schedule with `label`: `<task>_<label>`, or the task's name
+/// without a label.
+pub(crate) fn name_of(task: &str, label: Option<&str>) -> String {
+    label.map_or_else(|| task.to_owned(), |label| format!("{task}_{label}"))
+}
+
+/// The schedule ready to fire; each problem with it goes to `problems`.
+pub(crate) fn compile(
+    name: &str,
+    task: &'static str,
+    spec: ScheduleSpec,
+    zone: IanaZone,
+    problems: &mut Problems,
+) -> CompiledSchedule {
+    let times = match spec.form {
+        ScheduleForm::DailyAt(mut times) => {
+            if times.is_empty() {
+                problems.add(name, "daily_at needs at least one time");
+            }
+            times.sort();
+            Times::DailyAt(times)
+        }
+        ScheduleForm::Every(interval) => {
+            if interval.as_secs() < 1 {
+                problems.add(name, "the shortest interval is one second");
+            }
+            // `every` counts from each local midnight, so a longer interval would fire once a day.
+            if interval > Duration::from_hours(24) {
+                problems.add(
+                    name,
+                    "the longest interval is one day; for a weekly or monthly task use daily_at(…) with a rule, \
+                     .on(…), that is false on the other days",
+                );
+            }
+            Times::Every { interval }
+        }
+    };
+    if matches!(times, Times::Every { .. }) && !spec.special_times.is_empty() {
+        problems.add(
+            name,
+            "instead_on gives a daily_at schedule other times on some dates; an every schedule has none to replace",
+        );
+    }
+    let mut special_times = spec.special_times;
+    for special in &mut special_times {
+        if special.times.is_empty() {
+            problems.add(
+                name,
+                format!(
+                    "its .instead_on({}, …) gives no time; for no run on these dates, give the schedule an .on(…) rule \
+                     that is false on them",
+                    special.rule.name
+                ),
+            );
+        }
+        special.times.sort();
+    }
+    // An `every` schedule's run is only worth starting within one interval, the next run being
+    // due by then, so missing one is routine: it defaults to that `start_within` and is quiet.
+    let mut window = spec.window;
+    if let Times::Every { interval } = times {
+        window.start_within = window.start_within.or(Some(interval));
+        window.expire_quietly = true;
+    }
+    let input = spec.input.unwrap_or_else(|error| {
+        problems.add(name, format!("its input cannot be written as JSON: {error}"));
+        Value::Null
+    });
+    CompiledSchedule {
+        name: name.to_owned(),
+        task,
+        times,
+        zone,
+        input,
+        on: spec.on,
+        special_times,
+        unless_already_done: spec.unless_already_done,
+        date_picker: spec.date_pickers.first().copied(),
+        window,
+    }
+}
+
+/// The resolved instants of a schedule's times on one local date: a sorted, deduplicated list for
+/// `DailyAt`, or an O(1) arithmetic progression (`midnight + k * step < next_midnight`) for `Every`.
+#[derive(Debug, Clone)]
+pub(crate) enum DayTimes {
+    Daily(Vec<Timestamp>),
+    Every { midnight: Timestamp, step: SignedDuration, len: usize, last: Option<Timestamp> },
+}
+
+impl DayTimes {
+    /// Resolves `times` on local `date` in `zone` without allocating an `Every` schedule's ticks.
+    pub(crate) fn new(zone: &IanaZone, date: Date, times: &Times) -> DayTimes {
+        match times {
+            Times::DailyAt(times) => {
+                let mut instants: Vec<Timestamp> =
+                    times.iter().map(|time| zone.resolve(date.to_datetime(*time))).collect();
+                instants.sort_unstable();
+                instants.dedup();
+                DayTimes::Daily(instants)
+            }
+            Times::Every { interval } => {
+                let midnight = zone.resolve(date.to_datetime(Time::MIN));
+                let next = zone.resolve(date.tomorrow().unwrap_or(date).to_datetime(Time::MIN));
+                let step =
+                    SignedDuration::try_from((*interval).max(Duration::from_secs(1))).unwrap_or(SignedDuration::MAX);
+                if next <= midnight {
+                    return DayTimes::Every { midnight, step, len: 0, last: None };
+                }
+                let span_nanos = next.duration_since(midnight).as_nanos();
+                let step_nanos = step.as_nanos();
+                let max_k = (span_nanos - 1) / step_nanos;
+                let len = usize::try_from(max_k + 1).unwrap_or(usize::MAX);
+                let last = SignedDuration::try_from_nanos_i128(max_k * step_nanos)
+                    .and_then(|offset| midnight.checked_add(offset).ok())
+                    .filter(|at| *at < next);
+                DayTimes::Every { midnight, step, len: if last.is_some() { len } else { 0 }, last }
+            }
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            DayTimes::Daily(instants) => instants.len(),
+            DayTimes::Every { len, .. } => *len,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn first(&self) -> Option<Timestamp> {
+        match self {
+            DayTimes::Daily(instants) => instants.first().copied(),
+            DayTimes::Every { midnight, last, .. } => last.map(|_| *midnight),
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<Timestamp> {
+        match self {
+            DayTimes::Daily(instants) => instants.last().copied(),
+            DayTimes::Every { last, .. } => *last,
+        }
+    }
+
+    /// How many occurrences on this date fall at or before `at`, in O(1) for `Every`.
+    pub(crate) fn count_at_or_before(&self, at: Timestamp) -> usize {
+        match self {
+            DayTimes::Daily(instants) => instants.partition_point(|t| *t <= at),
+            DayTimes::Every { midnight, step, len, last } => {
+                let Some(last) = *last else { return 0 };
+                if at < *midnight {
+                    return 0;
+                }
+                if at >= last {
+                    return *len;
+                }
+                let k = at.duration_since(*midnight).as_nanos() / step.as_nanos();
+                usize::try_from(k + 1).unwrap_or(*len).min(*len)
+            }
+        }
+    }
+
+    /// How many occurrences on this date fall strictly after `at`, in O(1) for `Every`.
+    pub(crate) fn count_after(&self, at: Timestamp) -> usize {
+        self.len().saturating_sub(self.count_at_or_before(at))
+    }
+
+    /// The first occurrence strictly after `after` (or the very first with `None`), in O(1) for `Every`.
+    pub(crate) fn first_after(&self, after: Option<Timestamp>) -> Option<Timestamp> {
+        match self {
+            DayTimes::Daily(instants) => match after {
+                None => instants.first().copied(),
+                Some(after) => instants.get(instants.partition_point(|t| *t <= after)).copied(),
+            },
+            DayTimes::Every { midnight, step, last, .. } => {
+                let last = (*last)?;
+                match after {
+                    None => Some(*midnight),
+                    Some(after) if after < *midnight => Some(*midnight),
+                    Some(after) if after >= last => None,
+                    Some(after) => {
+                        let skipped = after.duration_since(*midnight).as_nanos() / step.as_nanos() + 1;
+                        SignedDuration::try_from_nanos_i128(skipped * step.as_nanos())
+                            .and_then(|offset| midnight.checked_add(offset).ok())
+                            .filter(|at| *at <= last)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last occurrence at or before `at`, in O(1) for `Every`.
+    pub(crate) fn last_at_or_before(&self, at: Timestamp) -> Option<Timestamp> {
+        match self {
+            DayTimes::Daily(instants) => {
+                let n = instants.partition_point(|t| *t <= at);
+                n.checked_sub(1).map(|i| instants[i])
+            }
+            DayTimes::Every { midnight, step, last, .. } => {
+                let last = (*last)?;
+                if at < *midnight {
+                    return None;
+                }
+                if at >= last {
+                    return Some(last);
+                }
+                let k = at.duration_since(*midnight).as_nanos() / step.as_nanos();
+                SignedDuration::try_from_nanos_i128(k * step.as_nanos())
+                    .and_then(|offset| midnight.checked_add(offset).ok())
+            }
+        }
+    }
+
+    /// Summary for a calendar day, optionally capped at `limit` (when an override ended the day
+    /// early): `(occurrences, first, last, due_by_now)` in O(1) for `Every`.
+    pub(crate) fn bounds_until(
+        &self,
+        limit: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Option<(u32, Timestamp, Timestamp, u32)> {
+        let first = self.first()?;
+        let (count, last) = match limit {
+            None => (self.len(), self.last()?),
+            Some(until) => (self.count_at_or_before(until), self.last_at_or_before(until)?),
+        };
+        if count == 0 {
+            return None;
+        }
+        let due_by_now = self.count_at_or_before(now).min(count);
+        let to_u32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Some((to_u32(count), first, last, to_u32(due_by_now)))
+    }
+
+    /// Ascending iterator over every instant strictly after `after` (or all of them with `None`).
+    pub(crate) fn into_iter_after(self, after: Option<Timestamp>) -> DayIter {
+        match self {
+            DayTimes::Daily(mut instants) => {
+                if let Some(after) = after {
+                    instants.retain(|t| *t > after);
+                }
+                DayIter::Daily(instants.into_iter())
+            }
+            every @ DayTimes::Every { midnight, step, last, .. } => {
+                let next = every.first_after(after);
+                DayIter::Every { next, step, last: last.unwrap_or(midnight) }
+            }
+        }
+    }
+
+    /// Descending iterator over every instant strictly after `after` and at or before `until`.
+    pub(crate) fn into_iter_between_desc(self, after: Timestamp, until: Timestamp) -> DayIterDesc {
+        if until <= after {
+            return DayIterDesc::Daily(Vec::new().into_iter().rev());
+        }
+        match self {
+            DayTimes::Daily(mut instants) => {
+                instants.retain(|t| *t > after && *t <= until);
+                DayIterDesc::Daily(instants.into_iter().rev())
+            }
+            every @ DayTimes::Every { midnight, step, .. } => {
+                let next = every.last_at_or_before(until).filter(|at| *at > after);
+                DayIterDesc::Every { next, step, min_excl: after, midnight }
+            }
+        }
+    }
+}
+
+/// Ascending iterator over a day's instants without heap-boxing the iterator.
+pub(crate) enum DayIter {
+    Daily(std::vec::IntoIter<Timestamp>),
+    Every { next: Option<Timestamp>, step: SignedDuration, last: Timestamp },
+}
+
+impl Iterator for DayIter {
+    type Item = Timestamp;
+
+    fn next(&mut self) -> Option<Timestamp> {
+        match self {
+            DayIter::Daily(iter) => iter.next(),
+            DayIter::Every { next, step, last } => {
+                let current = (*next)?;
+                *next = current.checked_add(*step).ok().filter(|at| *at <= *last);
+                Some(current)
+            }
+        }
+    }
+}
+
+/// Descending iterator over a day's instants without heap-boxing the iterator.
+pub(crate) enum DayIterDesc {
+    Daily(std::iter::Rev<std::vec::IntoIter<Timestamp>>),
+    Every { next: Option<Timestamp>, step: SignedDuration, min_excl: Timestamp, midnight: Timestamp },
+}
+
+impl Iterator for DayIterDesc {
+    type Item = Timestamp;
+
+    fn next(&mut self) -> Option<Timestamp> {
+        match self {
+            DayIterDesc::Daily(iter) => iter.next(),
+            DayIterDesc::Every { next, step, min_excl, midnight } => {
+                let current = (*next)?;
+                *next = current.checked_sub(*step).ok().filter(|at| *at >= *midnight && *at > *min_excl);
+                Some(current)
+            }
+        }
+    }
 }
 
 impl CompiledSchedule {
-    /// The occurrences of one local date planned as `plan`, in order.
-    pub(crate) fn occurrences_on(&self, date: Date, plan: &DayPlan) -> Vec<Occurrence> {
-        self.occurrences_after(date, plan, None).collect()
+    /// Whether firing this schedule can invoke any product rule or time function (`.on`,
+    /// `.instead_on`, `.start_by`, `.finish_by`, or its task's `.dates`). Schedules without any of
+    /// these are pure date arithmetic and can be decided inline without `spawn_blocking`.
+    pub(crate) fn has_rules(&self, registry: &Registry) -> bool {
+        self.on.is_some()
+            || !self.special_times.is_empty()
+            || self.window.start_by.is_some()
+            || self.window.finish_by.is_some()
+            || registry.task(self.task).is_some_and(|task| task.spec.dates.is_some())
     }
 
-    /// The occurrences of one local date planned as `plan` after `after` (all of them with `None`), in order,
-    /// made as they are read. An `every` schedule's first one after `after` is found by division,
-    /// not by stepping through the day, so finding the next of every(1s) costs no more than of a
-    /// daily time.
+    /// The occurrences of one local date with `times`, in ascending order.
+    pub(crate) fn occurrences_on(&self, date: Date, times: &Times) -> Vec<Occurrence> {
+        self.occurrences_after(date, times, None).collect()
+    }
+
+    /// The occurrences of one local date with `times` strictly after `after` (all of them with
+    /// `None`), in ascending order, produced lazily.
     pub(crate) fn occurrences_after(
         &self,
         date: Date,
-        plan: &DayPlan,
+        times: &Times,
         after: Option<Timestamp>,
     ) -> impl Iterator<Item = Occurrence> + '_ {
-        let instants: Box<dyn Iterator<Item = Timestamp>> = match plan {
-            DayPlan::Off(_) => Box::new(std::iter::empty()),
-            DayPlan::Fires(Times::DailyAt(times)) => {
-                let mut instants: Vec<Timestamp> =
-                    times.iter().map(|time| resolve(&self.zone, date.to_datetime(*time))).collect();
-                instants.sort();
-                instants.dedup();
-                instants.retain(|at| after.is_none_or(|after| *at > after));
-                Box::new(instants.into_iter())
-            }
-            DayPlan::Fires(Times::Every { interval }) => self.all_day(date, *interval, after),
-        };
-        instants.map(move |at| Occurrence { at, local: self.zone.local(at), date })
+        DayTimes::new(&self.zone, date, times).into_iter_after(after).map(move |at| Occurrence {
+            at,
+            local: self.zone.local(at),
+            date,
+        })
     }
 
-    fn all_day(&self, date: Date, interval: Duration, after: Option<Timestamp>) -> Box<dyn Iterator<Item = Timestamp>> {
-        let midnight = resolve(&self.zone, date.to_datetime(Time::MIN));
-        let next = resolve(&self.zone, date.tomorrow().unwrap_or(date).to_datetime(Time::MIN));
-        Box::new(steps(midnight, interval, after).take_while(move |at| *at < next))
-    }
-
-    /// The occurrences of one local date planned as `plan` strictly after `after` and at or before `until`,
-    /// newest first. An `every` schedule starts from the last step at or before `until` by
-    /// division, so walking backwards over a long outage never materialises the day's ticks.
+    /// The occurrences of one local date with `times` strictly after `after` and at or before
+    /// `until`, newest first, produced lazily.
     pub(crate) fn occurrences_between_desc(
         &self,
         date: Date,
-        plan: &DayPlan,
+        times: &Times,
         after: Timestamp,
         until: Timestamp,
     ) -> impl Iterator<Item = Occurrence> + '_ {
-        let instants: Box<dyn Iterator<Item = Timestamp>> = match plan {
-            _ if until <= after => Box::new(std::iter::empty()),
-            DayPlan::Off(_) => Box::new(std::iter::empty()),
-            DayPlan::Fires(Times::DailyAt(times)) => {
-                let mut instants: Vec<Timestamp> =
-                    times.iter().map(|time| resolve(&self.zone, date.to_datetime(*time))).collect();
-                instants.sort();
-                instants.dedup();
-                instants.retain(|at| *at > after && *at <= until);
-                instants.reverse();
-                Box::new(instants.into_iter())
+        DayTimes::new(&self.zone, date, times).into_iter_between_desc(after, until).map(move |at| Occurrence {
+            at,
+            local: self.zone.local(at),
+            date,
+        })
+    }
+
+    /// The schedule's time-function bounds (`start_by`, `finish_by`) for `date`, without a run's
+    /// `start_within`.
+    pub(crate) fn window_bounds(&self, date: Date) -> Result<Window, String> {
+        let bound = |function: Option<&TimeFn>| -> Result<Option<Bound>, String> {
+            match function {
+                Some(function) => function
+                    .bound(date, Some(&self.input), &self.zone)
+                    .map_err(|error| format!("schedule {}'s {error}", self.name)),
+                None => Ok(None),
             }
-            DayPlan::Fires(Times::Every { interval }) => self.all_day_desc(date, *interval, after, until),
         };
-        instants.map(move |at| Occurrence { at, local: self.zone.local(at), date })
+        Ok(Window {
+            not_before: None,
+            start_by: bound(self.window.start_by.as_ref())?,
+            finish_by: bound(self.window.finish_by.as_ref())?,
+            start_within: None,
+        })
     }
 
-    fn all_day_desc(
+    /// The schedule's window for a run for `date` made by an occurrence due at `due`: its time
+    /// functions called for the date with the schedule's input, and its `start_within` counted from
+    /// `due`; it sets no `not_before`.
+    pub(crate) fn window(&self, date: Date, due: Timestamp) -> Result<Window, String> {
+        let mut window = self.window_bounds(date)?;
+        window.start_within = self.window.start_within.map(|within| StartWithin { from: due, within });
+        Ok(window)
+    }
+
+    /// The expiry the schedule's window stores on the run `occurrence` makes for `date`, whose tries
+    /// last at most `longest_call` (its task's timeout and time to stop; `None` without a timeout):
+    /// the earliest of its `start_by`, its `finish_by` less one try and the occurrence plus its
+    /// `start_within`; `None` when it sets none of them.
+    pub(crate) fn run_expiry(
         &self,
+        occurrence: &Occurrence,
         date: Date,
-        interval: Duration,
-        after: Timestamp,
-        until: Timestamp,
-    ) -> Box<dyn Iterator<Item = Timestamp>> {
-        let midnight = resolve(&self.zone, date.to_datetime(Time::MIN));
-        let next = resolve(&self.zone, date.tomorrow().unwrap_or(date).to_datetime(Time::MIN));
-        let last_possible = until.min(crate::time::minus(next, Duration::from_nanos(1)));
-        if last_possible < midnight || last_possible <= after {
-            return Box::new(std::iter::empty());
-        }
-        let step = SignedDuration::try_from(interval.max(Duration::from_secs(1))).unwrap_or(SignedDuration::MAX);
-        let count = last_possible.duration_since(midnight).as_nanos() / step.as_nanos();
-        let start = SignedDuration::try_from_nanos_i128(count * step.as_nanos())
-            .and_then(|by| midnight.checked_add(by).ok())
-            .filter(|at| *at > after && *at <= until && *at < next);
-        Box::new(std::iter::successors(start, move |at| {
-            at.checked_sub(step).ok().filter(|prev| *prev >= midnight && *prev > after)
-        }))
+        longest_call: Option<Duration>,
+    ) -> Result<Option<Timestamp>, String> {
+        let window = self.window(date, occurrence.at)?;
+        Ok(window.latest_start(longest_call).map(|latest| latest.at))
     }
-}
-
-/// `first` and each `interval` after it, from the first after `after`. That one is `first` plus a
-/// whole number of steps, found by dividing, so the steps before it are never made.
-fn steps(first: Timestamp, interval: Duration, after: Option<Timestamp>) -> impl Iterator<Item = Timestamp> {
-    let step = SignedDuration::try_from(interval.max(Duration::from_secs(1))).unwrap_or(SignedDuration::MAX);
-    let start = match after {
-        Some(after) if after >= first => {
-            let skipped = after.duration_since(first).as_nanos() / step.as_nanos() + 1;
-            SignedDuration::try_from_nanos_i128(skipped * step.as_nanos()).and_then(|by| first.checked_add(by).ok())
-        }
-        _ => Some(first),
-    };
-    std::iter::successors(start, move |at| at.checked_add(step).ok())
-}
-
-/// A local wall-clock time as an instant. Where the time does not exist (clocks moved forward)
-/// the next valid instant (the exact transition, e.g. `02:30:45 -> 03:00:00`); where it happens
-/// twice (clocks moved back) the first.
-pub(crate) fn resolve(zone: &IanaZone, local: DateTime) -> Timestamp {
-    let tz = zone.tz();
-    match tz.to_ambiguous_timestamp(local).offset() {
-        AmbiguousOffset::Unambiguous { offset } | AmbiguousOffset::Fold { before: offset, .. } => {
-            offset.to_timestamp(local).unwrap_or_else(|_| clamp_timestamp(local))
-        }
-        AmbiguousOffset::Gap { before, after } => {
-            if let (Ok(lower), Ok(upper)) = (after.to_timestamp(local), before.to_timestamp(local))
-                && let Some(transition) =
-                    tz.following(lower).take_while(|t| t.timestamp() <= upper).find(|t| t.offset() == after)
-            {
-                return transition.timestamp();
-            }
-            before.to_timestamp(local).unwrap_or_else(|_| clamp_timestamp(local))
-        }
-    }
-}
-
-fn clamp_timestamp(local: DateTime) -> Timestamp {
-    if local.year() < 0 { Timestamp::MIN } else { Timestamp::MAX }
-}
-
-/// The local dates from the one containing `from` to the one containing `to`, inclusive, with a
-/// day before the first, since a time that a clock change skips fires at the next valid instant,
-/// which can be on the next date.
-pub(crate) fn dates_covering(zone: &IanaZone, from: Timestamp, to: Timestamp) -> Vec<Date> {
-    let first = day_before(zone, from);
-    let last = zone.date(to);
-    crate::dates::days_through(first, last).collect()
 }
 
 /// The local date before the one containing `at`, where a walk for `at`'s occurrences starts.
@@ -192,248 +469,4 @@ pub(crate) fn day_before(zone: &IanaZone, at: Timestamp) -> Date {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::units::DurationExt;
-
-    fn zone(name: &str) -> IanaZone {
-        IanaZone::parse(name).unwrap()
-    }
-
-    fn schedule(times: Times, zone: IanaZone) -> CompiledSchedule {
-        CompiledSchedule {
-            name: "test".into(),
-            task: "test",
-            times,
-            zone,
-            input: Value::Null,
-            on: None,
-            special_times: Vec::new(),
-            unless_already_done: false,
-            date_picker: None,
-            window: ScheduleWindow::default(),
-        }
-    }
-
-    fn date(text: &str) -> Date {
-        text.parse().unwrap()
-    }
-
-    /// The plan of a date that fires at the schedule's own times.
-    fn own_times(s: &CompiledSchedule) -> DayPlan {
-        DayPlan::Fires(s.times.clone())
-    }
-
-    fn local_times(occurrences: &[Occurrence]) -> Vec<String> {
-        occurrences.iter().map(|o| o.local.strftime("%m-%d %H:%M").to_string()).collect()
-    }
-
-    fn utc_times(occurrences: &[Occurrence]) -> Vec<String> {
-        occurrences.iter().map(|o| o.at.strftime("%m-%d %H:%M").to_string()).collect()
-    }
-
-    #[test]
-    fn spring_forward_gap_with_seconds_resolves_to_exact_transition() {
-        let ny = zone("America/New_York");
-        let local = date("2026-03-08").at(2, 30, 45, 0);
-        let resolved = ny.local(resolve(&ny, local));
-        assert_eq!(resolved.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2026-03-08 03:00:00");
-
-        // Post-2038 POSIX TZ rule transition.
-        let future = date("2040-03-11").at(2, 30, 45, 0);
-        let resolved_future = ny.local(resolve(&ny, future));
-        assert_eq!(resolved_future.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2040-03-11 03:00:00");
-
-        // 30-minute spring-forward gap in Australia/Lord_Howe (02:00 -> 02:30).
-        let lh = zone("Australia/Lord_Howe");
-        let resolved_lh = lh.local(resolve(&lh, date("2026-10-04").at(2, 15, 30, 0)));
-        assert_eq!(resolved_lh.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2026-10-04 02:30:00");
-
-        // Full skipped day in Pacific/Apia (2011-12-30 did not exist; clocks jumped from 12-29 24:00 to 12-31 00:00).
-        let apia = zone("Pacific/Apia");
-        let resolved_apia = apia.local(resolve(&apia, date("2011-12-30").at(12, 0, 0, 0)));
-        assert_eq!(resolved_apia.strftime("%Y-%m-%d %H:%M:%S").to_string(), "2011-12-31 00:00:00");
-    }
-
-    /// The occurrences of `every(interval)` in New York on a date.
-    fn new_york_every(on: &str, interval: Duration) -> Vec<Occurrence> {
-        let s = schedule(Times::Every { interval }, zone("America/New_York"));
-        s.occurrences_on(date(on), &own_times(&s))
-    }
-
-    // Clocks in New York moved from 02:00 EST to 03:00 EDT on 2026-03-08, a 23-hour day, and from
-    // 02:00 EDT back to 01:00 EST on 2026-11-01, a 25-hour day. `every` counts elapsed time.
-
-    #[test]
-    fn every_on_a_short_day_counts_elapsed_time_from_local_midnight() {
-        let occurrences = new_york_every("2026-03-08", 6.hours());
-        assert_eq!(utc_times(&occurrences), ["03-08 05:00", "03-08 11:00", "03-08 17:00", "03-08 23:00"]);
-        assert_eq!(local_times(&occurrences), ["03-08 00:00", "03-08 07:00", "03-08 13:00", "03-08 19:00"]);
-    }
-
-    #[test]
-    fn every_on_a_long_day_fires_once_more_before_the_next_midnight() {
-        let occurrences = new_york_every("2026-11-01", 6.hours());
-        assert_eq!(
-            utc_times(&occurrences),
-            ["11-01 04:00", "11-01 10:00", "11-01 16:00", "11-01 22:00", "11-02 04:00"]
-        );
-        assert_eq!(
-            local_times(&occurrences),
-            ["11-01 00:00", "11-01 05:00", "11-01 11:00", "11-01 17:00", "11-01 23:00"]
-        );
-    }
-
-    #[test]
-    fn daily_times_are_wall_clock_in_the_zone() {
-        let s = schedule(Times::DailyAt(vec![crate::time!("07:33")]), zone("Asia/Kolkata"));
-        let occurrences = s.occurrences_on(date("2026-11-20"), &own_times(&s));
-        assert_eq!(occurrences[0].at.to_string(), "2026-11-20T02:03:00Z");
-    }
-
-    #[test]
-    fn a_date_that_is_off_has_no_occurrences() {
-        let s = schedule(Times::DailyAt(vec![crate::time!("17:00")]), IanaZone::UTC);
-        assert!(s.occurrences_on(date("2026-11-20"), &DayPlan::Off("holiday".into())).is_empty());
-    }
-
-    #[test]
-    fn a_time_skipped_by_a_clock_change_fires_at_the_next_valid_instant() {
-        // Clocks in New York moved from 02:00 to 03:00 on 2026-03-08.
-        let s = schedule(Times::DailyAt(vec![crate::time!("02:30")]), zone("America/New_York"));
-        let occurrences = s.occurrences_on(date("2026-03-08"), &own_times(&s));
-        assert_eq!(local_times(&occurrences), ["03-08 03:00"]);
-    }
-
-    #[test]
-    fn every_counts_from_local_midnight() {
-        let s = schedule(Times::Every { interval: 6.hours() }, zone("Asia/Kolkata"));
-        let occurrences = s.occurrences_on(date("2026-11-20"), &own_times(&s));
-        assert_eq!(local_times(&occurrences), ["11-20 00:00", "11-20 06:00", "11-20 12:00", "11-20 18:00"]);
-    }
-
-    #[test]
-    fn a_time_that_happens_twice_resolves_to_the_earlier_instant() {
-        // Clocks in New York moved back from 02:00 EDT to 01:00 EST on 2026-11-01, so 01:30 happened
-        // at 05:30 UTC and again at 06:30 UTC.
-        let s = schedule(Times::DailyAt(vec![crate::time!("01:30")]), zone("America/New_York"));
-        let occurrences = s.occurrences_on(date("2026-11-01"), &own_times(&s));
-        assert_eq!(occurrences.len(), 1);
-        assert_eq!(occurrences[0].at.to_string(), "2026-11-01T05:30:00Z");
-    }
-
-    /// How a date's occurrences were made before `occurrences_after`: every one of the day, by
-    /// stepping from the first, then sorted. Kept as the reference the new way must agree with.
-    fn stepped_through_the_day(s: &CompiledSchedule, date: Date, plan: &DayPlan) -> Vec<Occurrence> {
-        let steps = |first: Timestamp, interval: Duration| {
-            let step = SignedDuration::try_from(interval.max(Duration::from_secs(1))).unwrap_or(SignedDuration::MAX);
-            std::iter::successors(Some(first), move |at| at.checked_add(step).ok())
-        };
-        let DayPlan::Fires(times) = plan else { return Vec::new() };
-        let instants: Vec<Timestamp> = match times {
-            Times::DailyAt(times) => times.iter().map(|time| resolve(&s.zone, date.to_datetime(*time))).collect(),
-            Times::Every { interval } => {
-                let midnight = resolve(&s.zone, date.to_datetime(Time::MIN));
-                let next = resolve(&s.zone, date.tomorrow().unwrap_or(date).to_datetime(Time::MIN));
-                steps(midnight, *interval).take_while(|at| *at < next).collect()
-            }
-        };
-        let mut occurrences: Vec<Occurrence> =
-            instants.into_iter().map(|at| Occurrence { at, local: s.zone.local(at), date }).collect();
-        occurrences.sort_by_key(|occurrence| occurrence.at);
-        occurrences.dedup_by_key(|occurrence| occurrence.at);
-        occurrences
-    }
-
-    #[test]
-    fn the_occurrences_after_an_instant_are_those_of_the_whole_day_after_it() {
-        fn every(interval: Duration, zone: IanaZone) -> CompiledSchedule {
-            schedule(Times::Every { interval }, zone)
-        }
-        let new_york = zone("America/New_York");
-        let kolkata = zone("Asia/Kolkata");
-        let schedules = [
-            every(1.seconds(), new_york.clone()),
-            every(Duration::from_millis(1500), IanaZone::UTC),
-            every(7.seconds(), kolkata.clone()),
-            every(90.minutes(), new_york.clone()),
-            every(25.hours(), new_york.clone()),
-            every(Duration::MAX, new_york.clone()),
-            schedule(
-                Times::DailyAt(vec![
-                    crate::time!("23:59"),
-                    crate::time!("01:30"),
-                    crate::time!("02:30"),
-                    crate::time!("02:45"),
-                ]),
-                new_york,
-            ),
-            schedule(Times::DailyAt(vec![crate::time!("07:33"), crate::time!("23:10")]), kolkata),
-            every(45.minutes(), IanaZone::UTC),
-        ];
-        // New York's clock changes, a Monday, the first of a month.
-        let dates = ["2026-03-08", "2026-11-01", "2026-11-02", "2026-12-01"].map(date);
-        for s in &schedules {
-            let plans = [own_times(s), DayPlan::Off("holiday".into())];
-            for on in dates {
-                for plan in &plans {
-                    let whole_day = stepped_through_the_day(s, on, plan);
-                    assert_eq!(s.occurrences_on(on, plan), whole_day, "{:?} on {on} ({plan:?})", s.times);
-                    let midnight = jiff::tz::TimeZone::UTC.to_timestamp(on.to_datetime(Time::MIN)).unwrap()
-                        - SignedDuration::from_hours(24);
-                    for (i, minutes) in (0..3 * 24 * 60_i64).step_by(17).enumerate() {
-                        let at = midnight + SignedDuration::from_mins(minutes);
-                        for after in [at, at - SignedDuration::from_nanos(1), at + SignedDuration::from_millis(500)] {
-                            let expected = &whole_day[whole_day.partition_point(|o| o.at <= after)..];
-                            let found: Vec<_> = s.occurrences_after(on, plan, Some(after)).take(3).collect();
-                            let what = format!("{:?} on {on} ({plan:?}) after {after}", s.times);
-                            assert_eq!(found, expected[..expected.len().min(3)], "{what}");
-                            // Counting a day of every(1s) for each instant would take minutes.
-                            if whole_day.len() < 2000 || i % 50 == 0 {
-                                assert_eq!(
-                                    s.occurrences_after(on, plan, Some(after)).count(),
-                                    expected.len(),
-                                    "{what}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // The hash covers the times and the zone, not the rule nor the window.
-    #[test]
-    fn the_times_hash_changes_with_the_times_and_the_zone_and_not_with_a_rule_or_a_window() {
-        use crate::schedule::plan::times_hash;
-        fn never(_date: Date) -> bool {
-            false
-        }
-        let base = schedule(Times::DailyAt(vec![crate::time!("09:00")]), IanaZone::UTC);
-        let mut other_zone = base.clone();
-        other_zone.zone = zone("Asia/Kolkata");
-        let other_time = schedule(Times::DailyAt(vec![crate::time!("09:01")]), IanaZone::UTC);
-        assert_ne!(times_hash(&base), times_hash(&other_zone));
-        assert_ne!(times_hash(&base), times_hash(&other_time));
-        let mut with_a_rule = base.clone();
-        with_a_rule.on = Some(OnRule::new(never));
-        assert_eq!(times_hash(&base), times_hash(&with_a_rule));
-        let mut with_a_window = base.clone();
-        with_a_window.window.start_within = Some(6.hours());
-        with_a_window.window.expire_quietly = true;
-        assert_eq!(times_hash(&base), times_hash(&with_a_window));
-    }
-
-    // The hash reads as the derived `Debug` of the times did when `every` had an optional window,
-    // followed by the weekdays and days of the month schedules had then, now always `None`, so a
-    // schedule's stored hash still matches and a deploy starts no schedule again.
-    #[test]
-    fn the_times_hash_is_written_as_before_windows_and_day_filters_were_removed() {
-        use crate::schedule::plan::times_hash;
-        let daily = schedule(Times::DailyAt(vec![crate::time!("09:00"), crate::time!("17:30")]), IanaZone::UTC);
-        assert_eq!(times_hash(&daily), "DailyAt([09:00:00, 17:30:00])|None|None|UTC");
-        let every = schedule(Times::Every { interval: 10.minutes() }, zone("Asia/Kolkata"));
-        assert_eq!(times_hash(&every), "Every { interval: 600s, window: None }|None|None|Asia/Kolkata");
-    }
-}
+mod tests;

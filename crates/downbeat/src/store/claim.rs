@@ -94,32 +94,33 @@ pub(crate) struct Held {
 }
 
 /// Stores what preparing a run produced: its input, input hash and turn. A run whose new hash is
-/// the same work as another queued run that the same-work rule covers stops being covered, rather than break
-/// the same-work rule's index; both run.
+/// the same work as another queued run that the same-work rule covers stops being covered, rather
+/// than break the same-work rule's index; both run. Returns `Some(joins_queued_work)` with the
+/// updated flag, or `None` when the worker no longer holds the fence.
 pub(crate) async fn prepared(
     pool: &PgPool,
     held: Held,
     input: &Value,
     input_hash: &str,
     turn_key: &str,
-) -> sqlx::Result<bool> {
-    let done = sqlx::query(
+) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(
         "UPDATE downbeat.run r SET input = $3, input_hash = $4, turn_key = $5,
                 joins_queued_work = joins_queued_work AND NOT EXISTS (
                     SELECT 1 FROM downbeat.run o
                      WHERE o.task_name = r.task_name AND o.for_date = r.for_date
                        AND o.input_hash = $4 AND o.calls = 0 AND o.joins_queued_work
                        AND o.finished_at IS NULL AND o.run_id <> r.run_id)
-          WHERE run_id = $1 AND fence = $2",
+          WHERE run_id = $1 AND fence = $2
+        RETURNING joins_queued_work",
     )
     .bind(held.run_id)
     .bind(held.fence)
     .bind(input)
     .bind(input_hash)
     .bind(turn_key)
-    .execute(pool)
-    .await?;
-    Ok(done.rows_affected() == 1)
+    .fetch_optional(pool)
+    .await
 }
 
 /// What recording a function start found.

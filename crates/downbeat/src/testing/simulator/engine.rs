@@ -425,23 +425,41 @@ impl Simulator {
         Created::New { run_id, chain_id }
     }
 
-    /// The begun run of the same work that `new` wakes and joins, as `store::runs::wake_waiting`
-    /// finds it: running, or waiting because it was not ready.
-    fn waiting_for(&self, new: &NewRun) -> Option<usize> {
-        new.turn_key.as_ref().filter(|_| new.wakes_waiting_work)?;
+    /// Finds a begun `not_ready` or running run of the same work, mirroring `store::runs::wake_waiting_for`.
+    fn find_waiting_for(&self, task: &str, for_date: Date, input_hash: &str, turn_key: &str) -> Option<usize> {
         self.active_run_indices.iter().copied().find(|&i| {
             let run = &self.runs[i];
             run.calls > 0
                 && run.status.is_unfinished()
-                && run.turn_key == new.turn_key
-                && run.task == new.task
-                && run.for_date == new.for_date
-                && run.input_hash == new.input_hash
+                && run.turn_key.as_deref() == Some(turn_key)
+                && run.task == task
+                && run.for_date == for_date
+                && run.input_hash.as_deref() == Some(input_hash)
                 && run.joins_queued_work
                 && !run.dry_run
                 && run.expires_at > self.now
                 && (run.status == RunStatus::Running || run.queued_because == Some(QueuedBecause::NotReady))
         })
+    }
+
+    /// Wakes a begun `not_ready` or running run of the same work, mirroring `store::runs::wake_waiting_for`.
+    pub(super) fn wake_waiting_for(&mut self, task: &str, for_date: Date, input_hash: &str, turn_key: &str) {
+        if let Some(idx) = self.find_waiting_for(task, for_date, input_hash, turn_key)
+            && self.runs[idx].status == RunStatus::Queued
+        {
+            self.runs[idx].run_at = self.now;
+        }
+    }
+
+    /// The begun run of the same work that `new` wakes and joins, as `store::runs::wake_waiting`
+    /// finds it: running, or waiting because it was not ready.
+    fn waiting_for(&self, new: &NewRun) -> Option<usize> {
+        let (Some(input_hash), Some(turn_key)) =
+            (new.input_hash.as_deref(), new.turn_key.as_deref().filter(|_| new.wakes_waiting_work))
+        else {
+            return None;
+        };
+        self.find_waiting_for(&new.task, new.for_date, input_hash, turn_key)
     }
 
     /// The queued run of the same work that `new` joins, if any.

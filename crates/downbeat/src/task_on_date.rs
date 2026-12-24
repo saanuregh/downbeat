@@ -166,7 +166,7 @@ fn schedule_on(compiled: &CompiledSchedule, date: Date) -> Vec<String> {
 /// Whether the schedule's `.on` rule lets it run on `date`, and the times one of its `.instead_on`
 /// rules gives the date: `2026-11-09 is one of late_close_days: at 19:45 instead of 16:00`.
 fn day_lines(compiled: &CompiledSchedule, date: Date) -> Result<Vec<String>, String> {
-    if let Some((reason, _)) = own_rules_off(compiled, date)? {
+    if let Some(reason) = own_rules_off(compiled, date)? {
         return Ok(vec![reason]);
     }
     let mut lines: Vec<String> = compiled.on.iter().map(|on| format!("{date} is one of {}", on.name)).collect();

@@ -4,12 +4,12 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::rpc::types::{AuditAction, Done, OverrideRequest, OverrideView, Page, PageRequest};
-use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::json;
 
 use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
-use crate::schedule::plan;
+use crate::schedule::DayTimes;
+use crate::schedule::plan::{self, PlannedDay};
 use crate::store::overrides::{self, OverrideRow};
 use crate::store::{audit, schedules};
 
@@ -61,14 +61,18 @@ pub(crate) async fn effects(ops: &Operations, date: Date, schedules: &[String]) 
         }
     }
     let names: Vec<&str> = chosen.iter().map(|schedule| schedule.name.as_str()).collect();
-    let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
-    let now = Timestamp::now();
+    let (overrides, now) =
+        tokio::try_join!(overrides::in_range(&ops.pool, &names, date, date), crate::store::database_now(&ops.pool))?;
     let mut effects = Vec::new();
     for schedule in chosen {
         let name = schedule.name.as_str();
-        let (plan, _) = plan::plan_for(&ops.registry, schedule, &overrides, date).map_err(Error::RuleFailed)?;
-        let all = schedule.occurrences_on(date, &plan).len();
-        let left = schedule.occurrences_after(date, &plan, Some(now)).count();
+        let (all, left) = match plan::plan_day(&ops.registry, schedule, &overrides, date).map_err(Error::RuleFailed)? {
+            PlannedDay::Runs { times, .. } => {
+                let day_times = DayTimes::new(&schedule.zone, date, &times);
+                (day_times.len(), day_times.count_after(now))
+            }
+            PlannedDay::Off { .. } => (0, 0),
+        };
         let stops = match (left, all) {
             (0, _) => {
                 effects.push(format!("{name} has nothing left to run on {date}."));

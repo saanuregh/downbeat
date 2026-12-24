@@ -12,7 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::Value;
@@ -41,7 +41,7 @@ use crate::task::Failure;
 #[allow(clippy::result_large_err)] // Once per run; boxing the decision would only add noise.
 pub(crate) async fn prepare(
     context: &WorkerContext,
-    run: &RunRow,
+    run: &mut RunRow,
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
     lease: &mut Lease,
@@ -95,8 +95,15 @@ pub(crate) async fn prepare(
         let held = Held { run_id: run.run_id, fence: run.fence };
         let storing = claim::prepared(&context.pool, held, &prepared.input, &prepared.input_hash, &turn);
         match answered(ANSWER_WITHIN, storing).await {
-            Ok(true) => {}
-            Ok(false) => return Err(Decision::Nothing),
+            Ok(Some(joins_queued_work)) => {
+                // Keep the in-memory row in sync with Postgres so `not_ready_rule` never parks a
+                // run whose `joins_queued_work` was cleared or whose `input_hash` was just computed.
+                run.input = Some(prepared.input.clone());
+                run.input_hash = Some(prepared.input_hash.clone());
+                run.turn_key = Some(turn.clone());
+                run.joins_queued_work = joins_queued_work;
+            }
+            Ok(None) => return Err(Decision::Nothing),
             Err(error) => return Err(Decision::database(error)),
         }
     }
@@ -258,9 +265,9 @@ async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver
 }
 
 /// Checks the latest start (the entry's `start_by`, or its `finish_by` less the call's timeout and
-/// time to stop) again before another call of a
-/// run that has begun, which is not prepared again, because no call of a run may start after that
-/// time. Skipped when the run or its chain ignores conditions, as preparing skips the window.
+/// time to stop) and `.unless_already_done()` again before another call of a run that has begun,
+/// which is not prepared again. Skipped when the run or its chain ignores conditions (window) or
+/// the run itself ignores conditions (`.unless_already_done()`).
 #[allow(clippy::result_large_err)] // As for `prepare`.
 pub(crate) async fn check_latest_start_again(
     context: &WorkerContext,
@@ -272,34 +279,44 @@ pub(crate) async fn check_latest_start_again(
     clock: DbClock,
 ) -> Result<(), Decision> {
     let has_latest_start = task.spec.start_by.is_some() || task.spec.finish_by.is_some();
-    if !has_latest_start || run.ignore_conditions || chain_ignores_conditions {
-        return Ok(());
+    if has_latest_start && !run.ignore_conditions && !chain_ignores_conditions {
+        let now = clock.now();
+        let deadline = Limits::of(run, task, &context.registry).deadline;
+        let (registry, input) = (Arc::clone(&context.registry), input.clone());
+        let (name, for_date, timeout) = (run.task_name.clone(), run.for_date, run.timeout_override());
+        let what = format!("checking the latest start of a run of {name}");
+        let checking = move || {
+            let task = registry.task(&name).expect("the task this run is of");
+            conditions::check_latest_start(&registry, task, for_date, &input, timeout, now)
+        };
+        let checked = match in_worker(&what, lease, deadline, &context.shutdown.stop_running, checking).await {
+            Ok(checked) => checked,
+            Err(unfinished) => {
+                let facts = super::CallFacts::new(context, task, run, now, clock.now());
+                return Err(cut_short(context, run, &facts, unfinished));
+            }
+        };
+        match checked {
+            Ok(Some(reason)) => {
+                let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
+                return Err(Decision::End(Ending::expired(reason, quietly)));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let facts = super::CallFacts::new(context, task, run, now, clock.now());
+                return Err(facts.date_rule_failed(&error));
+            }
+        }
     }
-    let now = clock.now();
-    let deadline = Limits::of(run, task, &context.registry).deadline;
-    let (registry, input) = (Arc::clone(&context.registry), input.clone());
-    let (name, for_date, timeout) = (run.task_name.clone(), run.for_date, run.timeout_override());
-    let what = format!("checking the latest start of a run of {name}");
-    let checking = move || {
-        let task = registry.task(&name).expect("the task this run is of");
-        conditions::check_latest_start(&registry, task, for_date, &input, timeout, now)
-    };
-    let checked = match in_worker(&what, lease, deadline, &context.shutdown.stop_running, checking).await {
-        Ok(checked) => checked,
-        Err(unfinished) => {
-            let facts = super::CallFacts::new(context, task, run, now, clock.now());
-            return Err(cut_short(context, run, &facts, unfinished));
-        }
-    };
-    match checked {
-        Ok(Some(reason)) => {
-            let quietly = context.registry.expires_quietly(&run.task_name, run.schedule.as_deref());
-            Err(Decision::End(Ending::expired(reason, quietly)))
-        }
-        Ok(None) => Ok(()),
-        Err(error) => {
-            let facts = super::CallFacts::new(context, task, run, now, clock.now());
-            Err(facts.date_rule_failed(&error))
+    if !run.ignore_conditions
+        && run.started_by == StartedBy::Schedule
+        && conditions::unless_already_done(&context.registry, run.schedule.as_deref())
+        && let Some(hash) = run.input_hash.as_deref()
+    {
+        let checking = history::done_for(&context.pool, &run.task_name, hash, run.for_date);
+        if let Some(by) = answered(ANSWER_WITHIN, checking).await.map_err(Decision::database)? {
+            return Err(Decision::End(Ending::skipped(SkippedBecause::AlreadyDone, reasons::already_done(by))));
         }
     }
+    Ok(())
 }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use sqlx::{Acquire, PgConnection, PgPool};
+use tokio_util::sync::CancellationToken;
 
 use super::decisions::{Decisions, Question};
 use crate::registry::Registry;
@@ -22,11 +23,10 @@ use crate::store::runs::{self, Created, NewRun, TakenFrom};
 use crate::store::schedules::NoRunBecause;
 use crate::store::{history, pauses, schedules};
 
-/// Records that this server has the definition's schedules ([`schedules::register`]).
+/// Records that this server has the definition's schedules ([`schedules::register`]). Always runs
+/// even when the definition has zero schedules so the `gone` CTE still clears `next_due_at` when
+/// the last schedule is removed.
 pub(crate) async fn register(pool: &PgPool, registry: &Registry, build: &str, refresh_due: bool) -> sqlx::Result<()> {
-    if registry.schedules.is_empty() {
-        return Ok(());
-    }
     let mut names = Vec::with_capacity(registry.schedules.len());
     let mut hashes = Vec::with_capacity(registry.schedules.len());
     let mut is_off = Vec::with_capacity(registry.schedules.len());
@@ -42,17 +42,21 @@ pub(crate) async fn register(pool: &PgPool, registry: &Registry, build: &str, re
 const BATCH: i64 = 50;
 
 /// Fires every schedule due when the pass began once, a batch at a time, until a batch comes back
-/// short. A schedule that falls due again during the pass, as one every second does when the pass
-/// takes longer, waits for the next pass, so a pass always ends.
+/// short or shutdown is requested. A schedule that falls due again during the pass, as one every
+/// second does when the pass takes longer, waits for the next pass, so a pass always ends.
 pub(crate) async fn fire_due(
     pool: &PgPool,
     registry: &Arc<Registry>,
     decisions: &Decisions,
     build: &str,
+    stop: &CancellationToken,
 ) -> sqlx::Result<()> {
+    if registry.schedules.is_empty() {
+        return Ok(());
+    }
     let names: Vec<String> = registry.schedules.keys().cloned().collect();
     let began = crate::store::database_now(pool).await?;
-    while fire_batch(pool, registry, decisions, &names, began, build).await? == BATCH {}
+    while !stop.is_cancelled() && fire_batch(pool, registry, decisions, &names, began, build).await? == BATCH {}
     Ok(())
 }
 
@@ -162,6 +166,21 @@ async fn create_run(
     if schedule.unless_already_done {
         let done = history::done_for(&mut *connection, schedule.task, &work.hash, *for_date).await;
         if let Some(by) = done.map_err(|error| error.to_string())? {
+            // Wake any parked `not_ready` run for the same work so it does not stay stranded until
+            // expiry; a scheduled run from an `.unless_already_done()` schedule will then end as
+            // `already_done` on claim rather than re-running.
+            if task.spec.limits.if_not_ready_wait_for_next_scheduled_time() {
+                let turn_key = crate::starting::turn_key(
+                    schedule.task,
+                    &task.spec.limits,
+                    *for_date,
+                    &work.hash,
+                    work.turn_value.as_deref(),
+                );
+                runs::wake_waiting_for(connection, schedule.task, *for_date, &work.hash, &turn_key)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
             return schedules::record_no_run(connection, &schedule.name, occurrence.at, by, NoRunBecause::AlreadyDone)
                 .await
                 .map_err(|error| error.to_string());

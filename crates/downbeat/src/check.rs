@@ -8,7 +8,7 @@ use serde_json::Value;
 use jiff::Timestamp;
 use jiff::civil::Date;
 
-use crate::dates::CallAt;
+use crate::conditions::{self, Fate};
 use crate::definition::Definition;
 use crate::evaluate::NotEvaluated;
 use crate::reasons;
@@ -73,11 +73,9 @@ pub(crate) fn schedules<S>(definition: Definition<S>, n: usize) -> Result<ExitCo
             continue;
         }
         match plan::next_runs(&registry, schedule, &[], now, n) {
-            Ok(runs) if runs.is_empty() && n > 0 => println!(
-                "  none soon: no run in the next {} occurrences or {} days",
-                plan::MOST_OCCURRENCES_AHEAD,
-                plan::MOST_DAYS_AHEAD
-            ),
+            Ok(runs) if runs.is_empty() && n > 0 => {
+                println!("  none soon: no run in the next {} days", plan::MOST_DAYS_AHEAD);
+            }
             Ok(runs) => {
                 for (occurrence, for_date) in runs {
                     let local = occurrence.local();
@@ -155,25 +153,16 @@ fn stopped_by_task_rules(
     date: Date,
     input: &Value,
 ) -> Option<Outcome<Value>> {
-    let now = Timestamp::now();
-    let rule_failed = |error: String| Some(Outcome::Failed(reasons::date_rule_failed(&error)));
-    match task.date_off_by(date, Some(input)) {
-        Err(error) => return rule_failed(error),
-        Ok(Some(rule)) => return Some(Outcome::Skipped(reasons::date_off(date, rule))),
-        Ok(None) => {}
-    }
-    let window = match task.window(date, Some(input), &registry.zone) {
-        Ok(window) => window,
-        Err(error) => return rule_failed(error),
-    };
-    match window.call_at(now, registry.longest_call(task, None)) {
-        CallAt::PastLatestStart(latest) => {
-            return Some(Outcome::Failed(reasons::past_latest_start(date, &latest, &registry.zone)));
-        }
-        CallAt::NotReadyUntil(not_before) => {
-            return Some(Outcome::NotReady(reasons::waiting_for_date(date, &not_before, &registry.zone)));
-        }
-        CallAt::Go => {}
+    if let Err(fate) = conditions::check_date_and_window(registry, task, date, input, None, Timestamp::now()) {
+        return Some(match fate {
+            Fate::Skipped { reason, .. } => Outcome::Skipped(reason),
+            Fate::Expired { reason } => Outcome::Failed(reason),
+            Fate::WaitsUntil { reason, .. } => Outcome::NotReady(reason),
+            Fate::DateRuleFailed(error) => Outcome::Failed(reasons::date_rule_failed(&error)),
+            Fate::Go | Fate::WaitsForTasks { .. } | Fate::BadInput(_) | Fate::Panicked(_) => {
+                unreachable!("check_date_and_window returns only date/window fates")
+            }
+        });
     }
     let rule = task.spec.accepts.as_ref()?;
     match crate::evaluate::accepts(task, input) {

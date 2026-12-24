@@ -110,7 +110,9 @@ impl Decisions {
         now: Timestamp,
     ) -> Vec<(String, Timestamp, Fired)> {
         let deadline = Instant::now() + self.within;
-        // Every schedule is asked before any answer is awaited, so they share the wait.
+        // Pure rule-free schedules (no `.on`, `.instead_on`, schedule `.start_by`/`.finish_by`, or
+        // task `.dates`) run inline without touching the blocking thread pool. Schedules with
+        // product rules are all spawned before any answer is awaited so they share the wait.
         let asked: Vec<(String, Question, Result<Asked, Fired>)> = due
             .into_iter()
             .map(|(name, question)| {
@@ -123,17 +125,31 @@ impl Decisions {
                         Err(fired)
                     }
                     Some(earlier) if earlier.question.is_answered_as(&question) => Ok(earlier),
-                    _ => Ok(Asked::ask(registry, &name, question.clone(), now)),
+                    _ => match registry.schedules.get(&name) {
+                        Some(schedule) if !schedule.has_rules(registry) => Err(firing::fire(
+                            registry,
+                            schedule,
+                            &question.overrides,
+                            question.paused,
+                            question.watermark,
+                            now,
+                        )),
+                        _ => Ok(Asked::ask(registry, &name, question.clone(), now)),
+                    },
                 };
                 (name, question, asked)
             })
             .collect();
         let mut decided = Vec::with_capacity(asked.len());
         for (name, question, asked) in asked {
+            let quiet = registry
+                .schedules
+                .get(&name)
+                .is_some_and(|schedule| registry.expires_quietly(schedule.task, Some(&schedule.name)));
             let fired = match asked {
                 Err(fired) => fired,
                 Ok(mut asked) => match tokio::time::timeout_at(deadline, &mut asked.answer).await {
-                    Ok(Ok(fired)) => fired.settled_by(now, question.paused),
+                    Ok(Ok(fired)) => fired.settled_by(now, question.paused, quiet),
                     Ok(Err(panicked)) => Fired::could_not_fire(question.watermark, now, panicked.to_string()),
                     Err(_) => {
                         let fired = asked.no_answer(&question, now);
@@ -312,5 +328,47 @@ mod tests {
         answered(&decisions).await;
         let paused = ask(&decisions, &registry, name, now, true).await;
         assert_eq!((paused.run, paused.failed), (None, None), "paused since, so it makes no run");
+    }
+
+    #[tokio::test]
+    async fn rule_free_schedules_decide_inline_and_expired_late_answers_drop_into_dropped() {
+        static HELD_EVERY: AtomicBool = AtomicBool::new(true);
+        fn held_every(_: Date) -> bool {
+            while HELD_EVERY.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            true
+        }
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(crate::schedule::every(Duration::from_secs(60)).label("plain"));
+        });
+        assert!(!schedule.has_rules(&registry));
+        let (registry, name) = (Arc::new(registry), schedule.name.as_str());
+        let decisions = Decisions { within: WITHIN, late: Mutex::default() };
+        let now = utc(2026, 6, 2, 9, 0, 0);
+        let question = Question { watermark: now - SignedDuration::from_secs(30), paused: false, overrides: vec![] };
+        let fired = decisions.decide(&registry, vec![(name.to_owned(), question)], now).await.remove(0).2;
+        assert_eq!(fired.run.as_ref().map(|run| run.occurrence.at), Some(now));
+        assert!(decisions.late().is_empty());
+
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(crate::schedule::every(Duration::from_secs(60)).label("slow").on(held_every));
+        });
+        assert!(schedule.has_rules(&registry));
+        let (registry, name) = (Arc::new(registry), schedule.name.as_str());
+        let decisions = Decisions { within: WITHIN, late: Mutex::default() };
+        let held = Release(&HELD_EVERY);
+        let watermark = now - SignedDuration::from_secs(30);
+        let question = Question { watermark, paused: false, overrides: vec![] };
+        assert!(
+            decisions.decide(&registry, vec![(name.to_owned(), question.clone())], now).await[0].2.failed.is_some()
+        );
+        drop(held);
+        answered(&decisions).await;
+        let late_now = now + SignedDuration::from_secs(65);
+        let settled = decisions.decide(&registry, vec![(name.to_owned(), question)], late_now).await.remove(0).2;
+        assert_eq!(settled.run, None, "expired 09:00 run must not be inserted at 09:01:05");
+        assert_eq!(settled.dropped.as_ref().map(|d| (d.count, d.first, d.last)), Some((1, now, now)));
+        assert_eq!(settled.watermark, now, "watermark stays before 09:01 so next tick catches up on 09:01");
     }
 }

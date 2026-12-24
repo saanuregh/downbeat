@@ -20,7 +20,7 @@ use crate::task::Limits;
 
 mod same_work;
 use same_work::wake_waiting;
-pub(crate) use same_work::{begun_for_same_work, queued_for_same_work, wake_parked_for};
+pub(crate) use same_work::{begun_for_same_work, queued_for_same_work, wake_parked_for, wake_waiting_for};
 
 /// A run, as stored. Its flags mirror the table's columns.
 #[derive(Debug, Clone, FromRow)]
@@ -213,6 +213,12 @@ impl Created {
     pub(crate) fn run_id(&self) -> Uuid {
         match self {
             Created::New { run_id, .. } | Created::Joined { run_id, .. } => *run_id,
+        }
+    }
+
+    pub(crate) fn chain_id(&self) -> Uuid {
+        match self {
+            Created::New { chain_id, .. } | Created::Joined { chain_id, .. } => *chain_id,
         }
     }
 }
