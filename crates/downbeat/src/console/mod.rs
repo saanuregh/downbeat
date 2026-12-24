@@ -15,6 +15,7 @@ mod components;
 mod config;
 pub(crate) mod forms;
 mod layout;
+mod oidc;
 mod pages;
 mod provider_http;
 mod refresh;
@@ -65,7 +66,7 @@ pub(crate) enum Access {
         csrf_token: String,
     },
     /// `DOWNBEAT_CONSOLE_URL`: people sign in through the identity provider.
-    SignIn(Box<sign_in::Provider>),
+    SignIn(Box<oidc::Provider>),
 }
 
 /// What every console request shares, in axum's router state.
@@ -81,7 +82,7 @@ pub(crate) struct Console {
 /// provider, and returns the console as an axum [`Router`] to merge.
 pub(crate) async fn service(config: Option<Config>, operations: Operations, zone: IanaZone) -> Result<Router, Error> {
     let access = match config {
-        Some(config) => Access::SignIn(Box::new(sign_in::Provider::discover(config).await?)),
+        Some(config) => Access::SignIn(Box::new(oidc::Provider::discover(config).await?)),
         None => Access::Local { csrf_token: session::random_token() },
     };
     Ok(router(Arc::new(Console { operations, zone, access })))
@@ -111,17 +112,15 @@ fn router(state: Arc<Console>) -> Router {
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
      form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-/// Wraps every request the console answers: sets the security headers and defaults `Cache-Control`
-/// to `no-store` (preserving `immutable` on this build's `/assets/*`).
+/// Wraps every request the console answers: adds console-specific security headers (the listener
+/// layer in `server/http.rs` adds `X-Content-Type-Options: nosniff` and default
+/// `Cache-Control: no-store` across all routes).
 async fn security(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CONTENT_SECURITY_POLICY));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
-    if !headers.contains_key(header::CACHE_CONTROL) {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
     response
 }
 

@@ -1,7 +1,7 @@
 // Refreshes the page's live section as often as the sidebar's choice says, which it keeps in a cookie
 // for the server to show again, and says under the choice when the page is from.
 (() => {
-  // How soon to look again when the page is hidden or text on it is selected.
+  // How soon to look again while text on the page is selected.
   const HELD_MS = 5000;
   const TIMEOUT_MS = 30000;
   const YEAR_S = 31536000;
@@ -9,12 +9,14 @@
   const REDIRECT_HEADER = "X-Downbeat-Redirect";
   const PAUSED = "Paused while text is selected";
   const OFFLINE = "Not updating, trying again";
+  const GONE = "No longer found";
   const NOTHING_LIVE = "This page does not refresh";
 
   const choice = document.querySelector("select[data-refresh]");
   const said = document.querySelector("[data-refresh-said]");
   let section = document.querySelector("section[data-live-url]");
   let timer = null;
+  let stopped = false;
   // Counts the choices made, so an answer asked for under an earlier one is dropped.
   let round = 0;
 
@@ -80,6 +82,10 @@
         window.location.assign(redirect);
         return "";
       }
+      if (response.status === 404) {
+        stopped = true;
+        return GONE;
+      }
       if (!response.ok) return OFFLINE;
       const doc = new DOMParser().parseFromString(await response.text(), "text/html");
       if (mine !== round) return "";
@@ -100,14 +106,11 @@
 
   async function tick(mine) {
     clearTimeout(timer);
-    if (document.hidden) {
-      schedule(HELD_MS);
-      return;
-    }
+    if (stopped || document.hidden) return;
     const now = selected(section) ? PAUSED : await refresh(mine);
     if (mine !== round) return;
     said.textContent = now;
-    schedule(now === PAUSED ? HELD_MS : every());
+    if (!stopped && !document.hidden) schedule(now === PAUSED ? HELD_MS : every());
   }
 
   function schedule(delay) {
@@ -118,18 +121,25 @@
 
   function start() {
     round += 1;
+    stopped = false;
     clearTimeout(timer);
     if (every() === 0) said.textContent = "";
     else if (!section) said.textContent = NOTHING_LIVE;
-    else schedule(every());
+    else if (!document.hidden) schedule(every());
   }
+
+  document.addEventListener("visibilitychange", () => {
+    round += 1;
+    clearTimeout(timer);
+    if (!document.hidden && !stopped && every() > 0 && section) tick(round);
+  });
 
   choice.addEventListener("change", () => {
     const secure = window.location.protocol === "https:" ? "; secure" : "";
     document.cookie = `${choice.dataset.refresh}=${choice.value}; path=/; max-age=${YEAR_S}; samesite=lax${secure}`;
     start();
     // The page may be old by now, so a new choice brings it up to date at once.
-    if (every() > 0 && section) tick(round);
+    if (every() > 0 && section && !document.hidden) tick(round);
   });
 
   if (every() > 0 && section) said.textContent = updated();

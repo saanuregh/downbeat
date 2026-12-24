@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::console::components::{
     Clock, csrf_field, data_table, duration, heading, live, path_segment, status_badge, took,
 };
-use crate::console::session::{Session, random_token};
+use crate::console::session::Session;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::runs;
 use crate::reasons;
@@ -283,9 +283,6 @@ fn run_actions(session: &Session, view: &RunView) -> Html {
                 @for (href, label, class, action) in buttons {
                     form.inline method="post" action=(href) {
                         (csrf_field(session))
-                        @if action == "restart" {
-                            input type="hidden" name=(actions::RESTART_KEY) value=(random_token());
-                        }
                         button class=[class] id=(action) data-test=(action) { (label) }
                     }
                 }

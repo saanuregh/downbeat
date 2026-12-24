@@ -25,13 +25,16 @@ struct Settings {
     session_absolute_hours: Option<u64>,
 }
 
+/// Maximum lifetime for stateless console sessions (72 hours), since cookies cannot be revoked
+/// before expiry without server-side session storage.
+const MAX_SESSION_HOURS: u64 = 72;
+
 impl Settings {
     fn read() -> Result<Settings, Error> {
         let text = |variable| env::text(variable).map_err(Error::Refused);
-        // A session lasts from an hour to a year.
         let hours = |variable| {
-            env::parsed(variable, "a whole number of hours from 1 to 8760", |text| {
-                text.parse().ok().filter(|hours| (1..=8760).contains(hours))
+            env::parsed(variable, "a whole number of hours from 1 to 72", |text| {
+                text.parse().ok().filter(|hours| (1..=MAX_SESSION_HOURS).contains(hours))
             })
             .map_err(Error::Refused)
         };
@@ -86,6 +89,12 @@ pub(crate) struct SignIn {
 const COOKIE_KEY_BYTES: usize = 64;
 
 impl Config {
+    /// The console's origin (`scheme://host[:port]`) for `Origin` header checks on POST requests.
+    pub(crate) fn public_origin(&self) -> String {
+        url::Url::parse(&self.public_url)
+            .map_or_else(|_| self.public_url.clone(), |parsed| parsed.origin().ascii_serialization())
+    }
+
     /// The console's settings from the environment, or `None` when `DOWNBEAT_CONSOLE_URL` is not
     /// set and the console is off. A console setting given without it is refused.
     pub(crate) fn from_env() -> Result<Option<Config>, Error> {

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,6 +16,7 @@ use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::env;
@@ -34,6 +35,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than the 60 seconds common proxies and load balancers keep an idle connection, so it is
 /// the proxy that closes it and never sends a request on one the server is closing.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// Cap on concurrent accepted TCP connections so an unauthenticated flood cannot exhaust tasks or
+/// file descriptors; excess connections wait in the kernel listen backlog.
+const MAX_CONNECTIONS: usize = 256;
+
+/// How long graceful shutdown waits for in-flight HTTP connections to drain before returning.
+const SHUTDOWN_DRAIN: Duration = Duration::from_secs(15);
 
 /// Where the server listens, and who may call its RPC.
 #[derive(Debug, Clone)]
@@ -125,30 +133,62 @@ pub(crate) async fn serve(
         let port = listen.port();
         protected = protected.layer(middleware::from_fn(move |request, next| local_host_guard(port, request, next)));
     }
-    let app = with_request_timeout(health.merge(protected), REQUEST_TIMEOUT);
-    serve_until(listener, app, HEADER_READ_TIMEOUT, stop).await;
+    let app = with_request_timeout(health.merge(protected), REQUEST_TIMEOUT)
+        .layer(middleware::from_fn(default_security_headers));
+    serve_until(listener, app, HEADER_READ_TIMEOUT, SHUTDOWN_DRAIN, stop).await;
     Ok(())
 }
 
-/// Serves `app` on `listener` as `axum::serve` does, until `stop`, then waits for the requests in
-/// flight. Unlike `axum::serve`, a connection that does not send a request's headers within
-/// `header_read_timeout` is closed, so slow or idle connections cannot hold the listener's sockets.
-async fn serve_until(listener: TcpListener, app: Router, header_read_timeout: Duration, stop: CancellationToken) {
+/// Sets `X-Content-Type-Options: nosniff` and defaults `Cache-Control` to `no-store` across `/rpc`,
+/// `/healthz`, `/readyz`, and console responses (preserving `immutable` on `/assets/*`).
+async fn default_security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+/// Serves `app` on `listener` as `axum::serve` does, until `stop`, then waits up to `shutdown_drain`
+/// for in-flight connections to close. Caps concurrency at [`MAX_CONNECTIONS`] and closes
+/// connections whose headers stall past `header_read_timeout`.
+async fn serve_until(
+    listener: TcpListener,
+    app: Router,
+    header_read_timeout: Duration,
+    shutdown_drain: Duration,
+    stop: CancellationToken,
+) {
     // Every connection holds a receiver; once all are dropped, every connection has closed.
     let (closed_tx, closed_rx) = tokio::sync::watch::channel(());
+    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
+        let permit = tokio::select! {
+            acquired = Arc::clone(&permits).acquire_owned() => match acquired {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+            () = stop.cancelled() => break,
+        };
         let stream = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
                 Err(error) => {
+                    drop(permit);
                     wait_after_accept_error(error).await;
                     continue;
                 }
             },
-            () = stop.cancelled() => break,
+            () = stop.cancelled() => {
+                drop(permit);
+                break;
+            }
         };
         let (app, stop, closed) = (app.clone(), stop.clone(), closed_rx.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             // HTTP/1 only: HTTP/2 has no such timeout, and would turn on with a product's own features.
             let mut builder = Builder::new(TokioExecutor::new()).http1_only();
             builder.http1().timer(TokioTimer::new()).header_read_timeout(header_read_timeout);
@@ -167,7 +207,9 @@ async fn serve_until(listener: TcpListener, app: Router, header_read_timeout: Du
     }
     drop(listener);
     drop(closed_rx);
-    closed_tx.closed().await;
+    if tokio::time::timeout(shutdown_drain, closed_tx.closed()).await.is_err() {
+        tracing::warn!(seconds = shutdown_drain.as_secs(), "HTTP connections did not drain before shutdown limit");
+    }
 }
 
 fn log_connection_end(served: Result<(), Box<dyn std::error::Error + Send + Sync>>) {
@@ -230,12 +272,25 @@ fn came_through_a_proxy(headers: &axum::http::HeaderMap) -> bool {
 
 /// Whether `host`, a request's `Host` header, names this machine on `port`. In `DOWNBEAT_LOCAL` mode
 /// everyone is the stand-in person and the local RPC key is public, so a page elsewhere must not
-/// reach this server by pointing its own name at this machine (DNS rebinding).
+/// reach this server by pointing its own name at this machine (DNS rebinding). An omitted port
+/// implies HTTP's default port 80 (RFC 9110 §7.2).
 fn is_this_machine(host: &str, port: u16) -> bool {
-    let Some((name, raw_port)) = host.rsplit_once(':') else {
-        return false;
+    let (name, given_port) = if let Some(rest) = host.strip_prefix('[') {
+        let Some((ipv6, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if ipv6 != "::1" {
+            return false;
+        }
+        let parsed =
+            if tail.is_empty() { Some(80) } else { tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()) };
+        ("[::1]", parsed)
+    } else if let Some((name, raw_port)) = host.rsplit_once(':') {
+        (name, raw_port.parse::<u16>().ok())
+    } else {
+        (host, Some(80))
     };
-    if raw_port.parse::<u16>().ok() != Some(port) {
+    if given_port != Some(port) {
         return false;
     }
     name == "127.0.0.1" || name == "[::1]" || name.eq_ignore_ascii_case("localhost")
@@ -258,9 +313,15 @@ mod tests {
         for host in ["127.0.0.1:7400", "localhost:7400", "LOCALHOST:7400", "[::1]:7400"] {
             assert!(is_this_machine(host, 7400), "{host}");
         }
-        for host in ["attacker.example", "127.0.0.1", "localhost:7401", "[::1]:74000", "localhost:74000", ""] {
+        for host in ["127.0.0.1", "localhost", "LOCALHOST", "[::1]", "localhost:80", "[::1]:80"] {
+            assert!(is_this_machine(host, 80), "{host} on port 80");
+        }
+        for host in
+            ["attacker.example", "127.0.0.1", "localhost:7401", "[::1]:74000", "localhost:74000", "[::2]:80", ""]
+        {
             assert!(!is_this_machine(host, 7400), "{host}");
         }
+        assert!(!is_this_machine("attacker.example", 80));
     }
 
     #[tokio::test]
@@ -286,7 +347,13 @@ mod tests {
             ),
             Duration::from_millis(50),
         );
-        let server = tokio::spawn(serve_until(listener, app, Duration::from_secs(10), CancellationToken::new()));
+        let server = tokio::spawn(serve_until(
+            listener,
+            app,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            CancellationToken::new(),
+        ));
 
         let fast = get_raw(addr, "/fast").await;
         assert!(fast.starts_with("HTTP/1.1 200 OK\r\n"), "{fast}");
@@ -306,7 +373,13 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new().route("/", get(|| async { "ok" }));
-        let server = tokio::spawn(serve_until(listener, app, Duration::from_millis(200), CancellationToken::new()));
+        let server = tokio::spawn(serve_until(
+            listener,
+            app,
+            Duration::from_millis(200),
+            Duration::from_secs(1),
+            CancellationToken::new(),
+        ));
 
         let mut slow = tokio::net::TcpStream::connect(addr).await.unwrap();
         slow.write_all(b"GET / HTTP/1.1\r\nHost: here\r\n").await.unwrap();
@@ -315,5 +388,29 @@ mod tests {
         assert!(closed.is_ok(), "the server closes a connection whose headers stop coming");
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_waiting_after_drain_timeout_when_a_request_hangs() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let app = Router::new().route(
+            "/hang",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                "late"
+            }),
+        );
+        let server =
+            tokio::spawn(serve_until(listener, app, Duration::from_secs(10), Duration::from_millis(100), stop.clone()));
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET /hang HTTP/1.1\r\nHost: here\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        stop.cancel();
+
+        let ended = tokio::time::timeout(Duration::from_secs(2), server).await;
+        assert!(ended.is_ok(), "serve_until returns promptly after shutdown_drain elapses");
     }
 }

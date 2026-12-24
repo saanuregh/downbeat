@@ -40,6 +40,7 @@ pub(crate) const LOCAL_EMAIL: &str = "local@localhost";
 
 const PARTIAL_HEADER: HeaderName = HeaderName::from_static("x-downbeat-partial");
 const REDIRECT_HEADER: HeaderName = HeaderName::from_static("x-downbeat-redirect");
+const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
 /// Who is signed in, for the page being answered.
 #[derive(Debug, Clone)]
@@ -168,11 +169,60 @@ pub(super) fn send_header(config: &Config, session: &SessionCookie) -> HeaderVal
     seal_header(config, SESSION, session, max_age)
 }
 
+/// Defense-in-depth same-origin check on state-changing console requests (beside the CSRF token).
+/// Modern browsers send `Sec-Fetch-Site` and/or `Origin` on POSTs; non-browser clients that omit
+/// both still pass through to the mandatory CSRF token check.
+fn same_origin_post(headers: &HeaderMap, expected_origin: Option<&str>) -> bool {
+    if let Some(site) = headers.get(&SEC_FETCH_SITE) {
+        let Ok(site) = site.to_str() else {
+            return false;
+        };
+        if !matches!(site, "same-origin" | "none") {
+            return false;
+        }
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let Ok(origin) = origin.to_str() else {
+            return false;
+        };
+        let Some(expected) = expected_origin else {
+            return false;
+        };
+        if !origin.eq_ignore_ascii_case(expected) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The expected `Origin` header for a request to `console`: the configured public URL in OIDC mode,
+/// or the normalized `http://<Host>` origin in `DOWNBEAT_LOCAL` mode (where `local_host_guard` has
+/// validated `Host`, normalizing default port `:80` to match RFC 6454 `Origin`).
+fn expected_origin(console: &Console, headers: &HeaderMap) -> Option<String> {
+    match &console.access {
+        Access::SignIn(provider) => Some(provider.config().public_origin()),
+        Access::Local { .. } => headers.get(header::HOST).and_then(|value| value.to_str().ok()).map(|host| {
+            let raw = format!("http://{host}");
+            url::Url::parse(&raw).map_or(raw, |parsed| parsed.origin().ascii_serialization())
+        }),
+    }
+}
+
+/// Refuses cross-site POSTs with `403 Forbidden` when `Sec-Fetch-Site` or `Origin` fails.
+pub(super) fn check_same_origin(console: &Console, headers: &HeaderMap) -> Result<(), Response> {
+    let origin = expected_origin(console, headers);
+    if same_origin_post(headers, origin.as_deref()) {
+        Ok(())
+    } else {
+        Err((StatusCode::FORBIDDEN, "cross-site form submissions are not allowed").into_response())
+    }
+}
+
 /// Wraps every console page: finds who is signed in, or sends the browser to sign in and come
-/// back (through `X-Downbeat-Redirect` for a live refresh); refuses a POST without the session's
-/// CSRF token (parsing [`Fields`] once and attaching it to extensions); and sends the session
-/// again on full requests when its `last_used_at` is a minute old, so the idle limit counts from
-/// the last human use rather than background live refreshes.
+/// back (through `X-Downbeat-Redirect` for a live refresh); refuses a POST without same-origin
+/// headers (when sent) or the session's CSRF token (parsing [`Fields`] once and attaching it to
+/// extensions); and sends the session again on full requests when its `last_used_at` is a minute
+/// old, so the idle limit counts from the last human use rather than background live refreshes.
 pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Request, next: Next) -> Response {
     let (session, renewed_cookie) = match &console.access {
         Access::Local { csrf_token } => {
@@ -196,6 +246,9 @@ pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Requ
 
     let (mut parts, mut body) = request.into_parts();
     if parts.method != Method::GET && parts.method != Method::HEAD {
+        if let Err(response) = check_same_origin(&console, &parts.headers) {
+            return response;
+        }
         let fields = match Fields::read(body).await {
             Ok(fields) => fields,
             Err(rejection) => return rejection.into_response(),
@@ -249,4 +302,32 @@ fn sign_in_address(method: &Method, uri: &Uri) -> String {
     };
     let back: String = url::form_urlencoded::byte_serialize(here.as_bytes()).collect();
     format!("/auth/sign-in?return={back}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_origin_post_checks_sec_fetch_site_and_origin() {
+        let mut headers = HeaderMap::new();
+        assert!(same_origin_post(&headers, Some("https://console.example.com")), "clients without fetch metadata pass");
+
+        headers.insert(SEC_FETCH_SITE, HeaderValue::from_static("same-origin"));
+        headers.insert(header::ORIGIN, HeaderValue::from_static("https://console.example.com"));
+        assert!(same_origin_post(&headers, Some("https://console.example.com")));
+
+        headers.insert(SEC_FETCH_SITE, HeaderValue::from_static("cross-site"));
+        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
+
+        headers.insert(SEC_FETCH_SITE, HeaderValue::from_static("same-site"));
+        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
+
+        headers.remove(&SEC_FETCH_SITE);
+        headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
+
+        headers.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
+    }
 }

@@ -121,13 +121,14 @@ async fn start_form(
         .map_err(|error| page.err(error))?;
     let from_schedule = page.query(query)?.schedule;
     let (earlier, filled_from) = match &from_schedule {
-        Some(chosen) => {
-            let input = schedules
-                .iter()
-                .find(|schedule| schedule.name == *chosen)
-                .and_then(|schedule| schedule.input_now.clone());
-            (input, Some(format!("Filled in with the input schedule {chosen} gives a run now.")))
-        }
+        Some(chosen) => match schedules
+            .iter()
+            .find(|schedule| schedule.name == *chosen)
+            .and_then(|schedule| schedule.input_now.clone())
+        {
+            Some(input) => (Some(input), Some(format!("Filled in with the input schedule {chosen} gives a run now."))),
+            None => (None, None),
+        },
         // A last run already pruned from the history leaves the form empty.
         None => match &task.last_run {
             Some(last) => match runs::run(ops, last.run_id).await {
@@ -212,6 +213,11 @@ struct Shown<'a> {
 async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, fields: Fields) -> Response {
     let page = ctx.section(Section::Tasks);
     let ops = page.ops();
+    if ops.registry().schedules.get(&schedule).is_none_or(|found| found.task != name) {
+        return page
+            .err(crate::operations::Error::NotFound(format!("task {name} has no schedule {schedule}")))
+            .into_response();
+    }
     let actor = page.session().actor();
     let title = format!("Run {schedule} now?");
     let subtitle = format!("Starts {name} now, with the input this schedule gives a run now");
@@ -224,7 +230,9 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
         note: Note::Absent,
     };
     let request = StartRequest::default();
-    // The task page's button carries a new key, which the confirm form posts again.
+    // Mint an idempotency key on the preview so confirming twice starts one run, without putting
+    // random tokens inside the task page's live section.
+    let fields = fields.with_default(START_KEY, random_token);
     let idempotency = fields.get(START_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
     act(
         &page,

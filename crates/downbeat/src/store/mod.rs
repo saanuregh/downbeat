@@ -56,7 +56,12 @@ pub(crate) async fn open(
     answer_within: Duration,
 ) -> Result<PgPool, crate::Error> {
     const IDLE_TEST_AFTER: Duration = Duration::from_secs(30);
+    // Keep idle health pings well under `acquire_timeout` (10 s) so a dead idle connection from a
+    // vanished host is discarded and replaced inside the same `acquire()` call instead of burning
+    // 10 s per dead connection.
+    const IDLE_PING_WITHIN: Duration = Duration::from_secs(2);
     let statement_timeout = format!("{}s", STATEMENT_TIMEOUT.as_secs());
+    let idle_ping_within = answer_within.min(IDLE_PING_WITHIN);
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(10))
@@ -69,7 +74,7 @@ pub(crate) async fn open(
                 if meta.idle_for < IDLE_TEST_AFTER {
                     return Ok(true);
                 }
-                answered(answer_within, connection.ping()).await.map(|()| true)
+                answered(idle_ping_within, connection.ping()).await.map(|()| true)
             })
         })
         // sqlx pings a returned connection itself on release with no silence limit; this runs
@@ -112,7 +117,7 @@ pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 /// The size of the HTTP listener's own pool, which the RPC, the console and `/readyz` use, so
 /// however many requests wait on the database, the server's loops, the reaper and the worker keep
 /// the engine's connections.
-pub(crate) const LISTENER_CONNECTIONS: u32 = 4;
+pub(crate) const LISTENER_CONNECTIONS: u32 = 8;
 
 /// "Now" by the database's clock, which every rule uses. Inside a transaction it
 /// is the transaction's start.

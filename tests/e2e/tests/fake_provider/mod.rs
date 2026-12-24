@@ -5,7 +5,7 @@
 
 use downbeat_e2e::ScheduleGroup;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,6 +58,8 @@ pub struct Provider {
     pub base: String,
     keys: Arc<Keys>,
     rotated: Arc<AtomicBool>,
+    pub discovery_hits: Arc<AtomicUsize>,
+    pub token_hits: Arc<AtomicUsize>,
     pub next_email: Arc<Mutex<String>>,
     pub next_spoil: Arc<Mutex<Option<Spoil>>>,
     /// The signature algorithms the discovery document lists.
@@ -78,6 +80,7 @@ impl Provider {
 }
 
 async fn discovery(State(provider): State<Provider>) -> Json<Value> {
+    provider.discovery_hits.fetch_add(1, Ordering::SeqCst);
     let base = &provider.base;
     Json(json!({
         "issuer": base,
@@ -135,6 +138,7 @@ async fn token(
     State(provider): State<Provider>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    provider.token_hits.fetch_add(1, Ordering::SeqCst);
     let (challenge, nonce) = provider
         .pending
         .lock()
@@ -196,6 +200,8 @@ async fn start_provider(listed: &[&str]) -> Provider {
         base,
         keys: Arc::new(Keys::load()),
         rotated: Arc::new(AtomicBool::new(false)),
+        discovery_hits: Arc::default(),
+        token_hits: Arc::default(),
         next_email: Arc::new(Mutex::new(String::new())),
         next_spoil: Arc::default(),
         listed: listed.iter().map(|algorithm| (*algorithm).to_owned()).collect(),

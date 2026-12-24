@@ -51,8 +51,8 @@ impl ApiKeys {
     pub(crate) fn named_by_key(&self, key: &str) -> Option<&str> {
         let presented = sha256(key);
         self.0.iter().fold(None, |found, api_key| {
-            let same = api_key.key_sha256.iter().zip(presented).fold(0_u8, |differ, (a, b)| differ | (a ^ b)) == 0;
-            if same { Some(api_key.name.as_str()) } else { found }
+            let differ = api_key.key_sha256.iter().zip(presented).fold(0_u8, |acc, (a, b)| acc | (a ^ b));
+            if std::hint::black_box(differ) == 0 { Some(api_key.name.as_str()) } else { found }
         })
     }
 }

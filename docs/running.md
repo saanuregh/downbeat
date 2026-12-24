@@ -31,7 +31,7 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
 | `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL`. |
-| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 4 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
+| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 8 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
 | `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
 | `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and content digest | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit for a readable label. |
 | `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start` | None | The server to call and the key to call it with. |
@@ -65,13 +65,17 @@ Setting `DOWNBEAT_CONSOLE_URL` enables the web console with OpenID Connect sign-
 
 - `DOWNBEAT_CONSOLE_URL` — public HTTPS URL (redirect URI is `<url>/auth/callback`).
 - `DOWNBEAT_OIDC_ISSUER`, `DOWNBEAT_OIDC_CLIENT_ID`, `DOWNBEAT_OIDC_CLIENT_SECRET` — OIDC provider
-  configuration (RS256 ID tokens required).
+  configuration (`RS256`, `ES256`, or `EdDSA` ID tokens required).
 - `DOWNBEAT_COOKIE_KEY` — 64 random bytes in base64 (`openssl rand -base64 64`), shared across all
   servers behind the same console URL.
-- `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in (optional
-  `DOWNBEAT_GROUPS_CLAIM`, by default `groups`; `DOWNBEAT_SESSION_IDLE_HOURS`, 1; and
-  `DOWNBEAT_SESSION_ABSOLUTE_HOURS`, 3, or the idle hours when those are more, which is also how long
-  someone removed at the provider may keep access).
+- `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in. When both are set,
+  both must match; set only `DOWNBEAT_ALLOWED_GROUPS` to admit group members from any domain. For
+  Google Workspace, set `DOWNBEAT_GROUPS_CLAIM=hd` and `DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>`
+  instead of relying on `DOWNBEAT_ALLOWED_DOMAINS` alone, because unmanaged personal Google accounts
+  can verify a corporate email without carrying an `hd` claim. Optional `DOWNBEAT_GROUPS_CLAIM`
+  (default `groups`), `DOWNBEAT_SESSION_IDLE_HOURS` (default `1`, max `72`), and
+  `DOWNBEAT_SESSION_ABSOLUTE_HOURS` (default `3` or the idle hours when more, max `72`, which is
+  also how long someone removed at the provider may keep access).
 
 A browser without a session gets a sign-in page, and goes to the provider when the person clicks
 **Sign in**. Every sign-in asks the provider to show its account chooser (`prompt=select_account`), so
