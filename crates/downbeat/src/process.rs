@@ -15,7 +15,7 @@
 #![allow(unsafe_code)]
 
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex, mpsc};
@@ -25,9 +25,26 @@ use tokio::sync::oneshot;
 /// What to start.
 pub(crate) struct Launch {
     pub(crate) command: Command,
-    /// A socket end to place on descriptor 3 in the new process.
+    /// A socket end (descriptor >= 3) whose `FD_CLOEXEC` flag is cleared so the new process
+    /// inherits it on its own descriptor number.
     pub(crate) socket: Option<OwnedFd>,
     pub(crate) group: Group,
+}
+
+/// Ensures `fd` is on a descriptor >= 3 (outside stdio), duplicating it with `FD_CLOEXEC` if it
+/// landed on 0, 1, or 2 (such as when a daemonized process starts with stdin closed).
+pub(crate) fn ensure_non_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
+    if fd.as_raw_fd() >= 3 {
+        return Ok(fd);
+    }
+    // SAFETY: `fd` is a valid open descriptor owned by `fd`; `F_DUPFD_CLOEXEC` allocates a new
+    // descriptor >= 3 with close-on-exec set, which we immediately wrap in `OwnedFd`.
+    let dup = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if dup == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `dup` is a freshly duplicated open descriptor with no other owner.
+    Ok(unsafe { OwnedFd::from_raw_fd(dup) })
 }
 
 /// Which process group a new process is in.
@@ -47,18 +64,29 @@ type Request = (Launch, oneshot::Sender<io::Result<Started>>);
 struct Started {
     child: Option<Child>,
     group: Group,
+    spawn_gate: Arc<Mutex<()>>,
 }
 
 impl Drop for Started {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.take() {
             let pid = i32::try_from(child.id()).expect("a process id fits in i32");
+            let group = self.group;
+            let spawn_gate = Arc::clone(&self.spawn_gate);
             // SAFETY: kill only sends a signal, to a process this worker started and has not
             // reaped, or to the group it leads.
             unsafe {
-                libc::kill(if self.group == Group::Own { -pid } else { pid }, libc::SIGKILL);
+                libc::kill(if group == Group::Own { -pid } else { pid }, libc::SIGKILL);
             }
-            let _ = child.wait();
+            // Offload blocking reaping off the single spawner thread so a cancelled start never
+            // stalls spawns for other slots; fall back to inline reaping if a thread cannot start.
+            let offloaded = std::thread::Builder::new().name(format!("downbeat-reap-{pid}")).spawn({
+                let spawn_gate = Arc::clone(&spawn_gate);
+                move || reap_abandoned(pid, group, &spawn_gate)
+            });
+            if offloaded.is_err() {
+                reap_abandoned(pid, group, &spawn_gate);
+            }
         }
     }
 }
@@ -87,7 +115,11 @@ impl Spawner {
                         let _guard = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         spawn(launch)
                     };
-                    let _ = answer.send(result.map(|child| Started { child: Some(child), group }));
+                    let _ = answer.send(result.map(|child| Started {
+                        child: Some(child),
+                        group,
+                        spawn_gate: Arc::clone(&gate),
+                    }));
                 }
             })
             .expect("the spawner thread starts");
@@ -130,18 +162,14 @@ fn spawn(mut launch: Launch) -> io::Result<Child> {
     let socket = launch.socket.as_ref().map(AsRawFd::as_raw_fd);
     let own_group = launch.group == Group::Own;
     // SAFETY: the closure runs in the forked child before exec and only makes async-signal-safe
-    // calls (dup2, fcntl, setpgid, prctl, getppid, open, write, close, _exit) on values copied in.
+    // calls (fcntl, setpgid, prctl, getppid, open, write, close, _exit) on values copied in.
     // A child marks itself as the preferred victim once it runs (see the module's doc).
     unsafe {
         launch.command.pre_exec(move || {
-            if let Some(fd) = socket {
-                if fd == 3 {
-                    if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                } else if libc::dup2(fd, 3) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
+            if let Some(fd) = socket
+                && libc::fcntl(fd, libc::F_SETFD, 0) == -1
+            {
+                return Err(io::Error::last_os_error());
             }
             if own_group && libc::setpgid(0, 0) == -1 {
                 return Err(io::Error::last_os_error());
@@ -203,7 +231,7 @@ impl Process {
         let started = std::thread::Builder::new().name(format!("downbeat-wait-{pid}")).spawn(move || {
             // Wait until the child exits without reaping it, so `pid` stays reserved until we hold
             // `flag` and prevent concurrent `signal_group` calls from racing against PID reuse.
-            let waited = wait_without_reaping(pid).is_ok();
+            let waited = wait_without_reaping(libc::P_PID, pid).is_ok();
             let mut guard = flag.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *guard = true;
             if group == Group::Own && waited {
@@ -236,14 +264,7 @@ impl Process {
             unsafe {
                 libc::kill(if group == Group::Own { -pid } else { pid }, libc::SIGKILL);
             }
-            let reap_orphans = group == Group::Own && can_reap_orphans();
-            let gate = spawn_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            reap_pid(pid);
-            let has_live_member = reap_orphans && reap_group_nonblocking(pid);
-            drop(gate);
-            if has_live_member {
-                reap_group_serialized(pid, spawn_gate);
-            }
+            reap_abandoned(pid, group, spawn_gate);
             return Err(error);
         }
         Ok(Process { pid, group, reaped, exit, status: None, child_pipes })
@@ -285,6 +306,22 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+/// Reaps a killed direct child and, when running as PID 1 or a subreaper, any reparented members
+/// of its process group, serialized against `spawn_gate` so the OS cannot recycle `pid`/`pgid`
+/// while we are checking for remaining members. Waits with `WNOWAIT` before locking `spawn_gate`
+/// so a stuck child never blocks spawns for other slots.
+fn reap_abandoned(pid: i32, group: Group, spawn_gate: &Mutex<()>) {
+    let reap_orphans = group == Group::Own && can_reap_orphans();
+    let _ = wait_without_reaping(libc::P_PID, pid);
+    let gate = spawn_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    reap_pid(pid);
+    let has_live_member = reap_orphans && reap_group_nonblocking(pid);
+    drop(gate);
+    if has_live_member {
+        reap_group_serialized(pid, spawn_gate);
     }
 }
 
@@ -332,21 +369,11 @@ fn reap_group_nonblocking(pgid: i32) -> bool {
 }
 
 /// Finishes reaping reparented members of `pgid` after [`reap_group_nonblocking`] confirmed at
-/// least one live member still pins `pgid`, re-checking under `spawn_gate` after each reap so
-/// `Spawner` cannot fork a recycled `pgid` before we observe `ECHILD`.
+/// least one live member still pins `pgid`. Blocks with `WNOWAIT` so the last exiting member keeps
+/// `pgid` pinned until `spawn_gate` is acquired, preventing `Spawner` from recycling `pgid` into a
+/// new child before we observe `ECHILD`.
 fn reap_group_serialized(pgid: i32, spawn_gate: &Mutex<()>) {
-    loop {
-        let reaped = loop {
-            // SAFETY: a live reparented child in `pgid` was observed while `spawn_gate` blocked
-            // new forks, so `pgid` stays pinned until at least one member exits and is reaped.
-            let result = unsafe { libc::waitpid(-pgid, std::ptr::null_mut(), 0) };
-            if result != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                break result;
-            }
-        };
-        if reaped == -1 {
-            return;
-        }
+    while wait_without_reaping(libc::P_PGID, pgid).is_ok() {
         let gate = spawn_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let has_live_member = reap_group_nonblocking(pgid);
         drop(gate);
@@ -356,15 +383,16 @@ fn reap_group_serialized(pgid: i32, spawn_gate: &Mutex<()>) {
     }
 }
 
-/// Waits until the process exits and leaves it unreaped, so its id stays its own.
-fn wait_without_reaping(pid: i32) -> io::Result<()> {
+/// Waits until a process (`P_PID`) or process-group member (`P_PGID`) exits and leaves it unreaped,
+/// so its id (and process group id) stays pinned until the caller reaps it under synchronization.
+fn wait_without_reaping(idtype: libc::idtype_t, pid: i32) -> io::Result<()> {
     let id = libc::id_t::try_from(pid).expect("a process id is positive");
     loop {
         // SAFETY: waitid writes only into `info`, a zeroed siginfo_t, which is a plain C struct;
-        // WNOWAIT leaves the process to be reaped by `Child::wait`.
+        // WNOWAIT leaves the exited process unreaped.
         let result = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PID, id, &raw mut info, libc::WEXITED | libc::WNOWAIT)
+            libc::waitid(idtype, id, &raw mut info, libc::WEXITED | libc::WNOWAIT)
         };
         if result == 0 {
             return Ok(());
@@ -468,5 +496,15 @@ mod tests {
             libc::waitpid(grandchild_pid, std::ptr::null_mut(), libc::WNOHANG);
         }
         panic!("grandchild {grandchild_pid} was not reaped after leader died:\n{status}");
+    }
+
+    #[test]
+    fn ensure_non_stdio_keeps_descriptors_above_stdio() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let raw = a.as_raw_fd();
+        assert!(raw >= 3);
+        let kept = super::ensure_non_stdio(OwnedFd::from(a)).unwrap();
+        assert_eq!(kept.as_raw_fd(), raw);
     }
 }

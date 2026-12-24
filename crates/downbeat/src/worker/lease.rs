@@ -72,6 +72,15 @@ struct Beating {
     claimed: Instant,
 }
 
+/// How quickly a failed heartbeat retries: fast enough that even at the minimum valid lease
+/// (`lease == 2 * heartbeat`), a transient database blip gets retries before the lease runs out,
+/// without busy-spinning in the final milliseconds of the lease.
+fn retry_delay(heartbeat: Duration, remaining: Duration) -> Duration {
+    const MIN_RETRY: Duration = Duration::from_millis(50);
+    const MAX_RETRY: Duration = Duration::from_secs(2);
+    (heartbeat / 4).clamp(MIN_RETRY, MAX_RETRY).min(remaining / 2).max(MIN_RETRY)
+}
+
 /// Sends heartbeats until the run is lost or the database unreachable.
 async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: watch::Sender<Option<StopReason>>) {
     let Beating { pool, held, heartbeat, length, claimed } = beating;
@@ -91,7 +100,6 @@ async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: wa
         if Instant::now() < next_beat {
             continue;
         }
-        next_beat = Instant::now() + heartbeat;
         let sending = progress.lock().expect("lease progress").take();
         let sent = Instant::now();
         // Given up after a silence far shorter than the default lease, so others can still be sent, and
@@ -102,6 +110,7 @@ async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: wa
         match sent_heartbeat {
             Ok(Ok(Some(cancel))) => {
                 last_good_send = sent;
+                next_beat = sent + heartbeat;
                 if let Some(by) = cancel
                     && !cancel_sent
                 {
@@ -115,15 +124,34 @@ async fn beat(beating: Beating, progress: Arc<Mutex<Option<String>>>, signal: wa
                 return;
             }
             Ok(Err(error)) => {
+                let remaining = length.saturating_sub(last_good_send.elapsed());
+                next_beat = Instant::now() + retry_delay(heartbeat, remaining);
                 tracing::warn!(run_id = %held.run_id, %error, "a heartbeat failed; trying again");
             }
             Err(_) => {
-                tracing::warn!(run_id = %held.run_id, within = ?within, "a heartbeat got no answer within the lease; trying again");
+                tracing::warn!(run_id = %held.run_id, within = ?within, "a heartbeat got no answer within the lease");
+                let _ = signal.send(Some(StopReason::Unreachable));
+                return;
             }
         }
         // Not saved: the next heartbeat sends it, unless the function reported newer progress.
         if let Some(text) = sending {
             progress.lock().expect("lease progress").get_or_insert(text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_heartbeat_retries_before_minimum_valid_lease_runs_out() {
+        // At `lease == 2 * heartbeat`, a failure at the first beat leaves `heartbeat` remaining;
+        // retry delay must be well below `remaining` so transient blips get multiple retries.
+        let delay = retry_delay(Duration::from_secs(15), Duration::from_secs(15));
+        assert_eq!(delay, Duration::from_secs(2));
+        assert!(retry_delay(Duration::from_millis(200), Duration::from_millis(200)) <= Duration::from_millis(50));
+        assert_eq!(retry_delay(Duration::from_secs(15), Duration::from_millis(20)), Duration::from_millis(50));
     }
 }

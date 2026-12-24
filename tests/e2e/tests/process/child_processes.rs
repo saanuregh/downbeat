@@ -173,7 +173,7 @@ async fn a_function_sees_only_allowed_downbeat_variables() {
     let seen: Vec<&str> = seen.split(',').collect();
     assert_eq!(
         seen,
-        vec!["DOWNBEAT_BUILD", "DOWNBEAT_CHILD_FD", "DOWNBEAT_LOG_FORMAT"],
+        vec!["DOWNBEAT_BUILD", "DOWNBEAT_LOG_FORMAT"],
         "unexpected DOWNBEAT_* variables in child: {seen:?}",
     );
 }

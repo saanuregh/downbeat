@@ -89,8 +89,9 @@ pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) ->
 }
 
 /// Ends a run of `task_name`, if it still has this fence. Returns the finished run, or `None` when
-/// the run had changed hands and nothing was written. Only a success of a task that has children
-/// can create runs, so only it takes the chain's lock; any other ending is one statement.
+/// the run had changed hands and nothing was written. Only a success that can create children or
+/// wake waiting runs takes the chain's lock (preventing an AB-BA deadlock with `cancel_chain` when
+/// a task in the same chain waits on this one); any other ending is one statement.
 pub(crate) async fn end(
     pool: &PgPool,
     registry: &Registry,
@@ -100,9 +101,10 @@ pub(crate) async fn end(
     fence: i64,
     ending: Ending,
 ) -> sqlx::Result<Option<RunRow>> {
-    if ending.status != RunStatus::Succeeded || registry.children_created(task_name, false).next().is_none() {
-        let waiters = woken_by(registry, task_name, &ending);
-        return finish(pool, run_id, fence, &ending, registry.on_event.is_some(), waiters).await;
+    if ending.status != RunStatus::Succeeded
+        || (registry.children_created(task_name, false).next().is_none() && registry.waiters_of(task_name).is_empty())
+    {
+        return finish(pool, run_id, fence, &ending, registry.on_event.is_some(), &[]).await;
     }
     let mut transaction = pool.begin().await?;
     // A run keeps its chain, so a chain that is gone means the run is gone too.

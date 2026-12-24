@@ -29,8 +29,12 @@ pub(crate) struct RunInfo {
 pub(crate) enum ToChild {
     /// Call the function.
     Go { run: RunInfo, input: Value, checkpoint: Option<Value> },
-    /// Ask the running function to stop.
-    Cancel,
+    /// Ask the running function to stop, with the effective grace period in milliseconds so a
+    /// program step can finish or be killed before the worker kills the child.
+    Cancel {
+        #[serde(default)]
+        grace_ms: Option<u64>,
+    },
     /// The answer to a `Checkpoint`.
     Answer { request: u64, result: Result<(), String> },
 }
@@ -73,8 +77,11 @@ pub(crate) enum ChildEnding {
     OutputTooLarge(usize),
     /// The input did not decode into the task's type.
     BadInput(String),
-    /// A program step exited with a failure status, and the end of its standard error.
+    /// A program step exited with a failure status, naming the program and keeping the end of its
+    /// standard error.
     ProgramFailed {
+        #[serde(default)]
+        message: String,
         code: Option<i32>,
         signal: Option<i32>,
         stderr_tail: String,
@@ -102,20 +109,32 @@ impl ChildEnding {
 pub(crate) async fn write<W: AsyncWrite + Unpin, M: Serialize>(writer: &mut W, message: &M) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(message).map_err(std::io::Error::other)?;
     let length = u32::try_from(bytes.len()).map_err(std::io::Error::other)?;
+    if length > MAX_MESSAGE {
+        return Err(std::io::Error::other(format!("a message of {length} bytes is over the limit")));
+    }
     writer.write_all(&length.to_be_bytes()).await?;
     writer.write_all(&bytes).await?;
     writer.flush().await
 }
 
-/// The next message, or `None` when the other side has closed the pipe.
+/// The next message, or `None` when the other side cleanly closed the pipe between frames. A pipe
+/// closed mid-header or mid-body returns `UnexpectedEof`, so callers can distinguish a clean close
+/// from a crash mid-write.
 pub(crate) async fn read<R: AsyncRead + Unpin, M: for<'de> Deserialize<'de>>(
     reader: &mut R,
 ) -> std::io::Result<Option<M>> {
     let mut length = [0_u8; 4];
-    match reader.read_exact(&mut length).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
+    let mut got = 0;
+    while got < length.len() {
+        let n = reader.read(&mut length[got..]).await?;
+        if n == 0 {
+            return if got == 0 {
+                Ok(None)
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "truncated message header"))
+            };
+        }
+        got += n;
     }
     let length = u32::from_be_bytes(length);
     if length > MAX_MESSAGE {
@@ -137,6 +156,24 @@ mod tests {
         write(&mut a, &message).await.unwrap();
         drop(a);
         assert_eq!(read::<_, FromChild>(&mut b).await.unwrap(), Some(message));
+        assert_eq!(read::<_, FromChild>(&mut b).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn truncated_header_is_unexpected_eof_not_clean_close() {
+        let (mut a, mut b) = tokio::io::duplex(64);
+        a.write_all(&[0, 0]).await.unwrap();
+        drop(a);
+        let error = read::<_, FromChild>(&mut b).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn write_refuses_message_over_limit_without_writing() {
+        let (mut a, mut b) = tokio::io::duplex(64);
+        let oversized = FromChild::Progress { text: "x".repeat(MAX_MESSAGE as usize + 1) };
+        assert!(write(&mut a, &oversized).await.is_err());
+        drop(a);
         assert_eq!(read::<_, FromChild>(&mut b).await.unwrap(), None);
     }
 }

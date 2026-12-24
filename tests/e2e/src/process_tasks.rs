@@ -275,16 +275,29 @@ pub async fn connects_an_in_app_client(_run: Run, input: Text) -> TaskResult<Tex
     }
 }
 
+/// Reads the child's worker-socket descriptor from its initial `execve` environment, since
+/// `downbeat` removes `DOWNBEAT_CHILD_FD` from `std::env` at child startup.
+pub(crate) fn child_socket_fd() -> libc::c_int {
+    let environ = std::fs::read("/proc/self/environ").expect("its own initial environment");
+    environ
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"DOWNBEAT_CHILD_FD="))
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|value| value.parse().ok())
+        .expect("DOWNBEAT_CHILD_FD in initial environment")
+}
+
 /// Writes a message its worker cannot read straight onto the child's socket, then waits for the
 /// worker to kill it.
 #[task]
 pub async fn sends_a_broken_message(_run: Run) -> TaskResult<()> {
+    let fd = child_socket_fd();
     // A frame of five bytes that are not JSON.
     let frame = [0, 0, 0, 5, b'o', b'o', b'p', b's', b'!'];
-    // SAFETY: descriptor 3 is the child's socket to its worker, open while the child runs; `write`
-    // only sends these bytes on it.
+    // SAFETY: `fd` is the child's socket to its worker, open while the child runs; `write` only
+    // sends these bytes on it.
     #[allow(unsafe_code)]
-    let written = unsafe { libc::write(3, frame.as_ptr().cast(), frame.len()) };
+    let written = unsafe { libc::write(fd, frame.as_ptr().cast(), frame.len()) };
     assert_eq!(written, 9, "the frame was written whole");
     tokio::time::sleep(Duration::from_secs(60)).await;
     Ok(())

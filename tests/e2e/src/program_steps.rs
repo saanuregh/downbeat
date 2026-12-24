@@ -45,10 +45,19 @@ pub async fn step_sleeps(run: Run, input: Text) -> TaskResult<()> {
     .await
 }
 
-/// Its program step fails when descriptor 3 (the child's socket to the worker) is open in it.
+/// Its program step fails when the child's socket to the worker is open in it.
 #[task]
-pub async fn step_looks_for_descriptor_3(run: Run) -> TaskResult<()> {
-    run.run_program(shell(r#"[ -e "/proc/$$/fd/3" ] && { echo 'descriptor 3 is open' >&2; exit 1; }; exit 0"#)).await
+pub async fn step_looks_for_child_socket(run: Run) -> TaskResult<()> {
+    let fd = crate::process_tasks::child_socket_fd();
+    assert!(
+        std::path::Path::new(&format!("/proc/self/fd/{fd}")).exists(),
+        "child socket fd {fd} should be open in the child"
+    );
+    run.run_program(
+        shell(r#"[ -e "/proc/$$/fd/$CHILD_FD" ] && { echo "descriptor $CHILD_FD is open" >&2; exit 1; }; exit 0"#)
+            .env("CHILD_FD", fd.to_string()),
+    )
+    .await
 }
 
 /// Its program step prints the value of `E2E_SECRET`, which it passes as a secret, to standard
@@ -128,7 +137,7 @@ pub async fn step_names_a_missing_program(run: Run, input: Text) -> TaskResult<(
 }
 
 pub(crate) fn program_steps_tasks(pipeline: &mut Pipeline<AppState>) {
-    pipeline.task(step_looks_for_descriptor_3);
+    pipeline.task(step_looks_for_child_socket);
     pipeline.task(step_not_ready_with_a_helper);
     pipeline.task(two_steps_at_once);
     pipeline.task(step_after_stop);

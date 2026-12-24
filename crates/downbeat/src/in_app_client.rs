@@ -42,7 +42,7 @@ impl InAppClient {
         definition: fn() -> Definition<S>,
         database: impl Into<Postgres>,
     ) -> Result<InAppClient, Error> {
-        if std::env::var_os(env::CHILD_FD).is_some() {
+        if crate::child_process::in_child_process() || std::env::var_os(env::CHILD_FD).is_some() {
             return Err(Error::Refused(
                 "InAppClient cannot connect inside a task: a task never starts another task; link what follows it in \
                  its pipeline with `.after(…)` instead"
