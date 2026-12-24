@@ -184,6 +184,24 @@ async fn files_statement(_run: Run, statement: Statement) -> TaskResult<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TaskData)]
+struct ComparedStatement {
+    account: u32,
+    #[task_data(not_compared)]
+    day: Date,
+}
+
+#[task]
+async fn makes_compared_statement(_run: Run, date: ForDate) -> TaskResult<ComparedStatement> {
+    Ok(ComparedStatement { account: 7, day: *date })
+}
+
+#[task]
+async fn files_compared_statement(_run: Run, statement: ComparedStatement) -> TaskResult<()> {
+    let _ = statement;
+    Ok(())
+}
+
 #[test]
 fn latest_date_only_on_an_input_its_parents_hand_over_is_a_warning_until_a_field_is_named() {
     let whole_input = checked(|pipeline| {
@@ -200,6 +218,11 @@ fn latest_date_only_on_an_input_its_parents_hand_over_is_a_warning_until_a_field
         pipeline.task(files_statement).latest_date_only().one_at_a_time_per("account").after(makes_statement);
     });
     assert_eq!(one_field, Ok(Vec::new()));
+    let not_compared = checked(|pipeline| {
+        pipeline.task(makes_compared_statement);
+        pipeline.task(files_compared_statement).latest_date_only().after(makes_compared_statement);
+    });
+    assert_eq!(not_compared, Ok(Vec::new()));
 }
 
 #[test]

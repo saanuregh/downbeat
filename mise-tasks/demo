@@ -8,7 +8,7 @@ source "$(dirname "$0")/postgres.sh"
 
 cargo build -p downbeat --example market
 # Wherever Cargo puts its build output on this machine.
-target=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)
+target="$(cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 
 export DOWNBEAT_DATABASE_URL="$DEV_PG_URL"
 export MARKET_ENV=dev
@@ -19,9 +19,16 @@ export DEMO_UPLOAD_TOKEN=demo-upload-token-not-a-secret
 
 "$target/debug/examples/market" server worker &
 product=$!
-trap 'kill $product 2>/dev/null; wait; stop_postgres' EXIT INT TERM
+cleanup() {
+  kill "$product" 2>/dev/null || true
+  wait "$product" 2>/dev/null || true
+  stop_postgres
+}
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
 
 echo
 echo "The console is at http://127.0.0.1:7400 (the RPC at http://127.0.0.1:7400/rpc)."
 echo "Press Ctrl-C to stop."
-wait
+wait "$product"

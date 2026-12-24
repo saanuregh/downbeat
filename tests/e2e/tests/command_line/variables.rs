@@ -22,6 +22,37 @@ fn an_unknown_downbeat_variable_is_refused_and_named() {
         stderr.contains("DOWNBEAT_LISTN is not a variable downbeat reads; remove it, or correct its name"),
         "{stderr}"
     );
+
+    let help = support::run_app(&["--help"], &[("DOWNBEAT_LISTN", "127.0.0.1:7400")]);
+    assert!(help.succeeded(), "--help works even with an unknown DOWNBEAT_ variable: {}", help.stderr);
+
+    let version = support::run_app(&["--version"], &[("DOWNBEAT_LISTN", "127.0.0.1:7400")]);
+    assert!(version.succeeded(), "--version works even with an unknown DOWNBEAT_ variable: {}", version.stderr);
+
+    let json_unknown = support::run_app(
+        &["keygen", "--name", "billing"],
+        &[("DOWNBEAT_LOG_FORMAT", "json"), ("DOWNBEAT_LISTN", "127.0.0.1:7400")],
+    );
+    assert!(!json_unknown.succeeded(), "{}", json_unknown.stderr);
+    let line: serde_json::Value =
+        serde_json::from_str(json_unknown.stderr.trim()).expect("unknown variable logged as one JSON line");
+    assert_eq!(line["level"], "ERROR", "{}", json_unknown.stderr);
+    assert!(line["fields"]["error"].as_str().is_some_and(|e| e.contains("DOWNBEAT_LISTN")), "{}", json_unknown.stderr);
+
+    let k8s = support::run_app(
+        &["keygen", "--name", "billing"],
+        &[
+            ("DOWNBEAT_SERVICE_HOST", "10.96.0.10"),
+            ("DOWNBEAT_SERVICE_PORT", "7400"),
+            ("DOWNBEAT_SERVICE_PORT_HTTP", "7400"),
+            ("DOWNBEAT_PORT", "tcp://10.96.0.10:7400"),
+            ("DOWNBEAT_PORT_7400_TCP", "tcp://10.96.0.10:7400"),
+            ("DOWNBEAT_PORT_7400_TCP_PROTO", "tcp"),
+            ("DOWNBEAT_PORT_7400_TCP_PORT", "7400"),
+            ("DOWNBEAT_PORT_7400_TCP_ADDR", "10.96.0.10"),
+        ],
+    );
+    assert!(k8s.succeeded(), "Kubernetes service-link vars are ignored: {}", k8s.stderr);
 }
 
 /// What a process started with this command and these variables printed when it refused to start.
@@ -50,10 +81,12 @@ fn a_setting_it_cannot_read_is_refused_naming_the_variable_not_the_value() {
     assert!(stderr.contains("DOWNBEAT_LISTEN should be an address and port"), "{stderr}");
     let stderr = refused_at_start("server", &[("DOWNBEAT_LOCAL", "yes")]);
     assert!(stderr.contains("DOWNBEAT_LOCAL should be true or false"), "{stderr}");
-    for queues in ["default", "default=0", "default=many"] {
+    for queues in ["default", "default=0", "default=many", ",", " , "] {
         let stderr = refused_at_start("worker", &[("DOWNBEAT_QUEUES", queues)]);
         assert!(stderr.contains("DOWNBEAT_QUEUES should be queues and their slots"), "{queues}: {stderr}");
     }
+    let stderr = refused_with(&[("DOWNBEAT_LOG_FORMAT", "jsno")]);
+    assert!(stderr.contains("DOWNBEAT_LOG_FORMAT should be text or json"), "{stderr}");
 }
 
 #[test]
@@ -125,7 +158,7 @@ fn a_command_that_stops_with_an_error_says_it_once_in_its_log_format() {
     assert!(printed.starts_with("error: "), "as plain text: {printed}");
 
     let (ok, printed) =
-        support::e2e_app_with(&["run-once", "echo", "--input", "{text"], &[("DOWNBEAT_LOG_FORMAT", "json")]);
+        support::e2e_app_with(&["run-once", "echo", "--input", "{text"], &[("DOWNBEAT_LOG_FORMAT", "JSON")]);
     assert!(!ok, "{printed}");
     assert_eq!(printed.matches("--input is not JSON").count(), 1, "said once: {printed}");
     let line: serde_json::Value = serde_json::from_str(printed.trim()).expect("one JSON log line");

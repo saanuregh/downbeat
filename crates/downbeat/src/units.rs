@@ -30,11 +30,16 @@ impl DurationExt for u64 {
     }
 }
 
-/// Short human form used in `check`, descriptions and reasons: `90s`, `30m`, `2h`, `1d`, `1h30m`.
+/// Short human form used in `check`, descriptions and reasons: `500ms`, `90s`, `30m`, `2h`, `1d`,
+/// `1h30m`.
 pub(crate) fn format_duration(duration: Duration) -> String {
+    if duration.is_zero() {
+        return "0s".to_owned();
+    }
     let mut seconds = duration.as_secs();
     if seconds == 0 {
-        return "0s".to_owned();
+        let millis = duration.subsec_millis();
+        return if millis > 0 { format!("{millis}ms") } else { "<1ms".to_owned() };
     }
     let mut out = String::new();
     for (unit, size) in [("d", 86_400), ("h", 3600), ("m", 60), ("s", 1)] {
@@ -57,6 +62,9 @@ mod tests {
         assert_eq!(format_duration(2.hours()), "2h");
         assert_eq!(format_duration(26.hours()), "1d2h");
         assert_eq!(format_duration(Duration::ZERO), "0s");
+        assert_eq!(format_duration(Duration::from_millis(500)), "500ms");
+        assert_eq!(format_duration(Duration::from_millis(1)), "1ms");
+        assert_eq!(format_duration(Duration::from_micros(500)), "<1ms");
     }
 
     #[test]

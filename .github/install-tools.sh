@@ -12,7 +12,9 @@ trap 'rm -rf "$work"' EXIT
 
 # Downloads $1, checks it against $2 and unpacks it into $work.
 fetch() {
-  curl --silent --show-error --fail --location --output "$work/archive" "$1"
+  curl --proto '=https' --tlsv1.2 --silent --show-error --fail --location \
+    --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 \
+    --output "$work/archive" "$1"
   echo "$2  $work/archive" | sha256sum --check --quiet
   tar --extract --file "$work/archive" --directory "$work"
 }

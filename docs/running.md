@@ -17,7 +17,10 @@ for all CLI commands and flags. The source of truth for environment variables is
 - You can run multiple servers and workers of one version against one Postgres database with no leader
   election; see "Deploying a new version" below for two versions.
 - Every command refuses to start if an unrecognized `DOWNBEAT_*` variable is set, so typos fail
-  immediately. Do not use the `DOWNBEAT_` prefix for your own product variables.
+  immediately. Kubernetes service-link variables injected for a Service named `downbeat` or
+  `downbeat-*` (`<PREFIX>_SERVICE_HOST`, `<PREFIX>_SERVICE_PORT*`, `<PREFIX>_PORT`, and
+  `<PREFIX>_PORT_*` when `<PREFIX>_SERVICE_HOST` is present) are ignored. Do not use the `DOWNBEAT_`
+  prefix for your own product variables.
 - If `definition()` varies by environment (e.g. `APP_ENV`), pass the same value to every `server`
   and `worker` process because each builds the definition independently.
 
@@ -30,9 +33,9 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
-| `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL`. |
+| `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL` on `server`, and with `DOWNBEAT_API_KEY` or a non-loopback `DOWNBEAT_SERVER_URL` on `start`. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 8 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
-| `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
+| `DOWNBEAT_LOG_FORMAT` | all | `text` | `text` or `json` for logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
 | `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and content digest | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit for a readable label. |
 | `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start` | None | The server to call and the key to call it with. |
 

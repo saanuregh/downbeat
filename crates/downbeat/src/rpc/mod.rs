@@ -8,12 +8,14 @@
 //! it would do, and a [`Request`] carries a method chosen at run time. [`types`] holds what the
 //! methods take and answer.
 
+#![cfg_attr(not(feature = "client"), allow(rustdoc::broken_intra_doc_links))]
+
 pub(crate) mod api_keys;
 pub(crate) mod server;
 
-pub use downbeat_client::{
-    Client, ClientStart, Code, Error, Method, Previewable, Request, TaskDeclaration, methods, types,
-};
+#[cfg(feature = "client")]
+pub use downbeat_client::{Client, ClientStart, Error};
+pub use downbeat_client::{Code, Method, Previewable, Request, TaskDeclaration, methods, types};
 
 /// The key `DOWNBEAT_LOCAL` trusts for every RPC call. Anyone who can reach the server knows it, so it
 /// is safe only on a loopback address, where `DOWNBEAT_LOCAL` listens.

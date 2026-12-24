@@ -2,8 +2,10 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::spanned::Spanned as _;
 use syn::{Data, DeriveInput, Fields};
+
+use crate::data_identity::{enum_identity, is_phantom_data, single_field_identity, unnamed_struct_identity};
+use crate::serde_attrs::{SerdeOptions, renamed, serde_options};
 
 const TASK_DATA_PLACE: &str = "#[task_data(not_compared)] belongs on a named field of a struct";
 
@@ -34,16 +36,20 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     let converted = container.has_any(&["from", "try_from", "into"]);
     reject_task_data_attrs(&input.attrs)?;
 
-    let mut fields = Named::default();
+    let mut shapes = Vec::new();
+    let mut identity = None;
     match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => {
-                fields = named_fields(named, &container, converted, &generic_params)?;
+                let found = named_fields(named, &container, converted, &generic_params)?;
+                shapes = found.shapes;
+                identity = found.identity;
             }
             Fields::Unnamed(unnamed) => {
                 for field in &unnamed.unnamed {
                     reject_task_data_attrs(&field.attrs)?;
                 }
+                identity = unnamed_struct_identity(unnamed, &container);
             }
             Fields::Unit => {}
         },
@@ -54,6 +60,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                     reject_task_data_attrs(&field.attrs)?;
                 }
             }
+            identity = enum_identity(data, &container);
         }
         Data::Union(data) => {
             for field in &data.fields.named {
@@ -62,39 +69,43 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
-    let Named { shapes, not_compared, nested } = fields;
-    let identity = (!not_compared.is_empty() || !nested.is_empty()).then(|| {
+    let shape_body = if shapes.is_empty() {
+        quote!(::downbeat::Shape::with_fields(#type_name, ::std::vec::Vec::new()))
+    } else {
         quote! {
-            fn identity(&self) -> ::downbeat::__private::Value {
-                #[allow(unused_imports)]
-                use ::downbeat::__private::{NestedIdentity as _, PlainIdentity as _};
-                let __value = ::downbeat::__private::to_value(self).unwrap_or(::downbeat::__private::Value::Null);
-                #[allow(unused_mut)]
-                let mut __nested = ::std::vec::Vec::new();
-                #(#nested)*
-                ::downbeat::__private::compared_identity(__value, &[#(#not_compared),*], __nested)
-            }
+            #[allow(unused_mut)]
+            let mut __shapes = ::std::vec::Vec::new();
+            #(#shapes)*
+            ::downbeat::Shape::with_fields(#type_name, __shapes)
         }
-    });
+    };
 
     Ok(quote! {
         impl #impl_generics ::downbeat::TaskData for #name #type_generics #where_clause {
             #identity
             fn shape() -> ::downbeat::Shape {
-                ::downbeat::Shape::with_fields(#type_name, ::std::vec![#(#shapes),*])
+                #shape_body
             }
         }
     })
 }
 
-/// What a struct's named fields give its `TaskData`: each field's shape, the names serde writes of
-/// the fields left out of its identity, and a statement per field that may have an identity of its
-/// own, which replaces its serialized value.
-#[derive(Default)]
+/// What a struct's named fields give its `TaskData`: statements building each field's shape, and an
+/// optional `fn identity(&self)` override.
 struct Named {
     shapes: Vec<TokenStream>,
-    not_compared: Vec<String>,
-    nested: Vec<TokenStream>,
+    identity: Option<TokenStream>,
+}
+
+pub(crate) fn cfg_attrs(attrs: &[syn::Attribute]) -> Vec<&syn::Attribute> {
+    attrs.iter().filter(|attribute| attribute.path().is_ident("cfg")).collect()
+}
+
+struct WrittenField<'a> {
+    ident: &'a syn::Ident,
+    compared: bool,
+    cfgs: Vec<&'a syn::Attribute>,
+    can_delegate: bool,
 }
 
 fn named_fields(
@@ -103,12 +114,18 @@ fn named_fields(
     converted: bool,
     generic_params: &[&syn::Ident],
 ) -> syn::Result<Named> {
-    let mut found = Named::default();
+    let mut shapes = Vec::new();
+    let mut not_compared = Vec::new();
+    let mut nested = Vec::new();
+    let mut written_fields = Vec::new();
     // Serde writes such a struct as another value, so its fields' places are unknown.
+    let transparent = container.has_any(&["transparent"]) && !container.has_any(&["into"]);
     let written_another_way = container.has_any(&["into", "transparent"]);
     let container_default = container.has_any(&["default"]);
+
     for field in &named.named {
         let ident = field.ident.as_ref().expect("named field");
+        let cfgs = cfg_attrs(&field.attrs);
         let options = serde_options(&field.attrs);
         if let Some(flatten) = options.flatten {
             return Err(syn::Error::new(
@@ -117,7 +134,6 @@ fn named_fields(
             ));
         }
         let rust_name = ident.to_string().trim_start_matches("r#").to_owned();
-        // The names serde writes and reads: the field's own rename, else the struct's rule.
         let name = |own: &Option<String>, rule: &Option<String>| {
             own.clone()
                 .unwrap_or_else(|| rule.as_deref().map_or_else(|| rust_name.clone(), |rule| renamed(rule, &rust_name)))
@@ -126,27 +142,31 @@ fn named_fields(
         let read = name(&options.rename.deserialize, &container.rename_all.deserialize);
         let compared = !has_not_compared(field)?;
         let ty = &field.ty;
-        // A generic or non-'static type cannot be asked whether it implements `TaskData`, so it is
-        // compared whole.
         let plain_type = mentions_any(ty, generic_params) || mentions_non_static_lifetime(ty);
-        let written_by_serde = !options.has_any(&["skip", "skip_serializing", "with", "serialize_with"]);
+        let skipped_on_write = options.has_any(&["skip", "skip_serializing"]);
+        let written_by_serde = !skipped_on_write && !options.has_any(&["with", "serialize_with"]);
+        if !skipped_on_write && !is_phantom_data(ty) {
+            let can_delegate = written_by_serde && !options.has_any(&["skip_serializing_if"]);
+            written_fields.push(WrittenField { ident, compared, cfgs: cfgs.clone(), can_delegate });
+        }
         // A field serde never writes is in no identity, so there is nothing to leave out.
-        if !compared && !options.has_any(&["skip", "skip_serializing"]) {
-            found.not_compared.push(written.clone());
-        } else if compared && written_by_serde && !written_another_way && !plain_type {
-            let conditions = field.attrs.iter().filter(|attribute| attribute.path().is_ident("cfg"));
-            found.nested.push(quote! {
-                #(#conditions)*
-                __nested.push((#written, (&::downbeat::__private::FieldIdentity(&self.#ident)).nested_identity()));
-            });
+        if !written_another_way {
+            if !compared && !skipped_on_write {
+                not_compared.push(quote! {
+                    #(#cfgs)*
+                    __not_compared.push(#written);
+                });
+            } else if compared && written_by_serde {
+                nested.push(quote! {
+                    #(#cfgs)*
+                    __nested.push((#written, (&::downbeat::__private::FieldIdentity(&self.#ident)).nested_identity()));
+                });
+            }
         }
         // A field serde never reads cannot be sent, so a form must not offer it.
         if options.has_any(&["skip", "skip_deserializing"]) {
             continue;
         }
-        let ty_text = quote!(#ty).to_string().replace(' ', "");
-        // A field serde skips or reads with the product's own function, or of a generic
-        // or non-'static type, may have a type without serde code to read values from.
         let own_way = options.has_any(&[
             "with",
             "deserialize_with",
@@ -156,23 +176,108 @@ fn named_fields(
             "skip_serializing",
         ]);
         let can_inspect = !(converted || own_way || plain_type);
-        let choices = if can_inspect {
-            quote!(::downbeat::__private::choices::<#ty>())
-        } else {
-            quote!(::downbeat::__private::Choices::default())
+        let not_written = written_another_way || skipped_on_write;
+        shapes.push(field_shape_push(&FieldMeta {
+            field,
+            cfgs: &cfgs,
+            options: &options,
+            read: &read,
+            written: &written,
+            compared,
+            can_inspect,
+            has_default: container_default || options.has_any(&["default"]),
+            not_written,
+        }));
+    }
+
+    let identity = named_identity(transparent, &written_fields, &not_compared, &nested);
+    Ok(Named { shapes, identity })
+}
+
+fn named_identity(
+    transparent: bool,
+    written_fields: &[WrittenField<'_>],
+    not_compared: &[TokenStream],
+    nested: &[TokenStream],
+) -> Option<TokenStream> {
+    if transparent {
+        // Serde writes a transparent struct as its single written field directly.
+        return match written_fields {
+            [WrittenField { compared: false, cfgs, .. }] => Some(quote! {
+                fn identity(&self) -> ::downbeat::__private::Value {
+                    #(#cfgs)*
+                    {
+                        return ::downbeat::__private::Value::Null;
+                    }
+                    #[allow(unreachable_code)]
+                    ::downbeat::__private::to_value(self).unwrap_or(::downbeat::__private::Value::Null)
+                }
+            }),
+            [WrittenField { ident, compared: true, cfgs, can_delegate: true }] => {
+                Some(single_field_identity(&quote!(&self.#ident), cfgs))
+            }
+            _ => None,
         };
-        let type_name = if can_inspect {
-            quote!(::downbeat::__private::field_type_name::<#ty>(#ty_text))
-        } else {
-            quote!(::std::string::String::from(#ty_text))
-        };
-        let description = crate::doc::doc_text(&field.attrs).map_or_else(
-            || quote!(::std::option::Option::None),
-            |text| quote!(::std::option::Option::Some(::std::string::String::from(#text))),
-        );
-        let has_default = container_default || options.has_any(&["default"]);
-        let read_by_function = options.has_any(&["with", "deserialize_with"]).then(|| quote!(.__read_by_function()));
-        found.shapes.push(quote! {{
+    }
+    (!not_compared.is_empty() || !nested.is_empty()).then(|| {
+        quote! {
+            fn identity(&self) -> ::downbeat::__private::Value {
+                #[allow(unused_imports)]
+                use ::downbeat::__private::{NestedIdentity as _, PlainIdentity as _};
+                let __value = ::downbeat::__private::to_value(self).unwrap_or(::downbeat::__private::Value::Null);
+                #[allow(unused_mut)]
+                let mut __not_compared: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
+                #(#not_compared)*
+                #[allow(unused_mut)]
+                let mut __nested: ::std::vec::Vec<(&'static str, ::core::option::Option<::downbeat::__private::Value>)> =
+                    ::std::vec::Vec::new();
+                #(#nested)*
+                ::downbeat::__private::compared_identity(__value, &__not_compared, __nested)
+            }
+        }
+    })
+}
+
+#[expect(clippy::struct_excessive_bools, reason = "independent facts about one struct field")]
+struct FieldMeta<'a> {
+    field: &'a syn::Field,
+    cfgs: &'a [&'a syn::Attribute],
+    options: &'a SerdeOptions,
+    read: &'a str,
+    written: &'a str,
+    compared: bool,
+    can_inspect: bool,
+    has_default: bool,
+    not_written: bool,
+}
+
+fn field_shape_push(meta: &FieldMeta<'_>) -> TokenStream {
+    let ty = &meta.field.ty;
+    let ty_text = quote!(#ty).to_string().replace(' ', "");
+    let choices = if meta.can_inspect {
+        quote!(::downbeat::__private::choices::<#ty>())
+    } else {
+        quote!(::downbeat::__private::Choices::default())
+    };
+    let type_name = if meta.can_inspect {
+        quote!(::downbeat::__private::field_type_name::<#ty>(#ty_text))
+    } else {
+        quote!(::std::string::String::from(#ty_text))
+    };
+    let description = crate::doc::doc_text(&meta.field.attrs).map_or_else(
+        || quote!(::std::option::Option::None),
+        |text| quote!(::std::option::Option::Some(::std::string::String::from(#text))),
+    );
+    let read = meta.read;
+    let written = meta.written;
+    let compared = meta.compared;
+    let has_default = meta.has_default;
+    let cfgs = meta.cfgs;
+    let read_by_function = meta.options.has_any(&["with", "deserialize_with"]).then(|| quote!(.__read_by_function()));
+    let not_written = meta.not_written.then(|| quote!(.__not_written()));
+    quote! {
+        #(#cfgs)*
+        __shapes.push({
             let __choices = #choices;
             ::downbeat::FieldShape::__new(
                 ::std::string::String::from(#read),
@@ -183,111 +288,8 @@ fn named_fields(
                 __choices.list,
                 #description,
                 #has_default,
-            )#read_by_function
-        }});
-    }
-    Ok(found)
-}
-
-/// A name serde gives one way when written and maybe another when read.
-#[derive(Default)]
-struct BothWays {
-    serialize: Option<String>,
-    deserialize: Option<String>,
-}
-
-/// The `#[serde(…)]` options of a field or container: the name of each, `rename` and `rename_all`
-/// either way, and where `flatten` is written.
-struct SerdeOptions {
-    names: Vec<String>,
-    rename: BothWays,
-    rename_all: BothWays,
-    flatten: Option<proc_macro2::Span>,
-}
-
-impl SerdeOptions {
-    fn has_any(&self, names: &[&str]) -> bool {
-        self.names.iter().any(|name| names.contains(&name.as_str()))
-    }
-}
-
-fn serde_options(attributes: &[syn::Attribute]) -> SerdeOptions {
-    let mut options =
-        SerdeOptions { names: Vec::new(), rename: BothWays::default(), rename_all: BothWays::default(), flatten: None };
-    for attribute in attributes.iter().filter(|a| a.path().is_ident("serde")) {
-        // Serde checks its own options; each is read past whatever its form, so one written as a
-        // list, such as `rename(deserialize = "…")`, does not hide the ones after it.
-        let _ = attribute.parse_nested_meta(|meta| {
-            let Some(name) = meta.path.get_ident().map(ToString::to_string) else { return Ok(()) };
-            if name == "flatten" {
-                options.flatten = Some(meta.path.span());
-            }
-            let both = match name.as_str() {
-                "rename" => Some(&mut options.rename),
-                "rename_all" => Some(&mut options.rename_all),
-                _ => None,
-            };
-            options.names.push(name);
-            if meta.input.peek(syn::Token![=]) {
-                let value: syn::Expr = meta.value()?.parse()?;
-                if let (Some(both), syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. })) = (both, value) {
-                    both.serialize = Some(text.value());
-                    both.deserialize = Some(text.value());
-                }
-            } else if meta.input.peek(syn::token::Paren) {
-                // `rename(serialize = "…", deserialize = "…")`, either one or both.
-                if let Some(both) = both {
-                    meta.parse_nested_meta(|way| {
-                        let text: syn::LitStr = way.value()?.parse()?;
-                        if way.path.is_ident("serialize") {
-                            both.serialize = Some(text.value());
-                        } else if way.path.is_ident("deserialize") {
-                            both.deserialize = Some(text.value());
-                        }
-                        Ok(())
-                    })?;
-                } else {
-                    let content;
-                    syn::parenthesized!(content in meta.input);
-                    let _: TokenStream = content.parse()?;
-                }
-            }
-            Ok(())
+            )#read_by_function #not_written
         });
-    }
-    options
-}
-
-/// A field's name under a container's `rename_all` rule, as serde applies it; an unknown rule,
-/// which serde refuses by itself, leaves the name as it is.
-fn renamed(rule: &str, field: &str) -> String {
-    let pascal = || {
-        let mut pascal = String::new();
-        let mut capitalize = true;
-        for ch in field.chars() {
-            if ch == '_' {
-                capitalize = true;
-            } else if capitalize {
-                pascal.push(ch.to_ascii_uppercase());
-                capitalize = false;
-            } else {
-                pascal.push(ch);
-            }
-        }
-        pascal
-    };
-    match rule {
-        "UPPERCASE" | "SCREAMING_SNAKE_CASE" => field.to_ascii_uppercase(),
-        "PascalCase" => pascal(),
-        "camelCase" => {
-            let pascal = pascal();
-            let mut chars = pascal.chars();
-            chars.next().map_or_default(|first| first.to_ascii_lowercase().to_string() + chars.as_str())
-        }
-        "kebab-case" => field.replace('_', "-"),
-        "SCREAMING-KEBAB-CASE" => field.to_ascii_uppercase().replace('_', "-"),
-        // "lowercase", "snake_case" and any unknown rule.
-        _ => field.to_owned(),
     }
 }
 
@@ -350,25 +352,7 @@ fn has_not_compared(field: &syn::Field) -> syn::Result<bool> {
 mod tests {
     use quote::quote;
 
-    use super::{TASK_DATA_PLACE, expand, mentions_any, mentions_non_static_lifetime, renamed};
-
-    #[test]
-    fn each_rename_all_rule_names_a_field_as_serde_does() {
-        let cases = [
-            ("lowercase", "request_id"),
-            ("UPPERCASE", "REQUEST_ID"),
-            ("PascalCase", "RequestId"),
-            ("camelCase", "requestId"),
-            ("snake_case", "request_id"),
-            ("SCREAMING_SNAKE_CASE", "REQUEST_ID"),
-            ("kebab-case", "request-id"),
-            ("SCREAMING-KEBAB-CASE", "REQUEST-ID"),
-        ];
-        for (rule, expected) in cases {
-            assert_eq!(renamed(rule, "request_id"), expected, "{rule}");
-        }
-        assert_eq!(renamed("camelCase", "id"), "id");
-    }
+    use super::{TASK_DATA_PLACE, expand, mentions_any, mentions_non_static_lifetime};
 
     #[test]
     fn mentions_any_finds_type_and_const_params_without_matching_lifetimes() {
@@ -388,6 +372,25 @@ mod tests {
         assert!(mentions_non_static_lifetime(&syn::parse_quote!(&'_ str)));
         assert!(!mentions_non_static_lifetime(&syn::parse_quote!(&'static str)));
         assert!(!mentions_non_static_lifetime(&syn::parse_quote!(a::Venue)));
+    }
+
+    #[test]
+    fn cfg_attributes_propagate_to_shapes_not_compared_and_nested() {
+        let expanded = expand(quote! {
+            struct S {
+                #[cfg(feature = "alpha")]
+                #[task_data(not_compared)]
+                a: ExtraA,
+                #[cfg(feature = "beta")]
+                b: ExtraB,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(expanded.contains(r#"# [cfg (feature = "alpha")] __not_compared . push ("a")"#), "{expanded}");
+        assert!(expanded.contains(r#"# [cfg (feature = "alpha")] __shapes . push"#), "{expanded}");
+        assert!(expanded.contains(r#"# [cfg (feature = "beta")] __nested . push"#), "{expanded}");
+        assert!(expanded.contains(r#"# [cfg (feature = "beta")] __shapes . push"#), "{expanded}");
     }
 
     #[test]

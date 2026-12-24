@@ -294,11 +294,14 @@ impl Settings {
 
     /// Why a lease could not be kept, or a loop could not tick, with these settings, if not.
     pub(crate) fn timing_problems(&self) -> Vec<String> {
-        let lease = (self.lease < self.heartbeat * 2)
-            .then(|| format!("the lease ({:?}) must be at least two heartbeats ({:?})", self.lease, self.heartbeat));
-        // Both pace a loop: a zero interval cannot tick, and a zero sleep spins.
+        let lease =
+            self.heartbeat.checked_mul(2).is_none_or(|min_lease| self.lease < min_lease).then(|| {
+                format!("the lease ({:?}) must be at least two heartbeats ({:?})", self.lease, self.heartbeat)
+            });
+        // Zero intervals cannot tick, spin loops, or leave no stop grace.
         let zero = [
             ("heartbeat", self.heartbeat),
+            ("time_to_stop", self.time_to_stop),
             ("poll", self.poll),
             ("watch_every", self.watch_every),
             ("child_ready_within", self.child_ready_within),
@@ -312,7 +315,7 @@ impl Settings {
     /// On shutdown, how long a worker waits for functions to end on their own: what `shutdown_within`
     /// leaves after `time_to_stop` and the release time.
     pub(crate) fn drain(&self) -> Duration {
-        self.shutdown_within.saturating_sub(self.time_to_stop + Self::RELEASE_TIME)
+        self.shutdown_within.saturating_sub(self.time_to_stop.saturating_add(Self::RELEASE_TIME))
     }
 
     /// Why a worker cannot start with these settings, if it cannot.

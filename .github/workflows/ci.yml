@@ -4,15 +4,23 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly advisory check so newly disclosed RustSec advisories surface without waiting for a push.
+    - cron: '0 6 * * 1'
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -31,6 +39,7 @@ jobs:
   # The Rust tests on the oldest supported Postgres version, and on the oldest that skips a claim's
   # paused and unserved runs inside the index.
   test-postgres:
+    if: github.event_name != 'schedule'
     name: test-postgres-${{ matrix.major }}
     strategy:
       fail-fast: false

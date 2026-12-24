@@ -6,16 +6,28 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+
 for crate in downbeat-macros downbeat-client downbeat; do
   id="$(cargo pkgid --locked -p "$crate")"
   version="${id##*[#@]}"
   # The sparse index lists every published version, one JSON object per line. A crate never
   # published has no file (404); any other failure stops the release.
-  index="$(curl --silent --show-error --write-out '\n%{http_code}' \
+  index="$(curl --proto '=https' --tlsv1.2 --silent --show-error \
+    --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+    --write-out '\n%{http_code}' \
     "https://index.crates.io/${crate:0:2}/${crate:2:2}/${crate}")"
   status="${index##*$'\n'}"
+  body="${index%$'\n'*}"
   case "$status" in
-    200) published="$(grep -cF "\"vers\":\"${version}\"" <<<"$index" || true)" ;;
+    200)
+      if python3 -I -c 'import json, sys; v = sys.argv[1]; sys.exit(0 if any(json.loads(line).get("vers") == v for line in sys.stdin if line.strip()) else 1)' "$version" <<<"$body"; then
+        published=1
+      else
+        published=0
+      fi
+      ;;
     404) published=0 ;;
     *)
       echo "crates.io index answered HTTP $status for $crate" >&2
@@ -29,7 +41,6 @@ for crate in downbeat-macros downbeat-client downbeat; do
   # Waits until crates.io serves the crate, so the next crate can depend on it.
   # The index may lag a few minutes behind a publish, so cargo's own answer that the version exists
   # is a skip too.
-  log="$(mktemp)"
   if ! cargo publish --locked -p "$crate" 2>&1 | tee "$log"; then
     grep -qE 'already (exists|uploaded)' "$log" || exit 1
     echo "$crate $version is already on crates.io; skipping it"

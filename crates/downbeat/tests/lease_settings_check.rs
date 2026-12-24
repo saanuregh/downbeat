@@ -44,4 +44,21 @@ fn a_zero_poll_or_heartbeat_is_reported() {
     let zero = Settings { heartbeat: Duration::ZERO, ..Settings::DEFAULT };
     let problems = downbeat::testing::check(definition(zero)).unwrap_err();
     assert!(problems.lines().iter().any(|problem| problem.contains("heartbeat must be more than zero")), "{problems}");
+    let zero_stop = Settings { time_to_stop: Duration::ZERO, ..Settings::DEFAULT };
+    let problems = downbeat::testing::check(definition(zero_stop)).unwrap_err();
+    assert!(
+        problems.lines().iter().any(|problem| problem.contains("time_to_stop must be more than zero")),
+        "{problems}"
+    );
+}
+
+#[test]
+fn extreme_durations_in_settings_report_problems_without_overflow_panics() {
+    let huge_heartbeat = Settings { heartbeat: Duration::MAX, lease: Duration::MAX, ..Settings::DEFAULT };
+    let problems = downbeat::testing::check(definition(huge_heartbeat)).unwrap_err();
+    assert!(problems.lines().iter().any(|problem| problem.contains("two heartbeats")), "{problems}");
+
+    let huge_stop = Settings { time_to_stop: Duration::MAX, shutdown_within: Duration::MAX, ..Settings::DEFAULT };
+    let problems = downbeat::testing::check(definition(huge_stop)).unwrap_err();
+    assert!(problems.lines().iter().any(|problem| problem.contains("shutdown_within")), "{problems}");
 }

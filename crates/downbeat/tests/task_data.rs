@@ -485,3 +485,202 @@ fn an_option_read_by_a_function_is_required() {
     assert!(serde_json::from_value::<ReadByFunction>(json!({})).is_err());
     assert!(serde_json::from_value::<ReadByFunction>(json!({ "limit": null })).is_ok());
 }
+
+// ---- `#[cfg(...)]` fields, tuple structs, enums, transparent structs, and bounded generics.
+
+#[cfg(not(target_os = "linux"))]
+struct NonExistentCfgType;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct CfgFields {
+    id: u32,
+    #[cfg(target_os = "linux")]
+    #[task_data(not_compared)]
+    active_note: String,
+    #[cfg(not(target_os = "linux"))]
+    #[task_data(not_compared)]
+    disabled_missing: NonExistentCfgType,
+    #[cfg(not(target_os = "linux"))]
+    disabled_plain: String,
+}
+
+#[test]
+fn cfg_gated_fields_follow_their_cfg_in_shape_and_identity() {
+    let names: Vec<String> = CfgFields::shape().fields.into_iter().map(|field| field.name).collect();
+    assert_eq!(names, ["id", "active_note"]);
+    let a = CfgFields { id: 1, active_note: "a".into() };
+    let b = CfgFields { id: 1, active_note: "b".into() };
+    assert_eq!(a.identity(), b.identity());
+    assert_eq!(a.identity(), json!({ "id": 1 }));
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct TupleNewtype(Line);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct TuplePair(Line, Venue);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct TupleWithSkip(#[serde(skip)] u32, Line);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(transparent)]
+struct TransparentLine {
+    inner: Line,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(transparent)]
+#[serde(bound = "")]
+struct TransparentWithPhantom<M> {
+    inner: Line,
+    _marker: std::marker::PhantomData<M>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(transparent)]
+#[serde(bound = "")]
+struct TransparentTupleWithPhantom<M>(Line, std::marker::PhantomData<M>);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(transparent)]
+struct TransparentIgnored {
+    #[task_data(not_compared)]
+    inner: Line,
+}
+
+fn write_line_slug<S: serde::Serializer>(line: &Line, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&format!("line-{}", line.id))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(rename_all = "snake_case")]
+enum ExternalAction {
+    Unit,
+    OneLine(Line),
+    TwoLines(Line, Venue),
+    Named {
+        #[serde(rename = "primary")]
+        first: Line,
+        venue: Venue,
+    },
+    #[serde(serialize_with = "write_line_slug")]
+    CustomSlug(Line),
+    Flattened {
+        #[serde(flatten)]
+        inner: FlattenedInner,
+    },
+    #[serde(untagged)]
+    Direct(Line),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct FlattenedInner {
+    id: u32,
+    #[task_data(not_compared)]
+    day: String,
+    inner: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InternalAction {
+    OneLine(Line),
+    Named { first: Line, venue: Venue },
+    Ignored(TransparentIgnored),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(tag = "t", content = "c")]
+enum AdjacentAction {
+    One(Line),
+    Two(Line, Venue),
+    Named { first: Line },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(untagged)]
+enum UntaggedAction {
+    One(Line),
+    Two(Line, Venue),
+    Named { first: Line },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(bound(deserialize = "T: TaskData"))]
+struct BoundedEnvelope<T: TaskData> {
+    payload: T,
+    items: Vec<T>,
+    maybe: Option<T>,
+}
+
+#[test]
+fn tuple_structs_transparent_enums_and_bounded_generics_strip_nested_not_compared() {
+    assert_eq!(TupleNewtype(line(1, "mon")).identity(), TupleNewtype(line(1, "tue")).identity());
+    assert_eq!(TupleNewtype(line(1, "mon")).identity(), json!({ "id": 1 }));
+
+    assert_eq!(TuplePair(line(1, "mon"), Venue::Nse).identity(), TuplePair(line(1, "tue"), Venue::Nse).identity());
+    assert_eq!(TuplePair(line(1, "mon"), Venue::Nse).identity(), json!([{ "id": 1 }, "nse"]));
+
+    assert_eq!(TupleWithSkip(1, line(2, "mon")).identity(), TupleWithSkip(9, line(2, "tue")).identity());
+    assert_eq!(TupleWithSkip(1, line(2, "mon")).identity(), json!([{ "id": 2 }]));
+
+    assert_eq!(TransparentLine { inner: line(3, "mon") }.identity(), json!({ "id": 3 }));
+    assert_eq!(
+        TransparentWithPhantom::<NonSerde> { inner: line(4, "mon"), _marker: std::marker::PhantomData }.identity(),
+        json!({ "id": 4 })
+    );
+    assert_eq!(
+        TransparentTupleWithPhantom::<NonSerde>(line(5, "mon"), std::marker::PhantomData).identity(),
+        json!({ "id": 5 })
+    );
+
+    assert_eq!(ExternalAction::Unit.identity(), json!("unit"));
+    assert_eq!(ExternalAction::OneLine(line(1, "mon")).identity(), json!({ "one_line": { "id": 1 } }));
+    assert_eq!(
+        ExternalAction::TwoLines(line(1, "mon"), Venue::Bse).identity(),
+        json!({ "two_lines": [{ "id": 1 }, "bse"] })
+    );
+    assert_eq!(
+        ExternalAction::Named { first: line(1, "mon"), venue: Venue::Nse }.identity(),
+        json!({ "named": { "primary": { "id": 1 }, "venue": "nse" } })
+    );
+    assert_eq!(ExternalAction::CustomSlug(line(7, "mon")).identity(), json!({ "custom_slug": "line-7" }));
+    assert_eq!(ExternalAction::Direct(line(8, "mon")).identity(), json!({ "id": 8 }));
+    assert_eq!(
+        ExternalAction::Flattened { inner: FlattenedInner { id: 1, day: "mon".into(), inner: "ok".into() } }.identity(),
+        json!({ "flattened": { "id": 1, "inner": "ok" } })
+    );
+
+    assert_eq!(InternalAction::OneLine(line(1, "mon")).identity(), json!({ "kind": "one_line", "id": 1 }));
+    assert_eq!(
+        InternalAction::Named { first: line(1, "mon"), venue: Venue::Nse }.identity(),
+        json!({ "kind": "named", "first": { "id": 1 }, "venue": "nse" })
+    );
+    assert_eq!(
+        InternalAction::Ignored(TransparentIgnored { inner: line(9, "mon") }).identity(),
+        json!({ "kind": "ignored" })
+    );
+
+    assert_eq!(AdjacentAction::One(line(1, "mon")).identity(), json!({ "t": "One", "c": { "id": 1 } }));
+    assert_eq!(
+        AdjacentAction::Two(line(1, "mon"), Venue::Nse).identity(),
+        json!({ "t": "Two", "c": [{ "id": 1 }, "nse"] })
+    );
+    assert_eq!(
+        AdjacentAction::Named { first: line(1, "mon") }.identity(),
+        json!({ "t": "Named", "c": { "first": { "id": 1 } } })
+    );
+
+    assert_eq!(UntaggedAction::One(line(1, "mon")).identity(), json!({ "id": 1 }));
+    assert_eq!(UntaggedAction::Two(line(1, "mon"), Venue::Nse).identity(), json!([{ "id": 1 }, "nse"]));
+    assert_eq!(UntaggedAction::Named { first: line(1, "mon") }.identity(), json!({ "first": { "id": 1 } }));
+
+    let bounded =
+        |day: &str| BoundedEnvelope { payload: line(1, day), items: vec![line(2, day)], maybe: Some(line(3, day)) };
+    assert_eq!(bounded("mon").identity(), bounded("tue").identity());
+    assert_eq!(
+        bounded("mon").identity(),
+        json!({ "payload": { "id": 1 }, "items": [{ "id": 2 }], "maybe": { "id": 3 } })
+    );
+}

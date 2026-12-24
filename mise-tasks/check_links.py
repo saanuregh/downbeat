@@ -20,11 +20,15 @@ listed = subprocess.run(
 files = [os.path.join(root, name) for name in listed.stdout.splitlines() if os.path.exists(os.path.join(root, name))]
 
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
+FENCE = re.compile(r"^[ \t]*(`{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.M | re.S)
+
+
+def strip_fences(text):
+    return FENCE.sub("", text)
 
 
 def strip_code(text):
-    text = re.sub(r"```.*?```", "", text, flags=re.S)
-    return re.sub(r"`[^`\n]*`", "", text)
+    return re.sub(r"`[^`\n]*`", "", strip_fences(text))
 
 
 def slug(heading):
@@ -39,7 +43,8 @@ anchors_cache = {}
 
 def anchors(path):
     if path not in anchors_cache:
-        text = re.sub(r"```.*?```", "", open(path, encoding="utf-8").read(), flags=re.S)
+        with open(path, encoding="utf-8") as handle:
+            text = strip_fences(handle.read())
         seen, found = {}, set()
         for line in text.splitlines():
             match = re.match(r"#{1,6}\s+(.*)", line)
@@ -54,7 +59,8 @@ def anchors(path):
 
 broken = []
 for file in sorted(files):
-    text = strip_code(open(file, encoding="utf-8").read())
+    with open(file, encoding="utf-8") as handle:
+        text = strip_code(handle.read())
     for target in LINK.findall(text):
         if re.match(r"[a-z]+:", target) or target.startswith("<"):
             continue
