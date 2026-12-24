@@ -11,7 +11,7 @@ use jiff::tz::AmbiguousOffset;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::task::{FieldShape, ScalarType, Shape};
+use crate::task::{FieldShape, FieldType, Shape};
 #[cfg(any(feature = "console", test))]
 use crate::zone::IanaZone;
 
@@ -134,6 +134,8 @@ pub(crate) enum FieldError {
     ChooseOne,
     #[error("A whole number.")]
     WholeNumber,
+    #[error("A whole number, 0 or more.")]
+    NotNegative,
     #[error("A number.")]
     Number,
     #[error("A date as YYYY-MM-DD.")]
@@ -144,6 +146,8 @@ pub(crate) enum FieldError {
     Skipped(#[from] SkippedTime),
     #[error("A time as HH:MM.")]
     Time,
+    #[error("A UUID.")]
+    Id,
     #[error("Not valid JSON.")]
     Json,
 }
@@ -196,13 +200,28 @@ impl Field {
 }
 
 /// The fields of the form, in the shape's order, filled from `earlier` when given; empty when the
-/// shape has none (use the JSON box then).
+/// shape has none (use the JSON box then). Stored inputs spell asymmetrically renamed fields by
+/// their serialized `written_name()`, so that key is read before `field.name`.
 pub(crate) fn fields(shape: &Shape, earlier: Option<&Value>) -> Vec<Field> {
     let earlier = earlier.and_then(Value::as_object);
-    shape.fields.iter().map(|field| field_of(field, earlier.and_then(|input| input.get(&field.name)))).collect()
+    shape
+        .fields
+        .iter()
+        .map(|field| {
+            let value = earlier.and_then(|input| {
+                let written = field.written_name();
+                input.get(written).or_else(|| (written != field.name).then(|| input.get(&field.name)).flatten())
+            });
+            field_of(field, value)
+        })
+        .collect()
 }
 
 /// One field of the form, filled from `earlier` when given.
+///
+/// Unlike [`FieldShape::is_required`] (which governs whether a JSON object must contain the key),
+/// `Field::required` tracks whether the form control needs a non-empty value: an `Option` with
+/// `deserialize_with` and no default still sends `"field": null` when left blank in the form.
 pub(crate) fn field_of(field: &FieldShape, earlier: Option<&Value>) -> Field {
     let (kind, required) = kind_of(field);
     let required = required && !field.has_default;
@@ -218,49 +237,35 @@ pub(crate) fn field_of(field: &FieldShape, earlier: Option<&Value>) -> Field {
     }
 }
 
-/// How a field is edited, and false when it may be left unset (an `Option`). It reads the type
-/// name as [`Shape::json_schema`] does, so the form and the API's schema agree; a type it does not
-/// recognise is JSON.
+/// How a field is edited, and false when it may be left unset (an `Option`). Reads the canonical
+/// [`FieldType`] shared with [`Shape::json_schema`], so the form and the API's schema always agree.
 fn kind_of(field: &FieldShape) -> (Kind, bool) {
-    let name = field.type_name.replace(' ', "");
-    if !field.values.is_empty() {
-        let values = field.values.clone();
-        let kind = if field.list { Kind::Choices(values) } else { Kind::Choice(values) };
-        let outer = name.split('<').next().unwrap_or_default();
-        return (kind, outer.rsplit("::").next() != Some("Option"));
-    }
-    match wrapped(&name, "Option<") {
+    match field.field_type() {
         // `Option<()>` is null either way, so it has nothing to leave unset.
-        Some(inner) if inner.rsplit("::").next() == Some("()") => (Kind::Json(JsonKind::Any), true),
-        Some(inner) => (kind_of_type(inner), false),
-        None => (kind_of_type(&name), true),
+        FieldType::Option(inner) if matches!(inner.as_ref(), FieldType::Unit) => (Kind::Json(JsonKind::Any), true),
+        FieldType::Option(inner) => (kind_of_value(&inner), false),
+        other => (kind_of_value(&other), true),
     }
 }
 
-/// The type inside `prefix…>`, such as `u32` in `Option<u32>`.
-fn wrapped<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
-    name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix('>'))
-}
-
-/// How a value of this type, written without spaces, is edited.
-fn kind_of_type(name: &str) -> Kind {
-    if wrapped(name, "Option<").is_some() {
-        return Kind::Json(JsonKind::Any);
-    }
-    if wrapped(name, "Vec<").is_some() {
-        return Kind::Json(JsonKind::List);
-    }
-    match ScalarType::of(name) {
-        Some(ScalarType::Bool) => Kind::Boolean,
-        Some(ScalarType::Text | ScalarType::Char) => Kind::Text(TextKind::Plain),
-        Some(ScalarType::Integer) => Kind::Integer(IntegerRange::Any),
-        Some(ScalarType::NotNegative) => Kind::Integer(IntegerRange::NotNegative),
-        Some(ScalarType::Number) => Kind::Number,
-        Some(ScalarType::Date) => Kind::Date,
-        Some(ScalarType::Time) => Kind::Time,
-        Some(ScalarType::Uuid) => Kind::Text(TextKind::Id),
-        Some(ScalarType::DateTime) => Kind::DateTime,
-        Some(ScalarType::Unit) | None => Kind::Json(JsonKind::Any),
+/// How a non-`Option` [`FieldType`] is edited.
+fn kind_of_value(ty: &FieldType) -> Kind {
+    match ty {
+        FieldType::Bool => Kind::Boolean,
+        FieldType::Text | FieldType::Char => Kind::Text(TextKind::Plain),
+        FieldType::Integer => Kind::Integer(IntegerRange::Any),
+        FieldType::NotNegative => Kind::Integer(IntegerRange::NotNegative),
+        FieldType::Number => Kind::Number,
+        FieldType::Date => Kind::Date,
+        FieldType::Time => Kind::Time,
+        FieldType::DateTime => Kind::DateTime,
+        FieldType::Uuid => Kind::Text(TextKind::Id),
+        FieldType::Choice(values) => Kind::Choice(values.clone()),
+        FieldType::List(item) => match item.as_ref() {
+            FieldType::Choice(values) => Kind::Choices(values.clone()),
+            _ => Kind::Json(JsonKind::List),
+        },
+        FieldType::Unit | FieldType::Option(_) | FieldType::Any => Kind::Json(JsonKind::Any),
     }
 }
 
@@ -338,22 +343,29 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: &IanaZone) -> Result<
     if text.is_empty() && (*kind != Kind::Boolean || !required) {
         return match kind {
             _ if !required => Ok(Value::Null),
-            Kind::Text(_) => Ok(Value::from("")),
+            Kind::Text(TextKind::Plain) => Ok(Value::from("")),
             Kind::Choice(_) => Err(FieldError::ChooseOne),
             _ => Err(FieldError::Required),
         };
     }
     match kind {
         Kind::Boolean => Ok(Value::Bool(text == "true")),
-        Kind::Integer(_) => {
-            let digits = text.strip_prefix('-').unwrap_or(text);
+        Kind::Integer(range) => {
+            let (digits, error) = match range {
+                IntegerRange::Any => (text.strip_prefix('-').unwrap_or(text), FieldError::WholeNumber),
+                IntegerRange::NotNegative => (text, FieldError::NotNegative),
+            };
             if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(FieldError::WholeNumber);
+                return Err(error);
             }
-            text.parse::<i64>()
-                .map(Value::from)
-                .or_else(|_| text.parse::<u64>().map(Value::from))
-                .map_err(|_| FieldError::WholeNumber)
+            match range {
+                IntegerRange::Any => text
+                    .parse::<i64>()
+                    .map(Value::from)
+                    .or_else(|_| text.parse::<u64>().map(Value::from))
+                    .map_err(|_| FieldError::WholeNumber),
+                IntegerRange::NotNegative => text.parse::<u64>().map(Value::from).map_err(|_| FieldError::NotNegative),
+            }
         }
         Kind::Number => text
             .parse::<i64>()
@@ -369,12 +381,9 @@ fn read_text(kind: &Kind, required: bool, raw: &str, zone: &IanaZone) -> Result<
             };
             Ok(Value::from(time.to_string()))
         }
-        Kind::Time => match text.len() {
-            5 if is_clock(text) => Ok(Value::from(format!("{text}:00"))),
-            8 if is_clock(text) => Ok(Value::from(text)),
-            _ => Err(FieldError::Time),
-        },
-        Kind::Text(_) => Ok(Value::from(raw)),
+        Kind::Time => parse_time(text).ok_or(FieldError::Time),
+        Kind::Text(TextKind::Plain) => Ok(Value::from(raw)),
+        Kind::Text(TextKind::Id) => uuid::Uuid::parse_str(text).map(|_| Value::from(text)).map_err(|_| FieldError::Id),
         Kind::Choice(_) => Ok(Value::from(text)),
         Kind::Json(_) => serde_json::from_str(text).map_err(|_| FieldError::Json),
         Kind::Choices(_) => unreachable!("read by `picked`"),
@@ -408,6 +417,28 @@ pub(crate) fn refill(fields: &mut [Field], pairs: &[(String, String)]) {
             _ => Current::Text(posted.next().unwrap_or_default().to_owned()),
         };
     }
+}
+
+/// `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.fraction` checked as a real wall clock time.
+#[cfg(any(feature = "console", test))]
+fn parse_time(text: &str) -> Option<Value> {
+    if text.len() == 5 && is_clock(text) {
+        jiff::civil::Time::strptime("%H:%M", text).ok()?;
+        return Some(Value::from(format!("{text}:00")));
+    }
+    if text.len() == 8 && is_clock(text) {
+        jiff::civil::Time::strptime("%H:%M:%S", text).ok()?;
+        return Some(Value::from(text));
+    }
+    if text.len() > 9
+        && text.as_bytes()[8] == b'.'
+        && is_clock(&text[..8])
+        && text[9..].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        jiff::civil::Time::strptime("%H:%M:%S%.f", text).ok()?;
+        return Some(Value::from(text));
+    }
+    None
 }
 
 /// `NN:NN` or `NN:NN:NN`.

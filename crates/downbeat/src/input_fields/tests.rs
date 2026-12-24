@@ -408,3 +408,49 @@ fn a_yes_or_no_with_a_default_is_left_out_until_it_is_chosen() {
     let fields = fields(&shape("Defaults", vec![defaulted]), None);
     assert_eq!(input_from_form(&fields, &posted(&fields), UTC), Ok(json!({})), "serde fills the default in");
 }
+
+#[test]
+fn qualified_option_vec_and_set_paths_match_json_schema() {
+    let opt = one("std::option::Option<u32>", &[]);
+    assert_eq!((opt.kind, opt.required), (Kind::Integer(IntegerRange::NotNegative), false));
+    let vec = one("std::vec::Vec<String>", &[]);
+    assert_eq!((vec.kind, vec.required), (Kind::Json(JsonKind::List), true));
+    let set = one("std::collections::BTreeSet<String>", &[]);
+    assert_eq!((set.kind, set.required), (Kind::Json(JsonKind::List), true));
+    let opt_choices = one("core::option::Option<Market>", &["nse", "bse"]);
+    assert_eq!((opt_choices.kind, opt_choices.required), (Kind::Choice(vec!["nse".into(), "bse".into()]), false));
+}
+
+#[test]
+fn prefill_reads_written_name_for_asymmetrically_renamed_fields() {
+    let renamed = FieldShape { written_name: Some("stored_id".to_owned()), ..field("input_id", "u32") };
+    let shape = shape("Asymmetric", vec![renamed]);
+    let from_stored = fields(&shape, Some(&json!({ "stored_id": 42 })));
+    assert_eq!(texts(&from_stored), [("input_id", "42")]);
+    assert_eq!(input_from_form(&from_stored, &posted(&from_stored), UTC), Ok(json!({ "input_id": 42 })));
+
+    let from_read_name = fields(&shape, Some(&json!({ "input_id": 7 })));
+    assert_eq!(texts(&from_read_name), [("input_id", "7")]);
+}
+
+#[test]
+fn validates_not_negative_integers_real_clock_times_and_uuids() {
+    let read = |kind: Kind, required: bool, text: &str| read_text(&kind, required, text, UTC);
+
+    assert_eq!(read(Kind::Integer(IntegerRange::NotNegative), true, "-1"), Err(FieldError::NotNegative));
+    assert_eq!(read(Kind::Integer(IntegerRange::NotNegative), true, "-0"), Err(FieldError::NotNegative));
+    assert_eq!(read(Kind::Integer(IntegerRange::NotNegative), true, "0"), Ok(json!(0)));
+    assert_eq!(read(Kind::Integer(IntegerRange::NotNegative), true, "18446744073709551615"), Ok(json!(u64::MAX)));
+
+    assert_eq!(read(Kind::Time, true, "99:99"), Err(FieldError::Time));
+    assert_eq!(read(Kind::Time, true, "24:00"), Err(FieldError::Time));
+    assert_eq!(read(Kind::Time, true, "12:60"), Err(FieldError::Time));
+    assert_eq!(read(Kind::Time, true, "25:99:99"), Err(FieldError::Time));
+    assert_eq!(read(Kind::Time, true, "08:15:30.123"), Ok(json!("08:15:30.123")));
+
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    assert_eq!(read(Kind::Text(TextKind::Id), true, ""), Err(FieldError::Required));
+    assert_eq!(read(Kind::Text(TextKind::Id), false, ""), Ok(Value::Null));
+    assert_eq!(read(Kind::Text(TextKind::Id), true, "not-a-uuid"), Err(FieldError::Id));
+    assert_eq!(read(Kind::Text(TextKind::Id), true, &format!(" {id} ")), Ok(json!(id)));
+}

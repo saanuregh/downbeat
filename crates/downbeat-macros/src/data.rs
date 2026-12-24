@@ -4,6 +4,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields};
 
+use crate::data_field_kind::{
+    any_field_kind, can_inspect_field, delegated_field_kind, enum_field_kind, probe_field_meta, unnamed_field_kind,
+};
 use crate::data_identity::{enum_identity, is_phantom_data, single_field_identity, unnamed_struct_identity};
 use crate::serde_attrs::{SerdeOptions, renamed, serde_options};
 
@@ -38,20 +41,29 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
 
     let mut shapes = Vec::new();
     let mut identity = None;
+    let mut field_kind_methods = None;
     match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => {
                 let found = named_fields(named, &container, converted, &generic_params)?;
                 shapes = found.shapes;
                 identity = found.identity;
+                field_kind_methods = found.field_kind_methods;
             }
             Fields::Unnamed(unnamed) => {
                 for field in &unnamed.unnamed {
                     reject_task_data_attrs(&field.attrs)?;
                 }
                 identity = unnamed_struct_identity(unnamed, &container);
+                if !converted {
+                    field_kind_methods = unnamed_field_kind(unnamed, &container, &generic_params);
+                }
             }
-            Fields::Unit => {}
+            Fields::Unit => {
+                if !converted {
+                    field_kind_methods = Some(any_field_kind());
+                }
+            }
         },
         Data::Enum(data) => {
             for variant in &data.variants {
@@ -61,10 +73,16 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 }
             }
             identity = enum_identity(data, &container);
+            if !converted {
+                field_kind_methods = Some(enum_field_kind(data, &container));
+            }
         }
         Data::Union(data) => {
             for field in &data.fields.named {
                 reject_task_data_attrs(&field.attrs)?;
+            }
+            if !converted {
+                field_kind_methods = Some(any_field_kind());
             }
         }
     }
@@ -80,6 +98,14 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
         }
     };
 
+    let field_kind_impl = field_kind_methods.map(|methods| {
+        quote! {
+            impl #impl_generics ::downbeat::__private::FieldKind for #name #type_generics #where_clause {
+                #methods
+            }
+        }
+    });
+
     Ok(quote! {
         impl #impl_generics ::downbeat::TaskData for #name #type_generics #where_clause {
             #identity
@@ -87,14 +113,16 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 #shape_body
             }
         }
+        #field_kind_impl
     })
 }
 
-/// What a struct's named fields give its `TaskData`: statements building each field's shape, and an
-/// optional `fn identity(&self)` override.
+/// What a struct's named fields give its `TaskData`: statements building each field's shape, an
+/// optional `fn identity(&self)` override, and an optional `impl FieldKind` method set.
 struct Named {
     shapes: Vec<TokenStream>,
     identity: Option<TokenStream>,
+    field_kind_methods: Option<TokenStream>,
 }
 
 pub(crate) fn cfg_attrs(attrs: &[syn::Attribute]) -> Vec<&syn::Attribute> {
@@ -103,9 +131,11 @@ pub(crate) fn cfg_attrs(attrs: &[syn::Attribute]) -> Vec<&syn::Attribute> {
 
 struct WrittenField<'a> {
     ident: &'a syn::Ident,
+    ty: &'a syn::Type,
     compared: bool,
     cfgs: Vec<&'a syn::Attribute>,
     can_delegate: bool,
+    can_inspect: bool,
 }
 
 fn named_fields(
@@ -142,12 +172,12 @@ fn named_fields(
         let read = name(&options.rename.deserialize, &container.rename_all.deserialize);
         let compared = !has_not_compared(field)?;
         let ty = &field.ty;
-        let plain_type = mentions_any(ty, generic_params) || mentions_non_static_lifetime(ty);
         let skipped_on_write = options.has_any(&["skip", "skip_serializing"]);
         let written_by_serde = !skipped_on_write && !options.has_any(&["with", "serialize_with"]);
+        let can_inspect = can_inspect_field(ty, &options, converted, generic_params);
         if !skipped_on_write && !is_phantom_data(ty) {
             let can_delegate = written_by_serde && !options.has_any(&["skip_serializing_if"]);
-            written_fields.push(WrittenField { ident, compared, cfgs: cfgs.clone(), can_delegate });
+            written_fields.push(WrittenField { ident, ty, compared, cfgs: cfgs.clone(), can_delegate, can_inspect });
         }
         // A field serde never writes is in no identity, so there is nothing to leave out.
         if !written_another_way {
@@ -167,15 +197,6 @@ fn named_fields(
         if options.has_any(&["skip", "skip_deserializing"]) {
             continue;
         }
-        let own_way = options.has_any(&[
-            "with",
-            "deserialize_with",
-            "serialize_with",
-            "skip",
-            "skip_deserializing",
-            "skip_serializing",
-        ]);
-        let can_inspect = !(converted || own_way || plain_type);
         let not_written = written_another_way || skipped_on_write;
         shapes.push(field_shape_push(&FieldMeta {
             field,
@@ -190,8 +211,20 @@ fn named_fields(
         }));
     }
 
+    let field_kind_methods = if converted {
+        None
+    } else if transparent {
+        match written_fields.as_slice() {
+            [WrittenField { ty, cfgs, can_inspect: true, .. }] => Some(delegated_field_kind(ty, cfgs, true)),
+            // An uninspectable transparent field (generic or custom serde) omits `FieldKind` so
+            // `FieldProbe` can fall back to `SerdeFieldProbe`.
+            _ => None,
+        }
+    } else {
+        Some(any_field_kind())
+    };
     let identity = named_identity(transparent, &written_fields, &not_compared, &nested);
-    Ok(Named { shapes, identity })
+    Ok(Named { shapes, identity, field_kind_methods })
 }
 
 fn named_identity(
@@ -213,7 +246,7 @@ fn named_identity(
                     ::downbeat::__private::to_value(self).unwrap_or(::downbeat::__private::Value::Null)
                 }
             }),
-            [WrittenField { ident, compared: true, cfgs, can_delegate: true }] => {
+            [WrittenField { ident, compared: true, cfgs, can_delegate: true, .. }] => {
                 Some(single_field_identity(&quote!(&self.#ident), cfgs))
             }
             _ => None,
@@ -254,16 +287,6 @@ struct FieldMeta<'a> {
 fn field_shape_push(meta: &FieldMeta<'_>) -> TokenStream {
     let ty = &meta.field.ty;
     let ty_text = quote!(#ty).to_string().replace(' ', "");
-    let choices = if meta.can_inspect {
-        quote!(::downbeat::__private::choices::<#ty>())
-    } else {
-        quote!(::downbeat::__private::Choices::default())
-    };
-    let type_name = if meta.can_inspect {
-        quote!(::downbeat::__private::field_type_name::<#ty>(#ty_text))
-    } else {
-        quote!(::std::string::String::from(#ty_text))
-    };
     let description = crate::doc::doc_text(&meta.field.attrs).map_or_else(
         || quote!(::std::option::Option::None),
         |text| quote!(::std::option::Option::Some(::std::string::String::from(#text))),
@@ -275,21 +298,36 @@ fn field_shape_push(meta: &FieldMeta<'_>) -> TokenStream {
     let cfgs = meta.cfgs;
     let read_by_function = meta.options.has_any(&["with", "deserialize_with"]).then(|| quote!(.__read_by_function()));
     let not_written = meta.not_written.then(|| quote!(.__not_written()));
-    quote! {
-        #(#cfgs)*
-        __shapes.push({
-            let __choices = #choices;
-            ::downbeat::FieldShape::__new(
-                ::std::string::String::from(#read),
-                ::std::string::String::from(#written),
-                #type_name,
-                #compared,
-                __choices.values,
-                __choices.list,
-                #description,
-                #has_default,
-            )#read_by_function #not_written
-        });
+    if meta.can_inspect {
+        let probe = probe_field_meta(ty, &quote!(0));
+        quote! {
+            #(#cfgs)*
+            __shapes.push(
+                ::downbeat::FieldShape::__from_meta(
+                    ::std::string::String::from(#read),
+                    ::std::string::String::from(#written),
+                    #ty_text,
+                    #probe,
+                    #compared,
+                    #description,
+                    #has_default,
+                )#read_by_function #not_written
+            );
+        }
+    } else {
+        quote! {
+            #(#cfgs)*
+            __shapes.push(
+                ::downbeat::FieldShape::__uninspected(
+                    ::std::string::String::from(#read),
+                    ::std::string::String::from(#written),
+                    ::std::string::String::from(#ty_text),
+                    #compared,
+                    #description,
+                    #has_default,
+                )#read_by_function #not_written
+            );
+        }
     }
 }
 
@@ -316,13 +354,13 @@ fn walk_type_tokens(tokens: TokenStream, predicate: &impl Fn(&syn::Ident, bool) 
 }
 
 /// Whether the type names one of these generic type or const parameters anywhere in it.
-fn mentions_any(ty: &syn::Type, generic_params: &[&syn::Ident]) -> bool {
+pub(crate) fn mentions_any(ty: &syn::Type, generic_params: &[&syn::Ident]) -> bool {
     !generic_params.is_empty()
         && walk_type_tokens(quote!(#ty), &|ident, is_lifetime| !is_lifetime && generic_params.contains(&ident))
 }
 
 /// Whether the type names any lifetime other than `'static`.
-fn mentions_non_static_lifetime(ty: &syn::Type) -> bool {
+pub(crate) fn mentions_non_static_lifetime(ty: &syn::Type) -> bool {
     walk_type_tokens(quote!(#ty), &|ident, is_lifetime| is_lifetime && ident != "static")
 }
 
