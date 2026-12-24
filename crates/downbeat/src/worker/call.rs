@@ -10,15 +10,16 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use super::WorkerContext;
 use super::child_handle::{ChildHandle, ReadFailure};
 use super::lease::{Lease, StopReason};
+use super::{RunCtx, WorkerContext};
 use crate::child_process::protocol::{ChildEnding, FromChild, RunInfo, ToChild};
 use crate::definition::OkAfterStop;
 use crate::process::describe_exit;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store::LEASE_ANSWER_WITHIN;
 use crate::store::runs::RunRow;
+use crate::task::TaskEnding;
 
 /// How product code the worker runs on a blocking thread was cut short.
 #[derive(Debug)]
@@ -223,18 +224,11 @@ enum AnswerStop {
 }
 
 /// Calls a task function in its child: how the call ended, and what it warned about.
-pub(crate) async fn function(
-    context: &WorkerContext,
-    child: &mut ChildHandle,
-    run: &RunRow,
-    task: &RegisteredTask,
-    input: Value,
-    lease: &mut Lease,
-) -> (CallEnding, Vec<String>) {
-    let limits = Limits::of(run, task, &context.registry);
-    let go = ToChild::Go { run: run_info(run), input, checkpoint: run.checkpoint.clone() };
-    let mut has_checkpoint = run.checkpoint.is_some();
-    if let Err(ended) = send_go(context, child, &go, limits.deadline, lease, has_checkpoint).await {
+/// Updates `ctx.has_checkpoint` whenever a checkpoint is stored during the call or grace period.
+pub(super) async fn function(ctx: &mut RunCtx<'_>, child: &mut ChildHandle, input: Value) -> (CallEnding, Vec<String>) {
+    let limits = ctx.limits();
+    let go = ToChild::Go { run: run_info(ctx.run), input, checkpoint: ctx.run.checkpoint.clone() };
+    if let Err(ended) = send_go(ctx.worker, child, &go, limits.deadline, ctx.lease, ctx.has_checkpoint).await {
         return (ended, Vec::new());
     }
     let (stop, unanswered_checkpoint) = loop {
@@ -244,10 +238,10 @@ pub(crate) async fn function(
                 Some(FromChild::Ended { ending, warnings }) => return (CallEnding::Ended(ending), warnings),
                 Some(message) => match answer(
                     child,
-                    lease,
+                    ctx.lease,
                     message,
-                    &mut has_checkpoint,
-                    Some((limits.deadline, &context.shutdown.stop_running)),
+                    &mut ctx.has_checkpoint,
+                    Some((limits.deadline, &ctx.worker.shutdown.stop_running)),
                 )
                 .await
                 {
@@ -268,10 +262,10 @@ pub(crate) async fn function(
                 }
             },
             () = deadline(limits.deadline) => break (CallEnding::TimedOut, None),
-            reason = lease_stops(&mut lease.stop) => break (CallEnding::Stopped(reason), None),
+            reason = lease_stops(&mut ctx.lease.stop) => break (CallEnding::Stopped(reason), None),
             // Every way out of the grace replaces this `has_checkpoint` with a fresh one.
-            () = context.shutdown.stop_running.cancelled() => {
-                break (CallEnding::Interrupted { has_checkpoint, stopped_with: None }, None);
+            () = ctx.worker.shutdown.stop_running.cancelled() => {
+                break (CallEnding::Interrupted { has_checkpoint: ctx.has_checkpoint, stopped_with: None }, None);
             }
         }
     };
@@ -279,7 +273,8 @@ pub(crate) async fn function(
         kill_and_reap(child).await;
         return (stop, Vec::new());
     }
-    wait_through_grace(context, child, &limits, lease, stop, has_checkpoint, unanswered_checkpoint).await
+    wait_through_grace(ctx.worker, child, &limits, ctx.lease, stop, &mut ctx.has_checkpoint, unanswered_checkpoint)
+        .await
 }
 
 /// Sends the initial `Go` message while watching timeout, lease, shutdown, and write stall.
@@ -333,7 +328,7 @@ async fn wait_through_grace(
     limits: &Limits,
     lease: &mut Lease,
     stop: CallEnding,
-    mut has_checkpoint: bool,
+    has_checkpoint: &mut bool,
     unanswered_checkpoint: Option<u64>,
 ) -> (CallEnding, Vec<String>) {
     let grace_duration = limits.grace(&stop, &context.registry);
@@ -345,7 +340,7 @@ async fn wait_through_grace(
     };
     if grace_duration.is_zero() {
         kill_and_reap(child).await;
-        return (with_latest(stop, has_checkpoint, None), Vec::new());
+        return (with_latest(stop, *has_checkpoint, None), Vec::new());
     }
     let grace = after(grace_duration);
     let grace_ms = u64::try_from(grace_duration.as_millis()).ok();
@@ -354,7 +349,7 @@ async fn wait_through_grace(
         kill_and_reap(child).await;
         return match lost {
             Some(reason) => (CallEnding::Stopped(reason), Vec::new()),
-            None => (with_latest(stop, has_checkpoint, None), Vec::new()),
+            None => (with_latest(stop, *has_checkpoint, None), Vec::new()),
         };
     }
     if let Some(request) = unanswered_checkpoint {
@@ -365,7 +360,7 @@ async fn wait_through_grace(
             kill_and_reap(child).await;
             return match lost {
                 Some(reason) => (CallEnding::Stopped(reason), Vec::new()),
-                None => (with_latest(stop, has_checkpoint, None), Vec::new()),
+                None => (with_latest(stop, *has_checkpoint, None), Vec::new()),
             };
         }
     }
@@ -384,17 +379,17 @@ async fn wait_through_grace(
                     }
                     // A stop that stands decides the ending, so the call's warnings go with its own.
                     let stopped_with = match ending {
-                        ChildEnding::Error(error) => Some(error),
+                        ChildEnding::Task(TaskEnding::Error(error)) => Some(error),
                         _ => None,
                     };
-                    return (with_latest(stop, has_checkpoint, stopped_with), Vec::new());
+                    return (with_latest(stop, *has_checkpoint, stopped_with), Vec::new());
                 }
                 Some(message) => {
                     let handled = tokio::select! {
-                        handled = answer(child, lease, message, &mut has_checkpoint, None) => handled,
+                        handled = answer(child, lease, message, has_checkpoint, None) => handled,
                         () = deadline(grace) => {
                             kill_and_reap(child).await;
-                            return (with_latest(stop, has_checkpoint, None), Vec::new());
+                            return (with_latest(stop, *has_checkpoint, None), Vec::new());
                         }
                     };
                     match handled {
@@ -405,13 +400,13 @@ async fn wait_through_grace(
                         }
                         Err(AnswerStop::SendFailed | AnswerStop::SendTimedOut) => {
                             kill_and_reap(child).await;
-                            return (with_latest(stop, has_checkpoint, None), Vec::new());
+                            return (with_latest(stop, *has_checkpoint, None), Vec::new());
                         }
                     }
                 }
                 None => {
                     kill_and_reap(child).await;
-                    return (with_latest(stop, has_checkpoint, None), Vec::new());
+                    return (with_latest(stop, *has_checkpoint, None), Vec::new());
                 }
             },
             reason = lease_lost(&mut lease.stop) => {
@@ -420,7 +415,7 @@ async fn wait_through_grace(
             }
             () = deadline(grace) => {
                 kill_and_reap(child).await;
-                return (with_latest(stop, has_checkpoint, None), Vec::new());
+                return (with_latest(stop, *has_checkpoint, None), Vec::new());
             }
         }
     }

@@ -47,7 +47,8 @@ pub(crate) struct ProgramEnv {
 }
 
 impl ProgramSpec {
-    /// The program: a path, or a name looked up on the worker's `PATH`.
+    /// The program: a full path, or a name resolved on `PATH` when `PATH` is passed via
+    /// `.pass_env(["PATH"])` or `.env("PATH", …)`.
     pub fn program(&self) -> &str {
         &self.program
     }
@@ -82,6 +83,11 @@ impl ProgramSpec {
         self.stdin.as_deref().unwrap_or_default()
     }
 
+    /// Takes the owned `.stdin(…)` text without cloning, leaving empty text behind.
+    pub(crate) fn take_stdin(&mut self) -> String {
+        self.stdin.take().unwrap_or_default()
+    }
+
     /// An argument that came from a value but looks like an option, when options are not allowed.
     pub(crate) fn smuggled_option(&self) -> Option<&str> {
         if self.values_may_be_options {
@@ -92,7 +98,8 @@ impl ProgramSpec {
 }
 
 impl Program {
-    /// The program to start: a path, or a name looked up on the worker's `PATH`.
+    /// The program to start: a full path, or a name resolved on `PATH` when `PATH` is passed via
+    /// `.pass_env(["PATH"])` or `.env("PATH", …)`.
     pub fn new(program: impl Into<String>) -> Self {
         Program {
             spec: ProgramSpec {

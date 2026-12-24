@@ -125,7 +125,7 @@ fn queues() -> Result<Vec<(String, u32)>, ProcessError> {
     let queues = env::parsed(
         env::QUEUES,
         "queues and their slots, such as heavy=1,default=8: each name of ASCII letters, digits, `_` and `-`, \
-         each with at least one slot",
+         each queue named once with at least one slot",
         parse_queues,
     )
     .map_err(ProcessError::Refused)?;
@@ -155,12 +155,16 @@ impl Listen {
 }
 
 /// Queues and slots such as `heavy=1,default=8`, or `None` when the text is empty or not that, a
-/// name is not a queue name (as [`crate::Queue::named`] requires), or a queue has no slots.
+/// name is not a queue name (as [`crate::Queue::named`] requires), a queue is listed more than
+/// once, or a queue has no slots.
 fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
-    let mut queues = Vec::new();
+    let mut queues: Vec<(String, u32)> = Vec::new();
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {
         let (name, slots) = part.split_once('=')?;
         let name = Some(name.trim()).filter(|name| crate::task::is_name(name))?;
+        if queues.iter().any(|(existing, _)| existing == name) {
+            return None;
+        }
         let slots: u32 = slots.trim().parse().ok().filter(|slots| *slots > 0)?;
         queues.push((name.to_owned(), slots));
     }
@@ -445,6 +449,7 @@ async fn serve<S>(
     if let Some(error) = first_error {
         return Err(error);
     }
+    shutdown.stop_running.cancel();
     Ok(ExitCode::SUCCESS)
 }
 
@@ -482,19 +487,31 @@ fn listening(
     Ok((listen.local, console, config))
 }
 
-/// SIGTERM or Ctrl-C: the worker stops claiming and finishes as `drain` allows, while the server
-/// and reaper stop at once.
+/// SIGTERM or Ctrl-C: the first signal stops claiming and shuts down the server and reaper while
+/// the worker drains; a second signal during drain cuts the drain short and asks running functions
+/// to stop immediately.
 async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+    let mut interrupt =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).expect("a SIGINT handler");
     tokio::select! {
         _ = terminate.recv() => {}
-        _ = tokio::signal::ctrl_c() => {}
+        _ = interrupt.recv() => {}
     }
     tracing::info!("stopping");
     shutdown.stop_claiming.cancel();
     // The worker decides when to stop its runs; the server and reaper stop now.
     stop_server.cancel();
+
+    tokio::select! {
+        biased;
+        () = shutdown.stop_running.cancelled() => return,
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    tracing::info!("stopping running functions now");
+    shutdown.stop_running.cancel();
 }
 
 async fn health<S>(database: PgConnectOptions, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
@@ -517,7 +534,9 @@ mod tests {
     fn queues_need_a_queue_name_and_at_least_one_slot() {
         let parsed = parse_queues(" heavy_io = 1 , default=8,").unwrap();
         assert_eq!(parsed, [("heavy_io".to_owned(), 1), ("default".to_owned(), 8)]);
-        for bad in ["", ",", " , ", "=4", " =4", "heavy work=1", "a.b=1", "heavy=0", "heavy", "heavy=x"] {
+        for bad in
+            ["", ",", " , ", "=4", " =4", "heavy work=1", "a.b=1", "heavy=0", "heavy", "heavy=x", "default=2,default=3"]
+        {
             assert_eq!(parse_queues(bad), None, "{bad:?}");
         }
     }

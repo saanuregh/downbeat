@@ -1,5 +1,9 @@
 //! How a task function ends: `Ok(output)`, `skip(…)`, `not_ready(…)`, `fail(…)`, `fail_without_retry(…)` or an error.
 
+use serde::{Deserialize, Serialize};
+
+use super::{MAX_VALUE_BYTES, storable_text};
+
 /// The result a task function returns. `?` works on any standard error, an `anyhow::Error`, a
 /// `String` and a `&str`.
 pub type TaskResult<T> = std::result::Result<T, TaskError>;
@@ -28,7 +32,8 @@ impl TaskError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub(crate) enum TaskEnding {
     Skip(String),
     NotReady(String),
@@ -40,11 +45,38 @@ pub(crate) enum TaskEnding {
     /// A program step exited with a failure status: stored as `exit_code` or `signal`, with the end
     /// of its standard error.
     ProgramFailed {
+        #[serde(default)]
         message: String,
         code: Option<i32>,
         signal: Option<i32>,
         stderr_tail: String,
     },
+}
+
+impl TaskEnding {
+    /// Whether a run asked to stop reads this as the stop's doing: an error, or a program step's
+    /// failure. `fail_without_retry(…)` is the function's own decision.
+    pub(crate) fn may_be_the_stop(&self) -> bool {
+        match self {
+            TaskEnding::Error(_) | TaskEnding::ProgramFailed { .. } => true,
+            TaskEnding::Skip(_) | TaskEnding::NotReady(_) | TaskEnding::Fail(_) | TaskEnding::BadInput(_) => false,
+        }
+    }
+
+    /// Makes every user-supplied text field storable and bounded to [`MAX_VALUE_BYTES`].
+    pub(crate) fn capped(self) -> Self {
+        let cap = |text| storable_text(text, MAX_VALUE_BYTES);
+        match self {
+            TaskEnding::Skip(reason) => TaskEnding::Skip(cap(reason)),
+            TaskEnding::NotReady(reason) => TaskEnding::NotReady(cap(reason)),
+            TaskEnding::Fail(reason) => TaskEnding::Fail(cap(reason)),
+            TaskEnding::Error(error) => TaskEnding::Error(cap(error)),
+            TaskEnding::BadInput(error) => TaskEnding::BadInput(cap(error)),
+            TaskEnding::ProgramFailed { message, code, signal, stderr_tail } => {
+                TaskEnding::ProgramFailed { message: cap(message), code, signal, stderr_tail }
+            }
+        }
+    }
 }
 
 /// The error and each of its `source()` causes, joined with `: `. A cause the text already ends
@@ -74,10 +106,7 @@ impl TaskError {
     /// Whether a run asked to stop reads this as the stop's doing: an error, or a program step's
     /// failure. `fail_without_retry(…)` is the function's own decision.
     pub(crate) fn may_be_the_stop(&self) -> bool {
-        match self.0 {
-            TaskEnding::Error(_) | TaskEnding::ProgramFailed { .. } => true,
-            TaskEnding::Skip(_) | TaskEnding::NotReady(_) | TaskEnding::Fail(_) | TaskEnding::BadInput(_) => false,
-        }
+        self.0.may_be_the_stop()
     }
 }
 

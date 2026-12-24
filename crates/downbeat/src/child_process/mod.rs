@@ -291,7 +291,10 @@ fn go(
     let run_id = info.run_id;
     let Some(task) = registry.task(&info.task) else {
         let _ = ended.send(FromChild::Ended {
-            ending: ChildEnding::BadInput(format!("this build has no task function named {}", info.task)),
+            ending: ChildEnding::Task(TaskEnding::BadInput(format!(
+                "this build has no task function named {}",
+                info.task
+            ))),
             warnings: Vec::new(),
         });
         return;
@@ -346,19 +349,14 @@ pub(crate) fn ending_of(result: Result<Value, TaskError>) -> ChildEnding {
             if size > MAX_VALUE_BYTES {
                 ChildEnding::OutputTooLarge(size)
             } else if holds_nul(&output) {
-                ChildEnding::Fail("the output holds a NUL character, which cannot be stored".to_owned())
+                ChildEnding::Task(TaskEnding::Fail(
+                    "the output holds a NUL character, which cannot be stored".to_owned(),
+                ))
             } else {
                 ChildEnding::Output(output)
             }
         }
-        Err(TaskError(TaskEnding::Skip(reason))) => ChildEnding::Skip(cap_text(reason)),
-        Err(TaskError(TaskEnding::NotReady(reason))) => ChildEnding::NotReady(cap_text(reason)),
-        Err(TaskError(TaskEnding::Fail(reason))) => ChildEnding::Fail(cap_text(reason)),
-        Err(TaskError(TaskEnding::BadInput(error))) => ChildEnding::BadInput(cap_text(error)),
-        Err(TaskError(TaskEnding::Error(error))) => ChildEnding::Error(cap_text(error)),
-        Err(TaskError(TaskEnding::ProgramFailed { message, code, signal, stderr_tail })) => {
-            ChildEnding::ProgramFailed { message: cap_text(message), code, signal, stderr_tail }
-        }
+        Err(TaskError(ending)) => ChildEnding::Task(ending.capped()),
     }
 }
 

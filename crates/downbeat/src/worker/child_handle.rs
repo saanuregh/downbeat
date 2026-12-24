@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -43,6 +44,22 @@ pub(crate) enum ReadFailure {
     Broken(String),
 }
 
+/// Process-wide launch inputs captured once when a worker starts, avoiding repeated `readlink`
+/// and full environment scans on every run spawn.
+pub(crate) struct ChildLaunch {
+    exe: Option<PathBuf>,
+    stripped_env: Vec<OsString>,
+}
+
+impl ChildLaunch {
+    pub(crate) fn capture() -> Self {
+        ChildLaunch {
+            exe: std::env::current_exe().ok(),
+            stripped_env: stripped_downbeat_vars(std::env::vars_os().map(|(key, _)| key)),
+        }
+    }
+}
+
 /// A child, killed with its process group when the handle is dropped.
 pub(crate) struct ChildHandle {
     pub(crate) process: Process,
@@ -56,16 +73,27 @@ impl ChildHandle {
     /// Starts a child from the worker's own binary and waits until it is ready. The binary is the
     /// one the worker runs, through /proc, so a deploy that replaces the file on disk does not stop
     /// the worker's runs; the child is named after the file, as the worker is.
-    pub(crate) async fn start(spawner: &Spawner, ready_within: Duration) -> io::Result<ChildHandle> {
+    pub(crate) async fn start(
+        spawner: &Spawner,
+        launch: &ChildLaunch,
+        ready_within: Duration,
+    ) -> io::Result<ChildHandle> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         let socket = crate::process::ensure_non_stdio(OwnedFd::from(theirs))?;
         let mut command = Command::new("/proc/self/exe");
-        command.arg0(std::env::current_exe()?);
+        match &launch.exe {
+            Some(exe) => {
+                command.arg0(exe);
+            }
+            None => {
+                command.arg0(std::env::current_exe()?);
+            }
+        }
         // Task code has no use for the engine's database URL, API keys, console secrets, or other
         // engine settings, so the child inherits only the `DOWNBEAT_` variables it needs. Nor can it
         // read the worker's own environment through /proc, because the worker forbids that
         // (`process::forbid_inspection`).
-        for key in stripped_downbeat_vars(std::env::vars_os().map(|(key, _)| key)) {
+        for key in &launch.stripped_env {
             command.env_remove(key);
         }
         command.env(CHILD_FD, socket.as_raw_fd().to_string()).stdin(Stdio::null());
