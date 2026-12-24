@@ -236,6 +236,7 @@ async fn write_messages(
     mut receiver: mpsc::Receiver<FromChild>,
     mut progress: watch::Receiver<Option<String>>,
 ) {
+    let mut outgoing_open = true;
     let mut progress_open = true;
     loop {
         let message = tokio::select! {
@@ -247,10 +248,17 @@ async fn write_messages(
                 }
                 Err(_) => break,
             },
-            message = receiver.recv() => match message {
-                Some(message) => message,
-                None => break,
-            },
+            message = receiver.recv(), if outgoing_open => {
+                let Some(message) = message else {
+                    // `outgoing` closes as soon as the task drops `ChildLink`, which can become
+                    // visible between polling `ended` and polling `receiver` in the same select
+                    // tick. Keep looping so `ended` is still read and written before closing the
+                    // socket.
+                    outgoing_open = false;
+                    continue;
+                };
+                message
+            }
             changed = progress.changed(), if progress_open => {
                 if changed.is_err() {
                     progress_open = false;
@@ -531,6 +539,30 @@ mod tests {
         ended_tx.send(expected.clone()).unwrap();
 
         super::write_messages(writer, ended_rx, receiver, progress_rx).await;
+        let message = super::protocol::read::<_, super::FromChild>(&mut worker).await.unwrap();
+        assert_eq!(message, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn write_messages_delivers_ended_after_outgoing_channel_closes() {
+        let (mut worker, child) = tokio::net::UnixStream::pair().unwrap();
+        let (_reader, writer) = child.into_split();
+        let (outgoing, receiver) = tokio::sync::mpsc::channel(2);
+        let (ended_tx, ended_rx) = tokio::sync::oneshot::channel();
+        let (progress_tx, progress_rx) = tokio::sync::watch::channel(None);
+
+        drop(outgoing);
+        drop(progress_tx);
+        let writer_task = tokio::spawn(super::write_messages(writer, ended_rx, receiver, progress_rx));
+        tokio::task::yield_now().await;
+
+        let expected = super::FromChild::Ended {
+            ending: super::ChildEnding::Output(serde_json::json!("done")),
+            warnings: Vec::new(),
+        };
+        ended_tx.send(expected.clone()).unwrap();
+        writer_task.await.unwrap();
+
         let message = super::protocol::read::<_, super::FromChild>(&mut worker).await.unwrap();
         assert_eq!(message, Some(expected));
     }
