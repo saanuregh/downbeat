@@ -416,7 +416,7 @@ fn register(
                     problems.add(task_name, "a task's second schedule needs a label: add .label(\"…\")");
                 }
             }
-            (crate::schedule::compile::name_of(task_name, schedule.label.as_deref()), schedule)
+            (crate::schedule::name_of(task_name, schedule.label.as_deref()), schedule)
         })
         .collect();
     for (name, schedule) in written {

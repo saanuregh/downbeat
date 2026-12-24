@@ -19,7 +19,7 @@ use crate::definition::Definition;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::StartedBy;
-use crate::schedule::plan::{self, Decision};
+use crate::schedule::plan::{self, PlannedDay};
 use crate::schedule::{CompiledSchedule, WindowTime, instant_of};
 use crate::task::KeyedInput;
 
@@ -216,10 +216,10 @@ fn firing(shared: &Shared, schedule: &str, at: Timestamp) -> Fired {
     let failed = |error: String| -> ! { panic!("{schedule} at {at}: {error}") };
     let occurrence = occurrence_at(compiled, at).unwrap_or_else(|error| failed(error));
     let task = compiled.task;
-    let decision = plan::decide(registry, compiled, &occurrence).unwrap_or_else(|error| failed(error));
-    let Decision::Run { for_date } = decision else {
-        let reason = decision.no_run_reason().unwrap_or_default();
-        return Fired::NoRun { date: occurrence.date, task, reason };
+    let for_date = match plan::plan_day(registry, compiled, &[], occurrence.date).unwrap_or_else(|error| failed(error))
+    {
+        PlannedDay::Runs { for_date, .. } => for_date,
+        PlannedDay::Off { reason, .. } => return Fired::NoRun { date: occurrence.date, task, reason },
     };
     let KeyedInput { input, hash, .. } = keyed(shared.task(task), compiled.input.clone(), false);
     if compiled.unless_already_done

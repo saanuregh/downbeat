@@ -41,7 +41,7 @@ fn half_day_special(date: Date) -> bool {
 
 fn local(zone: &str, y: i16, m: i8, d: i8, h: i8, min: i8) -> Timestamp {
     let dt = jiff::civil::date(y, m, d).at(h, min, 0, 0);
-    resolve(&IanaZone::parse(zone).unwrap(), dt)
+    IanaZone::parse(zone).unwrap().resolve(dt)
 }
 
 fn check(

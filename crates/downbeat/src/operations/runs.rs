@@ -234,7 +234,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         refuse_unfinished_in_chain(&ops.pool, &row).await?;
         // The new run is for the same date, and obeys the task's date rules as any start, unless
         // its chain was started with `ignore_conditions`.
-        let now = Timestamp::now();
+        let now = crate::store::database_now(&ops.pool).await?;
         let (input, ignore) = (row.input.as_ref(), chain.ignores_conditions);
         let mut effects = super::start::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
         let again = format!("Would run {} again with the same input in the same chain", row.task_name);

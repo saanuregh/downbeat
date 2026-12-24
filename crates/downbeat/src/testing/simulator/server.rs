@@ -68,6 +68,16 @@ impl Simulator {
         if schedule.unless_already_done
             && let Some(by) = answered(self.successes.at(self.now).done_for(schedule.task, &work.hash, run.for_date))
         {
+            if task.spec.limits.if_not_ready_wait_for_next_scheduled_time() {
+                let turn_key = crate::starting::turn_key(
+                    schedule.task,
+                    &task.spec.limits,
+                    run.for_date,
+                    &work.hash,
+                    work.turn_value.as_deref(),
+                );
+                self.wake_waiting_for(schedule.task, run.for_date, &work.hash, &turn_key);
+            }
             self.record_no_run(this, by, SimNoRunBecause::AlreadyDone);
             return Ok(());
         }

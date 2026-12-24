@@ -48,7 +48,8 @@ impl Engine {
     /// One pass of firing the due schedules, as the server runs it every `poll`.
     pub async fn fire_due(&self, pool: &PgPool) -> sqlx::Result<()> {
         let build = crate::worker::build_id();
-        crate::server::fire::fire_due(pool, &self.registry, &self.decisions, &build).await
+        let stop = tokio_util::sync::CancellationToken::new();
+        crate::server::fire::fire_due(pool, &self.registry, &self.decisions, &build, &stop).await
     }
 
     /// Ends a claimed run as succeeded, as a worker records a function that returned. False when
@@ -94,7 +95,8 @@ impl Engine {
 
     /// One pass of the watch for overdue tasks, as the server runs it every 30 s.
     pub async fn watch(&self, pool: &PgPool) -> sqlx::Result<()> {
-        crate::server::watch::watch_once(pool, &self.registry).await
+        let stop = tokio_util::sync::CancellationToken::new();
+        crate::server::watch::watch_once(pool, &self.registry, &stop).await
     }
 }
 

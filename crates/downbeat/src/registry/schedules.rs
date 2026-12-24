@@ -4,8 +4,7 @@ use crate::zone::IanaZone;
 
 use super::Problems;
 use crate::pipeline::unnamed;
-use crate::schedule::compile;
-use crate::schedule::{CompiledSchedule, ScheduleSpec};
+use crate::schedule::{CompiledSchedule, ScheduleSpec, compile};
 use crate::task::TaskSpec;
 
 /// The schedule `name` of `task` compiled, after the checks of its own settings.
@@ -48,5 +47,5 @@ pub(super) fn add_schedule(
     if schedule.window.start_within == Some(std::time::Duration::ZERO) {
         problems.add(name, "start_within cannot be zero; every run would expire at once");
     }
-    compile::compile(name, task.name, schedule, zone, problems)
+    compile(name, task.name, schedule, zone, problems)
 }

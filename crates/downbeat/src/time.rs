@@ -34,7 +34,7 @@ pub(crate) fn elapsed(from: Timestamp, to: Timestamp) -> Duration {
 /// When `zone` is not a known IANA time zone name.
 pub fn at(date: Date, time: Time, zone: &str) -> Timestamp {
     let zone = IanaZone::parse(zone).unwrap_or_else(|error| panic!("time::at: {error}"));
-    crate::schedule::times::resolve(&zone, date.to_datetime(time))
+    zone.resolve(date.to_datetime(time))
 }
 
 /// [`time!`](crate::time!), under its own name: `#[macro_export]` puts a macro at the crate root,

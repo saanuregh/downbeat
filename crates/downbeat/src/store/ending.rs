@@ -198,7 +198,7 @@ macro_rules! finish_parts {
                        output = $10, stderr_tail = $11, warnings = $12, expired_quietly = $14,
                        lease_owner = NULL, lease_expires_at = NULL, function_started_at = NULL, queued_because = NULL,
                        progress = NULL, checkpoint = NULL, cancel_requested_by = NULL
-                 WHERE run_id = $1 AND fence = $2 AND ($5 <> 'expired' OR status = 'running' OR expires_at < now())
+                 WHERE run_id = $1 AND fence = $2 AND ($5 <> 'expired' OR status = 'running' OR expires_at <= now())
                 RETURNING *),
               waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $13)"
     };

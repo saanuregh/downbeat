@@ -518,9 +518,16 @@ fn a_last_scheduled_time_before_ready_by_warns() {
         ],
         "{warnings:#?}"
     );
-    for fine in ["morning_follows", "reaches_the_call_limit"] {
-        assert_eq!(warnings_of(&warnings, fine), Vec::<String>::new(), "{fine}");
-    }
+    assert_eq!(warnings_of(&warnings, "morning_follows"), Vec::<String>::new());
+    // A sibling `every(1s)` schedule finishes all 366 days in O(1) without hitting a call limit,
+    // so input 1's `evening` schedule (18:00 < 20:00 ready_by) is still checked and warned on.
+    assert_eq!(
+        warnings_of(&warnings, "reaches_the_call_limit"),
+        [
+            "reaches_the_call_limit: on 2027-01-04 its last scheduled time, 2027-01-04 18:00 of reaches_the_call_limit_evening, is before its ready_by eight_pm_local, 2027-01-04 20:00: a run still not ready then expires instead of failing (365 such dates from 2027-01-04 to 2028-01-04); add a time at or after ready_by"
+        ],
+        "{warnings:#?}"
+    );
 }
 
 #[test]
@@ -566,4 +573,30 @@ fn a_ready_by_not_after_the_first_scheduled_time_warns() {
         "{warnings:#?}"
     );
     assert_eq!(warnings_of(&warnings, "ready_after_the_first_time"), Vec::<String>::new());
+}
+
+#[task]
+async fn every_minute_daily(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn unscheduled_input_dates_backwards_window(_run: Run, amount: i32) -> TaskResult<()> {
+    let _ = amount;
+    Ok(())
+}
+
+#[test]
+fn year_pass_handles_dense_daily_times_linearly_and_skips_windows_behind_input_dates() {
+    let definition = Definition::new("UTC").pipeline("dense", |p: &mut Pipeline| {
+        p.task(every_minute_daily).schedule(daily_at(times_every(1.minutes(), time!("00:00")..=time!("23:59"))));
+        // Input-free window function may rely on an input-taking `dates` rule excluding Sundays, so
+        // unscheduled tasks with input-taking `dates` must not trigger false-positive window errors.
+        p.task(unscheduled_input_dates_backwards_window)
+            .dates(panics_on_its_input)
+            .not_before(opens_at_nine_but_not_on_sundays);
+    });
+    let began = std::time::Instant::now();
+    downbeat::testing::check_from(definition, civil::date(2027, 1, 4)).unwrap();
+    assert!(began.elapsed() < std::time::Duration::from_secs(5), "dense daily_at took {:?}", began.elapsed());
 }

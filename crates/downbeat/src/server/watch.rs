@@ -2,12 +2,13 @@
 
 use jiff::Timestamp;
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 
 use crate::registry::{RegisteredTask, Registry};
 use crate::store::audit::{self, StoredEvent};
 use crate::store::history::{self, Watched};
 
-pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry, stop: &CancellationToken) -> sqlx::Result<()> {
     let watched: Vec<Watched> = registry.tasks.values().filter_map(RegisteredTask::watched).collect();
     let waits = history::waits_for_success(pool, &watched).await?;
     let all_tasks: Vec<&RegisteredTask> = registry.tasks.values().collect();
@@ -15,6 +16,9 @@ pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Resu
     let delivered = registry.on_event.is_some();
     let mut recovery_candidates: Vec<(&str, Timestamp)> = Vec::new();
     for name in registry.tasks.keys() {
+        if stop.is_cancelled() {
+            return Ok(());
+        }
         let Some(&wait) = waits.get(*name) else { continue };
         if overdue.contains(*name) {
             report_overdue(pool, name, wait, delivered).await?;
@@ -34,9 +38,15 @@ pub(crate) async fn watch_once(pool: &PgPool, registry: &Registry) -> sqlx::Resu
             recovery_candidates.push((task.spec.name, now));
         }
     }
+    if stop.is_cancelled() {
+        return Ok(());
+    }
     let recovering: std::collections::HashSet<String> =
         audit::told_overdue_before(pool, &recovery_candidates).await?.into_iter().map(|(task, _)| task).collect();
     for (name, since) in recovery_candidates {
+        if stop.is_cancelled() {
+            return Ok(());
+        }
         if recovering.contains(name) {
             report_recovered_locked(pool, name, since, delivered).await?;
         }

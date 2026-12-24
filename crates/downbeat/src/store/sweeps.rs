@@ -103,7 +103,7 @@ pub(crate) async fn expired(
         ")
                          THEN 'paused' ELSE queued_because END AS queued_because
                FROM downbeat.run r
-              WHERE status = 'queued' AND expires_at < now()
+              WHERE status = 'queued' AND expires_at <= now()
                 AND ((task_name = ANY($3) AND (schedule IS NULL OR schedule = ANY($4)))
                      OR expires_at < now() - $5)
                 AND run_id > $2

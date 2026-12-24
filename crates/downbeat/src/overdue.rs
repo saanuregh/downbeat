@@ -12,9 +12,8 @@ use sqlx::PgPool;
 
 use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::PauseKind;
-use crate::schedule::plan::{self, ScheduleOverride};
-use crate::schedule::times::resolve;
-use crate::schedule::{CompiledSchedule, DayPlan};
+use crate::schedule::plan::{self, PlannedDay, ScheduleOverride};
+use crate::schedule::{CompiledSchedule, DayTimes};
 use crate::store::history::Wait;
 use crate::store::{overrides, pauses};
 use crate::zone::IanaZone;
@@ -194,7 +193,7 @@ fn end_of_local_day(zone: &IanaZone, at: Timestamp) -> Timestamp {
     let Ok(tomorrow) = zone.date(at).tomorrow() else {
         return at;
     };
-    let next_midnight = resolve(zone, tomorrow.to_datetime(Time::MIN));
+    let next_midnight = zone.resolve(tomorrow.to_datetime(Time::MIN));
     crate::time::minus(next_midnight, Duration::from_nanos(1)).max(at)
 }
 
@@ -338,10 +337,9 @@ fn any_schedule_runs_on_date(
     date: Date,
 ) -> Result<bool, String> {
     for schedule in active {
-        // A date that fires, at its own times or its special ones, is not off.
-        let (plan @ DayPlan::Fires(_), _) = plan::plan_for(registry, schedule, overrides, date)? else { continue };
-        let Some(first) = schedule.occurrences_after(date, &plan, None).next() else { continue };
-        if plan::decide(registry, schedule, &first)?.runs() {
+        if let PlannedDay::Runs { times, .. } = plan::plan_day(registry, schedule, overrides, date)?
+            && !DayTimes::new(&schedule.zone, date, &times).is_empty()
+        {
             return Ok(true);
         }
     }
@@ -349,8 +347,8 @@ fn any_schedule_runs_on_date(
 }
 
 fn day_overlap(zone: &IanaZone, date: Date, from: Timestamp, to: Timestamp) -> Option<Duration> {
-    let start = resolve(zone, date.to_datetime(Time::MIN));
-    let end = resolve(zone, date.tomorrow().ok()?.to_datetime(Time::MIN));
+    let start = zone.resolve(date.to_datetime(Time::MIN));
+    let end = zone.resolve(date.tomorrow().ok()?.to_datetime(Time::MIN));
     let lo = from.max(start);
     let hi = to.min(end);
     (hi > lo).then(|| crate::time::elapsed(lo, hi))

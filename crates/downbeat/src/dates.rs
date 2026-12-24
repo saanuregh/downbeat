@@ -46,7 +46,7 @@ impl At {
     pub(crate) fn resolve(self, zone: &IanaZone) -> Timestamp {
         match self.0 {
             Moment::Instant(at) => at,
-            Moment::Local(local) => crate::schedule::times::resolve(zone, local),
+            Moment::Local(local) => zone.resolve(local),
         }
     }
 }

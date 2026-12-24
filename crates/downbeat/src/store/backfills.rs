@@ -42,18 +42,31 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) by: &'a str,
 }
 
-/// The ids of every running backfill whose task (and schedule, when named) this build knows, so
-/// each can be locked and driven in its own transaction without failing backfills from a newer
-/// build during a rolling deploy.
-pub(crate) async fn running_ids(
+/// The ids of running backfills whose task (and schedule, when named) this build knows and that
+/// are ready for attention: either no chain has started yet, their current chain has finished, or
+/// every unfinished run in their current chain is queued as `waiting_for_task` (and may be stuck).
+/// Active backfills whose chain is still running normal work are skipped in Postgres, avoiding N+1
+/// per-backfill polling every tick.
+pub(crate) async fn running_ready(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[&str],
     schedules: &[&str],
 ) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(
-        "SELECT backfill_id FROM downbeat.backfill
-          WHERE state = 'running' AND task_name = ANY($1) AND (schedule IS NULL OR schedule = ANY($2))
-          ORDER BY backfill_id",
+        "SELECT b.backfill_id FROM downbeat.backfill b
+          WHERE b.state = 'running'
+            AND b.task_name = ANY($1)
+            AND (b.schedule IS NULL OR b.schedule = ANY($2))
+            AND (
+                b.current_chain_id IS NULL
+                OR NOT EXISTS (
+                    SELECT 1 FROM downbeat.run r
+                     WHERE r.chain_id = b.current_chain_id
+                       AND r.finished_at IS NULL
+                       AND (r.status = 'queued' AND r.queued_because = 'waiting_for_task') IS NOT TRUE
+                )
+            )
+          ORDER BY b.backfill_id",
     )
     .bind(tasks)
     .bind(schedules)
@@ -150,6 +163,18 @@ pub(crate) async fn unfinished_in_own_chain(
     .bind(backfill_id)
     .fetch_all(executor)
     .await
+}
+
+/// The `for_date` of the first run in `chain_id`, used when `backfill.reached == Date::MAX` to
+/// distinguish a finished `Date::MAX` date from a finished `Date::MAX - 1` date without a schema
+/// column.
+pub(crate) async fn chain_for_date(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<Date>> {
+    let date: Option<jiff_sqlx::Date> =
+        sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE chain_id = $1 ORDER BY created_at LIMIT 1")
+            .bind(chain_id)
+            .fetch_optional(connection)
+            .await?;
+    Ok(date.map(jiff_sqlx::Date::to_jiff))
 }
 
 /// Records the chain of the date a backfill has just started, and the date after it.

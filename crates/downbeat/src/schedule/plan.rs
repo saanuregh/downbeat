@@ -1,20 +1,18 @@
-//! What a schedule does on a date, and with each occurrence. Planning a date looks at dated
-//! overrides, then the schedule's `.on` rule, then, for a schedule that picks no date, the task's
-//! dates rule, so the engine's next due time skips dates none of them runs on; a date that fires
-//! then takes its times from the schedule's `.instead_on` rules ([`fires_on`]). Each occurrence is
-//! then decided when it fires ([`decide`]): the `.on` rule again, the date its run is for, then the
-//! task's dates rule on that date. The lists and the previews walk forward through both
-//! ([`next_runs`]).
+//! What a schedule does on a local date, decided once per date ([`plan_day`]): dated overrides,
+//! whether the task is off, the schedule's `.on` rule, the date picker and the task's `dates`
+//! rule, and the schedule's `.instead_on` special times. Because every occurrence on a local date
+//! shares the same rule outcome, planning a date once eliminates per-occurrence rule calls across
+//! firing, calendars, overrides, year-ahead checks, and next-run walks.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, Time};
 
-use super::times::{dates_covering, day_before};
-use super::{CompiledSchedule, DayPlan, Occurrence, SpecialTimes, Times};
+use super::times::{DayIter, DayTimes, day_before};
+use super::{CompiledSchedule, DatePicker, Occurrence, SpecialTimes, Times};
 use crate::registry::{RegisteredTask, Registry};
 
 /// A dated override as planning reads it: its schedule is off on that date, for the note's reason.
@@ -25,60 +23,88 @@ pub(crate) struct ScheduleOverride {
     pub(crate) note: String,
 }
 
-/// Where a date's plan came from, for the calendar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where an off day came from, for the calendar, `day`, `check`, and the test kit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanSource {
-    /// The date fires, at its own times or its special ones.
-    Normal,
-    /// The schedule's `.on` rule, whose reason names it.
-    ScheduleRule,
-    /// The task's `dates` rule, which every start obeys; the reason names it.
-    TaskDates,
     Override,
+    TaskOff,
+    ScheduleRule,
+    /// The task's `dates` rule, named `rule`, is false for `date` (the date the run would be for).
+    TaskDates {
+        date: Date,
+        rule: &'static str,
+    },
 }
 
-/// The plan for one date: off by a dated override; off on a date the schedule's `.on` rule turns
-/// off ([`own_rules_off`]); for a schedule that picks no date, off on a date its task's dates rule
-/// turns off, since that is the date its runs would be for; else it fires at the date's times
-/// ([`fires_on`]). A schedule that picks its runs' date has its task's dates asked about when each
-/// occurrence is decided. A task that is off is planned at the schedule's own times and none of
-/// its rules is called: each occurrence is then decided as off.
-pub(crate) fn plan_for(
+/// What a schedule does on one local date, decided in a single pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PlannedDay {
+    /// Every occurrence on this date makes a run for `for_date`, at `times`.
+    Runs { times: Times, for_date: Date },
+    /// No run on this date: why, and what turned it off.
+    Off { reason: String, source: PlanSource },
+}
+
+/// Plans one local `date` of `schedule` in a single pass: dated override, off task (without
+/// calling rules), `.on` rule, date picker and task `dates` rule, then `.instead_on` special times.
+pub(crate) fn plan_day(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
     date: Date,
-) -> Result<(DayPlan, PlanSource), String> {
+) -> Result<PlannedDay, String> {
     if let Some(row) = overrides.iter().find(|row| row.date == date && row.schedule == schedule.name) {
-        return Ok((DayPlan::Off(row.note.clone()), PlanSource::Override));
+        return Ok(PlannedDay::Off { reason: row.note.clone(), source: PlanSource::Override });
     }
-    let Some(task) = registry.task(schedule.task).filter(|task| task.off().is_none()) else {
-        return Ok((DayPlan::Fires(schedule.times.clone()), PlanSource::Normal));
+    let task = registry.task_of(schedule)?;
+    if let Some(reason) = task.off() {
+        return Ok(PlannedDay::Off {
+            reason: crate::reasons::off(task.spec.name, reason),
+            source: PlanSource::TaskOff,
+        });
+    }
+    if let Some(reason) = own_rules_off(schedule, date)? {
+        return Ok(PlannedDay::Off { reason, source: PlanSource::ScheduleRule });
+    }
+    let for_date = match schedule.date_picker {
+        None => {
+            if let Some(rule) = task.date_off_by(date, Some(&schedule.input))? {
+                return Ok(PlannedDay::Off {
+                    reason: crate::reasons::not_one_of(date, rule),
+                    source: PlanSource::TaskDates { date, rule },
+                });
+            }
+            date
+        }
+        Some(picker) => {
+            let latest_from = match picker {
+                DatePicker::PreviousDate => date.yesterday().unwrap_or(date),
+                DatePicker::LatestDate => date,
+            };
+            if let Some(chosen) =
+                crate::dates::latest_on_or_before(latest_from, |d| task.has_date(d, Some(&schedule.input)))?
+            {
+                chosen
+            } else {
+                let rule = task.spec.dates.as_ref().map_or("its dates rule", |rule| rule.name);
+                return Ok(PlannedDay::Off {
+                    reason: crate::reasons::not_one_of(latest_from, rule),
+                    source: PlanSource::TaskDates { date: latest_from, rule },
+                });
+            }
+        }
     };
-    if let Some((reason, source)) = own_rules_off(schedule, date)? {
-        return Ok((DayPlan::Off(reason), source));
-    }
-    if schedule.date_picker.is_none()
-        && let Some(rule) = task.date_off_by(date, Some(&schedule.input))?
-    {
-        return Ok((DayPlan::Off(crate::reasons::not_one_of(date, rule)), PlanSource::TaskDates));
-    }
-    Ok((fires_on(schedule, date)?, PlanSource::Normal))
+    Ok(PlannedDay::Runs { times: fires_on(schedule, date)?, for_date })
 }
 
-/// Why the schedule's own rules give it no run on `date`, an occurrence's local date, with what
-/// said so; `None` when they let it run. Its `.on` rule alone: an `.instead_on` rule never turns a
-/// date off. Planning a date and deciding an occurrence both ask it, so the calendar and a run's
-/// decision give the same reason. An error is a rule that failed or panicked.
-pub(crate) fn own_rules_off(schedule: &CompiledSchedule, date: Date) -> Result<Option<(String, PlanSource)>, String> {
+/// Why the schedule's `.on` rule turns `date` off, or `None` when it lets it run.
+pub(crate) fn own_rules_off(schedule: &CompiledSchedule, date: Date) -> Result<Option<String>, String> {
     let Some(on) = &schedule.on else { return Ok(None) };
-    Ok(on.off_reason(&schedule.name, date)?.map(|reason| (reason, PlanSource::ScheduleRule)))
+    on.off_reason(&schedule.name, date)
 }
 
-/// The first of the schedule's `.instead_on` rules true for `date`, with its times; `None` on a
-/// date none is true for. The one place they are called: planning a date, `ChainTest::fire` and
-/// `tasks <task> --date` all ask here, so the first rule written wins wherever it is read. An error
-/// is a rule that panicked, named with the schedule.
+/// The first of the schedule's `.instead_on` rules true for `date`, with its times; `None` when
+/// none applies.
 pub(crate) fn special_times(schedule: &CompiledSchedule, date: Date) -> Result<Option<&SpecialTimes>, String> {
     for special in &schedule.special_times {
         if special.applies(&schedule.name, date)? {
@@ -88,93 +114,155 @@ pub(crate) fn special_times(schedule: &CompiledSchedule, date: Date) -> Result<O
     Ok(None)
 }
 
-/// The plan of a date the schedule fires on: at the times of its first `.instead_on` rule true for
-/// the date ([`special_times`]), else at its own.
-pub(crate) fn fires_on(schedule: &CompiledSchedule, date: Date) -> Result<DayPlan, String> {
-    Ok(DayPlan::Fires(match special_times(schedule, date)? {
+/// The times `schedule` fires at on `date`: its first matching `.instead_on` rule's times, or its
+/// own.
+pub(crate) fn fires_on(schedule: &CompiledSchedule, date: Date) -> Result<Times, String> {
+    Ok(match special_times(schedule, date)? {
         Some(special) => Times::DailyAt(special.times.clone()),
         None => schedule.times.clone(),
-    }))
+    })
 }
 
-/// What one planned occurrence comes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Decision {
-    /// A run, for this date.
-    Run { for_date: Date },
-    /// No run: the schedule's `.on` rule turns the occurrence's date off ([`own_rules_off`]); why,
-    /// in words.
-    Skipped(String),
-    /// No run: the task's dates rule, named `rule`, is false for `date`, the date the run would be
-    /// for.
-    DateOff { date: Date, rule: &'static str },
-    /// No run: the task is off in this deployment; why, in words. The schedule's rule is not called.
-    TaskOff(String),
-}
-
-impl Decision {
-    /// Whether the occurrence has a run.
-    pub(crate) fn runs(&self) -> bool {
-        matches!(self, Decision::Run { .. })
-    }
-
-    /// Why there is no run, as the calendar and the test kit show it; `None` for a run.
-    pub(crate) fn no_run_reason(&self) -> Option<String> {
-        match self {
-            Decision::Run { .. } => None,
-            Decision::Skipped(reason) | Decision::TaskOff(reason) => Some(reason.clone()),
-            Decision::DateOff { date, rule } => Some(crate::reasons::not_one_of(*date, rule)),
-        }
-    }
-}
-
-/// The schedule asked about an occurrence, before its task's dates: [`Decision::Skipped`] on a
-/// date its `.on` rule turns off ([`own_rules_off`]), else a run for the date its picker gives from
-/// the task's dates rule, or the occurrence's own date. Firing and Run now both
-/// ask this way; each then decides what a date its task does not have means. An error is a rule
-/// that failed or panicked.
-pub(crate) fn ask(
+/// Asks `schedule` about an occurrence on `date` for Run now (before checking whether the task's
+/// `dates` rule accepts the chosen date): `Ok(Ok(for_date))` when `.on` allows it,
+/// `Ok(Err(reason))` when `.on` skips it, or `Err(error)` when a rule fails.
+pub(crate) fn ask_date(
     schedule: &CompiledSchedule,
     task: &RegisteredTask,
-    occurrence: &Occurrence,
-) -> Result<Decision, String> {
-    if let Some((reason, _)) = own_rules_off(schedule, occurrence.date)? {
-        return Ok(Decision::Skipped(reason));
+    date: Date,
+) -> Result<Result<Date, String>, String> {
+    if let Some(reason) = own_rules_off(schedule, date)? {
+        return Ok(Err(reason));
     }
-    Ok(Decision::Run { for_date: run_date(schedule, task, occurrence)? })
-}
-
-/// The date the run an occurrence makes is for: the one its picker gives from the task's dates
-/// rule, or the occurrence's own.
-fn run_date(schedule: &CompiledSchedule, task: &RegisteredTask, occurrence: &Occurrence) -> Result<Date, String> {
-    match schedule.date_picker {
-        Some(picker) => picker.pick(occurrence.date, |date| task.has_date(date, Some(&schedule.input))),
-        None => Ok(occurrence.date),
-    }
-}
-
-/// Decides one occurrence, after its overrides: the schedule ([`ask`]), then the task's dates rule
-/// on the date the run would be for. An error is a rule that failed or panicked.
-pub(crate) fn decide(
-    registry: &Registry,
-    schedule: &CompiledSchedule,
-    occurrence: &Occurrence,
-) -> Result<Decision, String> {
-    let task = registry.task_of(schedule)?;
-    if let Some(reason) = task.off() {
-        return Ok(Decision::TaskOff(crate::reasons::off(task.spec.name, reason)));
-    }
-    let date = match ask(schedule, task, occurrence)? {
-        Decision::Run { for_date } => for_date,
-        no_run => return Ok(no_run),
+    let for_date = match schedule.date_picker {
+        Some(picker) => picker.pick(date, |d| task.has_date(d, Some(&schedule.input)))?,
+        None => date,
     };
-    if let Some(rule) = task.date_off_by(date, Some(&schedule.input))? {
-        return Ok(Decision::DateOff { date, rule });
-    }
-    Ok(Decision::Run { for_date: date })
+    Ok(Ok(for_date))
 }
 
-/// Every occurrence after `after` and at or before `until`.
+/// How far ahead a walk for a schedule's next runs looks.
+pub(crate) const MOST_DAYS_AHEAD: u64 = 400;
+/// How many local days `next_after` scans when scheduling the next wake.
+const NEXT_AFTER_DAYS: usize = 370;
+
+/// One occurrence that runs: the occurrence and the date its run is for.
+pub(crate) type NextRun = (Occurrence, Date);
+
+/// Active local date stream inside [`ForwardWalk`].
+struct ActiveDay {
+    date: Date,
+    for_date: Date,
+    next_at: Timestamp,
+    iter: DayIter,
+}
+
+/// Unified chronological forward cursor across local dates, merging cross-midnight clock-change
+/// occurrences in true `Timestamp` order without materialising `Every` days or calling rules more
+/// than once per local date.
+struct ForwardWalk<'a> {
+    registry: &'a Registry,
+    schedule: &'a CompiledSchedule,
+    overrides: &'a [ScheduleOverride],
+    after: Timestamp,
+    until: Option<Timestamp>,
+    next_date: Option<Date>,
+    days_left: usize,
+    /// `next_after` unconditionally checks two local dates past the first active date (the
+    /// lookahead contract for rules that fail on upcoming dates). `next_runs` and
+    /// `occurrences_between` only load subsequent dates whose local midnight is at or before the
+    /// earliest active occurrence, avoiding needless rule calls past calendar boundaries.
+    look_ahead_two_days: bool,
+    active: Vec<ActiveDay>,
+}
+
+impl<'a> ForwardWalk<'a> {
+    fn new(
+        registry: &'a Registry,
+        schedule: &'a CompiledSchedule,
+        overrides: &'a [ScheduleOverride],
+        after: Timestamp,
+        until: Option<Timestamp>,
+        days_left: usize,
+        look_ahead_two_days: bool,
+    ) -> Self {
+        ForwardWalk {
+            registry,
+            schedule,
+            overrides,
+            after,
+            until,
+            next_date: Some(day_before(&schedule.zone, after)),
+            days_left,
+            look_ahead_two_days,
+            active: Vec::new(),
+        }
+    }
+
+    fn load_next_day(&mut self) -> Result<bool, String> {
+        if self.days_left == 0 {
+            return Ok(false);
+        }
+        let Some(date) = self.next_date else {
+            return Ok(false);
+        };
+        self.days_left -= 1;
+        self.next_date = date.tomorrow().ok();
+        if let PlannedDay::Runs { times, for_date } = plan_day(self.registry, self.schedule, self.overrides, date)? {
+            let mut iter = DayTimes::new(&self.schedule.zone, date, &times).into_iter_after(Some(self.after));
+            if let Some(next_at) = iter.next()
+                && self.until.is_none_or(|until| next_at <= until)
+            {
+                self.active.push(ActiveDay { date, for_date, next_at, iter });
+            }
+        }
+        Ok(true)
+    }
+
+    fn next_run(&mut self) -> Result<Option<NextRun>, String> {
+        while self.active.is_empty() {
+            if !self.load_next_day()? {
+                return Ok(None);
+            }
+        }
+        let earliest_date = self.active.iter().map(|day| day.date).min().expect("non-empty active");
+        let need_through = earliest_date.checked_add(jiff::Span::new().days(2)).unwrap_or(Date::MAX);
+        while self.days_left > 0 && self.next_date.is_some_and(|next| next <= need_through) {
+            if !self.look_ahead_two_days {
+                let min_at = self.active.iter().map(|day| day.next_at).min().expect("non-empty active");
+                let next = self.next_date.expect("checked Some");
+                // `IanaZone::resolve` is monotonically non-decreasing in civil date-time, so a
+                // later date whose local midnight is strictly after `min_at` cannot produce an
+                // earlier instant.
+                if self.schedule.zone.resolve(next.to_datetime(Time::MIN)) > min_at {
+                    break;
+                }
+            }
+            self.load_next_day()?;
+        }
+        let best_idx = self
+            .active
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, day)| (day.next_at, day.date))
+            .map(|(idx, _)| idx)
+            .expect("non-empty active");
+        let day = &mut self.active[best_idx];
+        let (at, date, for_date) = (day.next_at, day.date, day.for_date);
+        match day.iter.next() {
+            Some(next_at) if self.until.is_none_or(|until| next_at <= until) => {
+                day.next_at = next_at;
+            }
+            _ => {
+                self.active.swap_remove(best_idx);
+            }
+        }
+        let occurrence = Occurrence { at, local: self.schedule.zone.local(at), date };
+        Ok(Some((occurrence, for_date)))
+    }
+}
+
+/// Every occurrence after `after` and at or before `until`, in chronological `Timestamp` order.
 pub(crate) fn occurrences_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -182,18 +270,21 @@ pub(crate) fn occurrences_between(
     after: Timestamp,
     until: Timestamp,
 ) -> Result<Vec<Occurrence>, String> {
-    let mut found = Vec::new();
-    for date in dates_covering(&schedule.zone, after, until) {
-        let (plan, _) = plan_for(registry, schedule, overrides, date)?;
-        found.extend(schedule.occurrences_after(date, &plan, Some(after)).take_while(|o| o.at <= until));
+    if until <= after || registry.task_of(schedule)?.off().is_some() {
+        return Ok(Vec::new());
     }
-    found.sort_by_key(|occurrence| occurrence.at);
+    let first = day_before(&schedule.zone, after);
+    let last = schedule.zone.date(until);
+    let days = usize::try_from(first.until(last).map_or(0, |span| span.get_days().max(0)) + 1).unwrap_or(0);
+    let mut walk = ForwardWalk::new(registry, schedule, overrides, after, Some(until), days, false);
+    let mut found = Vec::new();
+    while let Some((occurrence, _)) = walk.next_run()? {
+        found.push(occurrence);
+    }
     Ok(found)
 }
 
-/// The first occurrence after `after`, looking ahead at most a year and a few days. A date's times
-/// can fall on the next date (a time a clock change skips fires at the next valid instant), so the
-/// two dates after the first date with an occurrence are checked too.
+/// The first runnable occurrence after `after`, looking ahead at most a year and a few days.
 pub(crate) fn next_after(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -203,37 +294,13 @@ pub(crate) fn next_after(
     if registry.task_of(schedule)?.off().is_some() {
         return Ok(None);
     }
-    let first = day_before(&schedule.zone, after);
-    let mut earliest: Option<(Date, Timestamp)> = None;
-    for date in crate::dates::days_from(first).take(370) {
-        if earliest.is_some_and(|(found_on, _)| {
-            found_on.checked_add(jiff::Span::new().days(2)).is_ok_and(|limit| date > limit)
-        }) {
-            break;
-        }
-        let (plan, _) = plan_for(registry, schedule, overrides, date)?;
-        if let Some(occurrence) = schedule.occurrences_after(date, &plan, Some(after)).next()
-            && earliest.is_none_or(|(_, at)| occurrence.at < at)
-        {
-            earliest = Some((earliest.map_or(date, |(found_on, _)| found_on), occurrence.at));
-        }
-    }
-    Ok(earliest.map(|(_, at)| at))
+    let mut walk = ForwardWalk::new(registry, schedule, overrides, after, None, NEXT_AFTER_DAYS, true);
+    Ok(walk.next_run()?.map(|(occurrence, _)| occurrence.at))
 }
 
-/// The most occurrences a walk for a schedule's next runs decides, so a rule that skips most of a
-/// frequent schedule's occurrences costs at most this many calls.
-pub(crate) const MOST_OCCURRENCES_AHEAD: usize = 1000;
-/// How far ahead a walk for a schedule's next runs looks.
-pub(crate) const MOST_DAYS_AHEAD: u64 = 400;
-
-/// One occurrence that runs: the occurrence and the date its run is for.
-pub(crate) type NextRun = (Occurrence, Date);
-
-/// The first `n` occurrences after `after` that run, walking forward through the schedule's rule
-/// and its task's dates rule, after these overrides. The walk stops after
-/// [`MOST_OCCURRENCES_AHEAD`] decided occurrences or [`MOST_DAYS_AHEAD`] days, so it may find fewer.
-/// An error is a rule that failed or panicked.
+/// The first `n` occurrences after `after` that run, walking forward through overrides, the
+/// schedule's rules, and its task's dates rule in true chronological order. Stops after
+/// [`MOST_DAYS_AHEAD`] days; off days are skipped in O(1) without per-occurrence rule calls.
 pub(crate) fn next_runs(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -246,39 +313,25 @@ pub(crate) fn next_runs(
         return Ok(runs);
     }
     let until = crate::time::plus(after, Duration::from_secs(MOST_DAYS_AHEAD * 86_400));
-    // From the day before, since a time a clock change skips can fall on the next date.
-    let first = day_before(&schedule.zone, after);
     let days = usize::try_from(MOST_DAYS_AHEAD).unwrap_or(usize::MAX) + 3;
-    let mut decided = 0;
-    for date in crate::dates::days_from(first).take(days) {
-        let (plan, _) = plan_for(registry, schedule, overrides, date)?;
-        for occurrence in schedule.occurrences_after(date, &plan, Some(after)) {
-            if occurrence.at > until || decided == MOST_OCCURRENCES_AHEAD {
-                return Ok(runs);
-            }
-            decided += 1;
-            if let Decision::Run { for_date } = decide(registry, schedule, &occurrence)? {
-                runs.push((occurrence, for_date));
-                if runs.len() == n {
-                    return Ok(runs);
-                }
-            }
+    let mut walk = ForwardWalk::new(registry, schedule, overrides, after, Some(until), days, false);
+    while runs.len() < n {
+        match walk.next_run()? {
+            Some(run) => runs.push(run),
+            None => break,
         }
     }
     Ok(runs)
 }
 
-/// The next run of each of these schedules after `after`, for the lists, through each schedule's
-/// rule ([`next_runs`]), from the overrides of all of them in the days the walk looks at
-/// ([`crate::store::overrides::look_ahead`]). A schedule with no run within the walk's bounds, or
-/// whose rule fails, has none. Each schedule costs at most [`MOST_OCCURRENCES_AHEAD`] rule calls.
+/// The next run of each of these schedules after `after`, for the lists, through [`next_runs`],
+/// from the overrides of all of them in the look-ahead range.
 pub(crate) fn next_occurrences(
     registry: &Registry,
     schedules: &[&CompiledSchedule],
     overrides: Vec<ScheduleOverride>,
     after: Timestamp,
 ) -> HashMap<String, Timestamp> {
-    // Each schedule's own rows, so planning a day looks through those rather than every schedule's.
     let overrides = by_schedule(overrides);
     let mut found = HashMap::new();
     for schedule in schedules.iter().copied() {
@@ -302,13 +355,8 @@ pub(crate) fn by_schedule(rows: Vec<ScheduleOverride>) -> HashMap<String, Vec<Sc
 }
 
 /// A hash of a schedule's times, so a changed schedule does not catch up on times it did not have:
-/// it starts again from its last registration (`store::schedules::register`). It is written as it
-/// was when `every` had an optional window and a schedule had weekdays and days of the month, so a
-/// stored hash still matches and a deploy does not start the schedule again. Each `.instead_on`
-/// rule's times follow, in the order written, only for a schedule that has one, so every other
-/// schedule's text is unchanged. A schedule's rules and its window settings are not in it, because
-/// they change no occurrence's time: a changed rule applies from the next occurrence, and a changed
-/// window from the next run the schedule makes.
+/// it starts again from its last registration (`store::schedules::register`). Written as before
+/// `every` windows and day filters were removed so stored hashes keep matching across deploys.
 pub(crate) fn times_hash(schedule: &CompiledSchedule) -> String {
     let times = match &schedule.times {
         Times::DailyAt(times) => format!("DailyAt({times:?})"),
@@ -333,15 +381,13 @@ pub(crate) fn run_expiry(
     schedule.run_expiry(occurrence, for_date, registry.longest_call(task, None))
 }
 
-/// A task and a definition to build schedules with, for this module's tests and those of
-/// [`super::catch_up`].
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::*;
     use crate::Definition;
-    use crate::schedule::daily_at;
+    use crate::schedule::{daily_at, every};
     use crate::state::LazyState;
     use crate::task::{RunsWith, Task, TaskSpec};
 
@@ -366,15 +412,22 @@ pub(crate) mod tests {
         jiff::tz::TimeZone::UTC.to_timestamp(jiff::civil::date(year, month, day).at(hour, minute, second, 0)).unwrap()
     }
 
-    /// The registry of a definition in UTC with one pipeline, and its first schedule.
-    pub(crate) fn build(
+    pub(crate) fn build_in(
+        zone: &str,
         configure: impl Fn(&mut crate::pipeline::Pipeline<()>) + Send + Sync + 'static,
     ) -> (Registry, CompiledSchedule) {
-        let mut def = Definition::new("UTC");
+        let mut def = Definition::new(zone);
         def = def.pipeline("p", configure);
         let registry = Registry::build(def).unwrap();
         let schedule = registry.schedules.values().next().unwrap().clone();
         (registry, schedule)
+    }
+
+    /// The registry of a definition in UTC with one pipeline, and its first schedule.
+    pub(crate) fn build(
+        configure: impl Fn(&mut crate::pipeline::Pipeline<()>) + Send + Sync + 'static,
+    ) -> (Registry, CompiledSchedule) {
+        build_in("UTC", configure)
     }
 
     #[test]
@@ -392,7 +445,7 @@ pub(crate) mod tests {
         let (_, plain) = build(move |p| {
             p.task(PlanTask).schedule(daily_at(times));
         });
-        assert_eq!(times_hash(&plain), "DailyAt([09:00:00, 17:30:00])|None|None|UTC", "as before special times");
+        assert_eq!(times_hash(&plain), "DailyAt([09:00:00, 17:30:00])|None|None|UTC");
         let (_, special) = build(move |p| {
             p.task(PlanTask).schedule(
                 daily_at(times)
@@ -409,5 +462,44 @@ pub(crate) mod tests {
             );
         });
         assert_eq!(times_hash(&special), times_hash(&renamed), "a rule's name is not in it");
+    }
+
+    #[test]
+    fn next_runs_skips_off_days_in_o1_for_every_with_date_picker() {
+        fn from_jan_10(date: Date) -> bool {
+            date >= crate::date!("2026-01-10")
+        }
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).dates(from_jan_10).schedule(every(Duration::from_secs(1)).for_latest_date());
+        });
+        let runs = next_runs(&registry, &schedule, &[], utc(2026, 1, 1, 0, 0, 0), 2).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].0.at, utc(2026, 1, 10, 0, 0, 0));
+        assert_eq!(runs[0].1, crate::date!("2026-01-10"));
+        assert_eq!(runs[1].0.at, utc(2026, 1, 10, 0, 0, 1));
+    }
+
+    #[test]
+    fn next_runs_and_occurrences_between_stay_chronological_across_skipped_day_and_midnight_dst() {
+        // Pacific/Apia skipped 2011-12-30 completely (2011-12-29 24:00 -10 -> 2011-12-31 00:00 +14).
+        let (registry, schedule) = build_in("Pacific/Apia", |p| {
+            p.task(PlanTask).schedule(daily_at([crate::time!("00:00"), crate::time!("12:00")]));
+        });
+        let after = utc(2011, 12, 29, 0, 0, 0);
+        let until = utc(2012, 1, 1, 0, 0, 0);
+        let runs = next_runs(&registry, &schedule, &[], after, 6).unwrap();
+        assert!(runs.windows(2).all(|w| w[0].0.at <= w[1].0.at), "next_runs must be monotonic: {runs:#?}");
+        let between = occurrences_between(&registry, &schedule, &[], after, until).unwrap();
+        assert!(between.windows(2).all(|w| w[0].at <= w[1].at), "between must be monotonic: {between:#?}");
+        assert_eq!(next_after(&registry, &schedule, &[], after).unwrap(), Some(runs[0].0.at));
+
+        // America/Havana spring-forward at midnight (2026-03-08 00:00 -> 01:00) and fall-back (2026-11-01 01:00 -> 00:00).
+        let (registry, schedule) = build_in("America/Havana", |p| {
+            p.task(PlanTask).schedule(daily_at([crate::time!("00:00"), crate::time!("00:30"), crate::time!("23:45")]));
+        });
+        for start in [utc(2026, 3, 7, 0, 0, 0), utc(2026, 10, 31, 0, 0, 0)] {
+            let runs = next_runs(&registry, &schedule, &[], start, 8).unwrap();
+            assert!(runs.windows(2).all(|w| w[0].0.at <= w[1].0.at), "Havana runs not monotonic: {runs:#?}");
+        }
     }
 }

@@ -84,3 +84,16 @@ async fn a_backfill_ignores_overrides_and_passes_over_a_date_the_task_s_rule_tur
     let dates = backfilled_dates(pool, "backfilled_early_day").await;
     assert_eq!(dates, [date("2030-01-01"), date("2030-01-03")]);
 }
+
+#[tokio::test]
+async fn a_backfill_ending_on_date_max_finishes_once_instead_of_looping() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
+
+    let id = start_backfill(&rpc, "backfilled_day", "9999-12-30", "9999-12-31").await;
+    wait_done(pool, id).await;
+
+    let dates = backfilled_dates(pool, "backfilled_day").await;
+    assert_eq!(dates, [date("9999-12-31")], "Date::MAX runs once and terminates the backfill");
+}

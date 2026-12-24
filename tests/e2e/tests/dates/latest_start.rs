@@ -71,6 +71,25 @@ async fn a_start_preview_says_a_run_past_its_latest_start_would_expire_or_run_wh
     let later = downbeat::date!("2099-01-01");
     let on_time = rpc.start("starts_by_midnight", &()).for_date(later).preview().await.unwrap();
     assert!(!on_time.effects.iter().any(|effect| effect.contains("expired")), "{:?}", on_time.effects);
+
+    // When both `start_by` has already passed and `not_before` is in the future, preview matches
+    // `Window::call_at`: it expires immediately without claiming it would wait for `not_before`.
+    let now = Timestamp::now();
+    let window = downbeat_e2e::dated_tasks::Window {
+        not_before: Some(now + SignedDuration::from_hours(2)),
+        start_by: Some(now - SignedDuration::from_mins(5)),
+    };
+    let backwards = rpc.start("waits_then_expires", &window).preview().await.unwrap();
+    assert!(
+        backwards.effects.iter().any(|effect| effect.starts_with("Would end as expired:")),
+        "{:?}",
+        backwards.effects
+    );
+    assert!(
+        !backwards.effects.iter().any(|effect| effect.contains("it would wait until")),
+        "already past latest_start should not claim it would wait: {:?}",
+        backwards.effects
+    );
 }
 
 #[tokio::test]

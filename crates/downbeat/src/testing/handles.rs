@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::compile::name_of;
+use crate::schedule::name_of;
 use crate::task::Task;
 
 mod sealed {

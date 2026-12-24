@@ -481,13 +481,22 @@ async fn expired_queued_runs_expire_instead_of_executing() {
         p.task(parked_task).queue(HEAVY).timeout(20.minutes());
     });
 
-    // Caught-up occurrence whose `expires_at == now` (09:10) must expire, never execute.
+    // Caught-up occurrence whose `expires_at == now` (09:10) cannot be claimed (`expires_at > now`),
+    // so catch-up drops it directly instead of creating a dead-on-arrival expired run.
     let mut sim = Simulator::stubbed(def, monday.to_datetime(time!("08:55"))).unwrap();
     sim.outage_until(monday.to_datetime(time!("09:10"))).await;
-    let runs = sim.runs_of(durable_and_frequent);
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].status, RunStatus::Expired, "caught-up run at exact expires_at must expire");
-    assert_eq!(runs[0].calls, 0, "expired caught-up run must not execute");
+    assert!(
+        sim.runs_of(durable_and_frequent).is_empty(),
+        "caught-up occurrence at exact expires_at is dropped rather than inserted already expired"
+    );
+    assert!(
+        sim.events().iter().any(|event| matches!(
+            &event.event,
+            Event::OccurrencesDropped { schedule, count: 1, .. } if schedule == "durable_and_frequent_short_window"
+        )),
+        "expected OccurrencesDropped event: {:?}",
+        sim.events()
+    );
 
     // Queued run waiting behind a busy slot that frees at exact `expires_at` (09:10) must expire,
     // not execute.
@@ -500,6 +509,43 @@ async fn expired_queued_runs_expire_instead_of_executing() {
     let tue_run = sim.runs_of(durable_and_frequent).into_iter().find(|r| r.for_date == tuesday).unwrap();
     assert_eq!(tue_run.status, RunStatus::Expired, "run blocked until exact expires_at must expire");
     assert_eq!(tue_run.calls, 0, "expired run must not execute");
+}
+
+#[tokio::test]
+async fn unless_already_done_wakes_and_skips_parked_not_ready_run_after_manual_success() {
+    let monday = date!("2026-11-23");
+    let def = definition("UTC", |p| {
+        p.task(parked_task)
+            .retries(0)
+            .if_not_ready_wait_for_next_scheduled_time()
+            .schedule(daily_at([time!("09:00"), time!("10:00")]).label("looks").unless_already_done());
+    });
+    let mut sim = Simulator::stubbed(def, monday.to_datetime(time!("08:50"))).unwrap();
+
+    // 08:50 manual run fails (so it no longer holds the turn).
+    sim.stub(parked_task, |_| fail("transient outage"));
+    let earlier = sim.start(parked_task, ()).for_date(monday).await.unwrap().run_id();
+    sim.run_until_idle().await;
+    assert_eq!(sim.run(earlier).unwrap().status, RunStatus::Failed);
+
+    // 09:00 fires and parks on not_ready.
+    sim.stub(parked_task, |_| not_ready("waiting for feed"));
+    sim.advance_to(monday.to_datetime(time!("09:05"))).await;
+    let parked_id =
+        sim.runs_of(parked_task).into_iter().find(|r| r.run_id != earlier).expect("09:00 scheduled run").run_id;
+    assert_eq!(sim.run(parked_id).unwrap().status, RunStatus::Queued);
+
+    // 09:30 operator marks the earlier failed run as succeeded for today.
+    sim.advance_to(monday.to_datetime(time!("09:30"))).await;
+    sim.mark_succeeded(earlier, ()).unwrap();
+
+    // 10:00 scheduled firing records AlreadyDone AND wakes the parked run so it ends as
+    // Skipped(AlreadyDone) instead of staying stranded until expiry.
+    sim.advance_to(monday.to_datetime(time!("10:05"))).await;
+    let resolved = sim.run(parked_id).unwrap();
+    assert_eq!(resolved.status, RunStatus::Skipped);
+    assert_eq!(resolved.skipped_because, Some(downbeat::SkippedBecause::AlreadyDone));
+    assert_eq!(resolved.calls, 1, "must skip without calling the function again");
 }
 
 #[tokio::test]

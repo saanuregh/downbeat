@@ -2,13 +2,10 @@
 //! to `.schedule(…)` in a pipeline.
 
 mod catch_up;
-pub(crate) mod compile;
 pub(crate) mod firing;
-mod on;
 pub(crate) mod plan;
 mod rule;
 pub(crate) mod times;
-mod window;
 
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
@@ -22,13 +19,11 @@ use crate::task::TaskData;
 use crate::zone::IanaZone;
 
 pub(crate) use catch_up::ScheduledRun;
-pub(crate) use on::{OnRule, SpecialTimes};
 #[cfg(feature = "testing")]
 pub(crate) use rule::instant_of;
 pub use rule::{DateRule, TimeFunction, WindowTime};
-pub(crate) use rule::{DatesRule, TimeFn, erase_rule, erase_time};
-pub(crate) use times::{CompiledSchedule, DayPlan, Times};
-pub(crate) use window::ScheduleWindow;
+pub(crate) use rule::{DatesRule, OnRule, SpecialTimes, TimeFn, erase_rule, erase_time};
+pub(crate) use times::{CompiledSchedule, DayTimes, ScheduleWindow, Times, compile, name_of};
 
 /// Fire every day at one wall-clock time, `daily_at(time!("07:33"))`, or at each of a list,
 /// `daily_at([time!("07:33"), time!("16:00")])`. A list may be an array, a `Vec` or a slice, so
@@ -169,7 +164,7 @@ pub(crate) enum ScheduleForm {
 /// A schedule with its types erased, as written; checked when the definition is built.
 #[derive(Clone)]
 pub(crate) struct ScheduleSpec {
-    /// What tells it apart from its task's other schedules; see `compile::name_of`.
+    /// What tells it apart from its task's other schedules; see [`name_of`].
     pub(crate) label: Option<String>,
     pub(crate) form: ScheduleForm,
     /// The input of every run, as JSON; null without one. An input that cannot be written as JSON

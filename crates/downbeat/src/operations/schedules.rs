@@ -14,9 +14,8 @@ use crate::views;
 
 /// Every schedule, or only `task`'s (none for a task that is not in the
 /// definition), chosen from the registry before anything is read. The next occurrence is the next
-/// that runs, after overrides, through its rule and its task's dates rule: at most
-/// [`plan::MOST_OCCURRENCES_AHEAD`] rule calls per schedule, and none when no occurrence runs
-/// within that or [`plan::MOST_DAYS_AHEAD`] days.
+/// that runs, after overrides, through its rule and its task's dates rule, within
+/// [`plan::MOST_DAYS_AHEAD`] days.
 pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Vec<ScheduleView>, Error> {
     let chosen: Vec<&CompiledSchedule> =
         ops.registry.schedules.values().filter(|schedule| task.is_none_or(|task| schedule.task == task)).collect();

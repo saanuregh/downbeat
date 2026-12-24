@@ -20,7 +20,6 @@ use crate::console::forms::parse_date;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, audit as entries};
 use crate::rpc::types::{AuditAction, PageRequest};
-use crate::schedule::times::resolve;
 use crate::store::audit::AuditFilters;
 use crate::zone::IanaZone;
 
@@ -62,7 +61,7 @@ impl AuditQuery {
                 parse_date(text).map(Some).ok_or_else(|| Error::BadRequest(format!("`{text}` is not a date")))
             }
         };
-        let midnight = |date: Date| resolve(zone, date.to_datetime(Time::MIN));
+        let midnight = |date: Date| zone.resolve(date.to_datetime(Time::MIN));
         Ok(AuditFilters {
             from: date(self.from.as_ref())?.map(midnight),
             // Nothing is recorded after the last date there is.

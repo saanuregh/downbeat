@@ -7,15 +7,16 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_off, task};
+use crate::conditions::History as _;
+use crate::dates::{LatestStart, SetBy};
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::plan::PlanSource;
-use crate::schedule::{DayPlan, Occurrence, plan};
+use crate::schedule::{Occurrence, plan};
 use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart, StartKey};
 use crate::store::idempotency::{self, Earlier};
 use crate::store::{overrides, pauses, runs};
-use crate::task::KeyedInput;
+use crate::task::{KeyedInput, Turn};
 use crate::worker::StoreHistory;
 use crate::{conditions, evaluate, task_waits};
 
@@ -57,7 +58,7 @@ pub(crate) async fn start(
         return Ok(repeated);
     }
     refuse_off(found)?;
-    start_checked(ops, mode, found, checked, Vec::new()).await
+    start_checked(ops, mode, found, checked, Vec::new(), None).await
 }
 
 /// Starts schedule `name`'s task now, with the schedule's input, as an occurrence now would: its
@@ -90,10 +91,9 @@ pub(crate) async fn start_schedule(
     refuse_off(found)?;
     let now = crate::store::database_now(&ops.pool).await?;
     let occurrence = Occurrence::at_instant(now, &schedule.zone);
-    let chosen = match plan::ask(schedule, found, &occurrence).map_err(Error::RuleFailed)? {
-        plan::Decision::Run { for_date } => for_date,
-        no_run => {
-            let reason = no_run.no_run_reason().unwrap_or_default();
+    let chosen = match plan::ask_date(schedule, found, occurrence.date()).map_err(Error::RuleFailed)? {
+        Ok(for_date) => for_date,
+        Err(reason) => {
             return Err(Error::Conflict(reasons::run_now_skipped(name, &reason, found.spec.name)));
         }
     };
@@ -110,20 +110,19 @@ pub(crate) async fn start_schedule(
         }
     };
     if mode == Mode::Preview {
-        if pauses::schedule_paused(&ops.pool, name).await? {
+        let names = [name];
+        let (paused, overrides) = tokio::try_join!(
+            pauses::schedule_paused(&ops.pool, name),
+            overrides::in_range(&ops.pool, &names, occurrence.date(), occurrence.date()),
+        )?;
+        if paused {
             effects.push("This schedule is paused; running it now does not resume it.".to_owned());
         }
-        let overrides = overrides::in_range(&ops.pool, &[name], occurrence.date(), occurrence.date()).await?;
-        match plan::plan_for(&ops.registry, schedule, &overrides, occurrence.date()) {
-            Ok((DayPlan::Off(reason), PlanSource::Override)) => {
-                effects.push(format!("Today is off for this schedule: {reason}; it would run anyway."));
-            }
-            // A date the task's own `dates` rule turns off is the task's to say, below.
-            Ok(_) => {}
-            Err(error) => effects.push(format!("Today's plan for this schedule could not be read: {error}.")),
+        if let Some(row) = overrides.iter().find(|row| row.date == occurrence.date() && row.schedule == name) {
+            effects.push(format!("Today is off for this schedule: {}; it would run anyway.", row.note));
         }
     }
-    start_checked(ops, mode, found, CheckedStart { for_date: Some(for_date), ..checked }, effects).await
+    start_checked(ops, mode, found, CheckedStart { for_date: Some(for_date), ..checked }, effects, Some(now)).await
 }
 
 /// The start `request` asks for, once its input, options and key are known to be good, for the date the
@@ -204,10 +203,14 @@ async fn start_checked(
     found: &RegisteredTask,
     request: CheckedStart,
     mut effects: Vec<String>,
+    now: Option<Timestamp>,
 ) -> Result<Acted<Started>, Error> {
     if mode == Mode::Preview {
         let registry = &ops.registry;
-        let now = Timestamp::now();
+        let now = match now {
+            Some(now) => now,
+            None => crate::store::database_now(&ops.pool).await?,
+        };
         let date =
             registry.start_date(found, request.for_date, Some(&request.input), now).map_err(Error::RuleFailed)?;
         // The run is prepared once it is due.
@@ -305,11 +308,8 @@ async fn preview_start(
     } else {
         effects.push(format!("When it ends, it can start: {}.", children.join(", ")));
     }
-    let false_conditions = if options.ignore_conditions {
-        false_conditions(ops, found, &request.input, for_date).await?
-    } else {
-        Vec::new()
-    };
+    let false_conditions =
+        if options.ignore_conditions { false_conditions(ops, found, request, for_date).await? } else { Vec::new() };
     Ok(Acted::preview(effects, false_conditions))
 }
 
@@ -318,16 +318,32 @@ async fn preview_start(
 async fn false_conditions(
     ops: &Operations,
     found: &RegisteredTask,
-    input: &Value,
+    request: &CheckedStart,
     for_date: Date,
 ) -> Result<Vec<String>, Error> {
     let mut false_now = Vec::new();
     if let Some(rule) = &found.spec.accepts
-        && !evaluate::accepts(found, input).unwrap_or(false)
+        && !evaluate::accepts(found, &request.input).unwrap_or(false)
     {
         false_now.push(format!("{} does not accept this input", rule.name));
     }
     let history = StoreHistory(&ops.pool);
+    if found.spec.latest_date_only {
+        let turn = starting::turn_key(
+            found.spec.name,
+            &found.spec.limits,
+            for_date,
+            &request.input_hash,
+            request.turn_value.as_deref(),
+        );
+        let same = match found.spec.limits.turn {
+            Turn::OneAtATimePer(_) => conditions::SameInput::Turn(&turn),
+            Turn::SameWork => conditions::SameInput::Hash(&request.input_hash),
+        };
+        if let Some(newer) = history.newest_success_after(found.spec.name, for_date, same).await? {
+            false_now.push(format!("only the latest date runs; {for_date} is older than {newer}"));
+        }
+    }
     for need in &found.needs {
         let met = conditions::fact_holds(&ops.registry, need, for_date, &history).await?;
         if !met.map_err(Error::RuleFailed)? {
@@ -341,10 +357,9 @@ async fn false_conditions(
 }
 
 /// What the task's `dates` rule and window would do to a run for `date` due at `at`, as preparing it
-/// would decide: skip a date the rule is false for, wait for a `not_before` that has not come, and
-/// expire a run whose latest start (its `start_by`, its `finish_by` less a call of the run's
-/// `timeout` and the time to stop, or its `start_within` after `at`) has passed by the time it may
-/// start. `date` is the run's date; an `input` of `None` is not known yet.
+/// would decide: skip a date the rule is false for, expire immediately when already past its latest
+/// start (matching `Window::call_at`), else wait for a `not_before` that has not come and note if
+/// it would expire before that `not_before` arrives.
 pub(crate) fn date_effects(
     registry: &Registry,
     found: &RegisteredTask,
@@ -365,29 +380,57 @@ pub(crate) fn date_effects(
     }
     let window = found.window(date, input, &registry.zone).map_err(Error::RuleFailed)?;
     let window = window.with_start_within(at, found.spec.limits.start_within);
+    let latest = window.latest_start(registry.longest_call(found, timeout));
     let mut effects = Vec::new();
-    let mut starts_at = at;
+    if ignore_conditions {
+        if let Some(not_before) = window.not_before
+            && not_before.at > at
+        {
+            let (until, function) = (reasons::local_time(not_before.at, &registry.zone), not_before.function);
+            effects.push(format!("{date}'s run may not start before {until} ({function}); {anyway}."));
+        }
+        if let Some(latest) = latest
+            && at > latest.at
+        {
+            let basis = reasons::latest_start_basis(&latest, &registry.zone);
+            let latest = reasons::latest_start_time(&latest, &registry.zone);
+            effects.push(format!("{date}'s latest start was {latest} ({basis}); {anyway}."));
+        }
+        return Ok(effects);
+    }
+    // Check latest start before `not_before`, matching `Window::call_at`: a run already past its
+    // latest start expires at once without waiting for `not_before`.
+    if let Some(latest) = latest
+        && at > latest.at
+    {
+        let basis = reasons::latest_start_basis(&latest, &registry.zone);
+        let latest = reasons::latest_start_time(&latest, &registry.zone);
+        effects.push(format!("Would end as expired: its latest start was {latest} ({basis})."));
+        return Ok(effects);
+    }
     if let Some(not_before) = window.not_before
         && not_before.at > at
     {
         let (until, function) = (reasons::local_time(not_before.at, &registry.zone), not_before.function);
-        effects.push(if ignore_conditions {
-            format!("{date}'s run may not start before {until} ({function}); {anyway}.")
-        } else {
-            starts_at = not_before.at;
-            format!("{date}'s run may not start yet; it would wait until {until} ({function}).")
-        });
-    }
-    if let Some(latest) = window.latest_start(registry.longest_call(found, timeout))
-        && starts_at > latest.at
-    {
-        let basis = reasons::latest_start_basis(&latest, &registry.zone);
-        let latest = reasons::latest_start_time(&latest, &registry.zone);
-        effects.push(if ignore_conditions {
-            format!("{date}'s latest start was {latest} ({basis}); {anyway}.")
-        } else {
-            format!("Would end as expired: its latest start was {latest} ({basis}).")
-        });
+        effects.push(format!("{date}'s run may not start yet; it would wait until {until} ({function})."));
+        // Even on a tie where `StartBy`/`FinishBy` wins `Window::latest_start`, `start_within`
+        // still expires the parked run at `not_before == at + start_within` because `store::claim`
+        // requires `expires_at > now()`.
+        let expired_by = latest
+            .filter(|latest| match latest.set_by {
+                SetBy::StartWithin(_) => not_before.at >= latest.at,
+                SetBy::StartBy(_) | SetBy::FinishBy { .. } => not_before.at > latest.at,
+            })
+            .or_else(|| {
+                let sw = window.start_within?;
+                let expires_at = crate::time::plus(sw.from, sw.within);
+                (not_before.at >= expires_at).then_some(LatestStart { at: expires_at, set_by: SetBy::StartWithin(sw) })
+            });
+        if let Some(latest) = expired_by {
+            let basis = reasons::latest_start_basis(&latest, &registry.zone);
+            let latest = reasons::latest_start_time(&latest, &registry.zone);
+            effects.push(format!("Would end as expired: its latest start was {latest} ({basis})."));
+        }
     }
     Ok(effects)
 }

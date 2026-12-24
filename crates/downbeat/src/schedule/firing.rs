@@ -62,13 +62,36 @@ impl Fired {
         }
     }
 
-    /// What a firing decided a while ago comes to at `now`. When the schedule was not due in between, it
-    /// has been decided up to `now`, so the failures reported while it was awaited are over; a paused
-    /// one skips what was due in between. One that failed is tried again a minute from `now`.
-    pub(crate) fn settled_by(self, now: Timestamp, paused: bool) -> Fired {
+    /// What a firing decided a while ago comes to at `now`. When the schedule was not due in
+    /// between, it has been decided up to `now`, so the failures reported while it was awaited are
+    /// over; a paused one skips what was due in between. One that failed is tried again a minute
+    /// from `now`. If the late answer carries a run that has already expired by `now` or been
+    /// superseded by a newer occurrence already due by `now`, that run is dropped (never inserted
+    /// already-expired or beside a newer due occurrence) and folded into `dropped`.
+    pub(crate) fn settled_by(mut self, now: Timestamp, paused: bool, quiet: bool) -> Fired {
         let has_failed = self.failed.is_some();
         let next_due_at = if has_failed { Some(crate::time::plus(now, RETRY_FAILED_AFTER)) } else { self.next_due_at };
-        let decided_to_now = paused || (!has_failed && next_due_at.is_none_or(|next| next > now));
+        let superseded = !has_failed && next_due_at.is_some_and(|next| next <= now);
+        if let Some(run) = self.run.take() {
+            let expired = run.expires_at.is_some_and(|at| at <= now);
+            if expired || superseded {
+                if expired || now.duration_since(run.occurrence.at) > catch_up::REPORT_DROPPED_AFTER {
+                    let at = run.occurrence.at;
+                    self.dropped = Some(match self.dropped {
+                        Some(mut dropped) => {
+                            dropped.count = dropped.count.saturating_add(1);
+                            dropped.first = dropped.first.min(at);
+                            dropped.last = dropped.last.max(at);
+                            dropped
+                        }
+                        None => Dropped { count: 1, at_least: false, quiet, first: at, last: at },
+                    });
+                }
+            } else {
+                self.run = Some(run);
+            }
+        }
+        let decided_to_now = paused || (!has_failed && !superseded);
         let watermark = if decided_to_now { self.watermark.max(now) } else { self.watermark };
         Fired { watermark, next_due_at, ..self }
     }
@@ -484,5 +507,32 @@ mod tests {
         let now = utc(2026, 6, 4, 1, 0, 0);
         let fired = fire(&registry, &schedule, &[], false, now - SignedDuration::from_hours(48), now);
         assert_eq!(fired, Fired { run: None, dropped: None, watermark: now, next_due_at: None, failed: None });
+    }
+
+    #[test]
+    fn settled_by_drops_expired_or_superseded_late_runs_into_dropped() {
+        let (registry, schedule) = build(|p| {
+            p.task(PlanTask).schedule(every(Duration::from_secs(60)).label("every_minute"));
+        });
+        let t0 = utc(2026, 6, 1, 9, 0, 0);
+        let fired = fire(&registry, &schedule, &[], false, t0 - SignedDuration::from_secs(30), t0);
+        assert_eq!(ran(&fired), Some((t0, crate::date!("2026-06-01"))));
+        assert_eq!(fired.next_due_at, Some(t0 + SignedDuration::from_secs(60)));
+
+        // Still within the minute and unexpired -> run is kept and watermark advances to now.
+        let t_ok = t0 + SignedDuration::from_secs(20);
+        let kept = fired.clone().settled_by(t_ok, false, true);
+        assert_eq!(ran(&kept), Some((t0, crate::date!("2026-06-01"))));
+        assert_eq!(kept.dropped, None);
+        assert_eq!(kept.watermark, t_ok);
+
+        // Answered after 09:01:05 -> 09:00 run is expired and superseded by 09:01, so it drops
+        // into `dropped` and watermark stays at 09:00 so the next tick catches up cleanly on 09:01.
+        let t_late = t0 + SignedDuration::from_secs(65);
+        let dropped = fired.settled_by(t_late, false, true);
+        assert_eq!(dropped.run, None);
+        assert_eq!(dropped.dropped, Some(Dropped { count: 1, at_least: false, quiet: true, first: t0, last: t0 }));
+        assert_eq!(dropped.watermark, t0);
+        assert_eq!(dropped.next_due_at, Some(t0 + SignedDuration::from_secs(60)));
     }
 }

@@ -264,7 +264,7 @@ impl DbClock {
 /// Executes one claimed run and records how its turn ended. The lease is kept until the decision is
 /// written.
 async fn execute(context: &WorkerContext, claim: Claim) {
-    let Claim { claimed: Claimed { run, chain_ignores_conditions, db_now }, sent } = claim;
+    let Claim { claimed: Claimed { mut run, chain_ignores_conditions, db_now }, sent } = claim;
     let clock = DbClock::from_claim(db_now);
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
@@ -283,7 +283,7 @@ async fn execute(context: &WorkerContext, claim: Claim) {
         Some(task) if !task.can_run(run.dry_run) => {
             Decision::End(Ending::failed(FailedBecause::BadInput, reasons::cannot_dry_run(task.spec.name)))
         }
-        Some(task) => drive(context, &run, chain_ignores_conditions, task, &mut lease, clock).await,
+        Some(task) => drive(context, &mut run, chain_ignores_conditions, task, &mut lease, clock).await,
         None => Decision::child_failed("this worker's build does not have the task"),
     };
     record::record(context, &run, decision, &mut lease).await;
@@ -295,7 +295,7 @@ async fn execute(context: &WorkerContext, claim: Claim) {
 /// says the run's chain was started with `ignore_conditions`.
 async fn drive(
     context: &WorkerContext,
-    run: &RunRow,
+    run: &mut RunRow,
     chain_ignores_conditions: bool,
     task: &RegisteredTask,
     lease: &mut Lease,

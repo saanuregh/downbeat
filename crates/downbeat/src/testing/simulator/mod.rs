@@ -29,7 +29,6 @@ use crate::events::Event;
 use crate::registry::Registry;
 use crate::rpc::types::{BackfillState, PauseKind, RunView};
 use crate::schedule::plan::ScheduleOverride;
-use crate::schedule::times::resolve;
 use crate::schedule::{WindowTime, instant_of};
 use crate::state::LazyState;
 use crate::task::{Outcome, ProgramSpec, Queue, TaskEnding, TaskError, TaskResult};
@@ -369,8 +368,7 @@ impl Simulator {
     /// Panics if the end of `date` is earlier than [`Self::now`].
     pub async fn run_day(&mut self, date: Date) {
         let next = date.tomorrow().expect("date has a successor");
-        let end =
-            crate::time::minus(resolve(&self.registry.zone, next.to_datetime(Time::MIN)), Duration::from_nanos(1));
+        let end = crate::time::minus(self.registry.zone.resolve(next.to_datetime(Time::MIN)), Duration::from_nanos(1));
         self.step_to(end).await;
     }
 
