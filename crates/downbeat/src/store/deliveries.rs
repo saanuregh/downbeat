@@ -3,12 +3,18 @@
 //! minutes ahead, so a crash or a failed callback means the row comes round again; a delivered row
 //! is deleted. The runs and audit rows themselves are never rewritten.
 
+use std::time::Duration;
+
 use jiff::Timestamp;
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Postgres};
 use uuid::Uuid;
 
+use super::interval;
 use super::runs::RunRow;
+
+/// Rows removed per bounded stale-clear batch when a build has no `on_event`.
+const STALE_CLEAR_BATCH: i64 = 5_000;
 
 /// A table of rows waiting for `on_event`, and the table it reads them from.
 pub(crate) trait Source {
@@ -19,8 +25,8 @@ pub(crate) trait Source {
         + Send
         + Sync
         + Copy;
-    /// Deletes every waiting row, for when the product set no callback.
-    const CLEAR_ALL: &'static str;
+    /// Deletes up to `$1` waiting rows older than `$2`, for when the product set no callback.
+    const CLEAR_STALE: &'static str;
     /// Pushes a batch of due rows five minutes ahead and returns them.
     const CLAIM: &'static str;
     /// Deletes a batch of waiting rows, by their keys (`= ANY($1)`).
@@ -31,10 +37,16 @@ pub(crate) trait Source {
     fn key(row: &Self::Row) -> Self::Key;
 }
 
-/// Deletes every waiting row, for when the product set no callback.
-pub(crate) async fn clear_all<S: Source>(pool: &PgPool) -> sqlx::Result<()> {
-    sqlx::query(S::CLEAR_ALL).execute(pool).await?;
-    Ok(())
+/// Deletes up to [`STALE_CLEAR_BATCH`] waiting rows older than `older_than`, returning `true` when
+/// a full batch was deleted and more may remain.
+pub(crate) async fn clear_stale<S: Source>(pool: &PgPool, older_than: Duration) -> sqlx::Result<bool> {
+    let removed = sqlx::query(S::CLEAR_STALE)
+        .bind(STALE_CLEAR_BATCH)
+        .bind(interval(older_than))
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(i64::try_from(removed).unwrap_or(i64::MAX) >= STALE_CLEAR_BATCH)
 }
 
 /// Pushes up to `limit` due rows five minutes ahead and returns them.
@@ -59,7 +71,12 @@ pub(crate) struct FinishedRuns;
 impl Source for FinishedRuns {
     type Row = ClaimedRun;
     type Key = Uuid;
-    const CLEAR_ALL: &'static str = "DELETE FROM downbeat.run_delivery";
+    const CLEAR_STALE: &'static str = "DELETE FROM downbeat.run_delivery
+         WHERE run_id IN (
+             SELECT d.run_id FROM downbeat.run_delivery d
+               JOIN downbeat.run h ON h.run_id = d.run_id
+              WHERE greatest(h.finished_at, h.marked_at) < now() - $2
+              LIMIT $1 FOR UPDATE OF d SKIP LOCKED)";
     // A row is stale a day after the run last changed (its end, or its marking as succeeded), by
     // the database's clock, which every process shares.
     const CLAIM: &'static str = "WITH due AS (
@@ -104,7 +121,12 @@ pub(crate) struct Events;
 impl Source for Events {
     type Row = EventRow;
     type Key = i64;
-    const CLEAR_ALL: &'static str = "DELETE FROM downbeat.event_delivery";
+    const CLEAR_STALE: &'static str = "DELETE FROM downbeat.event_delivery
+         WHERE audit_id IN (
+             SELECT d.audit_id FROM downbeat.event_delivery d
+               JOIN downbeat.audit a ON a.audit_id = d.audit_id
+              WHERE a.at < now() - $2
+              LIMIT $1 FOR UPDATE OF d SKIP LOCKED)";
     // A task's overdue and recovered events are told in order, each only once the ones before it are
     // told or dropped: they share an alert, which the older one told last would leave open or closed wrongly.
     const CLAIM: &'static str = "WITH lapses AS MATERIALIZED (

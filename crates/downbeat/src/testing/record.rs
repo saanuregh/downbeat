@@ -45,9 +45,14 @@ impl Successes {
         self.0.entry(task.to_owned()).or_default().push(success);
     }
 
-    /// When the task last succeeded, as `expect_success_every` counts it.
-    pub(super) fn last_fresh(&self, task: &str) -> Option<Timestamp> {
-        self.0.get(task)?.iter().rev().find(|success| !success.in_backfill).map(|success| success.succeeded_at)
+    /// When the task last succeeded and for which date, as `expect_success_every` counts it.
+    pub(super) fn last_fresh(&self, task: &str) -> Option<(Timestamp, Date)> {
+        self.0
+            .get(task)?
+            .iter()
+            .rev()
+            .find(|success| !success.in_backfill)
+            .map(|success| (success.succeeded_at, success.date))
     }
 
     /// The record as the conditions ask it at `now`, with no hand-overs.

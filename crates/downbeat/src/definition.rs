@@ -116,9 +116,10 @@ impl<S> Definition<S> {
         Fut: Future + Send + 'static,
         Fut::Output: CallbackResult,
     {
+        let callback = Arc::new(callback);
         self.on_event = Some(Arc::new(move |delivery| {
-            let called = callback(delivery);
-            Box::pin(async move { called.await.into_result() })
+            let callback = Arc::clone(&callback);
+            Box::pin(async move { callback(delivery).await.into_result() })
         }));
         self
     }

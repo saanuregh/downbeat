@@ -111,7 +111,17 @@ pub(crate) async fn evaluate_db(
             .filter_map(|name| overrides_by_schedule.get(name))
             .flat_map(|rows| rows.iter().cloned())
             .collect();
-        if is_overdue(registry, task, every, wait.since, wait.now, &task_overrides, &paused_schedules, false) {
+        if is_overdue(
+            registry,
+            task,
+            every,
+            wait.since,
+            wait.last_success_for_date,
+            wait.now,
+            &task_overrides,
+            &paused_schedules,
+            false,
+        ) {
             overdue.insert(task.spec.name.to_owned());
         }
     }
@@ -119,15 +129,17 @@ pub(crate) async fn evaluate_db(
 }
 
 /// Whether `task` (with `expect_success_every(every)`) is overdue at `now`, given when its wait
-/// began (`since`), active dated overrides covering `[since.max(now - 400d) - 2d, now + 2d]`,
-/// the currently paused schedule names (`PauseKind::Schedule`), and whether a task/queue/all pause
-/// already quiets the task.
+/// began (`since`), the `for_date` of the fresh success that started that wait (if any; `None`
+/// when the task has never succeeded), active dated overrides covering
+/// `[since.max(now - 400d) - 2d, now + 2d]`, the currently paused schedule names
+/// (`PauseKind::Schedule`), and whether a task/queue/all pause already quiets the task.
 #[expect(clippy::too_many_arguments, reason = "pure evaluation taking pre-fetched facts")]
 pub(crate) fn is_overdue(
     registry: &Registry,
     task: &RegisteredTask,
     every: Duration,
     since: Timestamp,
+    last_success_for_date: Option<Date>,
     now: Timestamp,
     overrides: &[ScheduleOverride],
     paused_schedules: &HashSet<&str>,
@@ -157,7 +169,7 @@ pub(crate) fn is_overdue(
         return false;
     }
 
-    match scheduled_overdue(registry, task, &active, every, since, now, overrides) {
+    match scheduled_overdue(registry, task, &active, every, since, last_success_for_date, now, overrides) {
         Ok(overdue) => overdue,
         Err(error) => {
             tracing::warn!(task = task.spec.name, %error, "overdue check skipped because a schedule or dates rule failed");
@@ -176,22 +188,63 @@ fn lookback_duration(every: Duration) -> Duration {
     Duration::from_secs(lookback_days(every).saturating_mul(86_400))
 }
 
+/// One nanosecond before the next local midnight after `at`, so `plan::next_runs` (strictly `>`)
+/// skips all remaining occurrences on `at`'s local date and includes `00:00:00` of the next day.
+fn end_of_local_day(zone: &IanaZone, at: Timestamp) -> Timestamp {
+    let Ok(tomorrow) = zone.date(at).tomorrow() else {
+        return at;
+    };
+    let next_midnight = resolve(zone, tomorrow.to_datetime(Time::MIN));
+    crate::time::minus(next_midnight, Duration::from_nanos(1)).max(at)
+}
+
+/// Finds the first occurrence of `schedule` after `scan_from` that is expected to run. For
+/// `.unless_already_done()` schedules after a real success, occurrences whose planned `for_date`
+/// matches `done_for_date` will record `AlreadyDone` rather than run, so they are skipped a local
+/// day at a time (bounded to 32 days to cover `.for_latest_date()` lookback).
+fn next_expected_occurrence(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    overrides: &[ScheduleOverride],
+    scan_from: Timestamp,
+    done_for_date: Option<Date>,
+) -> Result<Option<Timestamp>, String> {
+    let mut start = scan_from;
+    for _ in 0..=32 {
+        let Some((occ, for_date)) = plan::next_runs(registry, schedule, overrides, start, 1)?.into_iter().next() else {
+            return Ok(None);
+        };
+        if schedule.unless_already_done && done_for_date == Some(for_date) {
+            let next_day = end_of_local_day(&schedule.zone, occ.at);
+            if next_day > start {
+                start = next_day;
+                continue;
+            }
+        }
+        return Ok(Some(occ.at));
+    }
+    Ok(None)
+}
+
+#[expect(clippy::too_many_arguments, reason = "pure evaluation taking pre-fetched facts")]
 fn scheduled_overdue(
     registry: &Registry,
     task: &RegisteredTask,
     active: &[&CompiledSchedule],
     every: Duration,
     since: Timestamp,
+    last_success_for_date: Option<Date>,
     now: Timestamp,
     overrides: &[ScheduleOverride],
 ) -> Result<bool, String> {
     let scan_from = since.max(crate::time::minus(now, lookback_duration(every)));
+    let done_for_date = (scan_from == since).then_some(last_success_for_date).flatten();
     let mut first_due: Option<Timestamp> = None;
     for schedule in active {
-        if let Some((occ, _)) = plan::next_runs(registry, schedule, overrides, scan_from, 1)?.into_iter().next()
-            && first_due.is_none_or(|best| occ.at < best)
+        if let Some(at) = next_expected_occurrence(registry, schedule, overrides, scan_from, done_for_date)?
+            && first_due.is_none_or(|best| at < best)
         {
-            first_due = Some(occ.at);
+            first_due = Some(at);
         }
     }
     let Some(first_due) = first_due else {

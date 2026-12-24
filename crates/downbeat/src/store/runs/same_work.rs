@@ -20,11 +20,12 @@ macro_rules! begun_same_work {
 }
 
 /// Finds the run of the same work that has begun and holds its turn, when it is running or waits
-/// because its function was not ready, and makes a waiting one due now, as "check now" does: a run
-/// parked for its task's next scheduled time is woken by the request that would otherwise make a run
-/// of its own. Served by the `run_turn` index, which holds at most one such run. The row lock keeps
-/// a worker from ending or claiming it until the request's transaction ends; a run that ended or
-/// was claimed first is read as it is then.
+/// because its function was not ready, and wakes it: a waiting run becomes due now, and a running
+/// one has its `run_at` moved so if its current call answers `NotReady` it re-checks at once
+/// instead of parking until `expires_at` ([`crate::store::claim::requeue`]). Served by the
+/// `run_turn` index, which holds at most one such run. The row lock keeps a worker from ending or
+/// claiming it until the request's transaction ends; a run that ended or was claimed first is read
+/// as it is then.
 pub(super) async fn wake_waiting(connection: &mut PgConnection, run: &NewRun) -> sqlx::Result<Option<(Uuid, Uuid)>> {
     sqlx::query_as(concat!(
         "WITH found AS (
@@ -34,8 +35,10 @@ pub(super) async fn wake_waiting(connection: &mut PgConnection, run: &NewRun) ->
         "
                FOR UPDATE),
          woken AS (
-            UPDATE downbeat.run r SET run_at = now()
-              FROM found WHERE r.run_id = found.run_id AND found.status = 'queued')
+            UPDATE downbeat.run r
+               SET run_at = CASE WHEN found.status = 'queued' THEN now()
+                                 ELSE GREATEST(now(), r.run_at + interval '1 microsecond') END
+              FROM found WHERE r.run_id = found.run_id)
          SELECT run_id, chain_id FROM found",
     ))
     .bind(&run.task)
@@ -81,16 +84,19 @@ pub(crate) async fn queued_for_same_work(
     .await
 }
 
-/// Makes due now every run parked until its expiry because its function was not ready, unless its
-/// task is one of `waiting`, whose next scheduled time wakes it. Returns how many. Read through
-/// the queued runs' partial indexes; queued runs are few.
-pub(crate) async fn wake_parked_except(pool: &PgPool, waiting: &[&str]) -> sqlx::Result<u64> {
+/// Makes due now every run of `tasks` parked until its expiry because its function was not ready.
+/// Only known tasks that no longer wait for a next scheduled time are passed in, so an older build
+/// in a rolling deploy never wakes parked runs belonging to a newer build's tasks. Returns how many.
+pub(crate) async fn wake_parked_for(pool: &PgPool, tasks: &[&str]) -> sqlx::Result<u64> {
+    if tasks.is_empty() {
+        return Ok(0);
+    }
     let woken = sqlx::query(
         "UPDATE downbeat.run SET run_at = now()
           WHERE status = 'queued' AND queued_because = 'not_ready' AND run_at = expires_at
-            AND NOT (task_name = ANY($1))",
+            AND task_name = ANY($1)",
     )
-    .bind(waiting)
+    .bind(tasks)
     .execute(pool)
     .await?;
     Ok(woken.rows_affected())

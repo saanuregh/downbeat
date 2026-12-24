@@ -4,11 +4,11 @@
 use std::time::{Duration, Instant};
 
 use sqlx::postgres::types::PgInterval;
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::history::{fresh_success, succeeded_at};
-use super::interval;
+use super::{ANSWER_WITHIN, answered, interval};
 use crate::registry::Registry;
 
 /// Chains removed per statement, so no statement holds its locks for long.
@@ -26,10 +26,10 @@ const PASS_BUDGET: Duration = Duration::from_secs(300);
 /// past a task's addition keeps that task's chains by this too, not by its own `keep_runs_for`.
 const KEEP_UNKNOWN_TASKS_FOR: Duration = Duration::from_hours(90 * 24);
 
-pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
+pub(crate) async fn prune(connection: &mut PgConnection, registry: &Registry) -> sqlx::Result<()> {
     let started = Instant::now();
     delete_batched(
-        pool,
+        connection,
         "DELETE FROM downbeat.backfill
           WHERE ctid IN (
               SELECT ctid FROM downbeat.backfill
@@ -40,10 +40,12 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
     .await?;
     let retention: Vec<(&str, Duration)> =
         registry.tasks.iter().map(|(name, task)| (*name, task.spec.limits.keep_runs_for)).collect();
-    while prune_older_than(pool, &retention).await? == BATCH && started.elapsed() < PASS_BUDGET {}
+    while prune_older_than(connection, &retention).await? == BATCH && started.elapsed() < PASS_BUDGET {}
     for (name, task) in &registry.tasks {
         if let Some(count) = task.spec.limits.keep_chains_at_most {
-            while prune_beyond_count(pool, name, i64::from(count)).await? == BATCH && started.elapsed() < PASS_BUDGET {}
+            while prune_beyond_count(connection, name, i64::from(count)).await? == BATCH
+                && started.elapsed() < PASS_BUDGET
+            {}
         }
     }
     for sql in [
@@ -70,21 +72,28 @@ pub(crate) async fn prune(pool: &PgPool, registry: &Registry) -> sqlx::Result<()
                  AND NOT EXISTS (SELECT 1 FROM downbeat.event_delivery d WHERE d.audit_id = a.audit_id)
                FOR UPDATE OF a SKIP LOCKED)",
     ] {
-        delete_batched(pool, sql, started).await?;
+        delete_batched(connection, sql, started).await?;
     }
-    sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(pool).await?;
+    answered(ANSWER_WITHIN, sqlx::query("DELETE FROM downbeat.pause WHERE until < now()").execute(&mut *connection))
+        .await?;
     // A worker not seen for a day is gone.
-    sqlx::query("DELETE FROM downbeat.worker WHERE last_seen_at < now() - interval '1 day'").execute(pool).await?;
+    answered(
+        ANSWER_WITHIN,
+        sqlx::query("DELETE FROM downbeat.worker WHERE last_seen_at < now() - interval '1 day'")
+            .execute(&mut *connection),
+    )
+    .await?;
     Ok(())
 }
 
 /// Deletes expired rows in bounded batches of [`AUX_BATCH`], always running at least one batch so
 /// every table makes progress even after a heavy chain-pruning pass, and stopping once a batch
 /// comes back short or [`PASS_BUDGET`] elapses.
-async fn delete_batched(pool: &PgPool, sql: &'static str, started: Instant) -> sqlx::Result<()> {
+async fn delete_batched(connection: &mut PgConnection, sql: &'static str, started: Instant) -> sqlx::Result<()> {
     let limit = u64::try_from(AUX_BATCH).unwrap_or(0);
     loop {
-        let removed = sqlx::query(sql).bind(AUX_BATCH).execute(pool).await?.rows_affected();
+        let removed =
+            answered(ANSWER_WITHIN, sqlx::query(sql).bind(AUX_BATCH).execute(&mut *connection)).await?.rows_affected();
         if removed < limit || started.elapsed() >= PASS_BUDGET {
             return Ok(());
         }
@@ -136,14 +145,19 @@ pub(crate) async fn remove_locked(mut transaction: Transaction<'_, Postgres>, lo
 /// Removes one batch of chains older than the retention of their first task; returns how many
 /// candidate chains were locked (so callers keep looping while a full batch was found even if one
 /// locked chain became unprunable concurrently).
-async fn prune_older_than(pool: &PgPool, retention: &[(&str, Duration)]) -> sqlx::Result<i64> {
-    let mut transaction = pool.begin().await?;
-    let locked = lock_older_than(&mut transaction, retention).await?;
-    let count = i64::try_from(locked.len()).unwrap_or(i64::MAX);
-    if !locked.is_empty() {
-        remove_locked(transaction, &locked).await?;
-    }
-    Ok(count)
+async fn prune_older_than(connection: &mut PgConnection, retention: &[(&str, Duration)]) -> sqlx::Result<i64> {
+    answered(ANSWER_WITHIN, async {
+        let mut transaction = connection.begin().await?;
+        let locked = lock_older_than(&mut transaction, retention).await?;
+        let count = i64::try_from(locked.len()).unwrap_or(i64::MAX);
+        if locked.is_empty() {
+            transaction.rollback().await?;
+        } else {
+            remove_locked(transaction, &locked).await?;
+        }
+        Ok(count)
+    })
+    .await
 }
 
 /// The first step of [`prune_older_than`]: locks one batch of the chains that may go whose last run
@@ -188,7 +202,7 @@ pub(crate) async fn lock_older_than(
 
 /// Removes one batch of a task's chains beyond the newest `keep` whose first run did not fail;
 /// returns how many went. Chains are counted once each, by their first run.
-async fn prune_beyond_count(pool: &PgPool, task: &str, keep: i64) -> sqlx::Result<i64> {
+async fn prune_beyond_count(connection: &mut PgConnection, task: &str, keep: i64) -> sqlx::Result<i64> {
     let candidates = format!(
         "SELECT c.chain_id FROM (
             SELECT chain_id FROM (
@@ -203,16 +217,21 @@ async fn prune_beyond_count(pool: &PgPool, task: &str, keep: i64) -> sqlx::Resul
          WHERE {PRUNABLE}
          LIMIT $3 {LOCKING}"
     );
-    let mut transaction = pool.begin().await?;
-    let locked: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(candidates))
-        .bind(task)
-        .bind(keep)
-        .bind(BATCH)
-        .fetch_all(&mut *transaction)
-        .await?;
-    let count = i64::try_from(locked.len()).unwrap_or(i64::MAX);
-    if !locked.is_empty() {
-        remove_locked(transaction, &locked).await?;
-    }
-    Ok(count)
+    answered(ANSWER_WITHIN, async {
+        let mut transaction = connection.begin().await?;
+        let locked: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(candidates))
+            .bind(task)
+            .bind(keep)
+            .bind(BATCH)
+            .fetch_all(&mut *transaction)
+            .await?;
+        let count = i64::try_from(locked.len()).unwrap_or(i64::MAX);
+        if locked.is_empty() {
+            transaction.rollback().await?;
+        } else {
+            remove_locked(transaction, &locked).await?;
+        }
+        Ok(count)
+    })
+    .await
 }

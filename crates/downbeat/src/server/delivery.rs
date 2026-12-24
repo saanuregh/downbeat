@@ -25,9 +25,15 @@ const MAX_BATCHES_PER_TICK: usize = 50;
 // ahead, so a slow batch never overlaps its own next claim.
 const CALL_LIMIT: Duration = Duration::from_secs(10);
 
-/// Calls `on_event`, catching a panic and giving up after `CALL_LIMIT`.
+/// How old a pending delivery row must be before a build without `on_event` drops it. Leaves fresh
+/// rows untouched during a rolling deploy enabling `on_event`, while still draining leftover rows
+/// after a product removes `on_event` so pruning is never blocked.
+const NO_CALLBACK_GRACE: Duration = Duration::from_mins(15);
+
+/// Calls `on_event`, catching both synchronous and asynchronous panics and giving up after
+/// `CALL_LIMIT`.
 async fn call_bounded(on_event: &OnEvent, delivery: EventDelivery) -> Result<(), String> {
-    tokio::time::timeout(CALL_LIMIT, crate::guard::guarded_async("on_event", on_event(delivery)))
+    tokio::time::timeout(CALL_LIMIT, crate::guard::guarded_async("on_event", async move { on_event(delivery).await }))
         .await
         .unwrap_or_else(|_| Err(format!("on_event took longer than {} s", CALL_LIMIT.as_secs())))
 }
@@ -71,8 +77,7 @@ async fn deliver_batch<S: Deliver>(pool: &PgPool, registry: &Registry, stop: &Ca
         return Ok(false);
     }
     let Some(callback) = registry.on_event.as_ref() else {
-        deliveries::clear_all::<S>(pool).await?;
-        return Ok(false);
+        return deliveries::clear_stale::<S>(pool, NO_CALLBACK_GRACE).await;
     };
     let rows = deliveries::claim::<S>(pool, BATCH).await?;
     let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) == BATCH;

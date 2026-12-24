@@ -53,7 +53,8 @@ fn check(
     paused: &HashSet<&str>,
 ) -> bool {
     let task = registry.task("daily_report").unwrap();
-    is_overdue(registry, task, every, since, now, overrides, paused, false)
+    let done_date = Some(registry.zone.date(since));
+    is_overdue(registry, task, every, since, done_date, now, overrides, paused, false)
 }
 
 #[test]
@@ -163,7 +164,18 @@ fn a_special_day_is_not_a_day_off_for_the_overdue_watch() {
     let tue_ok = local(zone, 2026, 11, 24, 16, 1);
     let overdue_at = |registry: &Registry, day: i8, hour: i8, minute: i8| {
         let task = registry.task("daily_report").unwrap();
-        is_overdue(registry, task, 26.hours(), tue_ok, local(zone, 2026, 11, day, hour, minute), &[], &none, false)
+        let done_date = Some(registry.zone.date(tue_ok));
+        is_overdue(
+            registry,
+            task,
+            26.hours(),
+            tue_ok,
+            done_date,
+            local(zone, 2026, 11, day, hour, minute),
+            &[],
+            &none,
+            false,
+        )
     };
 
     // Tue Nov 24 16:01 succeeded; Wed Nov 25 runs late at 18:00. At 18:02, `raw_deadline`
@@ -198,9 +210,30 @@ fn unscheduled_undated_and_dated_tasks() {
 
     let fri = local(zone, 2026, 11, 20, 16, 0);
     // Sat & Sun are off -> Mon 17:59 has 25h59m active elapsed -> not overdue.
-    assert!(!is_overdue(&registry, task, 26.hours(), fri, local(zone, 2026, 11, 23, 17, 59), &[], &none, false));
+    let fri_date = Some(jiff::civil::date(2026, 11, 20));
+    assert!(!is_overdue(
+        &registry,
+        task,
+        26.hours(),
+        fri,
+        fri_date,
+        local(zone, 2026, 11, 23, 17, 59),
+        &[],
+        &none,
+        false
+    ));
     // Mon 18:01 has 26h01m active elapsed -> overdue.
-    assert!(is_overdue(&registry, task, 26.hours(), fri, local(zone, 2026, 11, 23, 18, 1), &[], &none, false));
+    assert!(is_overdue(
+        &registry,
+        task,
+        26.hours(),
+        fri,
+        fri_date,
+        local(zone, 2026, 11, 23, 18, 1),
+        &[],
+        &none,
+        false
+    ));
 
     // Undated unscheduled task keeps pure wall-clock semantics.
     let mut def_undated = Definition::new(zone);
@@ -214,12 +247,23 @@ fn unscheduled_undated_and_dated_tasks() {
         undated,
         2.seconds(),
         fri,
+        fri_date,
         fri + SignedDuration::from_secs(2),
         &[],
         &none,
         false
     ));
-    assert!(is_overdue(&reg_undated, undated, 2.seconds(), fri, fri + SignedDuration::from_secs(3), &[], &none, false));
+    assert!(is_overdue(
+        &reg_undated,
+        undated,
+        2.seconds(),
+        fri,
+        fri_date,
+        fri + SignedDuration::from_secs(3),
+        &[],
+        &none,
+        false
+    ));
 }
 
 #[test]
@@ -239,8 +283,9 @@ fn dst_off_day_uses_exact_utc_overlap() {
 
     // Fri Mar 6 16:01 EST -> Sat (24h) + Sun (23h) = 47h off_time -> Mon Mar 9 18:01 EDT.
     let fri_ok = local(zone, 2026, 3, 6, 16, 1);
-    assert!(!is_overdue(&registry, task, 26.hours(), fri_ok, local(zone, 2026, 3, 9, 18, 0), &[], &none, false));
-    assert!(is_overdue(&registry, task, 26.hours(), fri_ok, local(zone, 2026, 3, 9, 18, 2), &[], &none, false));
+    let mar_6 = Some(jiff::civil::date(2026, 3, 6));
+    assert!(!is_overdue(&registry, task, 26.hours(), fri_ok, mar_6, local(zone, 2026, 3, 9, 18, 0), &[], &none, false));
+    assert!(is_overdue(&registry, task, 26.hours(), fri_ok, mar_6, local(zone, 2026, 3, 9, 18, 2), &[], &none, false));
 }
 
 #[test]
@@ -257,12 +302,71 @@ fn every_schedule_with_one_of_two_paused_still_alerts() {
     let task = registry.task("daily_report").unwrap();
     let t0 = local(zone, 2026, 11, 23, 10, 0);
     let t1 = t0 + SignedDuration::from_mins(12);
+    let nov_23 = Some(jiff::civil::date(2026, 11, 23));
 
     let one_paused = HashSet::from(["daily_report_sched_a"]);
-    assert!(is_overdue(&registry, task, 10.minutes(), t0, t1, &[], &one_paused, false));
+    assert!(is_overdue(&registry, task, 10.minutes(), t0, nov_23, t1, &[], &one_paused, false));
 
     let both_paused = HashSet::from(["daily_report_sched_a", "daily_report_sched_b"]);
-    assert!(!is_overdue(&registry, task, 10.minutes(), t0, t1, &[], &both_paused, false));
+    assert!(!is_overdue(&registry, task, 10.minutes(), t0, nov_23, t1, &[], &both_paused, false));
+}
+
+#[test]
+fn unless_already_done_multi_time_weekday_schedule_does_not_false_alert_on_weekends() {
+    let zone = "Asia/Kolkata";
+    let times = [Time::new(16, 0, 0, 0).unwrap(), Time::new(17, 0, 0, 0).unwrap()];
+    let mut def = Definition::new(zone);
+    def = def.pipeline("p", move |p| {
+        p.task(ReportTask)
+            .dates(weekdays)
+            .expect_success_every(26.hours())
+            .schedule(daily_at(times).unless_already_done());
+    });
+    let registry = Registry::build(def).unwrap();
+    let task = registry.task("daily_report").unwrap();
+    let none = HashSet::new();
+
+    // Fri 16:00 succeeded at 16:01 for Fri; Fri 17:00 records AlreadyDone. Sat & Sun are off -> Mon 18:01.
+    let fri_ok = local(zone, 2026, 11, 20, 16, 1);
+    assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 21, 18, 2), &[], &none));
+    assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 22, 23, 0), &[], &none));
+    assert!(!check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 16, 5), &[], &none));
+    assert!(check(&registry, 26.hours(), fri_ok, local(zone, 2026, 11, 23, 18, 2), &[], &none));
+
+    // When Friday failed (last success Thu 16:01), it is overdue Fri 18:02 and stays overdue over the weekend.
+    let thu_ok = local(zone, 2026, 11, 19, 16, 1);
+    assert!(check(&registry, 26.hours(), thu_ok, local(zone, 2026, 11, 20, 18, 2), &[], &none));
+    assert!(check(&registry, 26.hours(), thu_ok, local(zone, 2026, 11, 21, 12, 0), &[], &none));
+
+    // When an operator marks Thursday's failed run as succeeded on Friday morning (08:00), Friday's
+    // runs are for Friday (not AlreadyDone), so if Friday's runs fail it alerts 26h after 08:00.
+    let fri_morning = local(zone, 2026, 11, 20, 8, 0);
+    let thu_date = Some(jiff::civil::date(2026, 11, 19));
+    assert!(!is_overdue(
+        &registry,
+        task,
+        26.hours(),
+        fri_morning,
+        thu_date,
+        local(zone, 2026, 11, 21, 9, 59),
+        &[],
+        &none,
+        false
+    ));
+    assert!(is_overdue(
+        &registry,
+        task,
+        26.hours(),
+        fri_morning,
+        thu_date,
+        local(zone, 2026, 11, 21, 10, 1),
+        &[],
+        &none,
+        false
+    ));
+
+    // When the task has NEVER succeeded yet (first run failed Fri 16:01), Fri 17:00 is still due.
+    assert!(is_overdue(&registry, task, 26.hours(), fri_ok, None, local(zone, 2026, 11, 21, 18, 2), &[], &none, false));
 }
 
 fn every_date(_date: Date) -> bool {

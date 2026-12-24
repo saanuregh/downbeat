@@ -6,6 +6,7 @@
 //! implemented for `Option<jiff::T>` outside `core`.
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use sqlx::decode::Decode;
 use sqlx::error::BoxDynError;
@@ -35,6 +36,32 @@ impl<'r> Decode<'r, Postgres> for OptTimestamp {
 impl From<OptTimestamp> for Option<Timestamp> {
     fn from(value: OptTimestamp) -> Self {
         value.0.map(jiff_sqlx::Timestamp::to_jiff)
+    }
+}
+
+/// Nullable `DATE` decoder converting into `Option<Date>` via `#[sqlx(try_from = ...)]`.
+#[derive(Debug)]
+pub(crate) struct OptDate(Option<jiff_sqlx::Date>);
+
+impl Type<Postgres> for OptDate {
+    fn type_info() -> PgTypeInfo {
+        <Option<jiff_sqlx::Date> as Type<Postgres>>::type_info()
+    }
+
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <Option<jiff_sqlx::Date> as Type<Postgres>>::compatible(ty)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for OptDate {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+        <Option<jiff_sqlx::Date> as Decode<'r, Postgres>>::decode(value).map(Self)
+    }
+}
+
+impl From<OptDate> for Option<Date> {
+    fn from(value: OptDate) -> Self {
+        value.0.map(jiff_sqlx::Date::to_jiff)
     }
 }
 

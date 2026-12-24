@@ -114,6 +114,29 @@ async fn a_callback_that_panics_costs_only_that_delivery() {
     let (finish_ahead, event_ahead) = pending().await;
     assert!((240.0..=360.0).contains(&finish_ahead), "the run comes round again in five minutes: {finish_ahead}");
     assert!((240.0..=360.0).contains(&event_ahead), "the event comes round again in five minutes: {event_ahead}");
+
+    // A synchronous panic in the callback closure before returning its future is also caught, so
+    // rows already delivered in the same batch are still cleared.
+    let second_run = client.start(echo, Text { text: "delivered before sync panic".into() }).await.unwrap().run_id();
+    let app = App::with_env(&database, &["worker"], ScheduleGroup::Base, &[("DOWNBEAT_QUEUES", "default=2")]);
+    finished(&database.pool, second_run, SOON).await;
+    app.stop();
+    sqlx::query("UPDATE downbeat.run_delivery SET deliver_after = now()").execute(&database.pool).await.unwrap();
+    let mut sync_panicking = definition_without_callbacks();
+    sync_panicking = sync_panicking.on_event(move |delivery: downbeat::EventDelivery| {
+        assert!(delivery.id != run.to_string(), "synchronous panic before returning future");
+        async { Ok::<(), std::io::Error>(()) }
+    });
+    downbeat::measure::deliver_callbacks(&database.pool, sync_panicking)
+        .await
+        .expect("delivery survives synchronous panic");
+    let second_cleared: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1)")
+            .bind(second_run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert!(second_cleared, "the healthy row in the same batch was still cleared");
 }
 
 // A `dates` rule of the product that panics is the product's failure, not the request's:

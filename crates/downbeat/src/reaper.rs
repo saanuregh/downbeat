@@ -32,6 +32,10 @@ const BATCH: i64 = 100;
 /// which kills its call with no grace once no heartbeat has succeeded for a whole lease, has done
 /// so by then.
 const LOST_MARGIN: Duration = Duration::from_secs(10);
+/// How long a build leaves runs of unknown tasks or schedules alone during sweeps so a newer build
+/// in a rolling deploy applies its own retry limits and `.expire_quietly()` rules, while genuinely
+/// retired tasks and schedules still clean up afterwards.
+const UNKNOWN_TASK_GRACE: Duration = Duration::from_mins(15);
 
 /// Where the next batch of a step starts: after the last run id of a full batch, or `None` once a
 /// batch came back short. Each step walks its runs in `run_id` order, so runs that keep failing
@@ -55,19 +59,25 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
 }
 
 /// Prunes old finished runs only if this process acquires the non-blocking advisory lock, preventing
-/// N-process stampedes on startup and on the hourly tick.
+/// N-process stampedes on startup and on the hourly tick. All prune work runs on the same connection
+/// that holds the advisory lock so `DOWNBEAT_CONNECTIONS=1` never self-deadlocks and a dropped
+/// connection immediately aborts pruning instead of running unlocked.
 pub(crate) async fn prune_if_leader(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let mut session = pool.acquire().await?;
+    let mut session = answered(ANSWER_WITHIN, pool.acquire()).await?;
     // The session holds the lock, so however this ends, the connection is closed rather than returned
     // to the pool with the lock still held.
     session.close_on_drop();
-    let leads: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(PRUNE_LOCK_KEY).fetch_one(&mut *session).await?;
+    let leads: bool = answered(
+        ANSWER_WITHIN,
+        sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(PRUNE_LOCK_KEY).fetch_one(&mut *session),
+    )
+    .await?;
     if !leads {
         return Ok(());
     }
-    crate::store::pruning::prune(pool, registry).await?;
-    sqlx::query("SELECT pg_advisory_unlock($1)").bind(PRUNE_LOCK_KEY).execute(&mut *session).await?;
+    crate::store::pruning::prune(&mut session, registry).await?;
+    answered(ANSWER_WITHIN, sqlx::query("SELECT pg_advisory_unlock($1)").bind(PRUNE_LOCK_KEY).execute(&mut *session))
+        .await?;
     Ok(())
 }
 
@@ -132,58 +142,43 @@ impl Sweep<'_> {
             self.failed.push(SweepError { what: what.to_owned(), source });
         }
     }
-
-    /// Ends one run and says whether it did; a failure is noted and the step goes on with its
-    /// other runs.
-    async fn end(&mut self, task_name: &str, run_id: Uuid, chain_id: Uuid, fence: i64, ending: Ending) -> bool {
-        match ending::end(self.pool, self.registry, task_name, run_id, chain_id, fence, ending).await {
-            Ok(ended) => ended.is_some(),
-            Err(source) => {
-                self.failed.push(SweepError { what: format!("ending run {run_id}"), source });
-                false
-            }
-        }
-    }
 }
 
 /// Runs whose lease expired longer ago than the margin. One whose function had started is a
 /// failed call of kind `Crash`: another attempt if its task's limits allows one, otherwise failed.
 async fn take_back_lost(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
+    let known_tasks: Vec<&str> = sweep.registry.tasks.keys().copied().collect();
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
-        after = take_back_lost_batch(sweep, from).await?;
+        after = take_back_lost_batch(sweep, &known_tasks, from).await?;
     }
     Ok(())
 }
 
-/// One batch of [`take_back_lost`], in its own transaction, from the run after `after`.
-async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Result<Option<Uuid>> {
+/// One batch of [`take_back_lost`], in its own transaction, from the run after `after`. Every
+/// outcome (requeue, retry, cancel, or final failure with `WorkerLost`) executes inside a per-row
+/// savepoint while `FOR UPDATE SKIP LOCKED` holds the row locks so concurrent reapers never race on
+/// the same rows and one failing row leaves the rest intact.
+async fn take_back_lost_batch(sweep: &mut Sweep<'_>, known_tasks: &[&str], after: Uuid) -> sqlx::Result<Option<Uuid>> {
     let mut transaction = sweep.pool.begin().await?;
-    let rows = sweeps::lost(&mut transaction, LOST_MARGIN, BATCH, after).await?;
+    let rows = sweeps::lost(&mut transaction, LOST_MARGIN, UNKNOWN_TASK_GRACE, known_tasks, BATCH, after).await?;
     let next = next_batch(&rows, |row| row.run_id);
-    let mut to_end = Vec::new();
     for row in rows {
         let worker = row.lease_owner.clone().unwrap_or_else(|| "unknown".to_owned());
-        // Someone asked for a cancel: the run is not requeued, it ends as cancelled.
-        if let Some(by) = &row.cancel_requested_by {
-            let ending = Ending::new(RunStatus::Cancelled, reasons::cancelled(by));
-            to_end.push((row, ending, None));
-            continue;
-        }
-        let take_back = match row.function_started_at {
-            None => TakeBack::NotStarted,
-            Some(started) => {
-                let lost = LostCall::new(sweep.registry, &row, &worker, started);
-                let Some(delay) = lost.retry_after else {
-                    to_end.push((row, lost.ending(), Some(worker)));
-                    continue;
-                };
-                TakeBack::Retry(lost, delay)
+        let action = if let Some(by) = &row.cancel_requested_by {
+            LostAction::End { ending: Ending::new(RunStatus::Cancelled, reasons::cancelled(by)), report_worker: None }
+        } else if let Some(started) = row.function_started_at {
+            let lost = LostCall::new(sweep.registry, &row, &worker, started);
+            match lost.retry_after {
+                Some(delay) => LostAction::Retry(lost, delay),
+                None => LostAction::End { ending: lost.ending(), report_worker: Some(worker.clone()) },
             }
+        } else {
+            LostAction::NotStarted
         };
         // A savepoint per run, so one that fails leaves the others to be taken back.
         let mut savepoint = transaction.begin().await?;
-        match take_back_one(&mut savepoint, &row, worker, take_back, sweep.registry).await {
+        match apply_lost_action(&mut savepoint, &row, worker, action, sweep.registry).await {
             Ok(()) => savepoint.commit().await?,
             Err(source) => {
                 savepoint.rollback().await?;
@@ -192,23 +187,17 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, after: Uuid) -> sqlx::Resul
         }
     }
     transaction.commit().await?;
-    for (row, ending, lost_worker) in to_end {
-        if let Some(worker) = lost_worker {
-            let result = end_and_report_lost(sweep.pool, sweep.registry, &row, ending, worker).await;
-            sweep.note(&format!("ending and reporting the lost worker of run {}", row.run_id), result);
-        } else {
-            sweep.end(&row.task_name, row.run_id, row.chain_id, row.fence, ending).await;
-        }
-    }
     Ok(next)
 }
 
-/// How a lost run goes back to the queue.
-enum TakeBack {
-    /// The function never started: nothing counts.
+/// What the reaper does with one lost run inside its savepoint.
+enum LostAction {
+    /// The function never started: requeue with nothing counted.
     NotStarted,
     /// The call failed and gets another attempt after this delay.
     Retry(LostCall, Duration),
+    /// The run ends now (`Cancelled`, or `Failed` when no attempt remains, reporting `report_worker`).
+    End { ending: Ending, report_worker: Option<String> },
 }
 
 /// A call whose worker was lost: a failed call of kind `Crash`, decided by the task's limits the
@@ -254,63 +243,78 @@ impl LostCall {
     }
 }
 
-/// Puts a lost run back in the queue with its fence raised. One whose function had started logs
-/// the call, counts a failed attempt and records a `WorkerLost` event.
-async fn take_back_one(
+/// Applies one lost run's action inside the batch's savepoint: puts it back in the queue with its
+/// fence raised, or ends it (`Cancelled` / final `Failed`) and records `WorkerLost` atomically.
+async fn apply_lost_action(
     connection: &mut PgConnection,
     row: &LostRow,
     worker: String,
-    take_back: TakeBack,
+    action: LostAction,
     registry: &Registry,
 ) -> sqlx::Result<()> {
-    let TakeBack::Retry(lost, delay) = take_back else {
-        return runs::take_back_unstarted(connection, row.run_id, &reasons::taken_back_unstarted(&worker)).await;
-    };
-    let next = crate::time::plus(row.db_now, delay);
-    let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, &registry.zone);
-    runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
-    let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
-    audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None).await
-}
-
-/// Ends a lost run and records its `WorkerLost` event in one transaction so a crash cannot lose
-/// the alert after moving the run to history.
-async fn end_and_report_lost(
-    pool: &PgPool,
-    registry: &Registry,
-    row: &LostRow,
-    ending: Ending,
-    worker: String,
-) -> sqlx::Result<()> {
-    let mut transaction = pool.begin().await?;
-    let Some(chain) = ending::lock_chain(&mut transaction, row.chain_id).await? else {
-        return Ok(());
-    };
-    let ended =
-        ending::end_locked(&mut transaction, registry, &row.task_name, row.run_id, row.fence, &ending, chain).await?;
-    if ended.is_some() {
-        let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
-        audit::event(&mut transaction, &event, Some(&row.task_name), Some(row.run_id), None).await?;
+    let delivered = registry.on_event.is_some();
+    match action {
+        LostAction::NotStarted => {
+            runs::take_back_unstarted(connection, row.run_id, &reasons::taken_back_unstarted(&worker)).await
+        }
+        LostAction::Retry(lost, delay) => {
+            let next = crate::time::plus(row.db_now, delay);
+            let reason = reasons::another_attempt(lost.attempt, lost.attempts, &lost.detail, next, &registry.zone);
+            runs::take_back_for_retry(connection, row.run_id, delay, &reason, &lost.call).await?;
+            let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+            audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None, delivered).await
+        }
+        LostAction::End { ending, report_worker } => {
+            let ended = ending::finish_in(connection, row.run_id, row.fence, &ending, delivered).await?;
+            if let (Some(_), Some(worker)) = (ended, report_worker) {
+                let event = StoredEvent::WorkerLost { run_id: row.run_id, task: row.task_name.clone(), worker };
+                audit::event(connection, &event, Some(&row.task_name), Some(row.run_id), None, delivered).await?;
+            }
+            Ok(())
+        }
     }
-    transaction.commit().await
 }
 
 /// Queued runs past their expiry, whether or not their function was called before, each saying
-/// what it was waiting for ([`sweeps::expired`]).
+/// what it was waiting for ([`sweeps::expired`]). Each batch runs inside a transaction so
+/// `FOR UPDATE OF r SKIP LOCKED` keeps concurrent reapers from racing on the same rows, with a
+/// savepoint per row so one failing trigger never holds up the rest of the batch.
 async fn expire(sweep: &mut Sweep<'_>) -> sqlx::Result<()> {
+    let known_tasks: Vec<&str> = sweep.registry.tasks.keys().copied().collect();
+    let known_schedules: Vec<&str> = sweep.registry.schedules.keys().map(String::as_str).collect();
     let mut after = Some(Uuid::nil());
     while let Some(from) = after {
-        let rows = sweeps::expired(sweep.pool, BATCH, from).await?;
-        after = next_batch(&rows, |row| row.run_id);
-        for row in rows {
-            let zone = &sweep.registry.zone;
-            let reason = reasons::expired(row.due_at, row.expires_at, zone, row.queued_because, row.reason.as_deref());
-            let ending =
-                Ending::expired(reason, sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()));
-            sweep.end(&row.task_name, row.run_id, row.chain_id, row.fence, ending).await;
-        }
+        after = expire_batch(sweep, &known_tasks, &known_schedules, from).await?;
     }
     Ok(())
+}
+
+async fn expire_batch(
+    sweep: &mut Sweep<'_>,
+    known_tasks: &[&str],
+    known_schedules: &[&str],
+    after: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    let delivered = sweep.registry.on_event.is_some();
+    let mut transaction = sweep.pool.begin().await?;
+    let rows =
+        sweeps::expired(&mut transaction, UNKNOWN_TASK_GRACE, known_tasks, known_schedules, BATCH, after).await?;
+    let next = next_batch(&rows, |row| row.run_id);
+    for row in rows {
+        let zone = &sweep.registry.zone;
+        let reason = reasons::expired(row.due_at, row.expires_at, zone, row.queued_because, row.reason.as_deref());
+        let ending = Ending::expired(reason, sweep.registry.expires_quietly(&row.task_name, row.schedule.as_deref()));
+        let mut savepoint = transaction.begin().await?;
+        match ending::finish_in(&mut savepoint, row.run_id, row.fence, &ending, delivered).await {
+            Ok(_) => savepoint.commit().await?,
+            Err(source) => {
+                savepoint.rollback().await?;
+                sweep.failed.push(SweepError { what: format!("ending run {}", row.run_id), source });
+            }
+        }
+    }
+    transaction.commit().await?;
+    Ok(next)
 }
 
 #[cfg(test)]

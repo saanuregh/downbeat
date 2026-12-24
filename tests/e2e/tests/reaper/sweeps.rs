@@ -129,7 +129,44 @@ async fn a_run_expires_start_within_after_it_is_due_even_when_its_task_is_gone()
     assert_eq!(status().await, "queued", "a newer build beside this one may have its task");
     sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", gone).await;
     assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
-    assert_eq!(status().await, "expired");
+    assert_eq!(
+        status().await,
+        "queued",
+        "an unknown task is left for a newer build during the rolling-deploy grace window"
+    );
+    sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '20 minutes' WHERE run_id = $1", gone).await;
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    assert_eq!(status().await, "expired", "past the rolling-deploy grace window, a retired task expires");
+
+    // Same rolling-deploy grace window applies to lost running runs of an unknown task.
+    let gone_running = queued_echo(&client, "running retired task").await;
+    sql(
+        &database,
+        "UPDATE downbeat.run SET task_name = 'retired_task', status = 'running', fence = fence + 1,
+                lease_owner = 'gone-1', lease_expires_at = now() - interval '1 minute',
+                function_started_at = now() - interval '2 minutes', started_at = now() - interval '2 minutes',
+                calls = 1, queued_because = NULL
+          WHERE run_id = $1",
+        gone_running,
+    )
+    .await;
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    let running_status = async || -> String {
+        sqlx::query_scalar("SELECT status FROM downbeat.run WHERE run_id = $1")
+            .bind(gone_running)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(running_status().await, "running", "unknown lost run waits for its newer build during grace");
+    sql(
+        &database,
+        "UPDATE downbeat.run SET lease_expires_at = now() - interval '20 minutes' WHERE run_id = $1",
+        gone_running,
+    )
+    .await;
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    assert_eq!(running_status().await, "failed", "past grace, a retired lost run is reaped");
 }
 
 #[tokio::test]
@@ -416,8 +453,10 @@ async fn cancelling_a_prune_pass_releases_the_prune_advisory_lock() {
            AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
     eventually(pool, lock_released, Duration::from_secs(3)).await;
 
-    // Another pass can now acquire the lock and prune the expired pause row.
-    downbeat::measure::prune_if_leader(pool, definition()).await.unwrap();
+    // Another pass can now acquire the lock and prune the expired pause row, even on a single-connection pool.
+    let one_conn = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&database.url).await.unwrap();
+    downbeat::measure::prune_if_leader(&one_conn, definition()).await.unwrap();
+    one_conn.close().await;
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.pause").fetch_one(pool).await.unwrap();
     assert_eq!(remaining, 0, "a subsequent prune pass acquired the lock and pruned");
     prune_pool.close().await;
@@ -445,6 +484,16 @@ async fn a_server_start_wakes_a_run_parked_for_a_next_scheduled_time_its_task_no
         waiting,
     )
     .await;
+    // A parked run of a task this build does not know (new in a rolling deploy) is left parked.
+    let unknown = queued_echo(&client, "parked by a newer build").await;
+    sql(
+        &database,
+        "UPDATE downbeat.run SET task_name = 'future_build_task', calls = 1, queued_because = 'not_ready',
+                run_at = expires_at
+          WHERE run_id = $1",
+        unknown,
+    )
+    .await;
 
     let _app = App::start(&database);
     let done = finished(&database.pool, run, SOON).await;
@@ -456,10 +505,19 @@ async fn a_server_start_wakes_a_run_parked_for_a_next_scheduled_time_its_task_no
             .await
             .unwrap();
     assert!(still_waiting, "a wait for a duration is left alone");
+    let unknown_still_parked: bool =
+        sqlx::query_scalar("SELECT run_at = expires_at FROM downbeat.run WHERE finished_at IS NULL AND run_id = $1")
+            .bind(unknown)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert!(unknown_still_parked, "an older build leaves a newer build's parked task alone");
 }
 
-// A sweep reads the expired runs, then ends them one by one; the trigger holds it at the first, so
-// the start lands in between.
+// Expiring runs inside a transaction with `FOR UPDATE OF r SKIP LOCKED`:
+// 1. A row locked by a concurrent start (which moves its expiry ahead) is skipped and kept queued.
+// 2. A concurrent start racing against a row already locked in the sweep batch waits for the batch
+//    to expire the old row and creates a fresh queued run instead of losing the request.
 #[tokio::test]
 async fn a_start_that_joins_an_expired_run_during_a_sweep_keeps_it() {
     let database = Database::fresh().await;
@@ -470,25 +528,20 @@ async fn a_start_that_joins_an_expired_run_during_a_sweep_keeps_it() {
     for run in [ended_first, joined] {
         sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", run).await;
     }
-    sqlx::raw_sql(
-        "CREATE FUNCTION public.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
-         CREATE TRIGGER slow BEFORE UPDATE ON downbeat.run FOR EACH ROW
-           WHEN (NEW.status = 'expired' AND NEW.task_name = 'shout') EXECUTE FUNCTION public.slow();",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
+
+    // Hold `joined` locked (as an in-flight start does), run a sweep, then extend its expiry:
+    // `FOR UPDATE OF r SKIP LOCKED` skips `joined` while expiring `ended_first`.
+    let mut holder = database.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM downbeat.run WHERE run_id = $1 FOR UPDATE")
+        .bind(joined)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
     let engine = downbeat::measure::Engine::new(definition()).unwrap();
-    let start = async {
-        let sweeping = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())";
-        eventually(&database.pool, sweeping, SOON).await;
-        client.start(echo, same_work()).await.unwrap()
-    };
-
-    let (failed, started) = tokio::join!(engine.sweep(&database.pool), start);
-
+    let failed = engine.sweep(&database.pool).await;
     assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!(started, downbeat::Started::Joined(joined));
+    holder.rollback().await.unwrap();
+
     let status = async |run: Uuid| {
         sqlx::query_scalar::<_, String>("SELECT status FROM downbeat.run WHERE run_id = $1")
             .bind(run)
@@ -497,5 +550,37 @@ async fn a_start_that_joins_an_expired_run_during_a_sweep_keeps_it() {
             .unwrap()
     };
     assert_eq!(status(ended_first).await, "expired");
+    assert_eq!(status(joined).await, "queued", "the locked expired row was skipped by SKIP LOCKED");
+    assert_eq!(client.start(echo, same_work()).await.unwrap(), downbeat::Started::Joined(joined));
+    assert!(engine.sweep(&database.pool).await.is_empty());
     assert_eq!(status(joined).await, "queued", "the start moved its expiry ahead");
+
+    // Now race a concurrent start against an expired row already locked inside `expire_batch`:
+    // the trigger holds `expire_batch` on `shout`, so `start(echo)` waits on `joined`'s lock until
+    // the batch expires `joined`, then creates a fresh queued run instead of losing the request.
+    let race_first = client.start(shout, Text { text: "race first".into() }).await.unwrap().run_id();
+    for run in [race_first, joined] {
+        sql(&database, "UPDATE downbeat.run SET expires_at = now() - interval '1 minute' WHERE run_id = $1", run).await;
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
+         CREATE TRIGGER slow BEFORE UPDATE ON downbeat.run FOR EACH ROW
+           WHEN (NEW.status = 'expired' AND NEW.task_name = 'shout') EXECUTE FUNCTION public.slow();",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let start = async {
+        let sweeping = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())";
+        eventually(&database.pool, sweeping, SOON).await;
+        client.start(echo, same_work()).await.unwrap()
+    };
+    let (failed, started) = tokio::join!(engine.sweep(&database.pool), start);
+    assert!(failed.is_empty(), "{failed:?}");
+    let downbeat::Started::New(fresh) = started else {
+        panic!("expected fresh run after locked row expired, got {started:?}");
+    };
+    assert_eq!(status(race_first).await, "expired");
+    assert_eq!(status(joined).await, "expired");
+    assert_eq!(status(fresh).await, "queued", "concurrent start created a fresh queued run");
 }

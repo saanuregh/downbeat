@@ -62,50 +62,56 @@ impl From<StoredEvent> for Event {
     }
 }
 
-/// Records an event of the engine's own, to be delivered to `on_event`.
+/// Records an event of the engine's own; when `delivered` is true (the product has an `on_event`),
+/// also queues it in `downbeat.event_delivery`.
 pub(crate) async fn event(
     connection: &mut PgConnection,
     event: &StoredEvent,
     task: Option<&str>,
     run_id: Option<Uuid>,
     schedule: Option<&str>,
+    delivered: bool,
 ) -> sqlx::Result<()> {
-    let detail = serde_json::to_value(event).unwrap_or(Value::Null);
+    let detail =
+        serde_json::to_value(event).map_err(|error| sqlx::Error::Protocol(format!("serialize event: {error}")))?;
     sqlx::query(
         "WITH recorded AS (
              INSERT INTO downbeat.audit (actor, action, task_name, run_id, schedule, detail)
              VALUES ('engine', 'event', $1, $2, $3, $4) RETURNING audit_id)
-         INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM recorded",
+         INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM recorded WHERE $5",
     )
     .bind(task)
     .bind(run_id)
     .bind(schedule)
     .bind(detail)
+    .bind(delivered)
     .execute(connection)
     .await?;
     Ok(())
 }
 
-/// Whether the task was already told overdue after `since`, the start of its current wait, so this
-/// lapse needs no other `TaskOverdue` event. Pauses that quiet the alert were read before
-/// (`overdue::evaluate_db`); this is asked under [`lock_lapses`], so two servers tell it once.
-pub(crate) async fn told_overdue_since(
-    connection: &mut PgConnection,
-    task: &str,
-    since: Timestamp,
-) -> sqlx::Result<bool> {
+/// Whether the task's latest lapse event is still an open `task_overdue` (not yet closed by a
+/// `task_recovered`). Asked under [`lock_lapses`], so two servers tell it once while still allowing
+/// a new alert after a lapse was closed by a success or `.off_if`.
+pub(crate) async fn is_overdue_open(connection: &mut PgConnection, task: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downbeat.audit WHERE action = 'event' AND task_name = $1 AND schedule IS NULL
-                         AND detail->>'event' = 'task_overdue' AND at > $2)",
+        "SELECT COALESCE((
+             SELECT a.detail->>'event' = 'task_overdue'
+               FROM downbeat.audit a
+              WHERE a.action = 'event' AND a.task_name = $1 AND a.schedule IS NULL
+                AND a.detail->>'event' IN ('task_overdue', 'task_recovered')
+              ORDER BY a.at DESC, a.audit_id DESC LIMIT 1
+         ), false)",
     )
     .bind(task)
-    .bind(since.to_sqlx())
     .fetch_one(connection)
     .await
 }
 
-/// Each of `(task, success)` whose latest lapse event is `task_overdue`, recorded before `success`,
-/// with when it was told: the tasks that have recovered. One statement for all of them.
+/// Each of `(task, success)` whose latest lapse event is `task_overdue`, recorded before `success`
+/// (or recorded with a `last_success` older than `success`, covering a run whose transaction began
+/// before `task_overdue` committed), with when it was told: the tasks that have recovered. One
+/// statement for all of them.
 pub(crate) async fn told_overdue_before(
     executor: impl sqlx::PgExecutor<'_>,
     candidates: &[(&str, Timestamp)],
@@ -119,13 +125,17 @@ pub(crate) async fn told_overdue_before(
         "SELECT c.task_name, latest.at
            FROM unnest($1::text[], $2::timestamptz[]) AS c(task_name, success)
           CROSS JOIN LATERAL (
-              SELECT a.at, a.detail->>'event' AS event
+              SELECT a.at, a.detail, a.detail->>'event' AS event
                 FROM downbeat.audit a
                WHERE a.action = 'event' AND a.task_name = c.task_name AND a.schedule IS NULL
                  AND a.detail->>'event' IN ('task_overdue', 'task_recovered')
-               ORDER BY a.at DESC LIMIT 1
+               ORDER BY a.at DESC, a.audit_id DESC LIMIT 1
           ) AS latest
-          WHERE latest.event = 'task_overdue' AND latest.at < c.success",
+          WHERE latest.event = 'task_overdue'
+            AND (latest.at < c.success
+                 OR (latest.detail ? 'last_success'
+                     AND (latest.detail->>'last_success' IS NULL
+                          OR (latest.detail->>'last_success')::timestamptz < c.success)))",
     )
     .bind(tasks)
     .bind(times)

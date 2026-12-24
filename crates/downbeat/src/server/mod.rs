@@ -34,6 +34,7 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
     tracing::info!(schedules = registry.schedules.len(), "server started");
 
     let tick = registry.settings.poll;
+    let delivery_every = if registry.on_event.is_some() { tick } else { REGISTER_EVERY };
     let steps: [(&str, Duration, Step); 5] = [
         ("registering schedules", REGISTER_EVERY, |context| {
             Box::pin(async move {
@@ -48,7 +49,7 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
                 fire::fire_due(&context.pool, &context.registry, &context.decisions, &context.build).await
             })
         }),
-        ("delivering to on_event", tick, |context| {
+        ("delivering to on_event", delivery_every, |context| {
             Box::pin(async move { delivery::deliver(&context.pool, &context.registry, &context.stop).await })
         }),
         ("driving backfills", tick, |context| {
@@ -76,16 +77,17 @@ pub(crate) async fn serve(pool: PgPool, registry: Arc<Registry>, stop: Cancellat
 }
 
 /// Wakes the runs an earlier build parked for their task's next scheduled time when this build's
-/// task waits for a duration instead, or is gone: no scheduled time would wake them before they
-/// expire.
+/// task waits for a duration instead: no scheduled time would wake them before they expire. Tasks
+/// this build does not know are left alone so an older build in a rolling deploy never wakes a
+/// newer build's parked runs every minute.
 async fn wake_runs_no_schedule_will_wake(pool: &PgPool, registry: &Registry) -> sqlx::Result<()> {
-    let waiting: Vec<&str> = registry
+    let not_waiting: Vec<&str> = registry
         .tasks
         .values()
-        .filter(|task| task.spec.limits.if_not_ready_wait_for_next_scheduled_time())
+        .filter(|task| !task.spec.limits.if_not_ready_wait_for_next_scheduled_time())
         .map(|task| task.spec.name)
         .collect();
-    let woken = runs::wake_parked_except(pool, &waiting).await?;
+    let woken = runs::wake_parked_for(pool, &not_waiting).await?;
     if woken > 0 {
         tracing::info!(woken, "woke runs parked for a next scheduled time their task no longer waits for");
     }

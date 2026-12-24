@@ -20,7 +20,7 @@ use crate::task::Limits;
 
 mod same_work;
 use same_work::wake_waiting;
-pub(crate) use same_work::{begun_for_same_work, queued_for_same_work, wake_parked_except};
+pub(crate) use same_work::{begun_for_same_work, queued_for_same_work, wake_parked_for};
 
 /// A run, as stored. Its flags mirror the table's columns.
 #[derive(Debug, Clone, FromRow)]
