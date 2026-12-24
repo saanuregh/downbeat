@@ -38,9 +38,9 @@ fn refused_at_start(command_name: &str, variables: &[(&str, &str)]) -> String {
 #[test]
 fn a_setting_it_cannot_read_is_refused_naming_the_variable_not_the_value() {
     for variable in ["DOWNBEAT_SESSION_IDLE_HOURS", "DOWNBEAT_SESSION_ABSOLUTE_HOURS"] {
-        for hours in ["0", "8761", "18446744073709551615"] {
+        for hours in ["0", "73", "18446744073709551615"] {
             let stderr = refused_at_start("server", &[(variable, hours)]);
-            let refusal = format!("{variable} should be a whole number of hours from 1 to 8760");
+            let refusal = format!("{variable} should be a whole number of hours from 1 to 72");
             assert!(stderr.contains(&refusal), "{variable}={hours}: {stderr}");
         }
         let stderr = refused_at_start("server", &[(variable, "18446744073709551615")]);

@@ -499,10 +499,9 @@ async fn run_now_confirmed_twice_from_one_page_makes_one_run() {
     let (database, _app, console) = fresh_local_console().await;
     let page = console.page("/tasks/report").await;
     let path = format!("/tasks/report/schedules/{}/run-now", page.text("schedule-name").unwrap());
-    let key = page.attribute("input[name=\"start_key\"]", "value").expect("the run-now button carries a key");
-    let preview = console.preview(&path, &[("start_key", &key)]).await;
-    let kept = preview.attribute("input[name=\"start_key\"]", "value");
-    assert_eq!(kept.as_deref(), Some(key.as_str()), "the preview's form keeps the key");
+    assert!(page.attribute("input[name=\"start_key\"]", "value").is_none(), "no random token inside live section");
+    let preview = console.preview(&path, &[]).await;
+    let key = preview.attribute("input[name=\"start_key\"]", "value").expect("the preview's form carries a key");
 
     console.act(&path, &[("start_key", &key)]).await;
     let [(run, ..)] = runs_of(&database.pool, "report").await[..] else { panic!("one run") };
@@ -510,4 +509,63 @@ async fn run_now_confirmed_twice_from_one_page_makes_one_run() {
     console.act(&path, &[("start_key", &key)]).await;
 
     assert_eq!(runs_of(&database.pool, "report").await.len(), 1, "the second confirm starts nothing");
+}
+
+#[tokio::test]
+async fn task_and_console_security_and_form_edge_cases() {
+    let (database, _app, console) = fresh_local_console().await;
+
+    // Task page partial refreshes are byte-identical when nothing changed (no random_token thrash).
+    let first = console.refresh("/tasks/report").await.text().await.unwrap();
+    let second = console.refresh("/tasks/report").await.text().await.unwrap();
+    assert_eq!(first, second, "idle task partial refresh must stay byte-identical");
+
+    // Bogus ?schedule= does not print a false "Filled in" banner.
+    let bogus = console.page("/tasks/echo/start?schedule=does_not_exist").await;
+    assert_eq!(bogus.text("filled-from"), None);
+
+    // run-now refuses a schedule that belongs to a different task.
+    let wrong_task = console.preview("/tasks/echo/schedules/report/run-now", &[]).await;
+    assert_eq!(wrong_task.status, 404);
+
+    // A pause left behind by a removed schedule can still be resumed from the console.
+    sqlx::query(
+        "INSERT INTO downbeat.pause (kind, name, note, paused_by) VALUES ('schedule', 'removed_sched', 'old', 'alice')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let preview = console.preview("/pauses/schedule/removed_sched/resume", &[]).await;
+    assert_eq!(preview.status, 200);
+    let resumed = console.act("/pauses/schedule/removed_sched/resume", &[]).await;
+    assert_eq!(resumed.status, 200);
+    let still_paused: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.pause WHERE kind = 'schedule' AND name = 'removed_sched')",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(!still_paused, "removed-schedule pause was cleared");
+
+    // Cross-site POSTs are refused with 403 before form handling, and NUL bytes return 400.
+    let csrf = console.csrf().await;
+    let http = reqwest::Client::new();
+    let cross_site = http
+        .post(format!("{}/pauses/task/echo", console.base))
+        .header("sec-fetch-site", "cross-site")
+        .form(&[("csrf", csrf.as_str()), ("note", "test"), ("until_resumed", "true")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site.status(), 403);
+    assert_eq!(cross_site.headers()["x-frame-options"], "DENY");
+
+    let nul = http
+        .post(format!("{}/pauses/task/echo", console.base))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("csrf={csrf}&note=bad%00note&until_resumed=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nul.status(), 400);
 }

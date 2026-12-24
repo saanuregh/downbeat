@@ -257,12 +257,77 @@ async fn the_server_refuses_to_serve_the_console_without_a_64_byte_cookie_key() 
 
 #[tokio::test]
 async fn signing_in_after_the_provider_rotates_its_signing_key_refreshes_jwks_and_succeeds() {
+    use std::sync::atomic::Ordering;
+
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;
+    // Startup performed 1 discovery fetch; subsequent sign-ins reuse the cached metadata/JWKS.
     let first = signed_in(&provider, &console.base, "asha@example.com").await;
     assert_eq!(overview(&console.base, &first).await.0, 200);
-
-    provider.rotate_key();
     let second = signed_in(&provider, &console.base, "ben@example.com").await;
     assert_eq!(overview(&console.base, &second).await.0, 200);
+    assert_eq!(provider.discovery_hits.load(Ordering::SeqCst), 1, "metadata and JWKS stay cached within TTL");
+
+    provider.rotate_key();
+    let third = signed_in(&provider, &console.base, "claire@example.com").await;
+    assert_eq!(overview(&console.base, &third).await.0, 200);
+    assert_eq!(
+        provider.discovery_hits.load(Ordering::SeqCst),
+        2,
+        "key rotation triggers one JWKS refresh and succeeds"
+    );
+}
+
+#[tokio::test]
+async fn replayed_callback_hits_neither_discovery_nor_token_and_relogin_rotates_csrf() {
+    use std::sync::atomic::Ordering;
+
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, BY_DOMAIN).await;
+    let base = &console.base;
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+    // Sign in once and keep a copy of the sign-in cookie and callback URL.
+    provider.next("asha@example.com");
+    let (pending, authorize) = fake_provider::begin_sign_in(base, "/runs").await;
+    let pending = pending.split(';').next().unwrap().to_owned();
+    let back = http.get(&authorize).send().await.unwrap();
+    let callback = back.headers()["location"].to_str().unwrap().to_owned();
+    let first = http.get(&callback).header("cookie", &pending).send().await.unwrap();
+    assert!(first.status().is_redirection());
+    let first_session = set_cookies(&first, SESSION)[0].split(';').next().unwrap().to_owned();
+    let first_csrf = open(&console.cookie_key, &first_session).unwrap()["csrf_token"].as_str().unwrap().to_owned();
+
+    let disc_before = provider.discovery_hits.load(Ordering::SeqCst);
+    let token_before = provider.token_hits.load(Ordering::SeqCst);
+    let replay = http.get(&callback).header("cookie", &pending).send().await.unwrap();
+    assert_eq!(replay.status(), 401);
+    assert_eq!(provider.discovery_hits.load(Ordering::SeqCst), disc_before, "replay makes no discovery request");
+    assert_eq!(provider.token_hits.load(Ordering::SeqCst), token_before, "replay makes no token request");
+
+    // Explicit re-sign-in while already holding an active session rotates the CSRF token.
+    let start_again = http.get(format!("{base}/auth/start")).header("cookie", &first_session).send().await.unwrap();
+    let [pending2] = sign_in_cookies(start_again.headers()).try_into().unwrap();
+    let pending2 = pending2.split(';').next().unwrap().to_owned();
+    let back2 = http.get(start_again.headers()["location"].to_str().unwrap()).send().await.unwrap();
+    let callback2 = back2.headers()["location"].to_str().unwrap().to_owned();
+    let relogin = http.get(&callback2).header("cookie", format!("{first_session}; {pending2}")).send().await.unwrap();
+    assert!(relogin.status().is_redirection());
+    let second_session = set_cookies(&relogin, SESSION)[0].split(';').next().unwrap().to_owned();
+    let second_csrf = open(&console.cookie_key, &second_session).unwrap()["csrf_token"].as_str().unwrap().to_owned();
+    assert_ne!(first_csrf, second_csrf, "re-authenticating while signed in rotates CSRF token");
+}
+
+#[tokio::test]
+async fn both_allowed_domains_and_allowed_groups_must_match_when_both_are_set() {
+    let database = Database::fresh().await;
+    // fake_provider puts everyone in group "operators" (not "admins").
+    let who = &[("DOWNBEAT_ALLOWED_DOMAINS", "example.com"), ("DOWNBEAT_ALLOWED_GROUPS", "admins")];
+    let (provider, console) = setup(&database, who).await;
+    provider.next("asha@example.com");
+    assert_eq!(
+        sign_in(&console.base).await,
+        Err(403),
+        "matching domain without matching group must be refused when both restrictions are configured"
+    );
 }

@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fmt;
 
-use sqlx::postgres::PgConnectOptions;
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 
 use crate::env;
 use crate::process_error::ProcessError;
@@ -196,11 +196,43 @@ pub(crate) fn from_environment() -> Result<PgConnectOptions, ProcessError> {
             env::DATABASE_URL
         ))
     })?;
-    let mut postgres = Postgres::url(url);
+    let mut postgres = Postgres::url(&url);
     if let Some(password) = env::text(env::DATABASE_PASSWORD).map_err(ProcessError::Refused)? {
         postgres = postgres.password(password);
     }
-    postgres.connect_options_here().map_err(|problem| ProcessError::Refused(problem.for_commands()))
+    let options = postgres.connect_options_here().map_err(|problem| ProcessError::Refused(problem.for_commands()))?;
+    if let Some(host) = unencrypted_remote_host(&url, &options) {
+        tracing::warn!(
+            host,
+            ssl_mode = ?options.get_ssl_mode(),
+            "connecting to a non-loopback Postgres without required TLS; add ?sslmode=verify-full (or sslmode=require) to DOWNBEAT_DATABASE_URL"
+        );
+    }
+    Ok(options)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host.trim_matches(|c| c == '[' || c == ']');
+    bare.is_empty()
+        || bare.eq_ignore_ascii_case("localhost")
+        || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Returns the TCP host or `hostaddr` when connecting to a non-loopback Postgres without required
+/// TLS, matching `sqlx-postgres 0.9.1`'s connection precedence (`socket`, then `hostaddr`, then
+/// `host`).
+fn unencrypted_remote_host(raw_url: &str, options: &PgConnectOptions) -> Option<String> {
+    if options.get_socket().is_some()
+        || options.get_host().starts_with('/')
+        || !matches!(options.get_ssl_mode(), PgSslMode::Disable | PgSslMode::Allow | PgSslMode::Prefer)
+    {
+        return None;
+    }
+    let hostaddr = url::Url::parse(raw_url)
+        .ok()
+        .and_then(|parsed| parsed.query_pairs().filter(|(k, _)| k == "hostaddr").last().map(|(_, v)| v.into_owned()));
+    let target = hostaddr.as_deref().unwrap_or_else(|| options.get_host());
+    (!is_loopback_host(target)).then(|| target.to_owned())
 }
 
 #[cfg(test)]
@@ -322,5 +354,26 @@ mod tests {
         assert!(matches!(problem, ConnectionProblem::Options(_)), "{problem:?}");
         let message = format!("{problem} {}", problem.for_commands());
         assert!(!message.contains("hunter2"), "{message}");
+    }
+
+    #[test]
+    fn unencrypted_remote_host_follows_socket_and_hostaddr_precedence() {
+        let check = |url: &str| {
+            let opts = options(&Postgres::url(url)).unwrap();
+            super::unencrypted_remote_host(url, &opts)
+        };
+        for safe in [
+            "postgres://u@127.0.0.1/db",
+            "postgres://u@localhost/db",
+            "postgres://u@[::1]/db",
+            "postgres://u@db.internal/db?host=/var/run/postgresql",
+            "postgres://u@localhost/db?hostaddr=127.0.0.1",
+            "postgres://u@db.internal/db?sslmode=require",
+            "postgres://u@db.internal/db?sslmode=verify-full",
+        ] {
+            assert_eq!(check(safe), None, "{safe}");
+        }
+        assert_eq!(check("postgres://u@db.internal/db").as_deref(), Some("db.internal"));
+        assert_eq!(check("postgres://u@localhost/db?hostaddr=10.0.0.5").as_deref(), Some("10.0.0.5"));
     }
 }

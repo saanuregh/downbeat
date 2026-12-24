@@ -43,15 +43,31 @@ struct Target {
 }
 
 impl Target {
-    /// The target and its page, or the page that says this build has no such thing.
-    fn of(ctx: PageCtx, (kind, name): (String, String)) -> Result<(Page, Target), PageError> {
+    /// The target and its page, requiring it to exist in this build (for creating a pause).
+    fn of(ctx: PageCtx, named: (String, String)) -> Result<(Page, Target), PageError> {
+        Self::resolve(ctx, named, false)
+    }
+
+    /// The target and its page for resuming: allows a removed schedule so a pause left behind by a
+    /// removed schedule can still be cleared from the console (matching `operations::pauses::resume`).
+    fn for_resume(ctx: PageCtx, named: (String, String)) -> Result<(Page, Target), PageError> {
+        Self::resolve(ctx, named, true)
+    }
+
+    fn resolve(
+        ctx: PageCtx,
+        (kind, name): (String, String),
+        allow_removed_schedule: bool,
+    ) -> Result<(Page, Target), PageError> {
         let kind = kind.parse().unwrap_or(PauseKind::Unknown);
         let section = match kind {
             PauseKind::Schedule | PauseKind::Task => Section::Tasks,
             _ => Section::Queues,
         };
         let page = ctx.section(section);
-        pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
+        if !(allow_removed_schedule && kind == PauseKind::Schedule) {
+            pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
+        }
         let target = Target { kind, name };
         Ok((page.titled(target.pause_title()), target))
     }
@@ -85,9 +101,12 @@ impl Target {
     fn page(&self, page: &Page) -> String {
         match self.kind {
             PauseKind::Task => task_path(&self.name),
-            PauseKind::Schedule => {
-                page.ops().registry().schedules.get(&self.name).map_or_else(String::new, |found| task_path(found.task))
-            }
+            PauseKind::Schedule => page
+                .ops()
+                .registry()
+                .schedules
+                .get(&self.name)
+                .map_or_else(|| QUEUES.to_owned(), |found| task_path(found.task)),
             _ => QUEUES.to_owned(),
         }
     }
@@ -116,7 +135,7 @@ async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields
 
 /// Says what resuming does, then on confirm resumes.
 async fn resume(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields) -> PageResult {
-    let (page, target) = Target::of(ctx, named)?;
+    let (page, target) = Target::for_resume(ctx, named)?;
     let (title, back) = (format!("Resume {}?", target.words()), target.page(&page));
     let action = Action { title: &title, subtitle: None, confirm: "Resume", tone: Tone::Primary, note: Note::Absent };
     let effect = format!(

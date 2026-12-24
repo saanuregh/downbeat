@@ -4,32 +4,30 @@
 //! the callback must check waits for ten minutes in a cookie named `__Host-downbeat_sign_in_` and the
 //! sign-in's `state`, encrypted like the session cookie. Every sign-in asks for the provider's account chooser
 //! (`prompt=select_account`), because without it a provider signs in a browser's only account
-//! without asking. Whoever the provider vouches for, with a verified email in an allowed domain or a
-//! membership of an allowed group, may do everything in the console.
+//! without asking. Whoever the provider vouches for, with a verified email matching the configured
+//! allowed domains and/or allowed groups (both must match when both are configured), may do
+//! everything in the console.
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use openidconnect::core::{
-    CoreAuthPrompt, CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata,
-};
+use openidconnect::core::{CoreAuthPrompt, CoreAuthenticationFlow};
 use openidconnect::{
-    AuthorizationCode, ClientId, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce,
-    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
+    AuthorizationCode, ClaimsVerificationError, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope,
+    SignatureVerificationError, TokenResponse,
 };
 use serde::{Deserialize, Serialize};
 
 use super::components::with_query;
-use super::config::{Config, SignIn};
+use super::config::SignIn;
 use super::forms::Fields;
-use super::provider_http::ProviderHttp;
+use super::oidc::{ACCEPTED_ALGORITHMS, Provider, groups_of};
 use super::session::{self, CSRF_FIELD, SESSION, SIGN_IN, SessionCookie, now, random_token};
-use super::{Access, Console, Error, components};
+use super::{Access, Console, components};
 
 /// How long a sign-in may take, in seconds.
 const SIGN_IN_LIFETIME: i64 = 600;
@@ -38,92 +36,33 @@ const SIGN_IN_LIFETIME: i64 = 600;
 /// never finished do not pile up in the headers of its requests.
 const MAX_SIGN_INS: usize = 5;
 
-/// The one algorithm an identity token may be signed with, whatever else the provider lists: OpenID
-/// Connect's default, which every provider supports, because a shared-secret token could be forged
-/// with the client secret and other algorithms add risk for no gain.
-const ACCEPTED_ALGORITHM: CoreJwsSigningAlgorithm = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
+/// Cap on removal `Set-Cookie` headers emitted by `GET /auth/start` so crafted cookie floods
+/// cannot amplify response headers.
+const MAX_SIGN_IN_REMOVALS: usize = 20;
+
+/// Maximum length of a sign-in cookie `state` suffix we will emit a removal header for.
+const MAX_STATE_LEN: usize = 64;
 
 /// The longest return path kept for after sign-in; a longer one returns to the overview, so the
 /// sign-in cookie stays well within what browsers keep.
 const MAX_RETURN_PATH: usize = 1024;
 
-/// What the sign-in cookie holds until the callback.
+/// What the sign-in cookie holds until the callback. Unknown fields are ignored so rolling deploys
+/// can add fields without breaking sign-ins in flight, and `had_session` is omitted when `false` so
+/// normal unauthenticated sign-ins keep the original 5-field shape for older replicas.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SignInCookie {
     state: String,
     pkce_verifier: String,
     nonce: String,
     return_to: String,
     created_at: i64,
-}
-
-/// The identity provider, as discovered at start, and the console's settings.
-pub(crate) struct Provider {
-    /// Where a sign-in begins. The callback discovers the provider again, for its current signing keys.
-    metadata: CoreProviderMetadata,
-    http: ProviderHttp,
-    config: Config,
-}
-
-impl std::fmt::Debug for Provider {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Provider").field("issuer", &self.config.sign_in.issuer).finish_non_exhaustive()
-    }
-}
-
-type Client =
-    CoreClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointMaybeSet>;
-
-impl Provider {
-    pub(super) async fn discover(config: Config) -> Result<Provider, Error> {
-        let sign_in = &config.sign_in;
-        let discovery = |source: Box<dyn std::error::Error + Send + Sync>| Error::Discovery {
-            issuer: sign_in.issuer.clone(),
-            source,
-        };
-        let http = ProviderHttp::new(!sign_in.issuer_loopback_http).map_err(|error| discovery(error.into()))?;
-        let metadata = fetch_metadata(&sign_in.issuer, &http).await.map_err(discovery)?;
-        Ok(Provider { metadata, http, config })
-    }
-
-    pub(super) fn config(&self) -> &Config {
-        &self.config
-    }
-
-    fn client(&self, metadata: CoreProviderMetadata) -> Result<Client, Refusal> {
-        let redirect = RedirectUrl::new(format!("{}/auth/callback", self.config.public_url))
-            .map_err(|error| Refusal::internal(&format!("DOWNBEAT_CONSOLE_URL makes no callback URL: {error}")))?;
-        Ok(CoreClient::from_provider_metadata(
-            metadata,
-            ClientId::new(self.config.sign_in.client_id.clone()),
-            Some(self.config.client_secret.clone()),
-        )
-        .set_redirect_uri(redirect))
-    }
-}
-
-async fn fetch_metadata(
-    issuer: &str,
-    http: &ProviderHttp,
-) -> Result<CoreProviderMetadata, Box<dyn std::error::Error + Send + Sync>> {
-    let issuer = IssuerUrl::new(issuer.to_owned())?;
-    let metadata = CoreProviderMetadata::discover_async(issuer, http).await?;
-    let listed = metadata.id_token_signing_alg_values_supported();
-    if !listed.contains(&ACCEPTED_ALGORITHM) {
-        let names: Vec<String> = listed.iter().map(algorithm_name).collect();
-        return Err(format!(
-            "it does not sign identity tokens with RS256, the console's one algorithm: it lists {}",
-            names.join(", ")
-        )
-        .into());
-    }
-    Ok(metadata)
-}
-
-/// An algorithm's name as a JWS header gives it, such as `RS256`.
-fn algorithm_name(algorithm: &CoreJwsSigningAlgorithm) -> String {
-    serde_json::to_value(algorithm).ok().and_then(|name| name.as_str().map(str::to_owned)).unwrap_or_default()
+    /// Whether the browser already held an active session when `/auth/start` ran. Explicit
+    /// re-authentication while already signed in always rotates the CSRF token; two unauthenticated
+    /// windows finishing sign-in concurrently share the first window's CSRF token so open forms
+    /// keep posting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    had_session: bool,
 }
 
 /// A refused sign-in: the answer's status and a sentence for the person.
@@ -185,8 +124,7 @@ pub(super) async fn sign_in_page(
     if session::current_session(&headers, provider.config(), false).is_some() {
         return Redirect::to(&return_to).into_response();
     }
-    let host = provider.metadata.issuer().url().host_str().unwrap_or("identity provider");
-    let message = format!("Use your {host} account.");
+    let message = format!("Use your {} account.", provider.issuer_host());
     let start = with_query(START, "return", Some(&return_to));
     components::plain_page("Sign in", &message, (&start, "Sign in")).into_response()
 }
@@ -205,9 +143,10 @@ pub(super) async fn login(
     let Some(provider) = provider(&console) else {
         return Redirect::to(&return_to).into_response();
     };
-    let client = match provider.client(provider.metadata.clone()) {
+    let metadata = provider.cached_metadata().await;
+    let client = match provider.client(metadata) {
         Ok(client) => client,
-        Err(refusal) => return refused(&refusal),
+        Err(detail) => return refused(&Refusal::internal(&detail)),
     };
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (url, csrf, nonce) = client
@@ -217,21 +156,26 @@ pub(super) async fn login(
         .add_prompt(CoreAuthPrompt::SelectAccount)
         .set_pkce_challenge(challenge)
         .url();
+    let config = provider.config();
+    let had_session = session::current_session(&headers, config, false).is_some();
     let pending = SignInCookie {
         state: csrf.secret().clone(),
         pkce_verifier: verifier.secret().clone(),
         nonce: nonce.secret().clone(),
         return_to,
         created_at: now(),
+        had_session,
     };
-    let config = provider.config();
     let name = sign_in_cookie(&pending.state);
     let cookie = session::seal_header(config, &name, &pending, SIGN_IN_LIFETIME);
     let mut response = Redirect::to(url.as_str()).into_response();
     response.headers_mut().append(header::SET_COOKIE, cookie);
-    let others = session::names_starting(&headers, config, SIGN_IN);
+    let others: Vec<String> = session::names_starting(&headers, config, SIGN_IN)
+        .into_iter()
+        .filter(|cookie_name| valid_sign_in_cookie(cookie_name))
+        .collect();
     if others.len() >= MAX_SIGN_INS {
-        for other in others {
+        for other in others.into_iter().take(MAX_SIGN_IN_REMOVALS) {
             response.headers_mut().append(header::SET_COOKIE, session::remove_header(config, &other));
         }
     }
@@ -243,22 +187,36 @@ fn sign_in_cookie(state: &str) -> String {
     format!("{SIGN_IN}{state}")
 }
 
-/// Only paths on this console, so the return address cannot send the browser elsewhere, and no
-/// longer than [`MAX_RETURN_PATH`].
+/// Checks that a client-supplied sign-in cookie name carries a plausible URL-safe base64 `state`
+/// suffix so `GET /auth/start` never reflects arbitrary cookie names back in `Set-Cookie`.
+fn valid_sign_in_cookie(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix(SIGN_IN) else {
+        return false;
+    };
+    (1..=MAX_STATE_LEN).contains(&suffix.len())
+        && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Only printable ASCII paths on this console outside `/auth`, so the return address cannot send
+/// the browser elsewhere, inject invalid header bytes, or trigger `/auth/start` redirect loops.
 fn safe_return(path: Option<&str>) -> String {
     match path {
-        // Browsers drop tabs and newlines when reading a URL, so "/\t/x" would become "//x".
         Some(path)
             if path.len() <= MAX_RETURN_PATH
                 && path.starts_with('/')
                 && !path.starts_with("//")
                 && !path.contains('\\')
-                && !path.chars().any(char::is_control) =>
+                && path.bytes().all(|byte| byte.is_ascii_graphic())
+                && !is_auth_path(path) =>
         {
             path.to_owned()
         }
         _ => "/".to_owned(),
     }
+}
+
+fn is_auth_path(path: &str) -> bool {
+    path == "/auth" || path.starts_with("/auth/") || path.starts_with("/auth?") || path.starts_with("/auth#")
 }
 
 /// The provider's answer: a code, or an error (RFC 6749 §4.1.2.1), with the sign-in's `state`.
@@ -271,7 +229,8 @@ pub(super) struct CallbackQuery {
 }
 
 /// `GET /auth/callback`: checks the provider's answer and starts a session. The sign-in's cookie is
-/// cleared whatever the answer, so a callback cannot be used twice from the same browser.
+/// cleared whatever the answer, and its `state` is marked consumed in memory so replaying a kept
+/// copy of the cookie cannot amplify requests to the identity provider.
 pub(super) async fn callback(
     State(console): State<Arc<Console>>,
     headers: HeaderMap,
@@ -306,7 +265,9 @@ pub(super) async fn callback(
         }
         Err(refusal) => refused(&refusal),
     };
-    if let Some(used) = used {
+    if let Some(used) = used
+        && valid_sign_in_cookie(&used)
+    {
         response.headers_mut().append(header::SET_COOKIE, session::remove_header(config, &used));
     }
     response
@@ -329,8 +290,16 @@ async fn sign_in(
             "this sign-in has expired or was not started here; try again",
         ));
     };
+    if !provider.consume_state(&pending.state, pending.created_at, SIGN_IN_LIFETIME) {
+        return Err(Refusal::logged(
+            StatusCode::UNAUTHORIZED,
+            None,
+            "the sign-in callback was already used",
+            "this sign-in has expired or was not started here; try again",
+        ));
+    }
     let code = code_of(query)?;
-    let metadata = fetch_metadata(&config.sign_in.issuer, &provider.http).await.map_err(|error| {
+    let (metadata, fetched_at) = provider.current_metadata().await.map_err(|error| {
         Refusal::logged(
             StatusCode::BAD_GATEWAY,
             None,
@@ -338,12 +307,12 @@ async fn sign_in(
             "the identity provider could not be reached; try again",
         )
     })?;
-    let client = provider.client(metadata)?;
+    let client = provider.client(metadata).map_err(|detail| Refusal::internal(&detail))?;
     let tokens = client
         .exchange_code(AuthorizationCode::new(code))
         .map_err(|error| Refusal::internal(&format!("the identity provider names no token endpoint: {error}")))?
         .set_pkce_verifier(PkceCodeVerifier::new(pending.pkce_verifier))
-        .request_async(&provider.http)
+        .request_async(provider.http())
         .await
         .map_err(|error| {
             Refusal::logged(
@@ -361,17 +330,8 @@ async fn sign_in(
             "the identity provider returned no identity token",
         )
     })?;
-    // Checks the signature, issuer, audience, expiry and nonce. The client allows every algorithm
-    // the provider lists unless told otherwise.
-    let verifier = client.id_token_verifier().set_allowed_algs([ACCEPTED_ALGORITHM]);
-    let claims = id_token.claims(&verifier, &Nonce::new(pending.nonce)).map_err(|error| {
-        Refusal::logged(
-            StatusCode::UNAUTHORIZED,
-            None,
-            &format!("the identity token is not valid: {error}"),
-            "the identity token is not valid; try again",
-        )
-    })?;
+    let nonce = Nonce::new(pending.nonce);
+    let claims = verify_id_token(provider, &client, id_token, &nonce, fetched_at).await?;
     let email = claims.email().map(|email| email.as_str().to_owned()).ok_or_else(|| {
         Refusal::logged(
             StatusCode::UNAUTHORIZED,
@@ -399,14 +359,58 @@ async fn sign_in(
         ));
     }
     let started = now();
-    // Signing in again, as a second window does, keeps the token, so the forms already open still post.
-    let csrf_token = session::current_session(headers, config, false)
-        .filter(|(session, _)| session.email == email)
-        .map_or_else(random_token, |(session, _)| session.csrf_token);
+    // Preserve the token only when a second unauthenticated window signed in while this sign-in was
+    // already in flight; explicit re-authentication always rotates the CSRF token.
+    let csrf_token = if pending.had_session {
+        random_token()
+    } else {
+        session::current_session(headers, config, false)
+            .filter(|(session, _)| session.email == email)
+            .map_or_else(random_token, |(session, _)| session.csrf_token)
+    };
     let cookie = SessionCookie { email, csrf_token, issued_at: started, last_used_at: started };
     let header = session::send_header(config, &cookie);
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
     Ok((pending.return_to, header))
+}
+
+/// Checks the identity token's signature, issuer, audience, expiry and nonce. On a signature
+/// failure, refreshes cached discovery metadata/JWKS once in case the provider rotated keys.
+async fn verify_id_token(
+    provider: &Provider,
+    client: &super::oidc::Client,
+    id_token: &openidconnect::core::CoreIdToken,
+    nonce: &Nonce,
+    fetched_at: std::time::Instant,
+) -> Result<openidconnect::core::CoreIdTokenClaims, Refusal> {
+    let invalid = |error: ClaimsVerificationError| {
+        Refusal::logged(
+            StatusCode::UNAUTHORIZED,
+            None,
+            &format!("the identity token is not valid: {error}"),
+            "the identity token is not valid; try again",
+        )
+    };
+    let verifier = client.id_token_verifier().set_allowed_algs(ACCEPTED_ALGORITHMS);
+    match id_token.claims(&verifier, nonce) {
+        Ok(claims) => Ok(claims.clone()),
+        Err(ClaimsVerificationError::SignatureVerification(
+            SignatureVerificationError::NoMatchingKey | SignatureVerificationError::CryptoError(_),
+        )) => {
+            let (fresh, _) = provider.refresh_metadata_if_unchanged(fetched_at).await.map_err(|error| {
+                Refusal::logged(
+                    StatusCode::BAD_GATEWAY,
+                    None,
+                    &format!("refreshing the identity provider's keys failed: {error}"),
+                    "the identity provider could not be reached; try again",
+                )
+            })?;
+            let fresh_client = provider.client(fresh).map_err(|detail| Refusal::internal(&detail))?;
+            let fresh_verifier = fresh_client.id_token_verifier().set_allowed_algs(ACCEPTED_ALGORITHMS);
+            id_token.claims(&fresh_verifier, nonce).map_err(invalid).cloned()
+        }
+        Err(error) => Err(invalid(error)),
+    }
 }
 
 /// The code the provider answered with, or its refusal.
@@ -434,32 +438,24 @@ fn code_of(query: &CallbackQuery) -> Result<String, Refusal> {
     }
 }
 
-/// Whether the provider vouches for someone the console admits: an email in an allowed domain, in
-/// any case, or a membership of an allowed group.
+/// Whether the provider vouches for someone the console admits. Each configured restriction must
+/// hold (fail-closed intersection): when only domains are configured, the email domain must match;
+/// when only groups are configured, a group must match; when both are configured, both must match.
 fn may_sign_in(sign_in: &SignIn, email: &str, allowed_groups: &[String]) -> bool {
-    let domain_ok = email
-        .rsplit_once('@')
-        .is_some_and(|(_, domain)| sign_in.allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain)));
-    domain_ok || !allowed_groups.is_empty()
+    if sign_in.allowed_domains.is_empty() && sign_in.allowed_groups.is_empty() {
+        return false;
+    }
+    let domain_ok = sign_in.allowed_domains.is_empty()
+        || email.rsplit_once('@').is_some_and(|(_, domain)| {
+            sign_in.allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain))
+        });
+    let group_ok = sign_in.allowed_groups.is_empty() || !allowed_groups.is_empty();
+    domain_ok && group_ok
 }
 
 /// The person's groups that the console's `allowed_groups` lists.
 fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
     groups.into_iter().filter(|group| sign_in.allowed_groups.contains(group)).collect()
-}
-
-/// The groups claim, read from the identity token's payload once its signature has been checked:
-/// an array of strings, or one string, such as Google's Workspace domain claim `hd`.
-fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
-    let payload = id_token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
-    let claims: serde_json::Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    match claims.get(claim) {
-        Some(serde_json::Value::String(group)) => vec![group.clone()],
-        Some(serde_json::Value::Array(groups)) => {
-            groups.iter().filter_map(|group| group.as_str().map(str::to_owned)).collect()
-        }
-        _ => Vec::new(),
-    }
 }
 
 /// The page that says why a sign-in was refused, with its status.
@@ -469,13 +465,21 @@ fn refused(refusal: &Refusal) -> Response {
 }
 
 /// `POST /auth/sign-out`: tells the browser to drop the session, when the form carries its CSRF
-/// token. A copy of the cookie kept elsewhere stays valid until it expires.
-pub(super) async fn logout(State(console): State<Arc<Console>>, headers: HeaderMap, fields: Fields) -> Response {
+/// token. Checks the session cookie before reading the request body so unauthenticated callers
+/// cannot force a 2 MiB form parse.
+pub(super) async fn logout(State(console): State<Arc<Console>>, headers: HeaderMap, body: Body) -> Response {
     let Some(provider) = provider(&console) else {
         return Redirect::to("/").into_response();
     };
+    if let Err(response) = session::check_same_origin(&console, &headers) {
+        return response;
+    }
     let config = provider.config();
     if let Some(session) = session::open::<SessionCookie>(&headers, config, SESSION) {
+        let fields = match Fields::read(body).await {
+            Ok(fields) => fields,
+            Err(rejection) => return rejection.into_response(),
+        };
         if !session::verify_csrf(fields.get(CSRF_FIELD), &session.csrf_token) {
             return (
                 StatusCode::FORBIDDEN,
@@ -503,44 +507,58 @@ mod tests {
     #[test]
     fn the_return_address_stays_on_this_console() {
         assert_eq!(safe_return(Some("/runs?status=failed")), "/runs?status=failed");
+        assert_eq!(safe_return(Some("/authors")), "/authors");
         assert_eq!(safe_return(Some("https://evil.example")), "/");
         assert_eq!(safe_return(Some("//evil.example")), "/");
         assert_eq!(safe_return(Some("/\t/evil.example")), "/");
         assert_eq!(safe_return(Some("/\n/evil.example")), "/");
         assert_eq!(safe_return(Some("/\\evil.example")), "/");
+        assert_eq!(safe_return(Some("/runs/café")), "/", "non-ASCII bytes stay out of Location");
+        assert_eq!(safe_return(Some("/runs with space")), "/");
+        assert_eq!(safe_return(Some("/auth/start")), "/", "no auth redirect loop");
+        assert_eq!(safe_return(Some("/auth/sign-in?return=/")), "/");
+        assert_eq!(safe_return(Some("/auth")), "/");
         assert_eq!(safe_return(None), "/");
         let long = format!("/runs?input={}", "x".repeat(MAX_RETURN_PATH));
         assert_eq!(safe_return(Some(&long)), "/", "a return path longer than the cap");
     }
 
     #[test]
-    fn an_allowed_domain_in_any_case_or_an_allowed_group_admits() {
-        let sign_in = SignIn {
+    fn configured_domain_and_group_restrictions_both_apply() {
+        let with = |domains: &[&str], groups: &[&str]| SignIn {
             issuer: "https://id.example.com".to_owned(),
             issuer_loopback_http: false,
             client_id: "console".to_owned(),
-            allowed_domains: vec!["Example.com".to_owned()],
-            allowed_groups: vec!["operators".to_owned()],
+            allowed_domains: domains.iter().map(|s| (*s).to_owned()).collect(),
+            allowed_groups: groups.iter().map(|s| (*s).to_owned()).collect(),
             groups_claim: "groups".to_owned(),
         };
-        assert!(may_sign_in(&sign_in, "asha@example.COM", &[]));
-        assert!(!may_sign_in(&sign_in, "mallory@elsewhere.org", &[]));
-        let groups = allowed_groups(&sign_in, vec!["operators".to_owned(), "everyone".to_owned()]);
-        assert_eq!(groups, ["operators"], "only the groups the console lists are kept");
-        assert!(may_sign_in(&sign_in, "contractor@elsewhere.org", &groups));
-        assert!(!may_sign_in(&sign_in, "contractor@elsewhere.org", &allowed_groups(&sign_in, vec!["admins".into()])));
+        let domain_only = with(&["Example.com"], &[]);
+        assert!(may_sign_in(&domain_only, "asha@example.COM", &[]));
+        assert!(!may_sign_in(&domain_only, "mallory@elsewhere.org", &[]));
+
+        let group_only = with(&[], &["operators"]);
+        let ops = allowed_groups(&group_only, vec!["operators".to_owned(), "everyone".to_owned()]);
+        assert_eq!(ops, ["operators"], "only the groups the console lists are kept");
+        assert!(may_sign_in(&group_only, "contractor@elsewhere.org", &ops));
+        assert!(!may_sign_in(&group_only, "contractor@elsewhere.org", &[]));
+
+        let both = with(&["Example.com"], &["operators"]);
+        assert!(may_sign_in(&both, "asha@example.COM", &ops));
+        assert!(!may_sign_in(&both, "asha@example.COM", &[]), "domain alone is not enough when groups are set");
+        assert!(
+            !may_sign_in(&both, "contractor@elsewhere.org", &ops),
+            "group alone is not enough when domains are set"
+        );
+        assert!(!may_sign_in(&with(&[], &[]), "asha@example.com", &ops), "empty config admits no one");
     }
 
     #[test]
-    fn the_groups_claim_is_an_array_or_one_string() {
-        let token =
-            |claims: serde_json::Value| format!("header.{}.signature", URL_SAFE_NO_PAD.encode(claims.to_string()));
-        let groups = token(serde_json::json!({"groups": ["operators", 7, "admins"]}));
-        assert_eq!(groups_of(&groups, "groups"), ["operators", "admins"], "non-strings are skipped");
-        let workspace = token(serde_json::json!({"hd": "example.com"}));
-        assert_eq!(groups_of(&workspace, "hd"), ["example.com"]);
-        assert!(groups_of(&workspace, "groups").is_empty(), "a missing claim is no groups");
-        assert!(groups_of(&token(serde_json::json!({"hd": 1})), "hd").is_empty(), "nor is another type");
-        assert!(groups_of("not a token", "groups").is_empty());
+    fn sign_in_cookie_name_validation_rejects_arbitrary_names() {
+        assert!(valid_sign_in_cookie("downbeat_sign_in_abcDEF0123_-"));
+        assert!(!valid_sign_in_cookie("downbeat_sign_in_"));
+        assert!(!valid_sign_in_cookie("downbeat_sign_in_bad;value"));
+        assert!(!valid_sign_in_cookie("downbeat_sign_in_bad space"));
+        assert!(!valid_sign_in_cookie(&format!("downbeat_sign_in_{}", "a".repeat(MAX_STATE_LEN + 1))));
     }
 }

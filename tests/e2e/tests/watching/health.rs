@@ -11,12 +11,14 @@ use sqlx::PgPool;
 use support::rpc::fresh_local_rpc;
 use support::{App, Database, SOON, free_port, until_answers};
 
-/// `/healthz` needs no key.
+/// `/healthz` needs no key and sends security headers.
 #[tokio::test]
 async fn health_answers_without_a_key() {
     let (_database, rpc) = fresh_local_rpc().await;
     let health = reqwest::get(format!("{}/healthz", rpc.base)).await.unwrap();
     assert_eq!(health.status(), 200);
+    assert_eq!(health.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(health.headers()["cache-control"], "no-store");
     let health: Value = health.json().await.unwrap();
     assert_eq!(health["ok"], true);
 }

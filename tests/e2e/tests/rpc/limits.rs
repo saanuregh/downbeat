@@ -13,6 +13,8 @@ use support::{Database, SOON, chain_of, finished, waiting_for_a_lock};
 
 #[tokio::test]
 async fn a_body_over_256_kib_is_too_large() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     let (_database, rpc) = fresh_keyed_rpc().await;
     let call = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tasks.start",
@@ -23,6 +25,46 @@ async fn a_body_over_256_kib_is_too_large() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["error"]["code"], -32_600, "{answer}");
     assert_eq!(answer["error"]["data"]["code"], "too_large", "{answer}");
+
+    // Same limit and error word when the body is streamed without Content-Length (Transfer-Encoding: chunked),
+    // and /rpc carries security headers.
+    let addr = rpc.base.strip_prefix("http://").unwrap();
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let body = call.to_string().into_bytes();
+    let head = format!(
+        "POST /rpc HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        rpc.key
+    );
+    let write_task = tokio::spawn(async move {
+        if writer.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        for chunk in body.chunks(16 * 1024) {
+            let header = format!("{:x}\r\n", chunk.len());
+            if writer.write_all(header.as_bytes()).await.is_err()
+                || writer.write_all(chunk).await.is_err()
+                || writer.write_all(b"\r\n").await.is_err()
+            {
+                return;
+            }
+        }
+        let _ = writer.write_all(b"0\r\n\r\n").await;
+    });
+    let mut raw = String::new();
+    match reader.read_to_string(&mut raw).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(error) => panic!("reading chunked RPC response failed: {error}"),
+    }
+    let _ = write_task.await;
+    let (resp_headers, resp_body) = raw.split_once("\r\n\r\n").unwrap();
+    let lower = resp_headers.to_ascii_lowercase();
+    assert!(lower.contains("x-content-type-options: nosniff"), "{resp_headers}");
+    assert!(lower.contains("cache-control: no-store"), "{resp_headers}");
+    let chunked: serde_json::Value = serde_json::from_str(resp_body).unwrap();
+    assert_eq!(chunked["error"]["code"], -32_600, "{chunked}");
+    assert_eq!(chunked["error"]["data"]["code"], "too_large", "{chunked}");
 }
 
 // An idempotency key belongs to one caller and task.

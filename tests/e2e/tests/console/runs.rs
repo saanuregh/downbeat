@@ -215,8 +215,10 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     all_finished(&database).await;
 
     let page = console.page(&format!("/runs/{failed}")).await;
-    let key = page.attribute("input[name=\"restart_key\"]", "value").expect("the restart button carries a key");
+    assert!(page.attribute("input[name=\"restart_key\"]", "value").is_none(), "no random token inside live section");
     let restart = format!("/runs/{failed}/restart");
+    let preview = console.preview(&restart, &[]).await;
+    let key = preview.attribute("input[name=\"restart_key\"]", "value").expect("the restart preview carries a key");
     let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;
     let new_chain = restarted.attribute("[data-test=\"chain-link\"]", "href").unwrap();
     assert_ne!(new_chain, format!("/chains/{chain}"), "a restart begins a new chain");
@@ -350,9 +352,10 @@ async fn restarting_a_dry_run_starts_a_dry_run_and_says_so() {
     finished(&database.pool, dry, SOON).await;
 
     let page = console.page(&format!("/runs/{dry}")).await;
-    let key = page.attribute("input[name=\"restart_key\"]", "value").expect("the restart button carries a key");
+    assert!(page.attribute("input[name=\"restart_key\"]", "value").is_none());
     let restart = format!("/runs/{dry}/restart");
-    let preview = console.preview(&restart, &[("restart_key", &key)]).await;
+    let preview = console.preview(&restart, &[]).await;
+    let key = preview.attribute("input[name=\"restart_key\"]", "value").expect("the restart preview carries a key");
     let effects = preview.text("effects").unwrap_or_default();
     assert!(effects.contains("as a dry run"), "{effects}");
     let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;

@@ -1,7 +1,7 @@
 //! What the console refuses at sign-in, and that each refusal is logged: spoiled identity tokens,
-//! tokens signed with an algorithm other than RS256, a token with no email, people outside the
-//! allowed domains, and a sign-in the identity provider itself refused. A provider that does not
-//! list RS256 stops the server from starting.
+//! tokens signed with an unaccepted algorithm, a token with no email, people outside the allowed
+//! domains, and a sign-in the identity provider itself refused. A provider that lists no accepted
+//! signing algorithm stops the server from starting.
 
 use crate::fake_provider;
 use crate::support;
@@ -72,11 +72,12 @@ async fn an_identity_token_signed_with_an_algorithm_other_than_rs256_is_refused(
 }
 
 #[tokio::test]
-async fn a_provider_that_does_not_list_rs256_stops_the_server_from_starting() {
+async fn a_provider_that_lists_no_accepted_algorithm_stops_the_server_from_starting() {
     let database = Database::fresh().await;
-    let refusal = refusal_listing(&database, &["RS512", "ES256"]).await;
+    let refusal = refusal_listing(&database, &["RS512", "HS256"]).await;
     assert!(
-        refusal.contains("does not sign identity tokens with RS256") && refusal.contains("RS512, ES256"),
+        refusal.contains("does not sign identity tokens with RS256, ES256 or EdDSA")
+            && refusal.contains("RS512, HS256"),
         "{refusal}"
     );
 }

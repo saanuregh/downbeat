@@ -46,11 +46,11 @@ async fn the_listener_answers_again_after_the_database_vanished() {
     let rpc = local_rpc_without_worker(&database).await;
     let lock = locked(&database, "LOCK TABLE downbeat.audit IN ACCESS EXCLUSIVE MODE").await;
     let mut callers = tokio::task::JoinSet::new();
-    for _ in 0..4 {
+    for _ in 0..8 {
         let client = rpc.client.clone();
         callers.spawn(async move { client.call(methods::AuditList { page: PageRequest::new() }).await.map(|_| ()) });
     }
-    in_flight(&database, "SELECT audit_id, at, actor", 4).await;
+    in_flight(&database, "SELECT audit_id, at, actor", 8).await;
     host.vanish(&database).await;
     callers.shutdown().await;
     lock.rollback().await.unwrap();
@@ -75,8 +75,11 @@ async fn schedules_fire_again_after_the_database_vanished() {
     lock.rollback().await.unwrap();
 
     let vanished: String = sqlx::query_scalar("SELECT now()::text").fetch_one(&database.pool).await.unwrap();
-    let fired =
-        format!("SELECT count(*) > 0 FROM downbeat.run WHERE task_name = 'ticker' AND created_at > '{vanished}'");
+    // Firing after failover either creates a new run (if the reaper already expired the old queued
+    // one) or takes over the queued run, advancing its `due_at`.
+    let fired = format!(
+        "SELECT count(*) > 0 FROM downbeat.run WHERE task_name = 'ticker' AND GREATEST(created_at, due_at) > '{vanished}'"
+    );
     eventually(&database.pool, &fired, BACK_WITHIN).await;
     app.wait_until_logged("firing schedules failed; it will run again").await;
 }

@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{Request as HttpRequest, State as Extract};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::postgres::{PgDatabaseError, PgSeverity};
@@ -75,16 +76,33 @@ pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest)
     if declared_too_large {
         return Json(too_large()).into_response();
     }
-    let answer = match axum::body::to_bytes(body, MAX_BODY).await {
+    let answer = match read_body(body).await {
         Ok(body) => answer(&state.operations, caller, &body).await,
-        Err(error) => {
+        Err(BodyError::TooLarge) => too_large(),
+        Err(BodyError::Read(error)) => {
             tracing::warn!(%error, "an RPC call's body could not be read");
-            // A body sent without its length reaches the limit only while it is read.
-            Failure::new(Code::InvalidRequest, "the request body could not be read whole; it may be over 256 KiB")
-                .into_answer(&Value::Null)
+            Failure::new(Code::InvalidRequest, "the request body could not be read whole").into_answer(&Value::Null)
         }
     };
     Json(answer).into_response()
+}
+
+enum BodyError {
+    TooLarge,
+    Read(axum::Error),
+}
+
+async fn read_body(body: axum::body::Body) -> Result<Vec<u8>, BodyError> {
+    let mut bytes = Vec::new();
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(BodyError::Read)?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_BODY {
+            return Err(BodyError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// The key of an `Authorization` header that uses the `Bearer` scheme, whose name is read in any

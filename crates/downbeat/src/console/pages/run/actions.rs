@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::title;
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act};
+use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::start::{Idempotency, start};
 use crate::operations::{Error, runs};
@@ -111,7 +112,9 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     if run.dry_run {
         request = request.dry_run();
     }
-    // The run page's button carries a new key, which the confirm form posts again.
+    // Mint an idempotency key on the preview so confirming twice starts one run, without putting
+    // random tokens inside the run page's live section.
+    let fields = fields.with_default(RESTART_KEY, random_token);
     let idempotency = fields.get(RESTART_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
     let task = run.task.clone();
     let action = Action {

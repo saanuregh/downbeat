@@ -66,12 +66,38 @@ pub(crate) async fn one(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sq
         .await
 }
 
-/// The newest run whose id ends in `short`, the eight characters people see. No index serves it, so
-/// it reads the whole table; it serves only a person typing an id, which does not earn an index.
+/// The newest unfinished or recent finished run (last 30 days, capped at 50,000 rows per half)
+/// whose id ends in `short`, the eight characters people see. Scans only bounded slices of the
+/// existing `run_unfinished` and `run_finished` partial indexes so a short-id lookup cannot trigger
+/// an unbounded scan of `downbeat.run`.
 #[cfg(feature = "console")]
 pub(crate) async fn by_short_id(executor: impl sqlx::PgExecutor<'_>, short: &str) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
-        "SELECT run_id FROM downbeat.run WHERE right(run_id::text, 8) = $1 ORDER BY created_at DESC LIMIT 1",
+        "SELECT run_id
+           FROM (
+               SELECT run_id, created_at AS sort_at
+                 FROM (
+                     SELECT run_id, created_at
+                       FROM downbeat.run
+                      WHERE finished_at IS NULL
+                      ORDER BY created_at DESC, run_id DESC
+                      LIMIT 50000
+                 ) unfinished
+                WHERE right(run_id::text, 8) = $1
+               UNION ALL
+               SELECT run_id, finished_at AS sort_at
+                 FROM (
+                     SELECT run_id, finished_at
+                       FROM downbeat.run
+                      WHERE finished_at IS NOT NULL
+                        AND finished_at >= now() - interval '30 days'
+                      ORDER BY finished_at DESC, run_id DESC
+                      LIMIT 50000
+                 ) recent
+                WHERE right(run_id::text, 8) = $1
+           ) found
+          ORDER BY sort_at DESC
+          LIMIT 1",
     )
     .bind(short)
     .fetch_optional(executor)

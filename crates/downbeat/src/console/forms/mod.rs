@@ -34,7 +34,20 @@ impl Fields {
         let bytes = to_bytes(body, MAX_FORM_BODY)
             .await
             .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "the posted form is too large"))?;
-        Ok(Fields::parse(&bytes))
+        let fields = Fields::parse(&bytes);
+        if fields.0.iter().any(|(name, value)| name.contains('\0') || value.contains('\0')) {
+            return Err((StatusCode::BAD_REQUEST, "a form field holds a NUL character, which cannot be stored"));
+        }
+        Ok(fields)
+    }
+
+    /// Ensures `name` has a value, appending `default()` when absent so a preview can mint an
+    /// idempotency key without embedding random tokens on the source page.
+    pub(crate) fn with_default(mut self, name: &str, default: impl FnOnce() -> String) -> Fields {
+        if self.get(name).is_none() {
+            self.0.push((name.to_owned(), default()));
+        }
+        self
     }
 
     /// The first value of the field `name`.
@@ -66,6 +79,8 @@ impl FromRequest<Arc<Console>> for Fields {
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use axum::http::StatusCode;
     use jiff::Timestamp;
 
     use super::{Fields, SkippedTime, wall_time, wall_time_in_zone};
@@ -89,5 +104,13 @@ mod tests {
         assert_eq!(fields.get("empty"), Some(""));
         assert_eq!(fields.get("missing"), None);
         assert_eq!(fields.iter().count(), 5);
+    }
+
+    #[tokio::test]
+    async fn fields_read_rejects_nul_bytes() {
+        let err = Fields::read(Body::from("note=bad%00value")).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        let ok = Fields::read(Body::from("note=clean")).await.unwrap();
+        assert_eq!(ok.get("note"), Some("clean"));
     }
 }
