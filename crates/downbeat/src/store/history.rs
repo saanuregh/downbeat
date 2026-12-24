@@ -9,7 +9,7 @@ use crate::rpc::types::{DateState, RunStatus};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::runs::{self, RunRow};
@@ -248,6 +248,27 @@ pub(crate) async fn done_for(
     .await
 }
 
+/// Whether `task` has recorded a fresh success after `after` (or any fresh success when `after` is
+/// `None`). Used under `audit::lock_lapses` so a task that succeeded concurrently is never marked
+/// overdue after its recovery.
+pub(crate) async fn succeeded_after(
+    connection: &mut PgConnection,
+    task: &str,
+    after: Option<Timestamp>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run h WHERE h.task_name = $1 AND ",
+        fresh_success!("h"),
+        " AND ",
+        succeeded_at!("h"),
+        " > COALESCE($2, '-infinity'::timestamptz))"
+    ))
+    .bind(task)
+    .bind(after.map(ToSqlx::to_sqlx))
+    .fetch_one(connection)
+    .await
+}
+
 /// Whether the task has had a [`fresh_success`] within this long.
 pub(crate) async fn succeeded_within(pool: &PgPool, task: &str, within: Duration) -> sqlx::Result<bool> {
     sqlx::query_scalar(concat!(
@@ -311,6 +332,9 @@ pub(crate) struct Wait {
     pub(crate) since: Timestamp,
     #[sqlx(try_from = "super::pg_time::OptTimestamp")]
     pub(crate) last_success: Option<Timestamp>,
+    /// The `for_date` of the run that gave `last_success`, if any.
+    #[sqlx(try_from = "super::pg_time::OptDate")]
+    pub(crate) last_success_for_date: Option<Date>,
     /// The database's clock when the wait was read.
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) now: Timestamp,
@@ -345,18 +369,20 @@ pub(crate) async fn waits_for_success(pool: &PgPool, watched: &[Watched<'_>]) ->
         .unzip();
     // Each read names the task twice: `w.task` picks its rows, and `ANY($1)` lets the planner estimate
     // them from the names given rather than from an average task, which for a table holding one
-    // other task's backlog is every row, read by a sequential scan for each watched task. `OFFSET 0`
-    // keeps the latest success read once for each task, not once for each place that uses it.
+    // other task's backlog is every row, read by a sequential scan for each watched task. The lateral
+    // `LIMIT 1` subquery keeps the latest success read once for each task, not once for each place
+    // that uses it.
     let rows: Vec<WaitRow> = sqlx::query_as(concat!(
-        "SELECT w.task, waiting.since, success.at AS last_success, now() AS now
+        "SELECT w.task, waiting.since, success.at AS last_success,
+                success.for_date AS last_success_for_date, now() AS now
            FROM unnest($1::text[]) AS w(task)
-          CROSS JOIN LATERAL (SELECT (SELECT ",
+          LEFT JOIN LATERAL (SELECT ",
         succeeded_at!("h"),
-        " FROM downbeat.run h WHERE h.task_name = w.task AND h.task_name = ANY($1) AND ",
+        " AS at, h.for_date FROM downbeat.run h WHERE h.task_name = w.task AND h.task_name = ANY($1) AND ",
         fresh_success!("h"),
         " ORDER BY ",
         succeeded_at!("h"),
-        " DESC LIMIT 1) AS at OFFSET 0) AS success
+        " DESC LIMIT 1) AS success ON true
           CROSS JOIN LATERAL (
                 SELECT COALESCE(success.at, (
                          SELECT min(began) FROM (

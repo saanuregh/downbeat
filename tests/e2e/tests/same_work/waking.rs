@@ -228,3 +228,31 @@ async fn a_start_waiting_on_a_requeue_in_flight_wakes_the_run_it_parks() {
     assert!(woken, "the start woke the run the requeue parked");
     assert_eq!(count_unfinished(pool, "waits_for_the_next_time").await, 1, "no run of its own");
 }
+
+// A request that joins a run while its function is still executing moves `run_at` so a `NotReady`
+// requeue right afterwards re-checks at once instead of parking until `expires_at` and losing the
+// wakeup.
+#[tokio::test]
+async fn a_start_joining_a_running_run_prevents_its_not_ready_requeue_from_parking() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let client = InAppClient::connect(firing, &database.url).await.unwrap();
+    let run = client.start(waits_for_the_next_time, ()).for_date(utc_today()).await.unwrap().run_id();
+    let (fence, claimed_run_at): (i64, jiff_sqlx::Timestamp) = sqlx::query_as(
+        "UPDATE downbeat.run SET status = 'running', lease_owner = 'a test worker', fence = fence + 1,
+                lease_expires_at = now() + interval '1 hour', calls = 1, queued_because = NULL,
+                function_started_at = now()
+          WHERE run_id = $1
+        RETURNING fence, run_at",
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    assert_eq!(client.start(waits_for_the_next_time, ()).for_date(utc_today()).await.unwrap(), Started::Joined(run));
+    assert!(measure::requeue_parked_not_ready(pool, run, fence, claimed_run_at.to_jiff()).await.unwrap());
+
+    assert!(!is_parked(pool, run).await, "the concurrent wake prevented parking until expires_at");
+    assert_eq!(count_unfinished(pool, "waits_for_the_next_time").await, 1);
+}

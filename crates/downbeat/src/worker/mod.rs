@@ -2,6 +2,7 @@
 //! how they end. Each function run gets a child process of its own, which its slot starts once it
 //! has claimed the run; the worker itself calls only short product code, guarded: preparing a run.
 
+mod build_id;
 mod call;
 mod child_handle;
 mod decide;
@@ -29,6 +30,7 @@ use crate::store::claim::{self, Claimed, FunctionStart, Held, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::RunRow;
 use crate::store::{ANSWER_WITHIN, LEASE_ANSWER_WITHIN, answered, workers};
+pub(crate) use build_id::build_id;
 #[cfg(feature = "testing")]
 pub(crate) use call::{CallEnding, outlives_a_shutdown};
 use child_handle::ChildHandle;
@@ -380,22 +382,4 @@ pub(crate) fn host_name() -> String {
 fn rand_suffix() -> u16 {
     let bytes = uuid::Uuid::new_v4().into_bytes();
     u16::from_be_bytes([bytes[0], bytes[1]])
-}
-
-/// What build this process is: `DOWNBEAT_BUILD` when set, otherwise the binary's name and age.
-pub(crate) fn build_id() -> String {
-    if let Ok(build) = std::env::var(crate::env::BUILD) {
-        return build;
-    }
-    let exe = std::env::current_exe().ok();
-    let name = exe
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map_or_else(|| "unknown".to_owned(), |name| name.to_string_lossy().into_owned());
-    let modified = exe
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |age| age.as_secs());
-    format!("{name}@{modified}")
 }

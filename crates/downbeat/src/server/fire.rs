@@ -114,7 +114,8 @@ async fn fire_batch(
                 error = fired.failed,
                 "a schedule could not fire; it is tried again within a minute"
             );
-            audit::event(&mut transaction, &event, Some(schedule.task), None, Some(&name)).await?;
+            audit::event(&mut transaction, &event, Some(schedule.task), None, Some(&name), registry.on_event.is_some())
+                .await?;
         }
     }
     transaction.commit().await?;
@@ -134,7 +135,7 @@ async fn store(
         create_run(connection, registry, schedule, run).await?;
     }
     if let Some(event) = fired.dropped_event(&schedule.name) {
-        audit::event(connection, &event, Some(schedule.task), None, Some(&schedule.name))
+        audit::event(connection, &event, Some(schedule.task), None, Some(&schedule.name), registry.on_event.is_some())
             .await
             .map_err(|error| error.to_string())?;
     }

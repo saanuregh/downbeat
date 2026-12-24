@@ -203,9 +203,9 @@ pub(crate) struct Requeue {
     pub(crate) reason: String,
     pub(crate) counts: Counts,
     pub(crate) call: Option<Call>,
-    /// For a run whose task wait is unmet, the `run_at` it was claimed with. A claim leaves `run_at`
-    /// alone, so a different one now means a success woke the run during its look, which read the
-    /// history from before it: the run is due again at once instead.
+    /// For a run whose task wait is unmet or that would park until its next scheduled time, the
+    /// `run_at` it was claimed with. A claim leaves `run_at` alone, so a different one now means a
+    /// concurrent wake moved it while this attempt ran, and the run is due again at once instead.
     pub(crate) claimed_run_at: Option<Timestamp>,
 }
 
@@ -248,15 +248,16 @@ pub(crate) enum Requeued {
 
 /// Sends a run back to the queue with its fence raised, unless someone asked for it to be
 /// cancelled. The raised fence makes every later write of this hold, such as a heartbeat in
-/// flight, change nothing. A run whose task wait is unmet is due at once instead of at its paced
-/// time when a success moved its `run_at` while it was looked at ([`Requeue::claimed_run_at`]);
-/// the test is "differs", not "is later", as a wake writes its transaction's start time.
+/// flight, change nothing. A run whose task wait is unmet or that would park until its next
+/// scheduled time is due at once instead when a concurrent wake moved its `run_at` while it was
+/// running ([`Requeue::claimed_run_at`]); the test is "differs", not "is later", as a wake writes
+/// its transaction's start time.
 pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sqlx::Result<Requeued> {
     let done = sqlx::query(
         "UPDATE downbeat.run
             SET status = 'queued', fence = fence + 1,
-                run_at = CASE WHEN $10 THEN expires_at
-                              WHEN $11::timestamptz IS NOT NULL AND run_at IS DISTINCT FROM $11 THEN now()
+                run_at = CASE WHEN $11::timestamptz IS NOT NULL AND run_at IS DISTINCT FROM $11 THEN now()
+                              WHEN $10 THEN expires_at
                               ELSE COALESCE($9, now() + $3) END,
                 lease_owner = NULL, lease_expires_at = NULL,
                 function_started_at = NULL, queued_because = $4, reason = $5,

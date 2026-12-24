@@ -128,10 +128,28 @@ pub async fn requeue_waiting_for_task(
     Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
 }
 
+/// Requeues a running run as parked `not_ready` with the `run_at` it was claimed with, mirroring a
+/// worker's decision when a task with `if_not_ready_wait_for_next_scheduled_time()` answers
+/// `NotReady`.
+pub async fn requeue_parked_not_ready(
+    pool: &PgPool,
+    run_id: Uuid,
+    fence: i64,
+    claimed_run_at: jiff::Timestamp,
+) -> sqlx::Result<bool> {
+    let requeue = Requeue {
+        park: true,
+        claimed_run_at: Some(claimed_run_at),
+        ..Requeue::new(QueuedBecause::NotReady, "Not ready.".to_owned())
+    };
+    Ok(claim::requeue(pool, Held { run_id, fence }, &requeue).await? == Requeued::Queued)
+}
+
 /// One pass of pruning, as the hourly loop runs it.
 pub async fn prune<S>(pool: &PgPool, definition: Definition<S>) -> sqlx::Result<()> {
     let registry = registry(definition)?;
-    crate::store::pruning::prune(pool, &registry).await
+    let mut connection = pool.acquire().await?;
+    crate::store::pruning::prune(&mut connection, &registry).await
 }
 
 /// One pass of pruning under the reaper's advisory lock, as the hourly loop runs it.

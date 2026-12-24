@@ -128,10 +128,23 @@ pub(crate) async fn end_locked(
     let Some(row) = finish(&mut *connection, run_id, fence, ending, registry.on_event.is_some(), waiters).await? else {
         return Ok(None);
     };
-    if !row.without_children {
+    if row.status == RunStatus::Succeeded && !row.without_children {
         create_children(connection, registry, &row, chain).await?;
     }
     Ok(Some(row))
+}
+
+/// Records a non-success ending (`Failed`, `Expired`, `Cancelled`, `Skipped`) inside an existing
+/// transaction without taking the chain lock, waking waiters, or creating children.
+pub(crate) async fn finish_in(
+    connection: &mut PgConnection,
+    run_id: Uuid,
+    fence: i64,
+    ending: &Ending,
+    delivered: bool,
+) -> sqlx::Result<Option<RunRow>> {
+    debug_assert_ne!(ending.status, RunStatus::Succeeded);
+    finish(connection, run_id, fence, ending, delivered, &[]).await
 }
 
 /// The tasks whose runs an ending of `task_name` wakes: those that wait for it, when it succeeded.

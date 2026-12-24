@@ -65,7 +65,14 @@ pub(super) async fn decide(
     }
     let env = DecisionEnv { worker: &context.id, build: &context.build, zone: &context.registry.zone, now };
     let limits = &task.spec.limits;
-    decide_pure(env, limits, run.failures, run.timeout_override(), ending, warnings, started_at, not_ready)
+    let mut decision =
+        decide_pure(env, limits, run.failures, run.timeout_override(), ending, warnings, started_at, not_ready);
+    if let Decision::Requeue(requeue) = &mut decision
+        && requeue.park
+    {
+        requeue.claimed_run_at = Some(run.run_at);
+    }
+    decision
 }
 
 /// How long a `ready_by` function may go on once the worker stops: one that answers at once still
@@ -411,6 +418,7 @@ pub(super) fn unreachable(context: &WorkerContext, run: &RunRow) -> Decision {
         tokio::spawn(report_unreachable(
             context.pool.clone(),
             context.id.clone(),
+            context.registry.on_event.is_some(),
             context.shutdown.stop_running.clone(),
             flag,
         ));
@@ -423,6 +431,7 @@ pub(super) fn unreachable(context: &WorkerContext, run: &RunRow) -> Decision {
 async fn report_unreachable(
     pool: PgPool,
     worker: String,
+    delivered: bool,
     stop: tokio_util::sync::CancellationToken,
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -434,7 +443,7 @@ async fn report_unreachable(
         let event = StoredEvent::DatabaseUnreachable { worker: worker.clone() };
         let telling = async {
             let mut connection = pool.acquire().await?;
-            audit::event(&mut connection, &event, None, None, None).await
+            audit::event(&mut connection, &event, None, None, None, delivered).await
         };
         if answered(ANSWER_WITHIN, telling).await.is_ok() {
             break;

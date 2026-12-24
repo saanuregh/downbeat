@@ -145,6 +145,36 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
     )
     .await;
 
+    // Fresh rows (such as from a newer build enabling `on_event` during a rolling deploy) are left
+    // alone by a build without `on_event`.
+    downbeat::measure::deliver_callbacks(&database.pool, definition_without_callbacks()).await.unwrap();
+    let history_pending: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run_delivery WHERE run_id = $1)")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    let event_pending: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.event_delivery WHERE audit_id = $1)")
+            .bind(event)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert!(history_pending, "fresh run delivery is kept during a rolling deploy");
+    assert!(event_pending, "fresh event delivery is kept during a rolling deploy");
+
+    // Once rows age past the rolling-deploy grace window, a build without `on_event` clears them.
+    sqlx::query("UPDATE downbeat.run SET finished_at = now() - interval '20 minutes' WHERE run_id = $1")
+        .bind(run)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE downbeat.audit SET at = now() - interval '20 minutes' WHERE audit_id = $1")
+        .bind(event)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
     downbeat::measure::deliver_callbacks(&database.pool, definition_without_callbacks()).await.unwrap();
 
     let history_pending: bool =
@@ -159,8 +189,8 @@ async fn without_on_event_pending_rows_are_marked_delivered() {
             .fetch_one(&database.pool)
             .await
             .unwrap();
-    assert!(!history_pending, "the run is marked delivered");
-    assert!(!event_pending, "the event is marked delivered");
+    assert!(!history_pending, "stale run delivery is cleared");
+    assert!(!event_pending, "stale event delivery is cleared");
 }
 
 #[tokio::test]
@@ -183,6 +213,31 @@ async fn without_on_event_an_ending_leaves_nothing_waiting() {
         .await
         .unwrap();
     assert!(!waiting, "a run that no callback will hear of waits for none");
+
+    // Engine events recorded without `on_event` also insert nothing into `event_delivery`.
+    let chain = Uuid::new_v4();
+    sqlx::query("INSERT INTO downbeat.chain (chain_id, pipeline, first_task) VALUES ($1, 'test', 'expected_often')")
+        .bind(chain)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
+                created_at, status, reason, started_at, finished_at, for_date)
+         VALUES ($1, 'expected_often', 'default', 0, now(), 'person', $2, now() - interval '60 seconds',
+                 'failed', 'Test.', now() - interval '60 seconds', now() - interval '59 seconds', CURRENT_DATE)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(chain)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    downbeat::measure::Engine::new(definition_without_callbacks()).unwrap().watch(&database.pool).await.unwrap();
+    let event_waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.event_delivery)")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(!event_waiting, "an engine event with no callback leaves nothing in event_delivery");
 }
 
 // The callback runs with no transaction open on the database.

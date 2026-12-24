@@ -459,6 +459,45 @@ async fn an_overdue_task_that_is_switched_off_is_told_recovered_once() {
     let recovered = events(&database.pool, "task_recovered", "switched_off").await;
     assert_eq!(recovered.len(), 1, "{recovered:?}");
     assert!(events(&database.pool, "task_overdue", "switched_off").await.len() == 1, "never told overdue again");
+
+    // Re-enabling a task whose earlier overdue lapse was closed by `task_recovered` (e.g. via
+    // `.off_if`), without an intervening success, must raise `task_overdue` again rather than
+    // permanently silencing alerts.
+    finished_run(&database.pool, "expected_often", "succeeded", 10.0, 0.1).await;
+    watch(&database.pool).await;
+    assert_eq!(events(&database.pool, "task_overdue", "expected_often").await.len(), 1);
+    sqlx::query(
+        "INSERT INTO downbeat.audit (actor, action, task_name, detail)
+         VALUES ('engine', 'event', 'expected_often',
+                 jsonb_build_object('event', 'task_recovered', 'task', 'expected_often', 'overdue_since', now()))",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    watch(&database.pool).await;
+    assert_eq!(
+        events(&database.pool, "task_overdue", "expected_often").await.len(),
+        2,
+        "a closed lapse without a new success alerts again once active"
+    );
+
+    // If a task's success transaction began before `task_overdue` was stamped (so its `finished_at`
+    // is earlier than `audit.at`) and committed right after, the next watch still closes the lapse
+    // because the new success is newer than the `last_success` stored on `task_overdue`.
+    finished_run(&database.pool, "expected_often", "succeeded", 0.5, 0.0).await;
+    sqlx::query(
+        "UPDATE downbeat.audit SET at = now() + interval '5 seconds'
+          WHERE audit_id = (SELECT max(audit_id) FROM downbeat.audit WHERE task_name = 'expected_often')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    watch(&database.pool).await;
+    assert_eq!(
+        events(&database.pool, "task_recovered", "expected_often").await.len(),
+        2,
+        "recovery closes an overdue event stamped after the concurrent success began"
+    );
 }
 
 /// A backfill redoes past dates, so its success says nothing about whether the task works now.

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 
 use super::Simulator;
 use super::engine::ActiveBackfill;
@@ -140,9 +141,9 @@ impl Simulator {
         acted
     }
 
-    pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(Timestamp, Option<Timestamp>)> {
+    pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(Timestamp, Option<(Timestamp, Date)>)> {
         let last_success = self.successes.last_fresh(task.spec.name);
-        let since = if let Some(at) = last_success {
+        let since = if let Some((at, _)) = last_success {
             at
         } else {
             let from_runs = self.runs_by_task.get(task.spec.name).and_then(|indices| {
@@ -169,15 +170,26 @@ impl Simulator {
     }
 
     pub(super) fn is_task_overdue(&self, task: &RegisteredTask) -> bool {
-        self.wait_for_task(task).is_some_and(|(since, _)| self.is_overdue_since(task, since))
+        self.wait_for_task(task)
+            .is_some_and(|(since, last_success)| self.is_overdue_since(task, since, last_success.map(|(_, d)| d)))
     }
 
-    fn is_overdue_since(&self, task: &RegisteredTask, since: Timestamp) -> bool {
+    fn is_overdue_since(&self, task: &RegisteredTask, since: Timestamp, last_success_for_date: Option<Date>) -> bool {
         let Some(every) = task.spec.limits.expect_success_every else { return false };
         let schedules = self.pauses.keys().filter(|(kind, _)| *kind == PauseKind::Schedule);
         let paused: HashSet<&str> = schedules.map(|(_, name)| name.as_str()).collect();
         let quiet = self.is_paused_for(task.spec.name, task.spec.limits.queue.name());
-        overdue::is_overdue(&self.registry, task, every, since, self.now, &self.overrides, &paused, quiet)
+        overdue::is_overdue(
+            &self.registry,
+            task,
+            every,
+            since,
+            last_success_for_date,
+            self.now,
+            &self.overrides,
+            &paused,
+            quiet,
+        )
     }
 
     /// Tells of each watched task that became overdue or recovered, as `server/watch.rs` does.
@@ -187,16 +199,20 @@ impl Simulator {
         tasks.sort_unstable_by_key(|task| task.spec.name);
         for task in tasks {
             let Some((since, last_success)) = self.wait_for_task(task) else { continue };
+            let (last_success_at, last_success_date) = match last_success {
+                Some((at, date)) => (Some(at), Some(date)),
+                None => (None, None),
+            };
             let name = task.spec.name.to_owned();
             let told_at = self.overdue_lapses.get(&name).copied();
-            let event = if self.is_overdue_since(task, since) {
+            let event = if self.is_overdue_since(task, since, last_success_date) {
                 if told_at.is_some_and(|told_at| told_at > since) {
                     continue;
                 }
                 self.overdue_lapses.insert(name.clone(), self.now);
-                Event::TaskOverdue { task: name, last_success }
+                Event::TaskOverdue { task: name, last_success: last_success_at }
             } else if let Some(overdue_since) = told_at
-                && last_success.is_some_and(|last_success| overdue_since < last_success)
+                && last_success_at.is_some_and(|at| overdue_since < at)
             {
                 self.overdue_lapses.remove(&name);
                 Event::TaskRecovered { task: name, overdue_since }
