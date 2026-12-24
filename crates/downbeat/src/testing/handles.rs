@@ -125,22 +125,6 @@ pub(crate) fn task_name_in(registry: &Registry, task: impl TaskRef) -> String {
     task.task_name().to_owned()
 }
 
-/// `output`, given for `task`, as the JSON its run stores.
-///
-/// # Panics
-///
-/// When it does not encode, or a name's JSON does not read as the task's output type.
-#[cfg(feature = "testing")]
-pub(crate) fn output_json<T: TaskRef>(registry: &Registry, task: &T, output: &T::Output) -> serde_json::Value {
-    let value = serde_json::to_value(output).unwrap_or_else(|error| panic!("the output does not encode: {error}"));
-    if !task.is_name() {
-        return value;
-    }
-    let registered = task_named(registry, task.task_name());
-    (registered.spec.normalize_output)(value, true)
-        .unwrap_or_else(|error| panic!("the output does not match {}'s output type: {error}", registered.spec.name))
-}
-
 /// The stored name of `schedule`.
 ///
 /// # Panics

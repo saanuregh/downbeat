@@ -1,7 +1,7 @@
 //! Starting a task on request: from a person or program through the API, or from code in the
 //! product. One path, so every request follows the same rules.
 
-use crate::rpc::types::{AuditAction, StartedBy};
+use crate::rpc::types::{AuditAction, StartRequest, StartedBy};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::Value;
@@ -13,10 +13,82 @@ use crate::operations;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, ScheduledRun};
-use crate::start_options::StartOptions;
 use crate::store::idempotency::{self, Earlier, KeyedRequest};
-use crate::store::runs::{self, Created, NewRun, Place};
+use crate::store::runs::{self, Created, NewRun, Place, Timeout};
 use crate::task::{KeyedInput, Limits, Started, Turn};
+
+/// Copies only the start options from `request`, leaving `input` as `Value::Null` so callers that
+/// store the normalized input separately never clone `request.input`.
+pub(crate) fn options_of(request: &StartRequest) -> StartRequest {
+    StartRequest {
+        input: Value::Null,
+        priority: request.priority,
+        wait_until: request.wait_until,
+        dry_run: request.dry_run,
+        without_children: request.without_children,
+        even_if_queued: request.even_if_queued,
+        ignore_conditions: request.ignore_conditions,
+        timeout_seconds: request.timeout_seconds,
+        for_date: request.for_date,
+    }
+}
+
+/// The run timeout override a start request asks for, if any.
+pub(crate) fn timeout_of(request: &StartRequest) -> Option<Timeout> {
+    request.timeout_seconds.map(|seconds| {
+        if seconds == 0 { Timeout::Never } else { Timeout::After(std::time::Duration::from_secs(seconds)) }
+    })
+}
+
+/// The same-work rule, that queued work is joined rather than made twice, does not apply to a
+/// deliberate run.
+pub(crate) fn deliberate(request: &StartRequest) -> bool {
+    request.even_if_queued
+        || request.dry_run
+        || request.without_children
+        || request.ignore_conditions
+        || request.wait_until.is_some()
+        || request.timeout_seconds.is_some()
+}
+
+/// The options that differ from a plain start, for the audit and to tell whether an idempotency
+/// key is used for the same request: `null` when there are none.
+pub(crate) fn chosen(request: &StartRequest) -> Value {
+    let mut chosen = serde_json::Map::new();
+    if let Some(priority) = request.priority {
+        chosen.insert("priority".into(), priority.into());
+    }
+    if let Some(wait_until) = request.wait_until {
+        chosen.insert("wait_until".into(), wait_until.to_string().into());
+    }
+    for (name, set) in [
+        ("dry_run", request.dry_run),
+        ("without_children", request.without_children),
+        ("even_if_queued", request.even_if_queued),
+        ("ignore_conditions", request.ignore_conditions),
+    ] {
+        if set {
+            chosen.insert(name.into(), true.into());
+        }
+    }
+    match timeout_of(request) {
+        Some(Timeout::After(timeout)) => {
+            chosen.insert("timeout".into(), crate::units::format_duration(timeout).into());
+        }
+        Some(Timeout::Never) => {
+            chosen.insert("timeout".into(), "none".into());
+        }
+        None => {}
+    }
+    if chosen.is_empty() { Value::Null } else { chosen.into() }
+}
+
+/// A hash of what a start request asks: its input hash, the date it `named`, and its chosen
+/// options. A request sent again has the same hash, also on a later day when it named no date.
+pub(crate) fn request_hash(input_hash: &str, named: Option<Date>, options: &StartRequest) -> String {
+    let asked = serde_json::json!([input_hash, named, chosen(options)]);
+    hex::encode(Sha256::digest(asked.to_string()))
+}
 
 /// A request to start a task, with its input already checked and hashed, and its options checked.
 #[derive(Debug, Clone)]
@@ -25,7 +97,7 @@ pub(crate) struct CheckedStart {
     pub(crate) input: Value,
     pub(crate) input_hash: String,
     pub(crate) turn_value: Option<String>,
-    pub(crate) options: StartOptions,
+    pub(crate) options: StartRequest,
     pub(crate) started_by: StartedBy,
     pub(crate) actor: Option<String>,
     /// A key that makes repeating the request return the run it first produced.
@@ -53,15 +125,8 @@ impl CheckedStart {
             actor: scope,
             task: &self.task,
             key,
-            request_hash: self.request_hash(*for_date),
+            request_hash: request_hash(&self.input_hash, *for_date, &self.options),
         })
-    }
-
-    /// A hash of what the request asks: its input, the date it `named` and its options. A request
-    /// sent again has the same one, also on a later day when it named no date.
-    fn request_hash(&self, named: Option<Date>) -> String {
-        let asked = serde_json::json!([self.input_hash, named, self.options.chosen()]);
-        hex::encode(Sha256::digest(asked.to_string()))
     }
 }
 
@@ -154,16 +219,16 @@ impl NewRun {
     }
 
     /// With what a start of a task with these limits asked for beyond its input and date.
-    pub(crate) fn with_options(self, options: &StartOptions, limits: &Limits) -> NewRun {
+    pub(crate) fn with_options(self, options: &StartRequest, limits: &Limits) -> NewRun {
         NewRun {
             priority: options.priority.unwrap_or(self.priority),
-            joins_queued_work: !options.deliberate(),
+            joins_queued_work: !deliberate(options),
             wakes_waiting_work: start_wakes_waiting_work(options, limits),
             not_before: options.wait_until,
             dry_run: options.dry_run,
             ignore_conditions: options.ignore_conditions,
             without_children: options.without_children,
-            timeout_override: options.timeout,
+            timeout_override: timeout_of(options),
             ..self
         }
     }
@@ -172,8 +237,8 @@ impl NewRun {
 /// Whether a start with these options of a task with these limits joins and wakes a begun run of
 /// the same work: it would join queued work, and the task's not-ready runs wait for its next
 /// scheduled time. A start's run and its preview both ask this.
-pub(crate) fn start_wakes_waiting_work(options: &StartOptions, limits: &Limits) -> bool {
-    !options.deliberate() && limits.if_not_ready_wait_for_next_scheduled_time()
+pub(crate) fn start_wakes_waiting_work(options: &StartRequest, limits: &Limits) -> bool {
+    !deliberate(options) && limits.if_not_ready_wait_for_next_scheduled_time()
 }
 
 /// Refuses every start of a task that is off in this deployment, before a run exists, with
@@ -264,7 +329,7 @@ async fn create_started(
             Some(&request.task),
             Some(created.run_id()),
             request.schedule.as_deref(),
-            options.chosen(),
+            chosen(options),
         )
         .await?;
     }
@@ -277,8 +342,16 @@ async fn create_started(
 
 #[cfg(test)]
 mod tests {
-    use super::turn_key;
+    use super::{chosen, turn_key};
+    use crate::rpc::types::StartRequest;
     use crate::task::{Limits, OneAtATimePerField, Turn};
+
+    #[test]
+    fn the_audit_names_only_the_options_chosen() {
+        assert_eq!(chosen(&StartRequest::default()), serde_json::Value::Null);
+        let options = StartRequest::default().priority(5).dry_run();
+        assert_eq!(chosen(&options), serde_json::json!({ "priority": 5, "dry_run": true }));
+    }
 
     #[test]
     fn turn_keys_of_different_kinds_never_overlap() {

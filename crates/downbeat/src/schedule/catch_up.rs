@@ -42,7 +42,7 @@ pub(crate) struct CaughtUp {
 /// Plans each local date once via [`plan_day`], calling [`run_expiry`] only for the newest runnable
 /// occurrence. Bounds both the `!found` search (for long-failing schedules with a frozen watermark)
 /// and dropped-occurrence counting by [`MOST_CALLS_PER_FIRING`], and aligns expiry with
-/// `conditions::before_claim` (`expires_at <= until`).
+/// `store/claim.rs` and `store/sweeps.rs` (`expires_at <= until`).
 pub(crate) fn catch_up_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
@@ -189,7 +189,7 @@ mod tests {
         });
         let caught_up =
             catch_up_between(&registry, &schedule, &[], utc(2026, 6, 1, 8, 0, 0), utc(2026, 6, 1, 9, 5, 0)).unwrap();
-        assert_eq!(caught_up.runs, None, "expires_at == until is expired (matches claim and before_claim)");
+        assert_eq!(caught_up.runs, None, "expires_at == until is expired (matches claim and sweeps)");
         assert_eq!(dropped_ats(&caught_up), [utc(2026, 6, 1, 9, 0, 0)]);
     }
 

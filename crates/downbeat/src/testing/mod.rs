@@ -1,10 +1,10 @@
 //! The test kit: run a task function with a [`TestRun`] and read what it did, check a definition
-//! with [`check`], read what [`task_on_date`] and [`day`] print, ask a definition's [`Schedules`] about any date or instant, and play out its
-//! chains with a `ChainTest` or a `Simulator`, with no database and no waiting. The clock is whatever the test
-//! passes in.
+//! with [`check`], read what [`task_on_date`] and [`day`] print, ask a definition's [`Schedules`]
+//! about any date or instant, and simulate its runs and chains with a `Simulator`, with no database
+//! and no waiting. The clock is whatever the test passes in.
 //!
-//! `ChainTest` and `Simulator` need the `testing` feature, so a product build does not carry them: turn it
-//! on for `downbeat` in `[dev-dependencies]`.
+//! `Simulator` needs the `testing` feature, so a product build does not carry it: turn it on for
+//! `downbeat` in `[dev-dependencies]`.
 //!
 //! ```ignore
 //! let schedules = downbeat::testing::Schedules::of(definition_for(Deployment::Production)).unwrap();
@@ -13,8 +13,6 @@
 //! assert_eq!(times.first().unwrap().local().time(), time!("09:15"));
 //! ```
 
-#[cfg(feature = "testing")]
-mod chain_test;
 pub(crate) mod handles;
 #[cfg(feature = "testing")]
 mod record;
@@ -22,14 +20,10 @@ pub(crate) mod schedules;
 #[cfg(feature = "testing")]
 mod simulator;
 pub(crate) mod test_call;
-#[cfg(feature = "testing")]
-mod test_chain;
 mod test_run;
 
 pub use crate::schedule::Occurrence;
 pub use crate::task::Limits;
-#[cfg(feature = "testing")]
-pub use chain_test::ChainTest;
 pub use handles::{ScheduleRef, TaskRef};
 pub use schedules::{Firing, ScheduleLookup, Schedules, TaskSchedules};
 #[cfg(feature = "testing")]
@@ -37,10 +31,9 @@ pub use simulator::{
     Pause, SimBackfill, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRecord, SimRunNow, SimStart, Simulator,
     StubContext,
 };
-#[cfg(feature = "testing")]
-pub use test_chain::{TestChain, Waiting, WaitingFor};
 pub use test_run::{TestRun, TestState};
 
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use jiff::civil::Date;
@@ -80,6 +73,8 @@ pub struct Checked {
     pub warnings: Vec<String>,
     /// Every task, in the order `check` prints them.
     pub tasks: Vec<CheckedTask>,
+    /// Direct followers per task name, sorted by name.
+    children: BTreeMap<&'static str, Vec<&'static str>>,
 }
 
 impl Checked {
@@ -94,7 +89,8 @@ impl Checked {
                 limits: task.spec.limits.clone(),
             })
             .collect();
-        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks }
+        let children = registry.children.iter().map(|(&task, kids)| (task, kids.clone())).collect();
+        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children }
     }
 
     /// One task, by handle or name.
@@ -112,6 +108,37 @@ impl Checked {
             .iter()
             .find(|checked| checked.name == name)
             .unwrap_or_else(|| handles::unknown_task(name, self.tasks.iter().map(|checked| checked.name)))
+    }
+
+    /// The tasks linked after `task`, its direct followers, sorted by name.
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names `task`, listing the tasks that exist.
+    pub fn followers_of(&self, task: impl TaskRef) -> Vec<&'static str> {
+        let name = self.task(task).name;
+        self.children.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Every task a run of `task` can lead to through links, nearest first, as the console's chain
+    /// lists them, each once.
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names `task`, listing the tasks that exist.
+    pub fn leads_to(&self, task: impl TaskRef) -> Vec<&'static str> {
+        let start = self.task(task).name;
+        let mut order = Vec::new();
+        let mut queue = VecDeque::from([start]);
+        while let Some(current) = queue.pop_front() {
+            if order.contains(&current) {
+                continue;
+            }
+            queue.extend(self.children.get(current).into_iter().flatten().copied());
+            order.push(current);
+        }
+        order.remove(0);
+        order
     }
 }
 

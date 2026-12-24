@@ -357,10 +357,8 @@ impl Simulator {
         let expires_at = conditions::expiry(new.expires_at, due_at, self.now, new.start_within);
         let queued_because = new.not_before.map(|_| QueuedBecause::ScheduledLater);
         if let Some(idx) = self.waiting_for(&new) {
-            let waiting = &mut self.runs[idx];
-            if waiting.status == RunStatus::Queued {
-                waiting.run_at = self.now;
-            }
+            self.wake_run(idx);
+            let waiting = &self.runs[idx];
             return Created::Joined { run_id: waiting.run_id, chain_id: waiting.chain_id, taken_from: None };
         }
         if let Some(idx) = self.queued_for(&new) {
@@ -403,6 +401,7 @@ impl Simulator {
             finished_at: None,
             calls: 0,
             failures: 0,
+            interruptions: 0,
             expired_quietly: false,
             queued_because,
             skipped_because: None,
@@ -421,6 +420,7 @@ impl Simulator {
             joins_queued_work: new.joins_queued_work,
             timeout_override: new.timeout_override,
             waiting_turn_blocked: false,
+            woken_while_running: false,
         });
         Created::New { run_id, chain_id }
     }
@@ -444,10 +444,17 @@ impl Simulator {
 
     /// Wakes a begun `not_ready` or running run of the same work, mirroring `store::runs::wake_waiting_for`.
     pub(super) fn wake_waiting_for(&mut self, task: &str, for_date: Date, input_hash: &str, turn_key: &str) {
-        if let Some(idx) = self.find_waiting_for(task, for_date, input_hash, turn_key)
-            && self.runs[idx].status == RunStatus::Queued
-        {
-            self.runs[idx].run_at = self.now;
+        if let Some(idx) = self.find_waiting_for(task, for_date, input_hash, turn_key) {
+            self.wake_run(idx);
+        }
+    }
+
+    fn wake_run(&mut self, idx: usize) {
+        let run = &mut self.runs[idx];
+        match run.status {
+            RunStatus::Queued => run.run_at = self.now,
+            RunStatus::Running => run.woken_while_running = true,
+            _ => {}
         }
     }
 

@@ -12,7 +12,6 @@ use crate::dates::{LatestStart, SetBy};
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{Occurrence, plan};
-use crate::start_options::StartOptions;
 use crate::starting::{self, CheckedStart, StartKey};
 use crate::store::idempotency::{self, Earlier};
 use crate::store::{overrides, pauses, runs};
@@ -160,7 +159,7 @@ fn checked(
         input,
         input_hash,
         turn_value,
-        options: StartOptions::from_request(request),
+        options: starting::options_of(request),
         started_by: actor.started_by(),
         actor: Some(actor.audit_name().to_owned()),
         idempotency,
@@ -216,17 +215,10 @@ async fn start_checked(
         // The run is prepared once it is due.
         let due = request.options.wait_until.map_or(now, |at| at.max(now));
         let ignore = request.options.ignore_conditions;
-        effects.extend(date_effects(
-            registry,
-            found,
-            Some(&request.input),
-            date,
-            ignore,
-            request.options.timeout,
-            due,
-        )?);
+        let timeout = starting::timeout_of(&request.options);
+        effects.extend(date_effects(registry, found, Some(&request.input), date, ignore, timeout, due)?);
         if !ignore {
-            effects.extend(would_wait(ops, found, &request.input, date, request.options.timeout).await?);
+            effects.extend(would_wait(ops, found, &request.input, date, timeout).await?);
         }
         return preview_start(ops, found, &request, date, effects).await;
     }
@@ -281,17 +273,17 @@ async fn preview_start(
     };
     let dry = if options.dry_run { " as a dry run" } else { "" };
     effects.push(format!("Would run {name} for {for_date}{dry}."));
+    let joins_queued_work = !starting::deliberate(options);
     match (begun, queued) {
         (Some(run_id), _) => {
             effects.push(format!("Would join run {}, which has begun the same work.", reasons::short(run_id)));
         }
-        (None, Some(run_id)) if !options.deliberate() => {
+        (None, Some(run_id)) if joins_queued_work => {
             effects
                 .push(format!("Would join run {}, which is already queued for the same work.", reasons::short(run_id)));
         }
         _ => effects.push(format!("Would create a run of {name} on queue {}.", found.spec.limits.queue)),
     }
-    let joins_queued_work = !options.deliberate();
     if conditions::waits_for_next_scheduled_time(
         &ops.registry,
         found,

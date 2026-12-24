@@ -1,6 +1,6 @@
-//! What [`ChainTest`](super::ChainTest) and [`Simulator`](super::Simulator) share: the record of
-//! successes, and of hand-overs, that answers the conditions' questions in memory, as the queries
-//! in `store/history.rs` answer them, and the rule that says which followers a success creates.
+//! [`Simulator`](super::Simulator)'s in-memory record of successes and hand-overs, answering
+//! `conditions::History` as the queries in `store/history.rs` answer them, and the rule that says
+//! which followers a success creates.
 
 use std::collections::HashMap;
 use std::convert::Infallible;

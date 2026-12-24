@@ -38,7 +38,6 @@ mod registry;
 pub mod rpc;
 mod schedule;
 mod server;
-mod start_options;
 mod starting;
 mod state;
 mod store;

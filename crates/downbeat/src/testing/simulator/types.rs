@@ -115,9 +115,13 @@ impl<'a, I> StubContext<'a, I> {
     ///
     /// # Panics
     ///
-    /// Panics if `value` cannot be serialized to JSON.
+    /// Panics if `value` cannot be serialized to JSON, exceeds `MAX_VALUE_BYTES`, or holds a NUL
+    /// character.
     pub fn checkpoint<T: Serialize>(&mut self, value: &T) {
         let value = serde_json::to_value(value).expect("serialize simulator checkpoint");
+        if let Err(error) = crate::task::refuse_unstorable(&value, "checkpoint") {
+            panic!("simulator checkpoint refused: {error}");
+        }
         self.records.checkpoints.lock().expect("sim checkpoints").push(value);
     }
 }
@@ -169,6 +173,8 @@ pub(super) struct SimRun {
     pub(super) calls: u32,
     /// Number of failed calls counted toward `retries`.
     pub(super) failures: u32,
+    /// Number of interrupted calls (shutdowns or lost leases).
+    pub(super) interruptions: u32,
     /// Whether an expired run expired quietly (no attention needed).
     pub(super) expired_quietly: bool,
     /// Why a queued run is waiting, if any.
@@ -200,6 +206,7 @@ pub(super) struct SimRun {
     pub(super) joins_queued_work: bool,
     pub(super) timeout_override: Option<crate::store::runs::Timeout>,
     pub(super) waiting_turn_blocked: bool,
+    pub(super) woken_while_running: bool,
 }
 
 impl SimRun {
@@ -252,7 +259,7 @@ impl SimRun {
             without_children: self.without_children,
             calls: count(self.calls),
             failures: count(self.failures),
-            interruptions: 0,
+            interruptions: count(self.interruptions),
             call_log: Value::Array(Vec::new()),
             actor: self.actor.clone(),
             created_at: self.created_at,

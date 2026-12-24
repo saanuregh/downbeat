@@ -20,6 +20,8 @@ use downbeat::{Event, date};
 mod backfill_waits;
 #[path = "simulator_rules/hand_overs.rs"]
 mod hand_overs;
+#[path = "simulator_rules/parity.rs"]
+mod parity;
 #[path = "simulator_rules/task_waits.rs"]
 mod task_waits;
 
@@ -427,7 +429,8 @@ async fn an_occurrence_during_a_plain_starts_first_call_joins_it() {
     let parked = sim.run(run).unwrap();
     assert_eq!(
         (parked.status, parked.calls, parked.queued_because),
-        (RunStatus::Queued, 1, Some(QueuedBecause::NotReady))
+        (RunStatus::Queued, 2, Some(QueuedBecause::NotReady)),
+        "the 18:35 occurrence woke the running call so it checked again at 18:36 before parking"
     );
     let record = sim.record(run).unwrap();
     assert_eq!(record.run_at, record.expires_at, "then parked: {}", sim.timeline());
@@ -559,5 +562,9 @@ async fn an_outage_interrupts_a_call_that_goes_on_longer_than_a_stopping_worker_
     assert_eq!((running.status, running.calls), (RunStatus::Running, 2), "called again: {:?}", running.reason);
     sim.advance_by(1.hours()).await;
     let ended = sim.run(long).unwrap();
-    assert_eq!((ended.status, ended.attempt), (RunStatus::Succeeded, 1), "an interruption spends no try");
+    assert_eq!(
+        (ended.status, ended.attempt, ended.interruptions),
+        (RunStatus::Succeeded, 1, 1),
+        "an interruption spends no try"
+    );
 }

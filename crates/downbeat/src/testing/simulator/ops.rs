@@ -15,13 +15,13 @@ use super::types::{Pause, SimError};
 use crate::operations::backfills;
 use crate::reasons;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{BackfillState, RunStatus, StartedBy};
+use crate::rpc::types::{BackfillState, RunStatus, StartRequest, StartedBy};
 use crate::schedule::{WindowTime, instant_of, plan};
-use crate::start_options::StartOptions;
+use crate::starting;
 use crate::store::ending::Ending;
-use crate::store::runs::{Created, NewRun, Timeout};
+use crate::store::runs::{Created, NewRun};
 use crate::task::{Started, SupportsDryRun};
-use crate::testing::handles::{ScheduleRef, TaskRef, schedule_name_in, task_name_in};
+use crate::testing::handles::{ScheduleRef, TaskRef, schedule_name_in};
 
 /// Typed builder for starting a task manually in [`Simulator`], mirroring [`crate::InAppStart`].
 /// Await it to enqueue the run; awaiting does not move the simulator's clock.
@@ -30,28 +30,28 @@ pub struct SimStart<'a, T: TaskRef> {
     sim: &'a mut Simulator,
     task: T,
     input: T::Input,
-    for_date: Option<Date>,
-    options: StartOptions,
+    request: StartRequest,
     actor: Option<String>,
+    idempotency_key: Option<String>,
 }
 
 impl<T: TaskRef> std::fmt::Debug for SimStart<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SimStart")
             .field("task", &self.task.task_name())
-            .field("for_date", &self.for_date)
+            .field("for_date", &self.request.for_date)
             .finish_non_exhaustive()
     }
 }
 
 impl<'a, T: TaskRef> SimStart<'a, T> {
     pub(super) fn new(sim: &'a mut Simulator, task: T, input: T::Input) -> Self {
-        SimStart { sim, task, input, for_date: None, options: StartOptions::default(), actor: None }
+        SimStart { sim, task, input, request: StartRequest::default(), actor: None, idempotency_key: None }
     }
 
     /// Sets the logical date the run is for.
     pub fn for_date(mut self, date: Date) -> Self {
-        self.for_date = Some(date);
+        self.request.for_date = Some(date);
         self
     }
 
@@ -61,43 +61,50 @@ impl<'a, T: TaskRef> SimStart<'a, T> {
     where
         T: SupportsDryRun,
     {
-        self.options.dry_run = true;
+        self.request.dry_run = true;
         self
     }
 
     /// Skips date, window, accepts, needs, `latest_date_only`, and `when_changed` conditions.
     pub fn ignore_conditions(mut self) -> Self {
-        self.options.ignore_conditions = true;
+        self.request.ignore_conditions = true;
         self
     }
 
     /// Suppresses downstream children when this run finishes.
     pub fn without_children(mut self) -> Self {
-        self.options.without_children = true;
+        self.request.without_children = true;
         self
     }
 
     /// Creates a separate run instead of joining an already-queued run for the same work.
     pub fn even_if_queued(mut self) -> Self {
-        self.options.even_if_queued = true;
+        self.request.even_if_queued = true;
         self
     }
 
     /// Delays claiming this run until `at`.
     pub fn wait_until(mut self, at: impl WindowTime) -> Self {
-        self.options.wait_until = instant_of(at, &self.sim.registry.zone);
+        self.request.wait_until = instant_of(at, &self.sim.registry.zone);
         self
     }
 
     /// Overrides the task's queue priority.
     pub fn priority(mut self, priority: i16) -> Self {
-        self.options.priority = Some(priority);
+        self.request.priority = Some(priority);
         self
     }
 
-    /// Overrides the task's call timeout.
+    /// Overrides the task's call timeout in whole seconds (at least one); use [`Self::no_timeout`]
+    /// for none.
     pub fn timeout(mut self, duration: Duration) -> Self {
-        self.options.timeout = Some(Timeout::After(duration));
+        self.request.timeout_seconds = Some(duration.as_secs().max(1));
+        self
+    }
+
+    /// Disables the call timeout for this run.
+    pub fn no_timeout(mut self) -> Self {
+        self.request.timeout_seconds = Some(0);
         self
     }
 
@@ -107,29 +114,57 @@ impl<'a, T: TaskRef> SimStart<'a, T> {
         self
     }
 
+    /// A key that makes repeating this start by the same actor return the run it first created.
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        self.idempotency_key = Some(key.into());
+        self
+    }
+
     /// Enqueues the run into the simulator without advancing the clock.
-    ///
-    /// # Panics
-    ///
-    /// When the task is a name no pipeline has, listing the tasks that exist.
     fn enqueue(self) -> Result<Started, SimError> {
-        let name = task_name_in(&self.sim.registry, self.task);
-        let task = self.sim.active_task(&name)?;
-        let options = self.options;
-        if !task.can_run(options.dry_run) {
-            return Err(SimError::NoDryRun(task.spec.name.to_owned()));
+        let name = self.task.task_name().to_owned();
+        let task = self.sim.registry.task(&name).ok_or_else(|| SimError::UnknownTask(name.clone()))?;
+        let off_first =
+            |err: SimError| task.off().map_or(err, |reason| SimError::TaskOff(reasons::off(task.spec.name, reason)));
+        if !task.can_run(self.request.dry_run) {
+            return Err(off_first(SimError::NoDryRun(task.spec.name.to_owned())));
         }
-        let raw_input = serde_json::to_value(self.input).map_err(|e| SimError::BadInput(e.to_string()))?;
-        let work = task.spec.keyed(raw_input, true).map_err(SimError::BadInput)?;
-        let registry = &self.sim.registry;
-        let for_date = registry.start_date(task, self.for_date, Some(&work.input), self.sim.now);
-        let for_date = for_date.map_err(SimError::RuleFailed)?;
+        let raw_input = serde_json::to_value(self.input).map_err(|e| off_first(SimError::BadInput(e.to_string())))?;
+        let work = task.spec.keyed(raw_input, true).map_err(|e| off_first(SimError::BadInput(e)))?;
+        let key_entry = if let Some(key) = self.idempotency_key {
+            let scope = self.actor.as_deref().unwrap_or("app").to_owned();
+            if let Err(err) = starting::check_key(&scope, &key) {
+                return Err(off_first(SimError::BadRequest(err.to_string())));
+            }
+            let hash = starting::request_hash(&work.hash, self.request.for_date, &self.request);
+            let map_key = (scope, task.spec.name.to_owned(), key);
+            if let Some((earlier_hash, run_id)) = self.sim.idempotency_keys.get(&map_key) {
+                return if earlier_hash == &hash {
+                    Ok(Started::Repeated(*run_id))
+                } else {
+                    Err(SimError::Conflict(starting::key_used_for_another_request().to_string()))
+                };
+            }
+            Some((map_key, hash))
+        } else {
+            None
+        };
+        let task = self.sim.active_task(&name)?;
+        let for_date = self
+            .sim
+            .registry
+            .start_date(task, self.request.for_date, Some(&work.input), self.sim.now)
+            .map_err(SimError::RuleFailed)?;
         let started_by = if self.actor.is_some() { StartedBy::Person } else { StartedBy::Client };
         let new = NewRun {
             actor: self.actor,
-            ..NewRun::of_work(task, work, started_by, None, for_date).with_options(&options, &task.spec.limits)
+            ..NewRun::of_work(task, work, started_by, None, for_date).with_options(&self.request, &task.spec.limits)
         };
-        Ok(started(&self.sim.enqueue_run(new)))
+        let created = self.sim.enqueue_run(new);
+        if let Some((map_key, hash)) = key_entry {
+            self.sim.idempotency_keys.insert(map_key, (hash, created.run_id()));
+        }
+        Ok(started(&created))
     }
 }
 
@@ -186,7 +221,7 @@ impl<'a> SimRunNow<'a> {
                 self.sim.registry.default_date(task, Some(&work.input), self.sim.now).map_err(SimError::RuleFailed)?
             }
         };
-        let options = StartOptions { ignore_conditions: self.ignore_conditions, ..StartOptions::default() };
+        let options = StartRequest { ignore_conditions: self.ignore_conditions, ..StartRequest::default() };
         let new = NewRun {
             actor: Some("simulator".to_owned()),
             schedule: Some(schedule.name),
@@ -245,12 +280,8 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
     }
 
     /// Starts the backfill (running one date at a time, in order) and returns its backfill id.
-    ///
-    /// # Panics
-    ///
-    /// When the task is a name no pipeline has, listing the tasks that exist.
     fn enqueue(self) -> Result<i64, SimError> {
-        let name = task_name_in(&self.sim.registry, self.task);
+        let name = self.task.task_name().to_owned();
         let task = self.sim.active_task(&name)?;
         let task_name = task.spec.name;
         let (from, to) = (*self.dates.start(), *self.dates.end());
@@ -435,11 +466,14 @@ impl Simulator {
     ///
     /// # Errors
     ///
-    /// Returns [`SimError`] if the definition has no such schedule, task or queue.
+    /// Returns [`SimError`] if the definition has no such schedule, task or queue, or `until` is
+    /// not in the future.
     pub fn pause_until(&mut self, target: Pause, until: impl WindowTime) -> Result<(), SimError> {
         self.known_target(&target)?;
-        let until = instant_of(until, &self.registry.zone);
-        self.pauses.insert(target.into_key(), ActivePause { until });
+        let until = instant_of(until, &self.registry.zone)
+            .filter(|&at| at > self.now)
+            .ok_or_else(|| SimError::BadRequest("the pause would end in the past".to_owned()))?;
+        self.pauses.insert(target.into_key(), ActivePause { until: Some(until) });
         Ok(())
     }
 
@@ -450,7 +484,9 @@ impl Simulator {
     /// Returns [`SimError`] if the definition has no such schedule, task or queue.
     pub fn resume(&mut self, target: Pause) -> Result<(), SimError> {
         self.known_target(&target)?;
-        self.pauses.remove(&target.into_key());
+        if self.pauses.remove(&target.into_key()).is_some() {
+            self.unblock_waiting_turns();
+        }
         Ok(())
     }
 

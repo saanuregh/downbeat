@@ -22,7 +22,7 @@ default = ["console", "client"]
 console = ["dep:cookie", "dep:maud", "dep:openidconnect", "dep:reqwest"]
 # The HTTP RPC client (`downbeat::rpc::Client`) and the `<binary> start` command.
 client = ["downbeat-client/client"]
-# The test kit's `ChainTest` and `Simulator`, for a product's own tests.
+# The test kit's `Simulator`, for a product's own tests.
 testing = []
 # Hidden entry points that run one engine step against a database, for the end-to-end tests and the
 # measurements. Not part of the API.
