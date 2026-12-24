@@ -1,8 +1,10 @@
 //! [`Shape`]: how a task's input or output type is published, so a caller in another
-//! language or a form knows what to send, and how its type names read as plain types.
+//! language or a form knows what to send.
 
 use serde::Serialize;
 use serde_json::Value;
+
+use super::field_kind::{FieldMeta, FieldType};
 
 /// The published description of a task's input or output type: its fields when the type derives
 /// [`TaskData`](super::TaskData), its name alone otherwise.
@@ -52,6 +54,44 @@ pub struct FieldShape {
     /// container `transparent`, or container `into`), so `one_at_a_time_per` cannot read it.
     #[serde(skip)]
     pub(crate) not_written: bool,
+    /// Compile-time [`FieldType`] attached by `#[derive(TaskData)]`, when the field's type was
+    /// inspectable; empty for hand-built or deserialized shapes (which fall back to
+    /// [`FieldType::from_shape`]). Excluded from serialization and `PartialEq`.
+    #[serde(skip)]
+    pub(crate) kind: FieldKindCache,
+}
+
+/// Internal compile-time resolution cache on [`FieldShape`].
+///
+/// Always compares equal so derived shapes compare equal to hand-constructed (`FieldShape::new`)
+/// and JSON-round-tripped shapes.
+#[derive(Debug, Clone, Default, Eq)]
+pub(crate) struct FieldKindCache(Option<ResolvedKind>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedKind {
+    kind: FieldType,
+    allows_missing: bool,
+}
+
+impl PartialEq for FieldKindCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl FieldKindCache {
+    fn some(kind: FieldType, allows_missing: bool) -> Self {
+        Self(Some(ResolvedKind { kind, allows_missing }))
+    }
+
+    fn kind(&self) -> Option<&FieldType> {
+        self.0.as_ref().map(|resolved| &resolved.kind)
+    }
+
+    fn allows_missing(&self) -> Option<bool> {
+        self.0.as_ref().map(|resolved| resolved.allows_missing)
+    }
 }
 
 impl Shape {
@@ -71,7 +111,7 @@ impl Shape {
     /// default and an `Option` that serde reads itself, not through `deserialize_with` or `with`.
     pub fn json_schema(&self) -> Value {
         let mut schema = if self.fields.is_empty() {
-            schema_of(&self.type_name)
+            FieldType::from_type_name(&self.type_name).json_schema()
         } else {
             let properties: serde_json::Map<String, Value> =
                 self.fields.iter().map(|field| (field.name.clone(), field.json_schema())).collect();
@@ -100,24 +140,25 @@ impl FieldShape {
             written_name: None,
             read_by_function: false,
             not_written: false,
+            kind: FieldKindCache::default(),
         }
     }
 
-    /// Used by `#[derive(TaskData)]` to construct a field shape with all its metadata. `written_name`
-    /// is the name serde writes, which may differ from `name`, the one it reads.
+    /// Used by `#[derive(TaskData)]` for an inspectable field whose [`FieldMeta`] was resolved via
+    /// [`super::FieldProbe`].
     #[doc(hidden)]
-    #[expect(clippy::too_many_arguments, reason = "called only by the derive")]
-    pub fn __new(
+    pub fn __from_meta(
         name: String,
         written_name: String,
-        type_name: String,
+        written_type: &str,
+        meta: FieldMeta,
         compared: bool,
-        values: Vec<String>,
-        list: bool,
         description: Option<String>,
         has_default: bool,
     ) -> Self {
         let written_name = (written_name != name).then_some(written_name);
+        let type_name = meta.canonical_type_name.unwrap_or_else(|| written_type.to_owned());
+        let (values, list) = meta.kind.published_choices();
         FieldShape {
             name,
             type_name,
@@ -129,11 +170,38 @@ impl FieldShape {
             written_name,
             read_by_function: false,
             not_written: false,
+            kind: FieldKindCache::some(meta.kind, meta.allows_missing),
         }
     }
 
-    /// Used by `#[derive(TaskData)]` for a field serde reads with the type's own function. Apart from
-    /// `__new`, so a type without such a field still compiles with newer macros and an older `downbeat`.
+    /// Used by `#[derive(TaskData)]` for a field whose Rust type cannot be inspected directly
+    /// (generic parameter, non-`'static` lifetime, custom serde function, or converted struct).
+    #[doc(hidden)]
+    pub fn __uninspected(
+        name: String,
+        written_name: String,
+        type_name: String,
+        compared: bool,
+        description: Option<String>,
+        has_default: bool,
+    ) -> Self {
+        let written_name = (written_name != name).then_some(written_name);
+        FieldShape {
+            name,
+            type_name,
+            compared,
+            values: Vec::new(),
+            list: false,
+            description,
+            has_default,
+            written_name,
+            read_by_function: false,
+            not_written: false,
+            kind: FieldKindCache::default(),
+        }
+    }
+
+    /// Used by `#[derive(TaskData)]` for a field serde reads with the type's own function.
     #[doc(hidden)]
     #[must_use]
     pub fn __read_by_function(self) -> Self {
@@ -148,10 +216,16 @@ impl FieldShape {
         FieldShape { not_written: true, ..self }
     }
 
-    /// Whether an input without the field is refused.
+    /// The canonical [`FieldType`] of this field: compile-time resolved when attached, or parsed
+    /// from its published `type_name`/`values`/`list` otherwise.
+    pub(crate) fn field_type(&self) -> FieldType {
+        self.kind.kind().cloned().unwrap_or_else(|| FieldType::from_shape(&self.type_name, &self.values, self.list))
+    }
+
+    /// Whether a JSON input without the field key is refused.
     pub(crate) fn is_required(&self) -> bool {
-        let is_option = generic_inner(&self.type_name.replace(' ', ""), "Option").is_some();
-        !self.has_default && (self.read_by_function || !is_option)
+        let allows_missing = self.kind.allows_missing().unwrap_or_else(|| self.field_type().is_option());
+        !self.has_default && (self.read_by_function || !allows_missing)
     }
 
     /// The field's name as its type writes it, which is how a run's stored input spells it.
@@ -159,135 +233,14 @@ impl FieldShape {
         self.written_name.as_deref().unwrap_or(&self.name)
     }
 
-    /// The field's JSON Schema: its type's, narrowed to its values, with its description.
+    /// The field's JSON Schema, with its description attached.
     fn json_schema(&self) -> Value {
-        let mut schema = if self.values.is_empty() {
-            schema_of(&self.type_name)
-        } else {
-            let item = serde_json::json!({ "type": "string", "enum": self.values });
-            let picked = if self.list { serde_json::json!({ "type": "array", "items": item }) } else { item };
-            let written = self.type_name.replace(' ', "");
-            let outer = written.split('<').next().unwrap_or_default();
-            if outer.rsplit("::").next() == Some("Option") {
-                serde_json::json!({ "anyOf": [picked, { "type": "null" }] })
-            } else {
-                picked
-            }
-        };
+        let mut schema = self.field_type().json_schema();
         if let (Some(description), Value::Object(map)) = (&self.description, &mut schema) {
             map.insert("description".to_owned(), Value::String(description.clone()));
         }
         schema
     }
-}
-
-/// Extracts the inner type of `Option<T>`, `std::option::Option<T>`, `Vec<T>`, `std::vec::Vec<T>`,
-/// etc. from a whitespace-stripped Rust type name.
-fn generic_inner<'a>(name: &'a str, wrapper: &str) -> Option<&'a str> {
-    let (outer, rest) = name.split_once('<')?;
-    let inner = rest.strip_suffix('>')?;
-    (outer.rsplit("::").next() == Some(wrapper)).then_some(inner)
-}
-
-/// The JSON Schema of a Rust type, written as `type_name` gives it. The console's forms read type
-/// names the same way (`crate::input_fields`).
-fn schema_of(type_name: &str) -> Value {
-    use serde_json::json;
-    let name = type_name.replace(' ', "");
-    if let Some(inner) = generic_inner(&name, "Option") {
-        return json!({ "anyOf": [schema_of(inner), { "type": "null" }] });
-    }
-    if let Some(inner) = generic_inner(&name, "Vec") {
-        return json!({ "type": "array", "items": schema_of(inner) });
-    }
-    match ScalarType::of(&name) {
-        Some(ScalarType::Unit) => json!({ "type": "null" }),
-        Some(ScalarType::Bool) => json!({ "type": "boolean" }),
-        Some(ScalarType::Text) => json!({ "type": "string" }),
-        Some(ScalarType::Char) => json!({ "type": "string", "minLength": 1, "maxLength": 1 }),
-        Some(ScalarType::Integer) => json!({ "type": "integer" }),
-        Some(ScalarType::NotNegative) => json!({ "type": "integer", "minimum": 0 }),
-        Some(ScalarType::Number) => json!({ "type": "number" }),
-        Some(ScalarType::Date) => json!({ "type": "string", "format": "date" }),
-        Some(ScalarType::Time) => json!({ "type": "string", "format": "time" }),
-        Some(ScalarType::Uuid) => json!({ "type": "string", "format": "uuid" }),
-        Some(ScalarType::DateTime) => json!({ "type": "string", "format": "date-time" }),
-        None => json!({}),
-    }
-}
-
-/// A plain type a field's type name stands for, read from its last path segment, so the API's
-/// schema and the console's forms read a type name the same way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScalarType {
-    Unit,
-    Bool,
-    Text,
-    Char,
-    Integer,
-    NotNegative,
-    Number,
-    Date,
-    Time,
-    Uuid,
-    DateTime,
-}
-
-impl ScalarType {
-    /// The plain type `name`, written without spaces, stands for; `None` for any other type.
-    pub(crate) fn of(name: &str) -> Option<ScalarType> {
-        // Jiff's short names (`Date`, `Time`, `Timestamp`) can collide with product structs, so
-        // match only qualified Jiff paths (which `field_type_name` emits for real Jiff fields).
-        match name {
-            "jiff::civil::Date" | "downbeat::jiff::civil::Date" => return Some(ScalarType::Date),
-            "jiff::civil::Time" | "downbeat::jiff::civil::Time" => return Some(ScalarType::Time),
-            "jiff::Timestamp" | "downbeat::jiff::Timestamp" => return Some(ScalarType::DateTime),
-            _ => {}
-        }
-        let last = name.rsplit("::").next().unwrap_or(name);
-        Some(match last {
-            "()" => ScalarType::Unit,
-            "bool" => ScalarType::Bool,
-            "String" | "str" | "&str" => ScalarType::Text,
-            "char" => ScalarType::Char,
-            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => ScalarType::Integer,
-            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => ScalarType::NotNegative,
-            "f32" | "f64" => ScalarType::Number,
-            "Uuid" => ScalarType::Uuid,
-            _ => return None,
-        })
-    }
-}
-
-/// Canonicalizes the `FieldShape.type_name` of a struct field when its actual Rust type is one of
-/// the three Jiff scalar types (or an `Option`/`Vec` wrapper around one), so `Date`/`Time`/
-/// `Timestamp` imported via `prelude` or type aliases are recognised while unrelated user types of
-/// the same short name are not.
-#[doc(hidden)]
-pub fn field_type_name<T: 'static>(written: &str) -> String {
-    use jiff::Timestamp;
-    use jiff::civil::{Date, Time};
-    use std::any::TypeId;
-
-    macro_rules! jiff_names {
-        ($($ty:ty => $name:literal),* $(,)?) => {
-            [
-                $((TypeId::of::<$ty>(), $name),)*
-                $((TypeId::of::<Option<$ty>>(), concat!("Option<", $name, ">")),)*
-                $((TypeId::of::<Vec<$ty>>(), concat!("Vec<", $name, ">")),)*
-                $((TypeId::of::<Option<Vec<$ty>>>(), concat!("Option<Vec<", $name, ">>")),)*
-                $((TypeId::of::<Vec<Option<$ty>>>(), concat!("Vec<Option<", $name, ">>")),)*
-            ]
-        };
-    }
-
-    let id = TypeId::of::<T>();
-    let known = jiff_names!(
-        Date => "jiff::civil::Date",
-        Time => "jiff::civil::Time",
-        Timestamp => "jiff::Timestamp",
-    );
-    known.into_iter().find_map(|(known_id, name)| (known_id == id).then_some(name)).unwrap_or(written).to_owned()
 }
 
 #[cfg(test)]
@@ -338,9 +291,7 @@ mod tests {
 
     #[test]
     fn every_number_and_text_type_has_its_kind() {
-        struct Date;
-        struct Timestamp;
-
+        let schema_of = |name: &str| FieldType::from_type_name(name).json_schema();
         for signed in ["i8", "i16", "i32", "i64", "i128", "isize"] {
             assert_eq!(schema_of(signed), json!({ "type": "integer" }), "{signed}");
         }
@@ -355,6 +306,10 @@ mod tests {
             schema_of("Option < u128 >"),
             json!({ "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] })
         );
+        assert_eq!(
+            schema_of("std::option::Option<std::vec::Vec<u32>>"),
+            json!({ "anyOf": [{ "type": "array", "items": { "type": "integer", "minimum": 0 } }, { "type": "null" }] })
+        );
         assert_eq!(schema_of("Lopsided"), json!({}), "a type it does not know takes any value");
         assert_eq!(schema_of("Date"), json!({}), "bare Date could be a user struct");
         assert_eq!(schema_of("Time"), json!({}), "bare Time could be a user struct");
@@ -362,11 +317,5 @@ mod tests {
         assert_eq!(schema_of("jiff::civil::Date"), json!({ "type": "string", "format": "date" }));
         assert_eq!(schema_of("jiff::civil::Time"), json!({ "type": "string", "format": "time" }));
         assert_eq!(schema_of("jiff::Timestamp"), json!({ "type": "string", "format": "date-time" }));
-
-        assert_eq!(field_type_name::<Date>("Date"), "Date");
-        assert_eq!(field_type_name::<Timestamp>("Timestamp"), "Timestamp");
-        assert_eq!(field_type_name::<jiff::civil::Date>("Date"), "jiff::civil::Date");
-        assert_eq!(field_type_name::<Option<jiff::Timestamp>>("Option<Timestamp>"), "Option<jiff::Timestamp>");
-        assert_eq!(field_type_name::<Vec<jiff::civil::Time>>("Vec<Time>"), "Vec<jiff::civil::Time>");
     }
 }

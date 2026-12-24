@@ -9,6 +9,7 @@
 mod choices;
 mod data;
 mod dry_run;
+mod field_kind;
 mod for_date;
 mod limits;
 mod outcome;
@@ -27,7 +28,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use crate::rpc::types::Started;
-pub use choices::{Choices, choices};
 pub use data::{
     DerivedOutput, FieldIdentity, Json, NestedIdentity, OutputType, PlainIdentity, SerdeOutput, TaskData,
     compared_identity, whole_identity, whole_shape,
@@ -36,6 +36,10 @@ pub(crate) use data::{decode_strict, identity_hash};
 pub use dry_run::DryRun;
 #[doc(hidden)]
 pub use dry_run::{run_dry_run, test_dry_run};
+pub use field_kind::{
+    FieldKind, FieldMeta, FieldProbe, FieldType, KnownFieldProbe, MAX_FIELD_KIND_DEPTH, SerdeFieldProbe,
+    WrappedFieldProbe, push_unit_variant,
+};
 pub use for_date::ForDate;
 #[doc(hidden)]
 pub use for_date::{run_date, test_date};
@@ -49,8 +53,7 @@ pub use queue::Queue;
 pub(crate) use queue::is_name;
 pub use run::{MAX_VALUE_BYTES, Run};
 pub(crate) use run::{RunLink, decode, holds_nul, refuse_unstorable, storable_text, without_nul};
-pub(crate) use shape::ScalarType;
-pub use shape::{FieldShape, Shape, field_type_name};
+pub use shape::{FieldShape, Shape};
 pub(crate) use warnings::Warnings;
 
 use crate::schedule::{DatesRule, TimeFn};

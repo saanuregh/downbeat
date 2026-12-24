@@ -1,42 +1,59 @@
-//! The values a person can pick for a field: an enum's unit variants, read from its own serde code.
+//! Fallback type inspection for field types that do not implement [`super::FieldKind`] (such as a
+//! serde-only unit enum from another crate).
 //!
 //! A derived enum decoder asks for an enum and then for its variant by name or by index. A stand-in
 //! decoder that answers "variant `index`, with no data" builds each unit variant in turn; encoding
-//! it gives the name serde writes, renames applied and aliases left out. Any type that asks for
-//! something else, such as a string, a number or an untagged enum, has no values.
+//! it gives the name serde writes, renames applied and aliases left out. Types implementing
+//! [`super::FieldKind`] (all primitives, `jiff` types, `Uuid`, standard wrappers around them, and
+//! every `#[derive(TaskData)]` struct or enum) never run this probe.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, EnumAccess, IntoDeserializer, SeqAccess, VariantAccess, Visitor};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use super::{FieldMeta, FieldType};
+
 /// More variants than any enum a person picks from.
 const MOST_VARIANTS: u64 = 1_000;
 
-/// What a person can pick for a field.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Choices {
-    /// The serialized names of an enum's variants, in declaration order; empty when the field is
-    /// not an enum of unit variants or a list of one.
-    pub values: Vec<String>,
-    /// The field is a list (a `Vec` or a set), each of whose items takes one of `values`.
-    pub list: bool,
-}
+/// Maximum wrapper layers (`Option` / sequence) traced when probing a non-`FieldKind` serde type.
+const MAX_WRAPPER_DEPTH: usize = 2;
 
-/// What a person can pick for a field of type `T`: an enum's unit variants, or a list of them.
-/// A variant that is not written as a name it reads back, and a `#[serde(other)]` catch-all, are
-/// left out; an enum with a variant that carries data, and a list of lists, have no values. Works
-/// through `Option` and newtype structs.
-pub fn choices<T: DeserializeOwned + Serialize>() -> Choices {
+/// Maximum nested newtype structs traced before bailing out on pathological decoders.
+const MAX_NEWTYPE_DEPTH: u8 = 8;
+
+/// Infers [`FieldMeta`] for a non-`FieldKind` serde type `T`: unit-enum choices, `Option` /
+/// sequence wrappers around them (or around opaque types), or [`FieldType::Any`].
+///
+/// A variant that does not round-trip to the same JSON string, and a `#[serde(other)]` catch-all,
+/// are left out; an enum with any data-carrying variant yields no choices. `allows_missing` is true
+/// only when `T` asks for `deserialize_option` before any `deserialize_newtype_struct` (matching
+/// serde's `MissingFieldDeserializer`).
+pub(super) fn probe<T: DeserializeOwned + Serialize>() -> FieldMeta {
     let mut values = Vec::new();
-    let mut is_list = false;
+    let mut observed_wrappers = Vec::new();
+    let mut allows_missing = false;
     for index in 0..MOST_VARIANTS {
         let seen = Cell::new(Seen::Nothing);
-        let list = Cell::new(false);
-        let built = T::deserialize(Tracer { index, seen: &seen, list: &list });
-        is_list = list.get();
+        let newtype_depth = Cell::new(0_u8);
+        let first_is_option = Cell::new(false);
+        let wrappers = RefCell::new(Vec::new());
+        let built = T::deserialize(Tracer {
+            index,
+            seen: &seen,
+            newtype_depth: &newtype_depth,
+            first_is_option: &first_is_option,
+            wrappers: &wrappers,
+        });
+        let current_wrappers = wrappers.into_inner();
+        let is_list = current_wrappers.contains(&Wrapper::Seq);
+        if index == 0 {
+            allows_missing = first_is_option.get();
+            observed_wrappers = current_wrappers;
+        }
         match (seen.get(), built) {
             (Seen::Enum, Ok(value)) => match written_name(&value, is_list) {
                 // A `#[serde(other)]` variant answers its own index and every one after it: the
@@ -45,17 +62,34 @@ pub fn choices<T: DeserializeOwned + Serialize>() -> Choices {
                     values.retain(|value| *value != name);
                     break;
                 }
-                Some(name) if serde_json::from_value::<T>(written(&name, is_list)).is_ok() => values.push(name),
-                // Not written as a name it reads back, such as a `skip_serializing` variant.
+                Some(name) if round_trips::<T>(&name, is_list) => values.push(name),
+                // Not written as a name it reads back identically (e.g. `skip_serializing` or
+                // asymmetric rename colliding with `#[serde(other)]`).
                 _ => {}
             },
             // The decoder refused this index: every variant has been seen.
             (Seen::Enum, Err(_)) => break,
-            (Seen::Nothing | Seen::Data, _) => return Choices::default(),
+            (Seen::Nothing | Seen::Data, _) => {
+                values.clear();
+                break;
+            }
         }
     }
-    // A list with nothing to pick is not offered as one.
-    Choices { list: is_list && !values.is_empty(), values }
+    let leaf = if values.is_empty() { FieldType::Any } else { FieldType::Choice(values) };
+    let kind = observed_wrappers.into_iter().rev().fold(leaf, |inner, wrapper| match wrapper {
+        Wrapper::Option => FieldType::Option(Box::new(inner)),
+        Wrapper::Seq => FieldType::List(Box::new(inner)),
+    });
+    FieldMeta { kind, canonical_type_name: None, allows_missing }
+}
+
+/// Whether `name` (or `[name]` for a sequence) decodes into `T` and re-encodes to the same JSON.
+pub(super) fn round_trips<T: DeserializeOwned + Serialize>(name: &str, list: bool) -> bool {
+    let payload = written(name, list);
+    serde_json::from_value::<T>(payload.clone())
+        .ok()
+        .and_then(|value| serde_json::to_value(&value).ok())
+        .is_some_and(|encoded| encoded == payload)
 }
 
 /// The name a unit variant is written as, through any `Option` around it, and in a list of one.
@@ -74,6 +108,12 @@ fn written_name<T: Serialize>(value: &T, list: bool) -> Option<String> {
 fn written(name: &str, list: bool) -> Value {
     let name = Value::String(name.to_owned());
     if list { Value::Array(vec![name]) } else { name }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrapper {
+    Option,
+    Seq,
 }
 
 #[derive(Clone, Copy)]
@@ -106,7 +146,9 @@ impl de::Error for Unanswered {
 struct Tracer<'a> {
     index: u64,
     seen: &'a Cell<Seen>,
-    list: &'a Cell<bool>,
+    newtype_depth: &'a Cell<u8>,
+    first_is_option: &'a Cell<bool>,
+    wrappers: &'a RefCell<Vec<Wrapper>>,
 }
 
 impl<'de> de::Deserializer<'de> for Tracer<'_> {
@@ -117,12 +159,28 @@ impl<'de> de::Deserializer<'de> for Tracer<'_> {
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Unanswered> {
+        let mut wrappers = self.wrappers.borrow_mut();
+        if wrappers.is_empty() && self.newtype_depth.get() == 0 {
+            self.first_is_option.set(true);
+        }
+        if wrappers.len() >= MAX_WRAPPER_DEPTH {
+            return Err(Unanswered);
+        }
+        wrappers.push(Wrapper::Option);
+        drop(wrappers);
         visitor.visit_some(self)
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Unanswered> {
-        // A list of lists has no values to pick.
-        if self.list.replace(true) {
+        let mut wrappers = self.wrappers.borrow_mut();
+        if wrappers.len() >= MAX_WRAPPER_DEPTH {
+            return Err(Unanswered);
+        }
+        let nested_seq = wrappers.contains(&Wrapper::Seq);
+        wrappers.push(Wrapper::Seq);
+        drop(wrappers);
+        // A list of lists has no flat choices to pick.
+        if nested_seq {
             return Err(Unanswered);
         }
         visitor.visit_seq(OneItem(Some(self)))
@@ -133,6 +191,11 @@ impl<'de> de::Deserializer<'de> for Tracer<'_> {
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Unanswered> {
+        let depth = self.newtype_depth.get();
+        if depth >= MAX_NEWTYPE_DEPTH {
+            return Err(Unanswered);
+        }
+        self.newtype_depth.set(depth + 1);
         visitor.visit_newtype_struct(self)
     }
 
@@ -202,14 +265,15 @@ impl<'de> VariantAccess<'de> for Tracer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::choices;
     use serde::{Deserialize, Serialize};
 
-    /// The values alone, for an enum that is not a list.
+    use super::{FieldType, probe};
+
+    /// The published `(values, list)` pair for a probed serde type.
     fn choices_of<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
-        let found = choices::<T>();
-        assert!(!found.list || found.values.is_empty(), "not a list");
-        found.values
+        let (values, list) = probe::<T>().kind.published_choices();
+        assert!(!list || values.is_empty(), "not a list");
+        values
     }
 
     #[derive(Serialize, Deserialize)]
@@ -269,13 +333,15 @@ mod tests {
     }
 
     #[test]
-    fn leaves_out_a_catch_all_and_a_variant_it_does_not_write() {
+    fn leaves_out_a_catch_all_and_a_variant_it_does_not_write_or_round_trip() {
         #[derive(Serialize, Deserialize)]
         enum Mode {
             Fast,
             #[serde(skip_serializing)]
             #[allow(dead_code)]
             Legacy,
+            #[serde(rename(serialize = "s_only", deserialize = "d_only"))]
+            Asymmetric,
             Slow,
             #[serde(other)]
             #[allow(dead_code)]
@@ -288,22 +354,56 @@ mod tests {
     fn a_list_of_an_enum_lists_its_items_values() {
         let names = ["not_set", "north", "NSE", "south"];
         for found in [
-            choices::<Vec<Broker>>(),
-            choices::<std::collections::BTreeSet<BrokerKey>>(),
-            choices::<Option<Vec<Broker>>>(),
+            probe::<Vec<Broker>>().kind,
+            probe::<std::collections::BTreeSet<BrokerKey>>().kind,
+            probe::<Option<Vec<Broker>>>().kind,
         ] {
-            assert!(found.list);
-            assert_eq!(found.values, names);
+            let (values, list) = found.published_choices();
+            assert!(list);
+            assert_eq!(values, names);
         }
-        assert!(!choices::<Broker>().list);
+        assert!(!probe::<Broker>().kind.published_choices().1);
     }
 
     #[test]
-    fn a_list_of_lists_or_of_an_enum_with_data_has_none() {
-        assert!(choices::<Vec<Vec<Broker>>>().values.is_empty());
-        assert!(choices::<Vec<Mixed>>().values.is_empty());
-        assert!(choices::<Vec<String>>().values.is_empty());
-        assert_eq!(choices::<Vec<OnlyOther>>(), super::Choices::default(), "no values, so not a list");
+    fn a_list_of_lists_or_of_an_enum_with_data_has_no_published_choices() {
+        assert_eq!(probe::<Vec<Vec<Broker>>>().kind.published_choices(), (vec![], false));
+        assert_eq!(probe::<Vec<Mixed>>().kind.published_choices(), (vec![], false));
+        assert_eq!(probe::<Vec<String>>().kind.published_choices(), (vec![], false));
+        assert_eq!(probe::<Vec<OnlyOther>>().kind.published_choices(), (vec![], false));
+        assert_eq!(
+            probe::<Vec<Vec<Broker>>>().kind,
+            FieldType::List(Box::new(FieldType::List(Box::new(FieldType::Any))))
+        );
+    }
+
+    #[test]
+    fn stops_safely_on_recursive_sequences_behind_nested_options_and_tracks_missing_key_support() {
+        #[derive(Serialize, Deserialize)]
+        struct Recursive(Vec<Recursive>);
+
+        #[derive(Serialize, Deserialize)]
+        struct NonTransparentOpt(Option<Broker>);
+
+        #[derive(Serialize, Deserialize)]
+        #[serde(transparent)]
+        struct TransparentOpt(Option<Broker>);
+
+        let rec = probe::<Option<Option<Recursive>>>();
+        assert_eq!(rec.kind, FieldType::Option(Box::new(FieldType::Option(Box::new(FieldType::Any)))));
+        assert!(rec.allows_missing);
+
+        let deep_list = probe::<Option<Option<Vec<Broker>>>>();
+        assert_eq!(deep_list.kind, FieldType::Option(Box::new(FieldType::Option(Box::new(FieldType::Any)))));
+        assert!(deep_list.kind.published_choices().0.is_empty());
+
+        let non_trans = probe::<NonTransparentOpt>();
+        assert_eq!(non_trans.kind.published_choices().0, ["not_set", "north", "NSE", "south"]);
+        assert!(!non_trans.allows_missing, "serde MissingFieldDeserializer rejects non-transparent newtypes");
+
+        let trans = probe::<TransparentOpt>();
+        assert_eq!(trans.kind.published_choices().0, ["not_set", "north", "NSE", "south"]);
+        assert!(trans.allows_missing, "transparent option accepts missing keys");
     }
 
     #[test]

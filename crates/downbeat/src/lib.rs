@@ -163,9 +163,10 @@ pub mod __private {
     pub use crate::pipeline::{LinkSpec, one_parent, one_parent_ignored};
     pub use crate::state::LazyState;
     pub use crate::task::{
-        Choices, DerivedOutput, FieldIdentity, NestedIdentity, OutputType, PlainIdentity, SerdeOutput, choices,
-        compared_identity, decode_input, encode_output, field_type_name, run_date, run_dry_run, test_date,
-        test_dry_run, whole_identity, whole_shape,
+        DerivedOutput, FieldIdentity, FieldKind, FieldMeta, FieldProbe, FieldType, KnownFieldProbe,
+        MAX_FIELD_KIND_DEPTH, NestedIdentity, OutputType, PlainIdentity, SerdeFieldProbe, SerdeOutput,
+        WrappedFieldProbe, compared_identity, decode_input, encode_output, push_unit_variant, run_date, run_dry_run,
+        test_date, test_dry_run, whole_identity, whole_shape,
     };
     pub use crate::task::{FunctionBody, TaskSpec};
     pub use crate::time::parse_time;

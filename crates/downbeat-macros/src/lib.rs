@@ -5,6 +5,7 @@
 
 mod arguments;
 mod data;
+mod data_field_kind;
 mod data_identity;
 mod doc;
 mod serde_attrs;
