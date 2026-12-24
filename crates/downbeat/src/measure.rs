@@ -90,7 +90,8 @@ impl Engine {
     /// One sweep of the reaper, as every process with a role runs it every five seconds; what it
     /// could not do, empty when it did everything.
     pub async fn sweep(&self, pool: &PgPool) -> Vec<String> {
-        crate::reaper::sweep_once(pool, &self.registry).await.iter().map(ToString::to_string).collect()
+        let stop = tokio_util::sync::CancellationToken::new();
+        crate::reaper::sweep_once(pool, &self.registry, &stop).await.iter().map(ToString::to_string).collect()
     }
 
     /// One pass of the watch for overdue tasks, as the server runs it every 30 s.

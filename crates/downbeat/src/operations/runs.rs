@@ -11,7 +11,7 @@ use crate::reasons;
 use crate::starting;
 use crate::store::cancel::{self, Cancelled};
 use crate::store::ending::{self, lock_chain};
-use crate::store::run_lists::{self, Half, ReadRun, RunFilters};
+use crate::store::run_lists::{self, Half, ListedRunRow, ReadRun, RunFilters};
 use crate::store::runs::{self, NewRun, Place, RunRow};
 use crate::store::{audit, chains, history};
 use crate::views;
@@ -115,7 +115,7 @@ pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<Run
             // A run that ended between the two reads is in both: it is listed as it ended.
             items.retain(|shown: &RunView| rows.iter().all(|run| run.row.run_id != shown.run_id));
             for run in rows.into_iter().take(usize::try_from(room).unwrap_or(0)) {
-                items.push(views::run(&ops.registry, run.row));
+                items.push(views::listed_run(&ops.registry, run.row));
             }
             if more && let Some(last) = items.last() {
                 next = last.finished_at.map(|at| Cursor::Finished(at, last.run_id).text());
@@ -150,7 +150,7 @@ pub(crate) async fn run(ops: &Operations, id: Uuid) -> Result<RunView, Error> {
     let ReadRun { row, read_at } = run_lists::one(&ops.pool, id).await?.ok_or_else(|| no_run(id))?;
     let detail = Some(views::detail(&ops.pool, &row).await?);
     let view = if row.status.is_unfinished() {
-        let views = views::unfinished(&ops.pool, &ops.registry, vec![row], Some(read_at)).await?;
+        let views = views::unfinished(&ops.pool, &ops.registry, vec![ListedRunRow::from(row)], Some(read_at)).await?;
         views.into_iter().next().expect("one view for one row")
     } else {
         views::run(&ops.registry, row)

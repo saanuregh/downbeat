@@ -9,13 +9,21 @@ use sqlx::PgPool;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::pauses::PauseRow;
-use crate::store::runs::{self, RunRow};
+use crate::store::queues::QueuedSummaryRow;
+use crate::store::run_lists::ListedRunRow;
+use crate::store::runs::{self, RunRow, RunSummaryRow};
 use crate::store::{chains, pauses, workers};
 use crate::time::elapsed;
+use uuid::Uuid;
 
-/// A run as stored, without the detail only its own view returns. For an unfinished one, [`unfinished`]
-/// adds what is not stored.
+/// A whole stored run as a [`RunView`], without the detail only its own view returns.
 pub(crate) fn run(registry: &Registry, row: RunRow) -> RunView {
+    listed_run(registry, ListedRunRow::from(row))
+}
+
+/// A narrow listed run as a [`RunView`], without the detail only its own view returns. For an
+/// unfinished one, [`unfinished`] adds what is not stored.
+pub(crate) fn listed_run(registry: &Registry, row: ListedRunRow) -> RunView {
     let task = registry.task(&row.task_name);
     // Failures count failed calls; a run that ended any other way was on the attempt after them. A
     // run marked as succeeded failed first, so its failures already count its last call.
@@ -47,7 +55,7 @@ pub(crate) fn run(registry: &Registry, row: RunRow) -> RunView {
         interruptions: row.interruptions,
         dry_run: row.dry_run,
         progress: row.progress,
-        has_checkpoint: row.checkpoint.is_some(),
+        has_checkpoint: row.has_checkpoint,
         slow: false,
         expected_seconds: None,
         input: row.input,
@@ -61,6 +69,52 @@ pub(crate) fn run(registry: &Registry, row: RunRow) -> RunView {
     }
 }
 
+/// The fields [`queued_reasons`] reads to explain why a run is waiting, shared between
+/// [`ListedRunRow`] (`GET /runs`) and [`QueuedSummaryRow`] (`GET /queues`).
+pub(crate) struct QueuedInfo<'a> {
+    pub(crate) run_id: Uuid,
+    pub(crate) task_name: &'a str,
+    pub(crate) queue: &'a str,
+    pub(crate) status: RunStatus,
+    pub(crate) turn_key: Option<&'a str>,
+    pub(crate) input_hash: Option<&'a str>,
+    pub(crate) run_at: Timestamp,
+    pub(crate) queued_because: Option<QueuedBecause>,
+    pub(crate) reason: Option<&'a str>,
+}
+
+impl<'a> From<&'a ListedRunRow> for QueuedInfo<'a> {
+    fn from(row: &'a ListedRunRow) -> Self {
+        QueuedInfo {
+            run_id: row.run_id,
+            task_name: &row.task_name,
+            queue: &row.queue,
+            status: row.status,
+            turn_key: row.turn_key.as_deref(),
+            input_hash: row.input_hash.as_deref(),
+            run_at: row.run_at,
+            queued_because: row.queued_because,
+            reason: row.reason.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a QueuedSummaryRow> for QueuedInfo<'a> {
+    fn from(row: &'a QueuedSummaryRow) -> Self {
+        QueuedInfo {
+            run_id: row.run_id,
+            task_name: &row.task_name,
+            queue: &row.queue,
+            status: row.status,
+            turn_key: row.turn_key.as_deref(),
+            input_hash: row.input_hash.as_deref(),
+            run_at: row.run_at,
+            queued_because: row.queued_because,
+            reason: row.reason.as_deref(),
+        }
+    }
+}
+
 /// Queued or running runs, in the order given, with the reason worked out now for states that are
 /// not stored. However many rows there are, this costs at most four queries: one per kind of fact
 /// the reasons and expected durations need, for every row at once. `read_at` is the database's
@@ -69,16 +123,17 @@ pub(crate) fn run(registry: &Registry, row: RunRow) -> RunView {
 pub(crate) async fn unfinished(
     pool: &PgPool,
     registry: &Registry,
-    rows: Vec<RunRow>,
+    rows: Vec<ListedRunRow>,
     read_at: Option<Timestamp>,
 ) -> sqlx::Result<Vec<RunView>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
     let tasks: Vec<String> = rows.iter().map(|row| row.task_name.clone()).collect();
+    let queued_info: Vec<QueuedInfo<'_>> = rows.iter().map(QueuedInfo::from).collect();
     let (durations, reasons) = tokio::try_join!(
         crate::store::history::expected_durations(pool, &tasks),
-        queued_reasons(pool, registry, &rows, None),
+        queued_reasons(pool, registry, &queued_info, None),
     )?;
     let mut views = Vec::with_capacity(rows.len());
     for (row, queued) in rows.into_iter().zip(reasons) {
@@ -91,7 +146,7 @@ pub(crate) async fn unfinished(
             (RunStatus::Running, None, reasons::running(row.lease_owner.as_deref(), running_for), slow)
         };
         let expected_seconds = expected.map(|(median, _)| i64::try_from(median.as_secs()).unwrap_or(i64::MAX));
-        views.push(RunView { status, queued_because, reason, slow, expected_seconds, ..run(registry, row) });
+        views.push(RunView { status, queued_because, reason, slow, expected_seconds, ..listed_run(registry, row) });
     }
     Ok(views)
 }
@@ -104,10 +159,10 @@ pub(crate) async fn unfinished(
 pub(crate) async fn queued_reasons(
     pool: &PgPool,
     registry: &Registry,
-    rows: &[RunRow],
+    rows: &[QueuedInfo<'_>],
     prefetched_workers: Option<(&HashMap<String, i64>, Timestamp)>,
 ) -> sqlx::Result<Vec<Option<(QueuedBecause, String)>>> {
-    let waiting = |row: &RunRow| row.status != RunStatus::Running;
+    let waiting = |row: &QueuedInfo<'_>| row.status != RunStatus::Running;
     let mut reasons: Vec<Option<(QueuedBecause, String)>> = vec![None; rows.len()];
     if !rows.iter().any(waiting) {
         return Ok(reasons);
@@ -115,43 +170,41 @@ pub(crate) async fn queued_reasons(
 
     let mut asked = vec![(PauseKind::All, PauseKind::EVERYTHING.to_owned())];
     for row in rows.iter().filter(|row| waiting(row)) {
-        asked.push((PauseKind::Task, row.task_name.clone()));
-        asked.push((PauseKind::Queue, row.queue.clone()));
+        asked.push((PauseKind::Task, row.task_name.to_owned()));
+        asked.push((PauseKind::Queue, row.queue.to_owned()));
     }
     let pauses = active_pauses(pool, &asked).await?;
     let pause_of = |kind: PauseKind, name: &str| pauses.get(&(kind, name.to_owned()));
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, _)| waiting(row)) {
         let pause = pause_of(PauseKind::All, PauseKind::EVERYTHING)
-            .or(pause_of(PauseKind::Task, &row.task_name))
-            .or(pause_of(PauseKind::Queue, &row.queue));
+            .or(pause_of(PauseKind::Task, row.task_name))
+            .or(pause_of(PauseKind::Queue, row.queue));
         *reason = pause
             .map(|pause| (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
     }
 
     // The turn rule's two cases: another run holds the turn key, or has a try of the same task and input
     // running for another date.
-    let unexplained: Vec<&RunRow> = rows
+    let unexplained: Vec<&QueuedInfo<'_>> = rows
         .iter()
         .zip(&reasons)
         .filter(|(row, reason)| waiting(row) && reason.is_none())
         .map(|(row, _)| row)
         .collect();
-    let turns: Vec<&str> = unexplained.iter().filter_map(|row| row.turn_key.as_deref()).collect();
+    let turns: Vec<&str> = unexplained.iter().filter_map(|row| row.turn_key).collect();
     let (tasks, input_hashes): (Vec<&str>, Vec<&str>) =
-        unexplained.iter().filter_map(|row| Some((row.task_name.as_str(), row.input_hash.as_deref()?))).unzip();
+        unexplained.iter().filter_map(|row| Some((row.task_name, row.input_hash?))).unzip();
     if !turns.is_empty() || !tasks.is_empty() {
         let holders = runs::turn_holders(pool, &turns, &tasks, &input_hashes).await?;
         for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
-            let turn_holder =
-                row.turn_key.as_ref().and_then(|turn| holders.by_turn.get(turn)).filter(|id| **id != row.run_id);
+            let turn_holder = row.turn_key.and_then(|turn| holders.by_turn.get(turn)).filter(|id| **id != row.run_id);
             let try_holder = row
                 .input_hash
-                .as_ref()
-                .and_then(|hash| holders.by_input.get(&(row.task_name.clone(), hash.clone())))
+                .and_then(|hash| holders.by_input.get(&(row.task_name.to_owned(), hash.to_owned())))
                 .filter(|(id, _)| *id != row.run_id);
             if let Some(holder) = turn_holder {
                 let rule =
-                    registry.task(&row.task_name).map_or(crate::task::Turn::SameWork, |task| task.spec.limits.turn);
+                    registry.task(row.task_name).map_or(crate::task::Turn::SameWork, |task| task.spec.limits.turn);
                 *reason = Some((QueuedBecause::WaitingTurn, reasons::waiting_turn(Some(*holder), rule)));
             } else if let Some((holder, date)) = try_holder {
                 *reason = Some((QueuedBecause::WaitingTurn, reasons::waiting_for_try(*holder, *date)));
@@ -163,7 +216,7 @@ pub(crate) async fn queued_reasons(
         .iter()
         .zip(&reasons)
         .filter(|(row, reason)| waiting(row) && reason.is_none())
-        .map(|(row, _)| row.queue.as_str())
+        .map(|(row, _)| row.queue)
         .collect();
     if queues.is_empty() {
         return Ok(reasons);
@@ -181,22 +234,22 @@ pub(crate) async fn queued_reasons(
         &owned_serving
     };
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
-        *reason = Some(stored_or_no_free_worker(row, serving.get(&row.queue).copied().unwrap_or(0), now));
+        *reason = Some(stored_or_no_free_worker(row, serving.get(row.queue).copied().unwrap_or(0), now));
     }
     Ok(reasons)
 }
 
 /// A queued run that is neither paused nor waiting its turn: its stored reason while it is due
 /// later, otherwise whether any worker serves its queue. `now` is the database's time.
-fn stored_or_no_free_worker(row: &RunRow, serving: i64, now: Timestamp) -> (QueuedBecause, String) {
+fn stored_or_no_free_worker(row: &QueuedInfo<'_>, serving: i64, now: Timestamp) -> (QueuedBecause, String) {
     let stored = row
         .queued_because
         .filter(|because| !matches!(because, QueuedBecause::NoFreeWorker | QueuedBecause::WaitingTurn));
     if let (Some(because), true) = (stored, row.run_at > now) {
-        return (because, row.reason.clone().unwrap_or_else(|| reasons::queued_until(row.run_at)));
+        return (because, row.reason.map_or_else(|| reasons::queued_until(row.run_at), str::to_owned));
     }
     let waited = elapsed(row.run_at.min(now), now);
-    (QueuedBecause::NoFreeWorker, reasons::no_free_worker(waited, &row.queue, serving > 0))
+    (QueuedBecause::NoFreeWorker, reasons::no_free_worker(waited, row.queue, serving > 0))
 }
 
 /// A stored pause, as the API shows it.
@@ -239,7 +292,7 @@ pub(crate) async fn detail(pool: &PgPool, row: &RunRow) -> sqlx::Result<RunDetai
 }
 
 /// A finished run, in short.
-pub(crate) fn summary(row: &RunRow) -> RunSummary {
+pub(crate) fn summary(row: &RunSummaryRow) -> RunSummary {
     let facts = Finished {
         status: row.status,
         warnings: row.warnings.as_ref(),
@@ -350,8 +403,24 @@ mod tests {
         {
             for facts in 0..16_u8 {
                 let row = row(status, [1, 2, 4, 8].map(|bit| facts & bit != 0));
+                let summary_row = RunSummaryRow {
+                    run_id: row.run_id,
+                    task_name: row.task_name.clone(),
+                    status: row.status,
+                    schedule: row.schedule.clone(),
+                    due_at: row.due_at,
+                    actor: row.actor.clone(),
+                    created_at: row.created_at,
+                    started_at: row.started_at,
+                    finished_at: row.finished_at,
+                    reason: row.reason.clone(),
+                    warnings: row.warnings.clone(),
+                    marked_by: row.marked_by.clone(),
+                    expired_quietly: row.expired_quietly,
+                    dry_run: row.dry_run,
+                };
                 let event = Event::Finished(run(&registry, row.clone()));
-                assert_eq!(summary(&row).needs_attention, event.needs_attention(), "{row:?}");
+                assert_eq!(summary(&summary_row).needs_attention, event.needs_attention(), "{row:?}");
                 answers.push(event.needs_attention());
             }
         }

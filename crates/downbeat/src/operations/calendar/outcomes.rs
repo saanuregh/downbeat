@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::super::{Error, Operations};
 use crate::reasons;
 use crate::store::history::{self, OutcomeRow};
-use crate::store::runs::{self, RunRow};
+use crate::store::runs::{self, RunSummaryRow};
 use crate::store::schedules::{self, NoRun, NoRunBecause};
 use crate::views;
 use crate::zone::IanaZone;
@@ -67,12 +67,13 @@ pub(super) async fn what_became(
         history::of_occurrence_keys(&ops.pool, &schedules, &due_ats),
         schedules::no_runs_at(&ops.pool, &schedules, &due_ats),
     )?;
-    let runs: HashMap<OccurrenceKey, RunRow> =
+    let runs: HashMap<OccurrenceKey, RunSummaryRow> =
         runs.into_iter().filter_map(|run| Some(((run.schedule.clone()?, run.due_at), run))).collect();
     let no_runs: HashMap<OccurrenceKey, NoRun> =
         no_runs.into_iter().map(|no_run| ((no_run.schedule.clone(), no_run.due_at), no_run)).collect();
     let read_joined = joined_runs(ops, &runs, &no_runs).await?;
-    let joined: HashMap<Uuid, &RunRow> = runs.values().chain(&read_joined).map(|run| (run.run_id, run)).collect();
+    let joined: HashMap<Uuid, &RunSummaryRow> =
+        runs.values().chain(&read_joined).map(|run| (run.run_id, run)).collect();
     let became: Vec<(&OccurrenceKey, RunSummary)> = keys
         .iter()
         .filter_map(|key| Some((key, became(runs.get(key), no_runs.get(key), &joined, &ops.registry.zone)?)))
@@ -100,7 +101,10 @@ fn may_be_retried(status: RunStatus) -> bool {
 
 /// The latest retry of each of these runs that has one, by the run's id; nothing is read when none may be
 /// retried.
-async fn retries_of(ops: &Operations, runs: impl Iterator<Item = &RunSummary>) -> Result<HashMap<Uuid, RunRow>, Error> {
+async fn retries_of(
+    ops: &Operations,
+    runs: impl Iterator<Item = &RunSummary>,
+) -> Result<HashMap<Uuid, RunSummaryRow>, Error> {
     let ids: Vec<Uuid> = runs.filter(|run| may_be_retried(run.status)).map(|run| run.run_id).collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
@@ -111,7 +115,7 @@ async fn retries_of(ops: &Operations, runs: impl Iterator<Item = &RunSummary>) -
 
 /// A run in a few fields. An unfinished one says only that it is queued or running: why it waits costs
 /// more than the calendar spends.
-fn summary(run: &RunRow) -> RunSummary {
+fn summary(run: &RunSummaryRow) -> RunSummary {
     let summary = views::summary(run);
     if run.finished_at.is_some() {
         summary
@@ -124,9 +128,9 @@ fn summary(run: &RunRow) -> RunSummary {
 /// statement. At most one per occurrence asked about, so the read is bounded by the page.
 async fn joined_runs(
     ops: &Operations,
-    runs: &HashMap<OccurrenceKey, RunRow>,
+    runs: &HashMap<OccurrenceKey, RunSummaryRow>,
     no_runs: &HashMap<OccurrenceKey, NoRun>,
-) -> Result<Vec<RunRow>, Error> {
+) -> Result<Vec<RunSummaryRow>, Error> {
     let read: HashSet<Uuid> = runs.values().map(|run| run.run_id).collect();
     let mut missing: Vec<Uuid> = no_runs
         .values()
@@ -138,16 +142,16 @@ async fn joined_runs(
     }
     missing.sort_unstable();
     missing.dedup();
-    Ok(runs::by_ids(&ops.pool, &missing).await?)
+    Ok(runs::summaries_by_ids(&ops.pool, &missing).await?)
 }
 
 /// What an occurrence became: its latest run, or the request that made no run, whichever came
 /// later. A request that joined a run shows that run's status, and once it has finished its reason,
 /// while the run is kept. [`history::outcomes_by_status`] counts by the same rule.
 fn became(
-    run: Option<&RunRow>,
+    run: Option<&RunSummaryRow>,
     no_run: Option<&NoRun>,
-    joined: &HashMap<Uuid, &RunRow>,
+    joined: &HashMap<Uuid, &RunSummaryRow>,
     zone: &IanaZone,
 ) -> Option<RunSummary> {
     let run = run.map(summary);

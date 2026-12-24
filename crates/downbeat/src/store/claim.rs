@@ -208,6 +208,9 @@ pub(crate) struct Requeue {
     /// `run_at` it was claimed with. A claim leaves `run_at` alone, so a different one now means a
     /// concurrent wake moved it while this attempt ran, and the run is due again at once instead.
     pub(crate) claimed_run_at: Option<Timestamp>,
+    /// Leaves `run_at` untouched when putting an unstarted run back into the queue so it keeps its
+    /// FIFO position and wait age (used by the reaper when a worker dies before the function starts).
+    pub(crate) preserve_run_at: bool,
 }
 
 impl Requeue {
@@ -222,6 +225,7 @@ impl Requeue {
             counts: Counts::Neither,
             call: None,
             claimed_run_at: None,
+            preserve_run_at: false,
         }
     }
 }
@@ -254,10 +258,34 @@ pub(crate) enum Requeued {
 /// running ([`Requeue::claimed_run_at`]); the test is "differs", not "is later", as a wake writes
 /// its transaction's start time.
 pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sqlx::Result<Requeued> {
+    if requeue_in(pool, held, requeue).await? {
+        return Ok(Requeued::Queued);
+    }
+    let cancel: Option<Option<String>> =
+        sqlx::query_scalar("SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2")
+            .bind(held.run_id)
+            .bind(held.fence)
+            .fetch_optional(pool)
+            .await?;
+    Ok(match cancel {
+        Some(Some(by)) => Requeued::CancelRequested(by),
+        _ => Requeued::Lost,
+    })
+}
+
+/// Core fenced requeue statement shared by worker [`requeue`] and the reaper's `take_back_lost`.
+/// Always requires `cancel_requested_by IS NULL` (enforced by `run_cancel_only_while_running`).
+/// Returns whether the row was updated.
+pub(crate) async fn requeue_in(
+    executor: impl sqlx::PgExecutor<'_>,
+    held: Held,
+    requeue: &Requeue,
+) -> sqlx::Result<bool> {
     let done = sqlx::query(
         "UPDATE downbeat.run
             SET status = 'queued', fence = fence + 1,
-                run_at = CASE WHEN $11::timestamptz IS NOT NULL AND run_at IS DISTINCT FROM $11 THEN now()
+                run_at = CASE WHEN $12 THEN run_at
+                              WHEN $11::timestamptz IS NOT NULL AND run_at IS DISTINCT FROM $11 THEN now()
                               WHEN $10 THEN expires_at
                               ELSE COALESCE($9, now() + $3) END,
                 lease_owner = NULL, lease_expires_at = NULL,
@@ -278,19 +306,8 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     .bind(requeue.until.map(ToSqlx::to_sqlx))
     .bind(requeue.park)
     .bind(requeue.claimed_run_at.map(ToSqlx::to_sqlx))
-    .execute(pool)
+    .bind(requeue.preserve_run_at)
+    .execute(executor)
     .await?;
-    if done.rows_affected() == 1 {
-        return Ok(Requeued::Queued);
-    }
-    let cancel: Option<Option<String>> =
-        sqlx::query_scalar("SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2")
-            .bind(held.run_id)
-            .bind(held.fence)
-            .fetch_optional(pool)
-            .await?;
-    Ok(match cancel {
-        Some(Some(by)) => Requeued::CancelRequested(by),
-        _ => Requeued::Lost,
-    })
+    Ok(done.rows_affected() == 1)
 }
