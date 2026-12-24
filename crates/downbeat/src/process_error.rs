@@ -27,6 +27,7 @@ pub(crate) enum ProcessError {
     },
     /// A call to a server's RPC did not answer a result: the server's refusal, or why it was not
     /// reached, with every cause.
+    #[cfg(feature = "client")]
     #[error("{}", with_causes(.0))]
     Rpc(#[from] crate::rpc::Error),
     #[error("the worker's socket descriptor {0:?} is not a number")]
@@ -45,6 +46,7 @@ impl ProcessError {
 }
 
 /// An error's sentence followed by each of its causes', since a process prints only its last error.
+#[cfg(feature = "client")]
 fn with_causes(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();

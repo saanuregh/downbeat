@@ -25,27 +25,32 @@ pub trait Method: sealed::Sealed + Into<Request> {
 }
 
 /// A method that can be asked what it would do, with [`Client::preview`](crate::Client::preview).
-///
-/// ```
-/// use downbeat_client::methods::RunsCancel;
-///
-/// async fn preview(client: &downbeat_client::Client, id: uuid::Uuid) -> Result<(), downbeat_client::Error> {
-///     let preview = client.preview(RunsCancel { id }).await?;
-///     println!("{:?}", preview.effects);
-///     Ok(())
-/// }
-/// ```
-///
-/// A method that changes nothing has no preview:
-///
-/// ```compile_fail,E0277
-/// use downbeat_client::methods::RunsGet;
-///
-/// async fn preview(client: &downbeat_client::Client, id: uuid::Uuid) -> Result<(), downbeat_client::Error> {
-///     client.preview(RunsGet { id }).await?;
-///     Ok(())
-/// }
-/// ```
+#[cfg_attr(
+    feature = "client",
+    doc = r#"
+
+```
+use downbeat_client::methods::RunsCancel;
+
+async fn preview(client: &downbeat_client::Client, id: uuid::Uuid) -> Result<(), downbeat_client::Error> {
+    let preview = client.preview(RunsCancel { id }).await?;
+    println!("{:?}", preview.effects);
+    Ok(())
+}
+```
+
+A method that changes nothing has no preview:
+
+```compile_fail,E0277
+use downbeat_client::methods::RunsGet;
+
+async fn preview(client: &downbeat_client::Client, id: uuid::Uuid) -> Result<(), downbeat_client::Error> {
+    client.preview(RunsGet { id }).await?;
+    Ok(())
+}
+```
+"#
+)]
 pub trait Previewable: Method {
     /// The call with `preview: true`.
     #[doc(hidden)]

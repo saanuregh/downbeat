@@ -116,7 +116,7 @@ Which way to wait:
 | Must not start before a known time of the date | `.not_before(fn)` | At that time |
 | Has nothing to do unless another task has done its part | `.needs(other.done_on_same_date())` | It does not wait: the run is skipped |
 | Must run after another task has done its part | `.waits_for(other.done_on_same_date())` | When `other` succeeds; `expired` just after the entry's `start_by` or at the run's expiry |
-| Only its function can tell whether the input is there | `not_ready("…")` | When a call finds it ready; failed from `ready_by`; `expired` at the run's expiry, not at `start_by` |
+| Only its function can tell whether the input is there | `not_ready("…")` | When a call finds it ready; failed from `ready_by`; `expired` on the next call past `start_by` or at the run's expiry (a run parked with `.if_not_ready_wait_for_next_scheduled_time()` wakes only at the next scheduled time or its expiry) |
 | Has nothing to do this time | `skip("…")` | It does not wait: the run is skipped |
 
 ## Check and run locally

@@ -368,10 +368,11 @@ impl<J: Task, P> Entry<'_, J, P> {
     }
 
     /// Switch the task off in this deployment when `condition` is true, for `reason`: every start
-    /// is refused before a run exists, its schedules never fire and a link creates no child.
+    /// is refused before a run exists, its schedules never fire and a link creates no child. When
+    /// chained more than once, the first matching condition's reason is kept.
     pub fn off_if(self, condition: bool, reason: impl Into<String>) -> Self {
         if condition {
-            self.entry.task.off = Some(reason.into());
+            self.entry.task.off.get_or_insert_with(|| reason.into());
         }
         self
     }

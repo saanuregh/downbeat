@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 # Cargo.lock is skipped because it names a dependency (jobserver).
 allowed='[Jj]ob scheduler|^\.github/workflows/[^:]*:[0-9]+:jobs:$|^crates/[^:]*/Cargo\.toml:[0-9]+:keywords = \[.*'
 if {
-  git ls-files --cached --others --exclude-standard | grep -i job | while read -r path; do if [[ -e $path ]]; then echo "$path"; fi; done || true
+  git ls-files --cached --others --exclude-standard | grep -i job | while IFS= read -r path; do if [[ -e $path ]]; then echo "$path"; fi; done || true
   git grep --untracked -n -i -e job -- ':!Cargo.lock' ':!mise-tasks/check-vocabulary' | sed -E "s#${allowed}##g" || true
 } | grep -i job; then
   echo "check-vocabulary: say \"task\" instead of \"job\" above" >&2

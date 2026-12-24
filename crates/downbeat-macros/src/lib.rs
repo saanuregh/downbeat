@@ -5,7 +5,9 @@
 
 mod arguments;
 mod data;
+mod data_identity;
 mod doc;
+mod serde_attrs;
 mod task;
 
 use proc_macro::TokenStream;

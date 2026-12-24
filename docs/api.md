@@ -70,21 +70,27 @@ method's own type (`TasksStart` answers `Started`). `client.preview(method)` ask
 and compiles only for a method that has a preview. When the method is chosen at run time, send a
 `downbeat_client::Request` instead: `client.call(request)` answers its JSON.
 
-For compile-time checked task inputs across services, declare tasks in a shared crate with
-`downbeat_client::declare_task!(pub send_report: ReportRequest)` and call
-`client.start(send_report, &input)`:
+For compile-time checked task inputs across services, declare tasks in a shared crate that depends
+only on `downbeat-client` and `serde`, with `downbeat_client::declare_task!(pub send_report: ReportRequest)`,
+and call `client.start(send_report, &input)`. In the product binary, either enable an optional
+feature in the shared crate (`#[cfg_attr(feature = "engine", derive(downbeat::TaskData))]`) or wrap
+the shared input type in `downbeat::Json<ReportRequest>`:
 
 ```rust
 mod shared {
     use serde::{Deserialize, Serialize};
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, downbeat::TaskData)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct ReportRequest {
         pub user_id: u64,
     }
     downbeat_client::declare_task!(pub send_report: ReportRequest);
 }
 
-async fn request_report(client: &Client, user_id: u64, date: downbeat::jiff::civil::Date) -> Result<Started, downbeat_client::Error> {
+async fn request_report(
+    client: &Client,
+    user_id: u64,
+    date: downbeat_client::jiff::civil::Date,
+) -> Result<Started, downbeat_client::Error> {
     client
         .start(shared::send_report, &shared::ReportRequest { user_id })
         .priority(10)

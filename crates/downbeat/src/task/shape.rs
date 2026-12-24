@@ -48,6 +48,10 @@ pub struct FieldShape {
     /// Serde reads it with the type's own function, and so refuses an input without it, `Option` or not.
     #[serde(skip)]
     pub(crate) read_by_function: bool,
+    /// Serde never writes this field as an object key in the stored JSON (`skip_serializing`,
+    /// container `transparent`, or container `into`), so `one_at_a_time_per` cannot read it.
+    #[serde(skip)]
+    pub(crate) not_written: bool,
 }
 
 impl Shape {
@@ -95,6 +99,7 @@ impl FieldShape {
             has_default: false,
             written_name: None,
             read_by_function: false,
+            not_written: false,
         }
     }
 
@@ -123,6 +128,7 @@ impl FieldShape {
             has_default,
             written_name,
             read_by_function: false,
+            not_written: false,
         }
     }
 
@@ -132,6 +138,14 @@ impl FieldShape {
     #[must_use]
     pub fn __read_by_function(self) -> Self {
         FieldShape { read_by_function: true, ..self }
+    }
+
+    /// Used by `#[derive(TaskData)]` for a field serde does not write as an object key (skipped on
+    /// serialization, or inside a `#[serde(transparent)]` / `#[serde(into)]` struct).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __not_written(self) -> Self {
+        FieldShape { not_written: true, ..self }
     }
 
     /// Whether an input without the field is refused.

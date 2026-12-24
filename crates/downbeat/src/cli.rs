@@ -2,13 +2,15 @@
 //! list the tasks and show how to run one or what it does on a date, print a date's timeline, run
 //! one task, start one through a server, health, and a new RPC key.
 
+mod start;
+
 use crate::process_error::ProcessError;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use sqlx::postgres::PgConnectOptions;
 use tokio_util::sync::CancellationToken;
 
@@ -17,6 +19,7 @@ use crate::env;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store;
 use crate::worker::Shutdown;
+use start::StartArgs;
 
 /// The after-help of every command that reads settings.
 const SETTINGS: &str = "Settings come from DOWNBEAT_* environment variables, such as DOWNBEAT_DATABASE_URL.";
@@ -109,24 +112,6 @@ enum Command {
     },
 }
 
-#[derive(Debug, Args)]
-struct StartArgs {
-    /// The task's name; `tasks` lists them.
-    task: Option<String>,
-    /// The input, as JSON. Default `null`.
-    #[arg(long)]
-    input: Option<String>,
-    /// The date the run is for (YYYY-MM-DD); default the task's latest date.
-    #[arg(long)]
-    for_date: Option<jiff::civil::Date>,
-    /// Run even when the task's conditions are false.
-    #[arg(long)]
-    ignore_conditions: bool,
-    /// Print what the start would do, and the conditions that are false now; start nothing.
-    #[arg(long)]
-    preview: bool,
-}
-
 /// The most connections the engine's pool opens, when set.
 fn connections() -> Result<Option<u32>, ProcessError> {
     env::parsed(env::CONNECTIONS, "a whole number of connections, at least 1", |text| {
@@ -169,8 +154,8 @@ impl Listen {
     }
 }
 
-/// Queues and slots such as `heavy=1,default=8`, or `None` when the text is not that, a name is not
-/// a queue name (as [`crate::Queue::named`] requires), or a queue has no slots.
+/// Queues and slots such as `heavy=1,default=8`, or `None` when the text is empty or not that, a
+/// name is not a queue name (as [`crate::Queue::named`] requires), or a queue has no slots.
 fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
     let mut queues = Vec::new();
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {
@@ -179,15 +164,11 @@ fn parse_queues(text: &str) -> Option<Vec<(String, u32)>> {
         let slots: u32 = slots.trim().parse().ok().filter(|slots| *slots > 0)?;
         queues.push((name.to_owned(), slots));
     }
-    Some(queues)
+    (!queues.is_empty()).then_some(queues)
 }
 
 /// Runs the command line given in `args` (the first item is the program's name).
 pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> ExitCode {
-    if let Some(refusal) = env::unknown_variables(std::env::vars_os().map(|(name, _)| name)) {
-        eprintln!("error: {refusal}");
-        return ExitCode::FAILURE;
-    }
     let binary = args
         .first()
         .and_then(|program| std::path::Path::new(program).file_name())
@@ -199,25 +180,36 @@ pub(crate) fn run<S>(args: Vec<OsString>, definition: fn() -> Definition<S>) -> 
             return if error.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS };
         }
     };
-    init_logging();
-    let result = match dispatch_sync(cli.command, definition, &binary) {
-        Ok(code) => Ok(code),
-        Err(SyncOrAsync::Error(error)) => Err(error),
-        Err(SyncOrAsync::Async(command)) => {
-            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
-            let result = runtime.block_on(dispatch_async(command, definition, &binary));
-            // Product code the worker gave up waiting for (a condition that hangs, say) still holds a
-            // blocking thread; dropping the runtime would wait for it forever.
-            runtime.shutdown_background();
-            result
-        }
+    let (json, format_error) = match read_log_format() {
+        Ok(json) => (json, None),
+        Err(error) => (false, Some(error)),
+    };
+    init_logging_with(json);
+    let result = match format_error {
+        Some(error) => Err(error),
+        None => match env::unknown_variables(std::env::vars_os().map(|(name, _)| name)) {
+            Some(refusal) => Err(ProcessError::Refused(refusal)),
+            None => match dispatch_sync(cli.command, definition, &binary) {
+                Ok(code) => Ok(code),
+                Err(SyncOrAsync::Error(error)) => Err(error),
+                Err(SyncOrAsync::Async(command)) => {
+                    let runtime =
+                        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
+                    let result = runtime.block_on(dispatch_async(command, definition, &binary));
+                    // Product code the worker gave up waiting for (a condition that hangs, say) still holds a
+                    // blocking thread; dropping the runtime would wait for it forever.
+                    runtime.shutdown_background();
+                    result
+                }
+            },
+        },
     };
     match result {
         Ok(code) => code,
         // Once, in the format the process writes: a JSON line for a log pipeline, plain text for
         // a person.
         Err(error) => {
-            if json_logs() {
+            if json {
                 tracing::error!(%error, "stopped");
             } else {
                 eprintln!("error: {error}");
@@ -291,15 +283,31 @@ fn dispatch_sync<S>(
     }
 }
 
-/// `DOWNBEAT_LOG_FORMAT=json`: logs are JSON lines.
-fn json_logs() -> bool {
-    std::env::var(env::LOG_FORMAT).is_ok_and(|format| format == "json")
+/// `DOWNBEAT_LOG_FORMAT`: `text` (default) or `json`, case-insensitive; any other value is refused.
+fn read_log_format() -> Result<bool, ProcessError> {
+    env::parsed(env::LOG_FORMAT, "text or json", parse_log_format)
+        .map_err(ProcessError::Refused)
+        .map(|format| format.unwrap_or(false))
+}
+
+fn parse_log_format(text: &str) -> Option<bool> {
+    if text.eq_ignore_ascii_case("json") {
+        Some(true)
+    } else if text.eq_ignore_ascii_case("text") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn init_logging() {
+    init_logging_with(read_log_format().unwrap_or(false));
+}
+
+fn init_logging_with(json: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
     let builder = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr);
-    let _ = if json_logs() { builder.json().try_init() } else { builder.try_init() };
+    let _ = if json { builder.json().try_init() } else { builder.try_init() };
 }
 
 async fn dispatch_async<S>(
@@ -320,7 +328,7 @@ async fn dispatch_async<S>(
             store::connect(crate::postgres::from_environment()?, 1, crate::Migrations::Automatic).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Start(args) => start(args, definition(), binary).await,
+        Command::Start(args) => start::run(args, definition(), binary).await,
         Command::Health => health(crate::postgres::from_environment()?, definition()).await,
         Command::Check
         | Command::Schedules { .. }
@@ -489,94 +497,13 @@ async fn wait_for_signal(shutdown: Shutdown, stop_server: CancellationToken) {
     stop_server.cancel();
 }
 
-/// `start`: checks the task and the input here, then calls `tasks.start` on the server.
-async fn start<S>(args: StartArgs, definition: Definition<S>, binary: &str) -> Result<ExitCode, ProcessError> {
-    use crate::rpc::types::{StartRequest, Started};
-    use crate::rpc::{Client, methods};
-
-    let registry = Registry::build_or_explain(definition)?;
-    let name = match task_named(&registry, args.task.as_deref(), binary) {
-        Ok(task) => task.spec.name.to_owned(),
-        Err(code) => return Ok(code),
-    };
-    let input = match &args.input {
-        Some(text) => serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?,
-        None => serde_json::Value::Null,
-    };
-    let mut request = StartRequest::new(input);
-    if let Some(date) = args.for_date {
-        request = request.for_date(date);
-    }
-    if args.ignore_conditions {
-        request = request.ignore_conditions();
-    }
-    let server_url = env::text(env::SERVER_URL).map_err(ProcessError::Refused)?;
-    let (url, key) = server_and_key(server_url, env::switch(env::LOCAL).map_err(ProcessError::Refused)?)?;
-    let client = Client::new(&url, key);
-    let start = methods::TasksStart { name, request, idempotency_key: None };
-    if args.preview {
-        let preview = client.preview(start).await?;
-        for effect in &preview.effects {
-            println!("{effect}");
-        }
-        for condition in &preview.false_conditions {
-            println!("false now: {condition}");
-        }
-        eprintln!("This was a preview: nothing was started.");
-        return Ok(ExitCode::SUCCESS);
-    }
-    let started = client.call(start).await?;
-    println!(
-        "{}",
-        match started {
-            Started::New(id) => format!("created run {id}"),
-            Started::Joined(id) => format!("joined run {id}, already queued for the same work"),
-            Started::Repeated(id) => format!("repeated run {id}, made by an earlier start with the same key"),
-            Started::Unknown(id) => format!("started run {id}"),
-        }
-    );
-    Ok(ExitCode::SUCCESS)
-}
-
-/// The server `start` calls and the key it calls with. The key is a secret, so it comes only from
-/// the environment and is never shown.
-fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, String), ProcessError> {
-    if local {
-        let url = server_url.unwrap_or_else(|| format!("http://{}", crate::server::http::LOCAL_LISTEN));
-        return Ok((url, crate::rpc::LOCAL_DEVELOPMENT_KEY.to_owned()));
-    }
-    let url = server_url.ok_or_else(|| {
-        ProcessError::Refused(format!(
-            "say which server to call with {}, or set {}=true for a server started with it",
-            env::SERVER_URL,
-            env::LOCAL
-        ))
-    })?;
-    let key = match std::env::var(env::API_KEY) {
-        Ok(key) if !key.is_empty() => key,
-        Ok(_) | Err(std::env::VarError::NotPresent) => {
-            return Err(ProcessError::Refused(format!(
-                "set {} to a key the server trusts, as `keygen` prints it; it is read only from the environment",
-                env::API_KEY
-            )));
-        }
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(ProcessError::Refused(format!(
-                "{} is not text; set it to the key `keygen` printed",
-                env::API_KEY
-            )));
-        }
-    };
-    Ok((url, key))
-}
-
 async fn health<S>(database: PgConnectOptions, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
     let registry = build_registry(definition)?;
     let pool = store::open(database, 1, store::LEASE_ANSWER_WITHIN).await?;
     // Seen within two heartbeats: one late heartbeat is not a failed check.
     let fresh = store::answered(
         store::LEASE_ANSWER_WITHIN,
-        store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2),
+        store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat.saturating_mul(2)),
     )
     .await?;
     Ok(if fresh { ExitCode::SUCCESS } else { ExitCode::FAILURE })
@@ -584,14 +511,25 @@ async fn health<S>(database: PgConnectOptions, definition: Definition<S>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::parse_queues;
+    use super::{parse_log_format, parse_queues};
 
     #[test]
     fn queues_need_a_queue_name_and_at_least_one_slot() {
         let parsed = parse_queues(" heavy_io = 1 , default=8,").unwrap();
         assert_eq!(parsed, [("heavy_io".to_owned(), 1), ("default".to_owned(), 8)]);
-        for bad in ["=4", " =4", "heavy work=1", "a.b=1", "heavy=0", "heavy", "heavy=x"] {
+        for bad in ["", ",", " , ", "=4", " =4", "heavy work=1", "a.b=1", "heavy=0", "heavy", "heavy=x"] {
             assert_eq!(parse_queues(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn log_format_accepts_text_or_json_and_refuses_typos() {
+        assert_eq!(parse_log_format("json"), Some(true));
+        assert_eq!(parse_log_format("JSON"), Some(true));
+        assert_eq!(parse_log_format("text"), Some(false));
+        assert_eq!(parse_log_format("Text"), Some(false));
+        for bad in ["jsno", "pretty", "1", ""] {
+            assert_eq!(parse_log_format(bad), None, "{bad:?}");
         }
     }
 }

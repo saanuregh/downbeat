@@ -90,8 +90,9 @@ pub use crate::rpc::types::{FailedBecause, RunStatus, RunView, SkippedBecause, S
 pub use downbeat_client::declare_task;
 pub use downbeat_macros::{TaskData, task};
 
-/// Runs the product: parses the command line (`server`, `worker`, `check`, `run-once`,
-/// `health`) and starts what it asks for. Call it from `main` and do nothing else there.
+/// Runs the product: parses the command line (`server`, `worker`, `check`, `schedules`, `tasks`,
+/// `day`, `run-once`, `start`, `migrate`, `health`, `keygen`) and starts what it asks for. Call it
+/// from `main` and do nothing else there.
 ///
 /// ```ignore
 /// fn main() -> std::process::ExitCode {

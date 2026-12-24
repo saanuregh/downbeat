@@ -13,10 +13,15 @@
 //!
 //! # Features
 //!
+//! - `client` (on by default): the HTTP [`Client`] (depends on `reqwest`). Disable with
+//!   `default-features = false` to depend only on the RPC [`Request`], [`methods`], [`types`] and
+//!   [`declare_task!`].
 //! - `sqlx` (off by default): lets the engine store the [`types`] words, such as
 //!   [`types::RunStatus`], as Postgres text; a service does not need it.
 //!
 //! ```
+//! # #[cfg(feature = "client")]
+//! # mod client_example {
 //! use downbeat_client::{Client, declare_task};
 //!
 //! declare_task!(pub send_report: String);
@@ -26,14 +31,19 @@
 //!     println!("{}", started.run_id());
 //!     Ok(())
 //! }
+//! # }
 //! ```
 
+#![cfg_attr(not(feature = "client"), allow(rustdoc::broken_intra_doc_links))]
+
+#[cfg(feature = "client")]
 mod client;
 mod request;
 mod start_setters;
 mod task_declaration;
 pub mod types;
 
+#[cfg(feature = "client")]
 pub use client::{Client, ClientStart, Error};
 /// The `jiff` this client's RPC types are written in. Name dates and timestamps through it, as
 /// `downbeat_client::jiff::Timestamp`, so their version always matches the client's.

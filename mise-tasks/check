@@ -9,15 +9,20 @@ cd "$(dirname "$0")/.."
 cargo metadata --locked --format-version 1 >/dev/null
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-# The workspace turns on downbeat-client's sqlx feature; services build it without, so check that too.
+# The workspace turns on downbeat-client's sqlx feature; services build it without, and products
+# using downbeat without default features disable its client feature too.
 cargo clippy -p downbeat-client --all-targets -- -D warnings
-# The workspace turns on downbeat's measure feature for the e2e tests; products build without it,
-# and headless/worker-only binaries may disable the default console feature.
-cargo clippy -p downbeat --all-targets -- -D warnings
+cargo clippy -p downbeat-client --no-default-features --lib -- -D warnings
+# The workspace turns on downbeat's measure and testing features; check headless/worker-only
+# (`--no-default-features`) and default product builds without them.
 cargo clippy -p downbeat --no-default-features --all-targets -- -D warnings
-# A product's build: this crate's own test targets turn the `testing` feature on, so leave them out.
-cargo clippy -p downbeat --no-default-features -- -D warnings
-cargo clippy -p downbeat -- -D warnings
+cargo clippy -p downbeat --no-default-features --lib -- -D warnings
+cargo clippy -p downbeat --lib -- -D warnings
+tree="$(cargo tree --locked -p downbeat --no-default-features -e normal)"
+if grep -q 'reqwest ' <<<"$tree"; then
+  echo "check: downbeat --no-default-features must not depend on reqwest" >&2
+  exit 1
+fi
 shellcheck --external-sources mise-tasks/check mise-tasks/check-links mise-tasks/check-vocabulary mise-tasks/test-rust \
   mise-tasks/demo mise-tasks/postgres.sh mise-tasks/publish mise-tasks/audit .github/install-tools.sh
 # mise and CI install actionlint; a plain checkout may lack it, and GitHub reads the workflows itself.

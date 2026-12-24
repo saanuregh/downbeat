@@ -339,6 +339,7 @@ impl Registry {
             .values()
             .filter(|task| task.off().is_none() && task.spec.latest_date_only && task.spec.takes_input)
             .filter(|task| task.spec.limits.turn == Turn::SameWork)
+            .filter(|task| task.spec.input_shape().fields.iter().all(|field| field.compared))
             .filter(handed_over)
             .map(|task| {
                 format!(
@@ -404,13 +405,16 @@ fn register(
     }
     let mut names = Vec::new();
     let mut wakes_waiting_runs = false;
+    let mut unlabelled = 0usize;
     let written: Vec<_> = entry
         .schedules
         .into_iter()
-        .enumerate()
-        .map(|(index, schedule)| {
-            if index > 0 && schedule.label.is_none() {
-                problems.add(task_name, "a task's second schedule needs a label: add .label(\"…\")");
+        .map(|schedule| {
+            if schedule.label.is_none() {
+                unlabelled += 1;
+                if unlabelled > 1 {
+                    problems.add(task_name, "a task's second schedule needs a label: add .label(\"…\")");
+                }
             }
             (crate::schedule::compile::name_of(task_name, schedule.label.as_deref()), schedule)
         })
@@ -488,14 +492,23 @@ fn task_wait_problems(task: &str, wait: &FactSpec, needs: &[FactSpec], problems:
 }
 
 /// Why a task's `one_at_a_time_per` field cannot be read from its input: a name its input does not
-/// have as its type writes it, which is how the turn reads it from the stored input.
+/// have as its type writes it, or a field serde never writes as an object key (`skip_serializing`,
+/// `transparent`, or `into`), which is how the turn reads it from the stored input.
 fn one_at_a_time_per_problem(task: &crate::task::TaskSpec) -> Option<String> {
     let crate::task::Turn::OneAtATimePer(field) = task.limits.turn else { return None };
     let shape = task.input_shape();
-    let fields: Vec<&str> = shape.fields.iter().map(crate::task::FieldShape::written_name).collect();
-    if fields.contains(&field.0) {
-        return None;
+    if let Some(matched) = shape.fields.iter().find(|item| item.written_name() == field.0) {
+        if !matched.not_written {
+            return None;
+        }
+        return Some(format!(
+            "one_at_a_time_per names \"{}\", which {} does not write to JSON (skipped on serialization or converted \
+             via transparent/into), so every run would share one lock",
+            field.0, shape.type_name
+        ));
     }
+    let fields: Vec<&str> =
+        shape.fields.iter().filter(|item| !item.not_written).map(crate::task::FieldShape::written_name).collect();
     let input = &shape.type_name;
     Some(if fields.is_empty() {
         format!(

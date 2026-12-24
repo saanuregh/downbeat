@@ -596,3 +596,91 @@ fn setters_that_add_may_repeat() {
     let problems = problems_of(&[("p", setters_that_add)]);
     assert!(problems.is_empty(), "adding setters may repeat: {problems:#?}");
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+struct SkipSerInput {
+    account: String,
+    #[serde(skip_serializing)]
+    ephemeral: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(transparent)]
+struct TransparentInput {
+    account: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TaskData)]
+#[serde(from = "String", into = "String")]
+struct ConvertedInput {
+    account: String,
+}
+
+impl From<String> for ConvertedInput {
+    fn from(account: String) -> Self {
+        Self { account }
+    }
+}
+
+impl From<ConvertedInput> for String {
+    fn from(input: ConvertedInput) -> Self {
+        input.account
+    }
+}
+
+#[task]
+async fn with_skip_ser(_run: Run, _input: SkipSerInput) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn with_transparent(_run: Run, _input: TransparentInput) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn with_converted(_run: Run, _input: ConvertedInput) -> TaskResult<()> {
+    Ok(())
+}
+
+fn bad_one_at_a_time_per_fields(pipeline: &mut Pipeline) {
+    pipeline.task(with_skip_ser).one_at_a_time_per("ephemeral");
+    pipeline.task(with_transparent).one_at_a_time_per("account");
+    pipeline.task(with_converted).one_at_a_time_per("account");
+}
+
+#[test]
+fn one_at_a_time_per_rejects_fields_not_written_as_json_keys() {
+    let problems = problems_of(&[("p", bad_one_at_a_time_per_fields)]);
+    assert_reported(
+        &problems,
+        "with_skip_ser: one_at_a_time_per names \"ephemeral\", which SkipSerInput does not write",
+    );
+    assert_reported(
+        &problems,
+        "with_transparent: one_at_a_time_per names \"account\", which TransparentInput does not write",
+    );
+    assert_reported(
+        &problems,
+        "with_converted: one_at_a_time_per names \"account\", which ConvertedInput does not write",
+    );
+}
+
+fn labelled_before_unlabelled(pipeline: &mut Pipeline) {
+    pipeline.task(plain).schedule(daily_at(time!("19:00")).label("evening")).schedule(daily_at(time!("07:00")));
+}
+
+fn labelled_then_two_unlabelled(pipeline: &mut Pipeline) {
+    pipeline
+        .task(plain)
+        .schedule(daily_at(time!("19:00")).label("evening"))
+        .schedule(daily_at(time!("07:00")))
+        .schedule(daily_at(time!("12:00")));
+}
+
+#[test]
+fn schedule_label_validation_is_independent_of_order() {
+    assert!(problems_of(&[("p", labelled_before_unlabelled)]).is_empty());
+    let problems = problems_of(&[("p", labelled_then_two_unlabelled)]);
+    assert_reported(&problems, "plain: a task's second schedule needs a label");
+}

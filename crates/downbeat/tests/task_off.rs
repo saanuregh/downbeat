@@ -83,3 +83,14 @@ fn a_false_condition_leaves_the_task_on() {
     let checked = check(definition).unwrap();
     assert!(!checked.pipelines.contains("backs_up\n    off"), "{}", checked.pipelines);
 }
+
+#[test]
+fn chained_off_if_keeps_the_first_matching_reason() {
+    let mut definition = Definition::new("UTC");
+    definition = definition.pipeline("backups", |pipeline| {
+        pipeline.task(backs_up).off_if(false, "ignored").off_if(true, "first reason").off_if(true, "second reason");
+    });
+    let checked = check(definition).unwrap();
+    assert!(checked.pipelines.contains("off in this deployment: first reason"), "{}", checked.pipelines);
+    assert!(!checked.pipelines.contains("second reason"), "{}", checked.pipelines);
+}

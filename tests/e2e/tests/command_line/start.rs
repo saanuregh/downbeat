@@ -73,5 +73,28 @@ async fn start_refuses_an_unknown_task_or_bad_json_locally_and_shows_the_server_
     assert_eq!(bad_input.code, Some(1), "{}", bad_input.stderr);
     assert!(bad_input.stderr.contains("(bad_input)"), "the server's refusal: {}", bad_input.stderr);
 
+    let local_with_key = support::run_app(
+        &["start", "echo", "--input", r#"{"text":"a"}"#],
+        &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_SERVER_URL", &rpc.base), ("DOWNBEAT_API_KEY", &rpc.key)],
+    );
+    assert_eq!(local_with_key.code, Some(1), "{}", local_with_key.stderr);
+    assert!(
+        local_with_key.stderr.contains("DOWNBEAT_LOCAL") && local_with_key.stderr.contains("DOWNBEAT_API_KEY"),
+        "{}",
+        local_with_key.stderr
+    );
+    assert!(!local_with_key.stderr.contains(&rpc.key), "the key is never printed");
+
+    let local_remote = support::run_app(
+        &["start", "echo", "--input", r#"{"text":"a"}"#],
+        &[("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_SERVER_URL", "https://prod.example.com")],
+    );
+    assert_eq!(local_remote.code, Some(1), "{}", local_remote.stderr);
+    assert!(
+        local_remote.stderr.contains("DOWNBEAT_LOCAL") && local_remote.stderr.contains("DOWNBEAT_SERVER_URL"),
+        "{}",
+        local_remote.stderr
+    );
+
     assert!(runs_of(&rpc, "echo").await.is_empty(), "nothing refused was started");
 }
