@@ -21,6 +21,11 @@ async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
     let (_database, rpc) = fresh_local_rpc().await;
     let plain: Preview = rpc.start("guarded", &json!({ "n": 0 })).preview().await.unwrap();
     assert!(plain.false_conditions.is_empty(), "{:?}", plain.false_conditions);
+    assert!(
+        plain.effects.iter().any(|effect| effect == "Would be skipped: positive does not accept this input."),
+        "plain preview should say the run would be skipped: {:?}",
+        plain.effects
+    );
     let ignoring: Preview = rpc.start("guarded", &json!({ "n": 0 })).ignore_conditions().preview().await.unwrap();
     assert!(
         ignoring.false_conditions.len() == 1 && ignoring.false_conditions[0].contains("positive"),

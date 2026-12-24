@@ -17,13 +17,15 @@ use crate::views;
 
 pub(crate) async fn tasks(ops: &Operations) -> Result<Vec<TaskView>, Error> {
     let tasks: Vec<&RegisteredTask> = ops.registry.tasks.values().collect();
-    task_views(ops, &tasks).await
+    let now = crate::store::database_now(&ops.pool).await?;
+    task_views(ops, &tasks, now).await
 }
 
 pub(crate) async fn task(ops: &Operations, name: &str) -> Result<TaskView, Error> {
     let task = super::task(&ops.registry, name)?;
+    let now = crate::store::database_now(&ops.pool).await?;
     let one = [task];
-    let (mut views, recent_dates) = tokio::try_join!(task_views(ops, &one), recent_dates(ops, task))?;
+    let (mut views, recent_dates) = tokio::try_join!(task_views(ops, &one, now), recent_dates(ops, task, now))?;
     let mut view = views.remove(0);
     view.recent_dates = recent_dates;
     Ok(view)
@@ -34,7 +36,8 @@ pub(crate) async fn task(ops: &Operations, name: &str) -> Result<TaskView, Error
 #[cfg(feature = "console")]
 pub(crate) async fn task_summary(ops: &Operations, name: &str) -> Result<TaskView, Error> {
     let task = super::task(&ops.registry, name)?;
-    Ok(task_views(ops, &[task]).await?.remove(0))
+    let now = crate::store::database_now(&ops.pool).await?;
+    Ok(task_views(ops, &[task], now).await?.remove(0))
 }
 
 /// How many dates the single-task view shows, ending at the task's default date.
@@ -47,13 +50,13 @@ const RECENT_UNFINISHED: i64 = 200;
 /// unfinished one, else the last succeeded, failed or skipped one in the history (a cancelled or
 /// expired run leaves the date missing). One query. Empty for a task that is off, whose rule is not
 /// called, and when its `dates` rule fails, which is logged, so the task's page still shows.
-async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<RecentDate>, Error> {
+async fn recent_dates(ops: &Operations, task: &RegisteredTask, now: Timestamp) -> Result<Vec<RecentDate>, Error> {
     if task.off().is_some() {
         return Ok(Vec::new());
     }
     let name = task.spec.name;
     let valid = async {
-        let last = ops.registry.default_date(task, None, Timestamp::now())?;
+        let last = ops.registry.default_date(task, None, now)?;
         let first = last.checked_sub(Span::new().days(RECENT_DATES - 1)).unwrap_or(last);
         let mut dates = Vec::new();
         for date in crate::dates::days_through(first, last) {
@@ -92,12 +95,11 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
 
 /// The views of these tasks, in their order. Each fact is read for every task at once;
 /// `expect_success_every`'s wait only for the tasks that set it.
-async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<TaskView>, Error> {
+async fn task_views(ops: &Operations, tasks: &[&RegisteredTask], now: Timestamp) -> Result<Vec<TaskView>, Error> {
     let names: Vec<String> = tasks.iter().map(|task| task.spec.name.to_owned()).collect();
     let schedules: Vec<&CompiledSchedule> =
         tasks.iter().flat_map(|task| &task.schedules).filter_map(|name| ops.registry.schedules.get(name)).collect();
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
-    let now = Timestamp::now();
     let (from, to) = overrides::look_ahead(now);
     let watched: Vec<Watched> = tasks.iter().filter_map(|task| task.watched()).collect();
     let (last_runs, ahead, expected, mut paused_tasks, waits) = tokio::try_join!(

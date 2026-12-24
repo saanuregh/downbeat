@@ -4,9 +4,16 @@
 //! schema during a rolling deploy. An engine refuses to start against a schema that has a
 //! migration it does not know and that is marked as breaking.
 
+use std::time::Duration;
+
 use sqlx::{AssertSqlSafe, PgPool};
 
 use super::{ANSWER_WITHIN, answered};
+
+/// Lock timeout for transactional DDL migrations, keeping them from queueing indefinitely behind
+/// long transactions and blocking live traffic. Disabled during non-transactional `CONCURRENTLY`
+/// index builds/drops, which wait for open snapshots without blocking normal reads or writes.
+const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Migration {
     version: i32,
@@ -96,6 +103,14 @@ const MIGRATION_LOCK: i64 = 0x646f_776e_6265_6174; // "downbeat"
 /// Brings the schema up to date. An up-to-date schema is only read, so a role that may not create
 /// anything can start every process once a privileged one has migrated.
 pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
+    migrate_with_lock_timeout(pool, DEFAULT_LOCK_TIMEOUT).await
+}
+
+/// Applies pending migrations using `lock_timeout` for transactional DDL while clearing
+/// `lock_timeout` during non-transactional `CREATE/DROP INDEX CONCURRENTLY` steps so an open
+/// snapshot (such as `pg_dump` or a long report) does not cancel a concurrent index build and leave
+/// an invalid index behind.
+pub(crate) async fn migrate_with_lock_timeout(pool: &PgPool, lock_timeout: Duration) -> Result<(), crate::Error> {
     match check(pool).await {
         Err(crate::Error::OlderSchema { .. }) => {}
         up_to_date_or_refused => return up_to_date_or_refused,
@@ -105,14 +120,13 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
     // would outlive this function on the connection, so it is closed rather than returned to the
     // pool.
     connection.close_on_drop();
-    answered(ANSWER_WITHIN, async {
-        sqlx::query("SET statement_timeout = 0").execute(&mut *connection).await?;
-        // Keep DDL from queueing indefinitely behind long transactions and blocking live traffic.
-        sqlx::query("SET lock_timeout = '30s'").execute(&mut *connection).await?;
-        Ok(())
-    })
-    .await
-    .map_err(crate::Error::database)?;
+    let lock_timeout_setting =
+        if lock_timeout.is_zero() { "0".to_owned() } else { format!("{}ms", lock_timeout.as_millis().max(1)) };
+    answered(ANSWER_WITHIN, sqlx::query("SET statement_timeout = 0").execute(&mut *connection))
+        .await
+        .map_err(crate::Error::database)?;
+    // Keep transactional DDL from queueing indefinitely behind long transactions and blocking live traffic.
+    set_lock_timeout(&mut connection, &lock_timeout_setting).await?;
     // Acquire `MIGRATION_LOCK` via non-blocking `pg_try_advisory_lock` polling instead of a
     // blocking `pg_advisory_lock` query. A waiting process holding an active `pg_advisory_lock`
     // query keeps a virtual transaction id open, which deadlocks against `CREATE/DROP INDEX
@@ -127,9 +141,9 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
         if locked {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let applied = apply(&mut connection).await;
+    let applied = apply(&mut connection, &lock_timeout_setting).await;
     let unlocked = answered(
         ANSWER_WITHIN,
         sqlx::query("SELECT pg_advisory_unlock($1)").bind(MIGRATION_LOCK).execute(&mut *connection),
@@ -145,7 +159,17 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
     Ok(())
 }
 
-async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> {
+async fn set_lock_timeout(connection: &mut sqlx::PgConnection, value: &str) -> Result<(), crate::Error> {
+    answered(
+        ANSWER_WITHIN,
+        sqlx::query("SELECT set_config('lock_timeout', $1, false)").bind(value).execute(connection),
+    )
+    .await
+    .map_err(crate::Error::database)?;
+    Ok(())
+}
+
+async fn apply(connection: &mut sqlx::PgConnection, lock_timeout: &str) -> Result<(), crate::Error> {
     answered(ANSWER_WITHIN, async {
         sqlx::query("CREATE SCHEMA IF NOT EXISTS downbeat").execute(&mut *connection).await?;
         sqlx::query(
@@ -179,10 +203,15 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
             record_migration(&mut *transaction, migration).await?;
             answered(ANSWER_WITHIN, transaction.commit()).await.map_err(crate::Error::database)?;
         } else {
+            // `CREATE/DROP INDEX CONCURRENTLY` waits for older open snapshots without blocking
+            // reads or writes; clear `lock_timeout` so a long unrelated transaction does not
+            // cancel the build and leave an invalid index behind, then restore it before recording.
+            set_lock_timeout(&mut *connection, "0").await?;
             if let Some(index) = migration.concurrent_index {
                 drop_invalid_index(&mut *connection, index).await?;
             }
             sqlx::raw_sql(migration.sql).execute(&mut *connection).await.map_err(crate::Error::database)?;
+            set_lock_timeout(&mut *connection, lock_timeout).await?;
             record_migration(&mut *connection, migration).await?;
         }
         tracing::info!(version = migration.version, name = migration.name, "applied a downbeat migration");

@@ -166,7 +166,7 @@ pub(crate) async fn run_by_short_id(ops: &Operations, short: &str) -> Result<Uui
 
 /// Cancels an unfinished run; its `.after` children do not run.
 pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
-    let run = find_run(ops, id).await?;
+    let ReadRun { row: run, read_at } = run_lists::one(&ops.pool, id).await?.ok_or_else(|| no_run(id))?;
     if !run.status.is_unfinished() {
         return Err(Error::Conflict("the run has already finished".to_owned()));
     }
@@ -178,7 +178,7 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
                 } else {
                     "it has no checkpoint"
                 };
-                let ran_for = crate::units::format_duration(crate::time::elapsed(started, Timestamp::now()));
+                let ran_for = crate::units::format_duration(crate::time::elapsed(started, read_at));
                 format!("Would stop {} after {ran_for} of work; {checkpoint}.", run.task_name)
             }
             None => format!("Would cancel the waiting run of {}.", run.task_name),

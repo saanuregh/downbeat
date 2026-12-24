@@ -193,10 +193,13 @@ async fn take_back_lost_batch(sweep: &mut Sweep<'_>, known_tasks: &[&str], after
         let mut savepoint = transaction.begin().await?;
         match apply_lost_action(&mut savepoint, &row, worker, action, sweep.registry).await {
             Ok(()) => savepoint.commit().await?,
-            Err(source) => {
-                savepoint.rollback().await?;
+            Err(source) if is_row_database_error(&source) => {
+                if savepoint.rollback().await.is_err() {
+                    return Err(source);
+                }
                 sweep.failed.push(SweepError { what: format!("taking back run {}", row.run_id), source });
             }
+            Err(source) => return Err(source),
         }
     }
     transaction.commit().await?;
