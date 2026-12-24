@@ -105,11 +105,9 @@ pub(crate) fn engine_connections(slots: u32) -> u32 {
     (8 + slots.div_ceil(2)).min(40)
 }
 
-/// The size of a worker's own pool for heartbeats only, so heartbeats never wait behind claims,
-/// endings, or user `run.checkpoint()` traffic. Starts at 2 and scales gently with slot count.
-pub(crate) fn lease_connections(slots: u32) -> u32 {
-    (2 + slots.saturating_sub(2).div_ceil(8)).min(8)
-}
+/// The size of a worker's own pool for heartbeats and worker presence only, so heartbeats never
+/// wait behind claims, endings, or user `run.checkpoint()` traffic.
+pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 
 /// The size of the HTTP listener's own pool, which the RPC, the console and `/readyz` use, so
 /// however many requests wait on the database, the server's loops, the reaper and the worker keep

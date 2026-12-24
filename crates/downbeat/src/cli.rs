@@ -416,7 +416,7 @@ async fn serve<S>(
         roles.spawn(async move { Ok(server.await?) });
     }
     if let Some(queues) = queues {
-        let leases = store::open(database.clone(), store::lease_connections(slots), store::LEASE_ANSWER_WITHIN).await?;
+        let leases = store::open(database.clone(), store::LEASE_CONNECTIONS, store::LEASE_ANSWER_WITHIN).await?;
         let worker = crate::worker::serve(engine_pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
         roles.spawn(async move { Ok(worker.await?) });
     }

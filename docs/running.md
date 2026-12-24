@@ -31,7 +31,7 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
 | `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL`. |
-| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 to 8 more for heartbeats (scaling with its slot count), a server with `DOWNBEAT_LISTEN` opens 4 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
+| `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 4 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
 | `DOWNBEAT_LOG_FORMAT` | all | Text | Set to `json` for structured logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
 | `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and content digest | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit for a readable label. |
 | `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start` | None | The server to call and the key to call it with. |
