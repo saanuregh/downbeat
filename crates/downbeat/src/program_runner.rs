@@ -3,11 +3,15 @@
 //! standard error, how it ended from its exit status, and how it is stopped.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::pipe::{Receiver, Sender};
+use tokio::task::JoinHandle;
 
 use crate::process::{self, Group, Launch, Process, Spawner};
 use crate::task::{
@@ -127,59 +131,69 @@ fn command(spec: &ProgramSpec, env: &ProgramEnv, run: &Run) -> Command {
 /// The end of a program's standard error, as far as it has been read.
 type Tail = Arc<Mutex<VecDeque<u8>>>;
 
-/// A started program, the thread that passes its standard output on, and the one that passes its
-/// standard error on and keeps its end.
+/// A started program and the async tasks driving its standard input, output, and error pipes.
+/// Dropping `Running` aborts any unfinished pipe tasks so nothing leaks when a step is cancelled
+/// or a background helper keeps stdout/stderr open past the drain window.
 struct Running {
     process: Process,
-    stdout: Option<std::thread::JoinHandle<()>>,
-    tail: Option<(std::thread::JoinHandle<()>, Tail)>,
+    stdin: Option<JoinHandle<()>>,
+    stdout: Option<JoinHandle<()>>,
+    stderr: Option<JoinHandle<()>>,
+    tail: Tail,
 }
 
-/// Starts a program in this process's group and writes `input` to its standard input. Its standard
-/// output and error pass on to this process's, redacted, and the end of its standard error is kept.
-/// A thread the system refuses kills the program and fails the start.
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(task) = self.stdin.take() {
+            task.abort();
+        }
+        if let Some(task) = self.stdout.take() {
+            task.abort();
+        }
+        if let Some(task) = self.stderr.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Starts a program in this process's group and writes `input` to its standard input asynchronously.
+/// Its standard output and error pass on to this process's, redacted, and the end of its standard
+/// error is kept. If registering any pipe with the async reactor fails, the program is killed.
 async fn start(command: Command, redaction: Redaction, input: String) -> std::io::Result<Running> {
     let mut process = step_spawner().spawn(Launch { command, socket: None, group: Group::Starters }).await?;
-    if let Some(mut stdin) = process.child_pipes.stdin.take() {
-        let writer = std::thread::Builder::new().spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
-        });
-        if let Err(error) = writer {
+    let pipes = (|| -> std::io::Result<_> {
+        let stdin = process.child_pipes.stdin.take().map(|fd| Sender::from_owned_fd(fd.into())).transpose()?;
+        let stdout = process.child_pipes.stdout.take().map(|fd| Receiver::from_owned_fd(fd.into())).transpose()?;
+        let stderr = process.child_pipes.stderr.take().map(|fd| Receiver::from_owned_fd(fd.into())).transpose()?;
+        Ok((stdin, stdout, stderr))
+    })();
+    let (stdin, stdout, stderr) = match pipes {
+        Ok(pipes) => pipes,
+        Err(error) => {
             process.kill();
             return Err(error);
         }
-    }
+    };
+    let stdin = stdin.map(|mut sender| {
+        tokio::spawn(async move {
+            let _ = sender.write_all(input.as_bytes()).await;
+        })
+    });
     let redaction = Arc::new(redaction);
-    let stdout = match process.child_pipes.stdout.take() {
-        None => None,
-        Some(stdout) => {
-            let redaction = Arc::clone(&redaction);
-            let passed = std::thread::Builder::new()
-                .spawn(move || pass_on(stdout, &redaction, |bytes| write_to(std::io::stdout(), bytes)));
-            match passed {
-                Ok(reader) => Some(reader),
-                Err(error) => {
-                    process.kill();
-                    return Err(error);
-                }
-            }
-        }
-    };
-    let tail = match process.child_pipes.stderr.take() {
-        None => None,
-        Some(stderr) => {
-            let tail: Tail = Arc::default();
-            let kept = Arc::clone(&tail);
-            match std::thread::Builder::new().spawn(move || keep_tail(stderr, &kept, &redaction)) {
-                Ok(reader) => Some((reader, tail)),
-                Err(error) => {
-                    process.kill();
-                    return Err(error);
-                }
-            }
-        }
-    };
-    Ok(Running { process, stdout, tail })
+    let stdout = stdout.map(|receiver| {
+        let redaction = Arc::clone(&redaction);
+        tokio::spawn(async move {
+            pass_on(receiver, &redaction, |bytes| write_to_stream(OutputStream::Stdout, bytes)).await;
+        })
+    });
+    let tail: Tail = Arc::default();
+    let stderr = stderr.map(|receiver| {
+        let kept = Arc::clone(&tail);
+        tokio::spawn(async move {
+            keep_tail(receiver, kept, &redaction).await;
+        })
+    });
+    Ok(Running { process, stdin, stdout, stderr, tail })
 }
 
 /// How a program ended.
@@ -196,19 +210,27 @@ enum ProgramEnding {
     },
 }
 
+async fn drain_task(slot: &mut Option<JoinHandle<()>>) {
+    if let Some(handle) = slot.as_mut() {
+        let _ = handle.await;
+    }
+    *slot = None;
+}
+
 impl Running {
     /// How the program ended, from its exit status and the end of its standard error. Waits up to
     /// `drain_within` (at most two seconds) for both output streams to close, which a process the
-    /// program left running can hold open; the tail is then what was read by that time.
-    async fn ended(self, status: std::io::Result<ExitStatus>, drain_within: Duration) -> ProgramEnding {
-        let (tail_reader, tail) = self.tail.map_or((None, None), |(reader, tail)| (Some(reader), Some(tail)));
-        let readers: Vec<_> = self.stdout.into_iter().chain(tail_reader).collect();
-        let joined = tokio::task::spawn_blocking(move || readers.into_iter().for_each(|reader| drop(reader.join())));
-        let _ = tokio::time::timeout(drain_within.min(Duration::from_secs(2)), joined).await;
-        let stderr_tail = tail.map_or_else(String::new, |tail| {
-            let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// program left running can hold open; any reader still open after that is aborted when
+    /// `Running` drops, and the tail is what was read by then.
+    async fn ended(mut self, status: std::io::Result<ExitStatus>, drain_within: Duration) -> ProgramEnding {
+        let drain = async {
+            tokio::join!(drain_task(&mut self.stdout), drain_task(&mut self.stderr));
+        };
+        let _ = tokio::time::timeout(drain_within.min(Duration::from_secs(2)), drain).await;
+        let stderr_tail = {
+            let tail = self.tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::task::without_nul(String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned())
-        });
+        };
         match status {
             Ok(status) if status.success() => ProgramEnding::Succeeded,
             Ok(status) if status.code() == Some(EXIT_NOT_READY) => ProgramEnding::NotReady(
@@ -227,14 +249,19 @@ impl Running {
 }
 
 /// Passes a program's standard error on, keeping its last bytes in `tail` as they are passed.
-fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redaction) {
+/// Records into `tail` before forwarding to stderr so a blocked log consumer cannot drop the tail
+/// or stall Tokio worker threads.
+async fn keep_tail(stderr: Receiver, tail: Tail, redaction: &Redaction) {
     pass_on(stderr, redaction, |bytes| {
-        write_to(std::io::stderr(), bytes);
-        let mut tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        tail.extend(bytes);
-        let over = tail.len().saturating_sub(STDERR_TAIL);
-        tail.drain(..over);
-    });
+        {
+            let mut tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            tail.extend(&bytes);
+            let over = tail.len().saturating_sub(STDERR_TAIL);
+            tail.drain(..over);
+        }
+        write_to_stream(OutputStream::Stderr, bytes)
+    })
+    .await;
 }
 
 /// Reads one of a program's streams to its end and hands what may be shown to `pass`. With
@@ -242,38 +269,57 @@ fn keep_tail(stderr: std::process::ChildStderr, tail: &Tail, redaction: &Redacti
 /// nothing past it sees a secret; a longer line's last bytes that could begin a secret wait for its
 /// next piece. Without, it passes what it reads at once, as a partial line such as a progress bar
 /// needs.
-fn pass_on(stream: impl Read, redaction: &Redaction, mut pass: impl FnMut(&[u8])) {
+async fn pass_on<Fut: std::future::Future<Output = ()>>(
+    mut stream: impl AsyncRead + Unpin,
+    redaction: &Redaction,
+    mut pass: impl FnMut(Vec<u8>) -> Fut,
+) {
     if redaction.hides_nothing() {
-        let mut stream = stream;
         let mut buffer = [0_u8; 8192];
         loop {
-            match stream.read(&mut buffer) {
+            match stream.read(&mut buffer).await {
                 Ok(0) => break,
-                Ok(read) => pass(&buffer[..read]),
+                Ok(read) => pass(buffer[..read].to_vec()).await,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
         return;
     }
-    let mut reader = std::io::BufReader::new(stream);
+    let mut reader = BufReader::new(stream);
     let mut text = Vec::new();
     // Always read more than `overlap` bytes per piece so even a secret longer than `LONGEST_LINE`
     // makes forward progress.
     let piece = LONGEST_LINE.max(u64::try_from(redaction.overlap().saturating_add(1)).unwrap_or(u64::MAX));
     loop {
-        let read = (&mut reader).take(piece).read_until(b'\n', &mut text);
+        let read = (&mut reader).take(piece).read_until(b'\n', &mut text).await;
         let at_end = matches!(read, Ok(0) | Err(_));
         let keep = if at_end || text.ends_with(b"\n") { 0 } else { redaction.overlap() };
         let (hidden, rest) = redaction.hide_secrets(&text, keep);
         if !hidden.is_empty() {
-            pass(&hidden);
+            pass(hidden).await;
         }
         if at_end {
             break;
         }
         text = rest;
     }
+}
+
+#[derive(Clone, Copy)]
+enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// Writes to this process's own stream off the Tokio worker threads so a full or stalled log pipe
+/// never blocks the child's socket loop (`ToChild::Cancel` / `program_grace`).
+async fn write_to_stream(stream: OutputStream, bytes: Vec<u8>) {
+    let _ = tokio::task::spawn_blocking(move || match stream {
+        OutputStream::Stdout => write_to(std::io::stdout(), &bytes),
+        OutputStream::Stderr => write_to(std::io::stderr(), &bytes),
+    })
+    .await;
 }
 
 /// Writes to this process's own stream at once, a partial line included.
@@ -304,7 +350,7 @@ fn step_spawner() -> &'static Spawner {
 /// standard output and error are redacted.
 pub(crate) async fn run_step(
     run: &Run,
-    spec: ProgramSpec,
+    mut spec: ProgramSpec,
     env: &ProgramEnv,
     time_to_stop: impl Fn() -> Duration,
     own_process_group: bool,
@@ -313,7 +359,7 @@ pub(crate) async fn run_step(
         return fail(format!("{} was not started: the run was asked to stop", spec.program));
     }
     let redaction = Redaction::of(&spec, env);
-    match run_started_step(run, &spec, env, redaction, time_to_stop, own_process_group).await? {
+    match run_started_step(run, &mut spec, env, redaction, time_to_stop, own_process_group).await? {
         ProgramEnding::Succeeded => Ok(()),
         ProgramEnding::NotReady(reason) => Err(TaskError(TaskEnding::NotReady(reason))),
         ProgramEnding::Skip(reason) => Err(TaskError(TaskEnding::Skip(reason))),
@@ -341,13 +387,15 @@ fn program_grace(worker_grace: Duration) -> Duration {
 
 async fn run_started_step(
     run: &Run,
-    spec: &ProgramSpec,
+    spec: &mut ProgramSpec,
     env: &ProgramEnv,
     redaction: Redaction,
     time_to_stop: impl Fn() -> Duration,
     own_process_group: bool,
 ) -> Result<ProgramEnding, TaskError> {
-    let mut running = match start(command(spec, env, run), redaction, spec.stdin().to_owned()).await {
+    let cmd = command(spec, env, run);
+    let stdin = spec.take_stdin();
+    let mut running = match start(cmd, redaction, stdin).await {
         Ok(running) => running,
         Err(error) => return Err(not_started(spec, env, &error)),
     };
@@ -427,14 +475,18 @@ fn not_started(spec: &ProgramSpec, env: &ProgramEnv, error: &std::io::Error) -> 
 mod tests {
     use super::*;
 
-    fn shown(text: &[u8], redaction: &Redaction) -> Vec<u8> {
+    async fn shown(text: &[u8], redaction: &Redaction) -> Vec<u8> {
         let mut shown = Vec::new();
-        pass_on(text, redaction, |bytes| shown.extend_from_slice(bytes));
+        pass_on(text, redaction, |bytes| {
+            shown.extend_from_slice(&bytes);
+            std::future::ready(())
+        })
+        .await;
         shown
     }
 
-    #[test]
-    fn a_secret_across_a_piece_boundary_of_a_long_line_is_hidden() {
+    #[tokio::test]
+    async fn a_secret_across_a_piece_boundary_of_a_long_line_is_hidden() {
         let secret = b"s3cret-value".to_vec();
         let redaction = Redaction { secrets: vec![secret.clone()] };
         let before = usize::try_from(LONGEST_LINE).unwrap() - 5;
@@ -442,22 +494,22 @@ mod tests {
         line.extend_from_slice(&secret);
         line.extend_from_slice(b"yyy\n");
 
-        let shown = shown(&line, &redaction);
+        let shown = shown(&line, &redaction).await;
 
         let (start, end) = shown.split_at(before);
         assert!(start.iter().all(|byte| *byte == b'x'));
         assert_eq!(String::from_utf8_lossy(end), "[redacted]yyy\n");
     }
 
-    #[test]
-    fn a_secret_longer_than_longest_line_makes_progress_and_is_hidden() {
+    #[tokio::test]
+    async fn a_secret_longer_than_longest_line_makes_progress_and_is_hidden() {
         let secret = vec![b'S'; usize::try_from(LONGEST_LINE).unwrap() + 128];
         let redaction = Redaction { secrets: vec![secret.clone()] };
         let mut line = b"before ".to_vec();
         line.extend_from_slice(&secret);
         line.extend_from_slice(b" after\n");
 
-        let shown = shown(&line, &redaction);
+        let shown = shown(&line, &redaction).await;
 
         assert_eq!(String::from_utf8_lossy(&shown), "before [redacted] after\n");
     }

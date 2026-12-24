@@ -19,7 +19,7 @@ fn decide_pure_uses_passed_now_for_not_ready_and_call_ended_at() {
         &limits,
         0,
         None,
-        CallEnding::Ended(ChildEnding::NotReady("feed delayed".into())),
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::NotReady("feed delayed".into()))),
         Vec::new(),
         fixed_start,
         NotReadyRule::default(),
@@ -36,7 +36,7 @@ fn at_utc(hour: i8, minute: i8) -> Timestamp {
 fn not_ready_with(rule: NotReadyRule, started_at: Timestamp, now: Timestamp) -> Decision {
     let env = DecisionEnv { worker: "w-1", build: "test@1", zone: &UTC, now };
     let limits = limits_with(3, &[Failure::Error]);
-    let ending = CallEnding::Ended(ChildEnding::NotReady("file not posted".into()));
+    let ending = CallEnding::Ended(ChildEnding::Task(TaskEnding::NotReady("file not posted".into())));
     decide_pure(env, &limits, 0, None, ending, vec!["w".into()], started_at, rule)
 }
 
@@ -131,7 +131,7 @@ fn output_and_skip_end_the_run_and_preserve_warnings() {
         &limits,
         0,
         None,
-        CallEnding::Ended(ChildEnding::Skip("nothing to do".into())),
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::Skip("nothing to do".into()))),
         vec!["w".into()],
         started,
         NotReadyRule::default(),
@@ -170,7 +170,11 @@ fn retry_matrix_respects_failure_kind_and_remaining_attempts() {
     let all_kinds = [Failure::Error, Failure::Crash, Failure::Timeout];
 
     let cases: [Case; 3] = [
-        (Failure::Error, || CallEnding::Ended(ChildEnding::Error("boom".into())), FailedBecause::Error),
+        (
+            Failure::Error,
+            || CallEnding::Ended(ChildEnding::Task(TaskEnding::Error("boom".into()))),
+            FailedBecause::Error,
+        ),
         (Failure::Crash, || CallEnding::Crashed { code: None, signal: Some(9) }, FailedBecause::Crash),
         (Failure::Timeout, || CallEnding::TimedOut, FailedBecause::Timeout),
     ];
@@ -206,10 +210,10 @@ fn non_retryable_endings_fail_immediately_even_with_retries_configured() {
     let started = Timestamp::now();
 
     for (ending, expected) in [
-        (CallEnding::Ended(ChildEnding::Fail("no retry".into())), FailedBecause::TaskFailed),
+        (CallEnding::Ended(ChildEnding::Task(TaskEnding::Fail("no retry".into()))), FailedBecause::TaskFailed),
         (CallEnding::Ended(ChildEnding::Panic("panic".into())), FailedBecause::Panic),
         (CallEnding::Ended(ChildEnding::OutputTooLarge(99_999)), FailedBecause::OutputTooLarge),
-        (CallEnding::Ended(ChildEnding::BadInput("bad".into())), FailedBecause::BadInput),
+        (CallEnding::Ended(ChildEnding::Task(TaskEnding::BadInput("bad".into()))), FailedBecause::BadInput),
     ] {
         let decision = decide_pure(env(), &limits, 0, None, ending, vec![], started, NotReadyRule::default());
         let Decision::End(end) = decision else { panic!("{expected:?}: expected End, got {decision:?}") };
@@ -228,12 +232,12 @@ fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_f
         &limits,
         0,
         None,
-        CallEnding::Ended(ChildEnding::ProgramFailed {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::ProgramFailed {
             message: "my-tool exited with status 2".into(),
             code: Some(2),
             signal: None,
             stderr_tail: "err".into(),
-        }),
+        })),
         vec![],
         started,
         NotReadyRule::default(),
@@ -246,12 +250,12 @@ fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_f
         &limits,
         1,
         None,
-        CallEnding::Ended(ChildEnding::ProgramFailed {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::ProgramFailed {
             message: "my-tool exited with status 2".into(),
             code: Some(2),
             signal: None,
             stderr_tail: "tail".into(),
-        }),
+        })),
         vec![],
         started,
         NotReadyRule::default(),
@@ -266,12 +270,12 @@ fn program_failed_distinguishes_exit_code_and_signal_and_keeps_stderr_on_final_f
         &limits,
         1,
         None,
-        CallEnding::Ended(ChildEnding::ProgramFailed {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::ProgramFailed {
             message: "my-tool was killed by signal 15".into(),
             code: None,
             signal: Some(15),
             stderr_tail: "sig".into(),
-        }),
+        })),
         vec![],
         started,
         NotReadyRule::default(),

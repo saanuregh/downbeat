@@ -22,7 +22,7 @@ use crate::rpc::types::{PauseKind, QueuedBecause, RunStatus, StartedBy};
 use crate::starting::turn_key;
 use crate::store::claim::Counts;
 use crate::store::runs::{NewRun, Place};
-use crate::task::{Run, RunLink};
+use crate::task::{Run, RunLink, TaskEnding};
 use crate::testing::record::followers;
 use crate::testing::test_run::Records;
 use crate::worker::{
@@ -110,7 +110,7 @@ impl Simulator {
         for flight in ready {
             let run_idx = flight.run_index;
             let Some(task) = self.registry.task(&self.runs[run_idx].task) else { continue };
-            let not_ready = if matches!(flight.ending, CallEnding::Ended(ChildEnding::NotReady(_))) {
+            let not_ready = if matches!(flight.ending, CallEnding::Ended(ChildEnding::Task(TaskEnding::NotReady(_)))) {
                 match self.not_ready_rule(run_idx, task) {
                     Ok(rule) => rule,
                     Err(error) => {
@@ -164,7 +164,7 @@ impl Simulator {
             }
             let has_checkpoint = !run.checkpoints.is_empty();
             let stopped_with = match &flight.ending {
-                CallEnding::Ended(ChildEnding::Error(error)) if ends_itself => Some(error.clone()),
+                CallEnding::Ended(ChildEnding::Task(TaskEnding::Error(error))) if ends_itself => Some(error.clone()),
                 _ => None,
             };
             flight.ending = CallEnding::Interrupted { has_checkpoint, stopped_with };

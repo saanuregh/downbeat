@@ -9,9 +9,9 @@ use serde_json::Value;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
-use super::call::{self, CallEnding, Unfinished, in_worker};
-use super::lease::{Lease, StopReason};
-use super::{DbClock, Decision, WorkerContext};
+use super::call::{CallEnding, Unfinished, in_worker};
+use super::lease::StopReason;
+use super::{Decision, RunCtx, WorkerContext};
 use crate::child_process::protocol::ChildEnding;
 use crate::conditions::{self, Fate, NotReadyRule};
 use crate::reasons;
@@ -21,38 +21,36 @@ use crate::store::claim::{Counts, Requeue};
 use crate::store::ending::Ending;
 use crate::store::runs::{self, Call, RunRow};
 use crate::store::{ANSWER_WITHIN, answered};
-use crate::task::{Failure, Limits};
+use crate::task::{Failure, Limits, TaskEnding};
 use crate::zone::IanaZone;
 
 /// Turns how a call ended, and what it warned about, into what to record. The warnings are kept
 /// only when the call ends the run: a call that is tried again starts without them. A not-ready
 /// call is judged by the task's `ready_by` for the run's date and `input`, which is not read when
-/// the run or its chain (`chain_ignores_conditions`) ignores conditions.
-#[expect(clippy::too_many_arguments, reason = "the call's facts, each from a different step of the drive")]
+/// the run or its chain ignores conditions.
 pub(super) async fn decide(
-    context: &WorkerContext,
-    run: &RunRow,
-    chain_ignores_conditions: bool,
-    task: &RegisteredTask,
+    ctx: &mut RunCtx<'_>,
     input: Value,
     mut ending: CallEnding,
     mut warnings: Vec<String>,
     started_at: Timestamp,
     now: Timestamp,
-    lease: &mut Lease,
-    clock: DbClock,
 ) -> Decision {
     let mut not_ready = NotReadyRule::default();
-    if matches!(ending, CallEnding::Ended(ChildEnding::NotReady(_))) {
-        let ignores_conditions = run.ignore_conditions || chain_ignores_conditions;
-        let failed = |error: &str| CallFacts::new(context, task, run, started_at, clock.now()).date_rule_failed(error);
-        match not_ready_rule(context, run, ignores_conditions, task, input, lease).await {
+    if matches!(ending, CallEnding::Ended(ChildEnding::Task(TaskEnding::NotReady(_)))) {
+        match not_ready_rule(ctx, input).await {
             Ok(Ok(rule)) => not_ready = rule,
-            Ok(Err(error)) | Err(Unfinished::Panicked(error)) => return failed(&error),
-            Err(Unfinished::TimedOut) => return failed("its ready_by function took longer than the task's timeout"),
+            Ok(Err(error)) | Err(Unfinished::Panicked(error)) => {
+                return ctx.facts(started_at, ctx.now()).date_rule_failed(&error);
+            }
+            Err(Unfinished::TimedOut) => {
+                return ctx
+                    .facts(started_at, ctx.now())
+                    .date_rule_failed("its ready_by function took longer than the task's timeout");
+            }
             Err(Unfinished::Stopped(reason)) => ending = CallEnding::Stopped(reason),
             Err(Unfinished::Shutdown) => {
-                ending = CallEnding::Interrupted { has_checkpoint: run.checkpoint.is_some(), stopped_with: None };
+                ending = CallEnding::Interrupted { has_checkpoint: ctx.has_checkpoint, stopped_with: None };
             }
         }
         // A stop decides the ending, so the call's warnings go with its own.
@@ -61,16 +59,16 @@ pub(super) async fn decide(
         }
     }
     if matches!(ending, CallEnding::Stopped(StopReason::Unreachable)) {
-        return unreachable(context, run);
+        return unreachable(ctx.worker, ctx.run);
     }
-    let env = DecisionEnv { worker: &context.id, build: &context.build, zone: &context.registry.zone, now };
-    let limits = &task.spec.limits;
+    let env = DecisionEnv { worker: &ctx.worker.id, build: &ctx.worker.build, zone: &ctx.worker.registry.zone, now };
+    let limits = &ctx.task.spec.limits;
     let mut decision =
-        decide_pure(env, limits, run.failures, run.timeout_override(), ending, warnings, started_at, not_ready);
+        decide_pure(env, limits, ctx.run.failures, ctx.run.timeout_override(), ending, warnings, started_at, not_ready);
     if let Decision::Requeue(requeue) = &mut decision
         && requeue.park
     {
-        requeue.claimed_run_at = Some(run.run_at);
+        requeue.claimed_run_at = Some(ctx.run.run_at);
     }
     decision
 }
@@ -81,17 +79,11 @@ const READY_BY_AFTER_STOP: Duration = Duration::from_secs(2);
 
 /// The [`NotReadyRule`] of a call that was not ready. The task's `ready_by` is product code, asked on
 /// a blocking thread under the run's timeout, its lease and the worker's shutdown.
-async fn not_ready_rule(
-    context: &WorkerContext,
-    run: &RunRow,
-    ignores_conditions: bool,
-    task: &RegisteredTask,
-    input: Value,
-    lease: &mut Lease,
-) -> Result<Result<NotReadyRule, String>, Unfinished> {
-    let deadline = call::Limits::of(run, task, &context.registry).deadline;
-    let what = format!("asking when a run of {} must be ready", run.task_name);
-    let (registry, run) = (Arc::clone(&context.registry), run.clone());
+async fn not_ready_rule(ctx: &mut RunCtx<'_>, input: Value) -> Result<Result<NotReadyRule, String>, Unfinished> {
+    let deadline = ctx.limits().deadline;
+    let what = format!("asking when a run of {} must be ready", ctx.run.task_name);
+    let ignores_conditions = ctx.ignores_conditions();
+    let (registry, run) = (Arc::clone(&ctx.worker.registry), ctx.run.clone());
     let asking = move || {
         let task = registry.task(&run.task_name).expect("the task this run is of");
         let hash = run.input_hash.as_deref();
@@ -100,11 +92,11 @@ async fn not_ready_rule(
     };
     let stopped = CancellationToken::new();
     let stopping = async {
-        context.shutdown.stop_running.cancelled().await;
+        ctx.worker.shutdown.stop_running.cancelled().await;
         tokio::time::sleep(READY_BY_AFTER_STOP).await;
     };
     tokio::select! {
-        asked = in_worker(&what, lease, deadline, &stopped, asking) => asked,
+        asked = in_worker(&what, ctx.lease, deadline, &stopped, asking) => asked,
         () = stopping => Err(Unfinished::Shutdown),
     }
 }
@@ -173,18 +165,18 @@ pub(crate) fn decide_pure(
             ending.output = Some(output);
             Decision::End(ending)
         }
-        CallEnding::Ended(ChildEnding::Skip(reason)) => Decision::End(
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::Skip(reason))) => Decision::End(
             Ending::skipped(SkippedBecause::TaskSkipped, reasons::task_skipped(&reason))
                 .with_call(Some(facts.call(CallEnded::Skipped))),
         ),
-        CallEnding::Ended(ChildEnding::NotReady(reason)) => facts.not_ready(reason, not_ready),
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::NotReady(reason))) => facts.not_ready(reason, not_ready),
         // An error after the worker asked the run to stop never gets here: the stop
         // decides, so this is an error the function returned on its own.
-        CallEnding::Ended(ChildEnding::Error(error)) => {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::Error(error))) => {
             let reason = reasons::failed(&error, facts.attempt, limits.tries());
             facts.fail_or_retry(Failure::Error, FailedBecause::Error, reason, error)
         }
-        CallEnding::Ended(ChildEnding::Fail(reason)) => {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::Fail(reason))) => {
             facts.fail(FailedBecause::TaskFailed, reasons::task_failed(&reason), Some(reason))
         }
         CallEnding::Ended(ChildEnding::Panic(message)) => {
@@ -193,10 +185,10 @@ pub(crate) fn decide_pure(
         CallEnding::Ended(ChildEnding::OutputTooLarge(bytes)) => {
             facts.fail(FailedBecause::OutputTooLarge, reasons::output_too_large(bytes), None)
         }
-        CallEnding::Ended(ChildEnding::BadInput(error)) => {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::BadInput(error))) => {
             facts.fail(FailedBecause::BadInput, reasons::bad_input(&error), Some(error))
         }
-        CallEnding::Ended(ChildEnding::ProgramFailed { message, code, signal, stderr_tail }) => {
+        CallEnding::Ended(ChildEnding::Task(TaskEnding::ProgramFailed { message, code, signal, stderr_tail })) => {
             facts.program_failed(&message, code, signal, &stderr_tail)
         }
         CallEnding::Crashed { code, signal } => {

@@ -8,6 +8,8 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
+use crate::task::TaskEnding;
+
 /// The largest message either side accepts: inputs and outputs are capped well below this.
 const MAX_MESSAGE: u32 = 4 * 1024 * 1024;
 
@@ -67,25 +69,11 @@ pub(crate) enum FromChild {
 #[serde(tag = "ended", content = "detail", rename_all = "snake_case")]
 pub(crate) enum ChildEnding {
     Output(Value),
-    Skip(String),
-    NotReady(String),
-    /// `fail_without_retry(…)`: never tried again.
-    Fail(String),
-    Error(String),
+    /// A non-output ending returned by the task function (`TaskError`).
+    Task(TaskEnding),
     Panic(String),
     /// The output, in bytes, was over the limit.
     OutputTooLarge(usize),
-    /// The input did not decode into the task's type.
-    BadInput(String),
-    /// A program step exited with a failure status, naming the program and keeping the end of its
-    /// standard error.
-    ProgramFailed {
-        #[serde(default)]
-        message: String,
-        code: Option<i32>,
-        signal: Option<i32>,
-        stderr_tail: String,
-    },
 }
 
 impl ChildEnding {
@@ -93,16 +81,7 @@ impl ChildEnding {
     /// an error, or a program step's failure, which then reads as the stop. `fail_without_retry(…)`,
     /// a panic and a too-large output are the function's own doing.
     pub(crate) fn may_be_the_stop(&self) -> bool {
-        match self {
-            ChildEnding::Error(_) | ChildEnding::ProgramFailed { .. } => true,
-            ChildEnding::Output(_)
-            | ChildEnding::Skip(_)
-            | ChildEnding::NotReady(_)
-            | ChildEnding::Fail(_)
-            | ChildEnding::Panic(_)
-            | ChildEnding::OutputTooLarge(_)
-            | ChildEnding::BadInput(_) => false,
-        }
+        matches!(self, ChildEnding::Task(ending) if ending.may_be_the_stop())
     }
 }
 

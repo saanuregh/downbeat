@@ -124,24 +124,27 @@ pub(crate) async fn prepared(
 }
 
 /// What recording a function start found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FunctionStart {
     Started,
     /// Another run holds this run's turn, or has a try of its task with its input running; it goes
     /// back to the queue.
     TurnTaken,
+    /// Someone asked for the run to be cancelled before the function started; their name.
+    CancelRequested(String),
     /// The worker no longer holds the run.
     Lost,
 }
 
-/// Records that the function is being called. On a run's first call this takes its turn; every
-/// call holds its task and input's one running try (`run_try`) until the run is requeued or ends.
+/// Records that the function is being called, unless someone asked for the run to be cancelled. On
+/// a run's first call this takes its turn; every call holds its task and input's one running try
+/// (`run_try`) until the run is requeued or ends.
 pub(crate) async fn function_started(pool: &PgPool, held: Held, lease: Duration) -> sqlx::Result<FunctionStart> {
     let result = sqlx::query(
         "UPDATE downbeat.run
             SET function_started_at = now(), calls = calls + 1, lease_expires_at = now() + $3,
                 started_at = COALESCE(started_at, now())
-          WHERE run_id = $1 AND fence = $2",
+          WHERE run_id = $1 AND fence = $2 AND cancel_requested_by IS NULL",
     )
     .bind(held.run_id)
     .bind(held.fence)
@@ -150,12 +153,26 @@ pub(crate) async fn function_started(pool: &PgPool, held: Held, lease: Duration)
     .await;
     match result {
         Ok(done) if done.rows_affected() == 1 => Ok(FunctionStart::Started),
-        Ok(_) => Ok(FunctionStart::Lost),
+        Ok(_) => Ok(match cancel_requested(pool, held).await? {
+            Some(by) => FunctionStart::CancelRequested(by),
+            None => FunctionStart::Lost,
+        }),
         Err(sqlx::Error::Database(error)) if matches!(error.constraint(), Some("run_turn" | "run_try")) => {
             Ok(FunctionStart::TurnTaken)
         }
         Err(error) => Err(error),
     }
+}
+
+/// Who asked for this held run to be cancelled, if anyone and the fence still matches.
+async fn cancel_requested(pool: &PgPool, held: Held) -> sqlx::Result<Option<String>> {
+    let cancel: Option<Option<String>> =
+        sqlx::query_scalar("SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2")
+            .bind(held.run_id)
+            .bind(held.fence)
+            .fetch_optional(pool)
+            .await?;
+    Ok(cancel.flatten())
 }
 
 /// Extends the lease, saves progress, and reads who asked for a cancel, if anyone. `None` means the
@@ -261,15 +278,9 @@ pub(crate) async fn requeue(pool: &PgPool, held: Held, requeue: &Requeue) -> sql
     if requeue_in(pool, held, requeue).await? {
         return Ok(Requeued::Queued);
     }
-    let cancel: Option<Option<String>> =
-        sqlx::query_scalar("SELECT cancel_requested_by FROM downbeat.run WHERE run_id = $1 AND fence = $2")
-            .bind(held.run_id)
-            .bind(held.fence)
-            .fetch_optional(pool)
-            .await?;
-    Ok(match cancel {
-        Some(Some(by)) => Requeued::CancelRequested(by),
-        _ => Requeued::Lost,
+    Ok(match cancel_requested(pool, held).await? {
+        Some(by) => Requeued::CancelRequested(by),
+        None => Requeued::Lost,
     })
 }
 

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use crate::rpc::types::{FailedBecause, QueuedBecause, SkippedBecause};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause};
 use jiff::Timestamp;
 use sqlx::PgPool;
 use tokio::time::Instant;
@@ -33,11 +33,11 @@ use crate::store::{ANSWER_WITHIN, LEASE_ANSWER_WITHIN, answered, workers};
 pub(crate) use build_id::build_id;
 #[cfg(feature = "testing")]
 pub(crate) use call::{CallEnding, outlives_a_shutdown};
-use child_handle::ChildHandle;
+use child_handle::{ChildHandle, ChildLaunch};
 use decide::{CallFacts, decide, unreachable};
 #[cfg(feature = "testing")]
 pub(crate) use decide::{DecisionEnv, decide_fate, decide_pure, decide_ready_by_failed};
-use lease::Lease;
+use lease::{Lease, StopReason};
 pub(crate) use prepare::StoreHistory;
 
 /// The two phases of stopping: first no new claims, then stop what is running.
@@ -56,9 +56,44 @@ pub(crate) struct WorkerContext {
     pub(crate) id: String,
     pub(crate) build: String,
     pub(crate) spawner: Spawner,
+    child_launch: ChildLaunch,
     pub(crate) shutdown: Shutdown,
     pub(crate) reporting_unreachable: Arc<AtomicBool>,
     tasks: Vec<String>,
+}
+
+/// Per-run context shared across preparation, child execution, and decision evaluation.
+struct RunCtx<'a> {
+    worker: &'a WorkerContext,
+    run: &'a mut RunRow,
+    chain_ignores_conditions: bool,
+    task: &'a RegisteredTask,
+    lease: &'a mut Lease,
+    clock: DbClock,
+    /// True once the run started with a checkpoint or stored a new checkpoint during this call.
+    has_checkpoint: bool,
+}
+
+impl RunCtx<'_> {
+    fn held(&self) -> Held {
+        Held { run_id: self.run.run_id, fence: self.run.fence }
+    }
+
+    fn ignores_conditions(&self) -> bool {
+        self.run.ignore_conditions || self.chain_ignores_conditions
+    }
+
+    fn limits(&self) -> call::Limits {
+        call::Limits::of(self.run, self.task, &self.worker.registry)
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    fn facts(&self, started_at: Timestamp, now: Timestamp) -> CallFacts<'_> {
+        CallFacts::new(self.worker, self.task, self.run, started_at, now)
+    }
 }
 
 /// What to record about a run once its turn with this worker is over.
@@ -87,10 +122,10 @@ impl Decision {
     }
 
     #[allow(clippy::needless_pass_by_value)] // Used as `map_err(Decision::database)`.
-    fn database(error: sqlx::Error) -> Decision {
+    fn database(error: sqlx::Error) -> Box<Decision> {
         tracing::error!(%error, "a database error before a run's function was called; putting the run back");
         let reason = format!("a database error stopped the run before its function was called ({error})");
-        Decision::put_back(Duration::from_secs(5), &reason)
+        Box::new(Decision::put_back(Duration::from_secs(5), &reason))
     }
 }
 
@@ -104,12 +139,13 @@ pub(crate) async fn serve(
     shutdown: Shutdown,
 ) -> sqlx::Result<()> {
     let context = Arc::new(WorkerContext {
-        pool: pool.clone(),
+        pool,
         leases,
         tasks: registry.task_names(),
         id: worker_id(),
         build: build_id(),
         spawner: Spawner::new(),
+        child_launch: ChildLaunch::capture(),
         shutdown: shutdown.clone(),
         reporting_unreachable: Arc::new(AtomicBool::new(false)),
         registry,
@@ -136,10 +172,17 @@ pub(crate) async fn serve(
     }
 
     shutdown.stop_claiming.cancelled().await;
+    let stop_began = Instant::now();
     let settings = &context.registry.settings;
     tracing::info!(worker = %context.id, "stopping: no new claims; waiting for running functions");
-    let drained = tokio::time::timeout(settings.drain(), async { while slots.join_next().await.is_some() {} }).await;
-    if drained.is_err() {
+    let drained = tokio::time::timeout(settings.drain(), async {
+        tokio::select! {
+            () = async { while slots.join_next().await.is_some() {} } => true,
+            () = shutdown.stop_running.cancelled() => false,
+        }
+    })
+    .await;
+    if !matches!(drained, Ok(true)) {
         shutdown.stop_running.cancel();
         let _ = tokio::time::timeout(settings.time_to_stop + Settings::RELEASE_TIME, async {
             while slots.join_next().await.is_some() {}
@@ -150,7 +193,15 @@ pub(crate) async fn serve(
     // lease lapses, and the reaper takes its run back.
     slots.shutdown().await;
     refresher.abort();
-    answered(LEASE_ANSWER_WITHIN, workers::remove(&pool, &context.id)).await?;
+    // Bounded removal on the dedicated lease pool so a transient DB outage at shutdown never adds
+    // 10 s past `shutdown_within` or turns a clean shutdown into a non-zero exit code.
+    let remove_within = settings
+        .shutdown_within
+        .saturating_sub(stop_began.elapsed())
+        .clamp(Duration::from_millis(500), Duration::from_secs(2));
+    if let Err(error) = answered(remove_within, workers::remove(&context.leases, &context.id)).await {
+        tracing::warn!(%error, worker = %context.id, "removing worker row on shutdown failed");
+    }
     tracing::info!(worker = %context.id, "worker stopped");
     Ok(())
 }
@@ -283,7 +334,19 @@ async fn execute(context: &WorkerContext, claim: Claim) {
         Some(task) if !task.can_run(run.dry_run) => {
             Decision::End(Ending::failed(FailedBecause::BadInput, reasons::cannot_dry_run(task.spec.name)))
         }
-        Some(task) => drive(context, &mut run, chain_ignores_conditions, task, &mut lease, clock).await,
+        Some(task) => {
+            let has_checkpoint = run.checkpoint.is_some();
+            let mut ctx = RunCtx {
+                worker: context,
+                run: &mut run,
+                chain_ignores_conditions,
+                task,
+                lease: &mut lease,
+                clock,
+                has_checkpoint,
+            };
+            drive(&mut ctx).await
+        }
         None => Decision::child_failed("this worker's build does not have the task"),
     };
     record::record(context, &run, decision, &mut lease).await;
@@ -291,72 +354,82 @@ async fn execute(context: &WorkerContext, claim: Claim) {
 
 /// Prepares the run if it has not begun, takes its turn, calls the function and decides. A
 /// function is called in a new child, started once the run is prepared, so a run that a condition
-/// stops never starts one; the child is killed when the call ends. `chain_ignores_conditions`
-/// says the run's chain was started with `ignore_conditions`.
-async fn drive(
-    context: &WorkerContext,
-    run: &mut RunRow,
-    chain_ignores_conditions: bool,
-    task: &RegisteredTask,
-    lease: &mut Lease,
-    clock: DbClock,
-) -> Decision {
-    let input = if run.has_begun() {
-        let input = run.input.clone().unwrap_or(serde_json::Value::Null);
-        if let Err(decision) =
-            prepare::check_latest_start_again(context, run, chain_ignores_conditions, task, &input, lease, clock).await
-        {
-            return decision;
+/// stops never starts one; the child is killed when the call ends.
+async fn drive(ctx: &mut RunCtx<'_>) -> Decision {
+    let input = if ctx.run.has_begun() {
+        let input = ctx.run.input.clone().unwrap_or(serde_json::Value::Null);
+        if let Err(decision) = prepare::check_latest_start_again(ctx, &input).await {
+            return *decision;
         }
         input
     } else {
-        match prepare::prepare(context, run, chain_ignores_conditions, task, lease, clock).await {
+        match prepare::prepare(ctx).await {
             Ok(input) => input,
-            Err(decision) => return decision,
+            Err(decision) => return *decision,
         }
     };
 
     // The child is started before the turn, so a child that fails to start never leaves a run that
     // holds its turn without having been called. A cancel, a lost lease or a shutdown ends the wait
     // for it, so a run stopped meanwhile is never called.
-    let starting = ChildHandle::start(&context.spawner, context.registry.settings.child_ready_within);
-    let started_at = clock.now();
-    let mut child = match call::watched(lease, None, &context.shutdown.stop_running, starting).await {
+    let starting = ChildHandle::start(
+        &ctx.worker.spawner,
+        &ctx.worker.child_launch,
+        ctx.worker.registry.settings.child_ready_within,
+    );
+    let started_at = ctx.now();
+    let mut child = match call::watched(ctx.lease, None, &ctx.worker.shutdown.stop_running, starting).await {
         Ok(Ok(child)) => child,
         Ok(Err(error)) => {
             return Decision::child_failed(&format!("the worker could not start a child process ({error})"));
         }
         Err(unfinished) => {
-            let facts = CallFacts::new(context, task, run, started_at, clock.now());
-            return prepare::cut_short(context, run, &facts, unfinished);
+            let facts = ctx.facts(started_at, ctx.now());
+            return prepare::cut_short(ctx, &facts, unfinished);
         }
     };
 
-    // A run that lost its turn drops its unused child here, which kills it.
-    if let Err(decision) = take_turn(context, run, task).await {
-        return decision;
+    // A run that lost its turn or was cancelled drops its unused child here, which kills it.
+    if let Err(decision) = take_turn(ctx).await {
+        return *decision;
     }
 
-    let started_at = clock.now();
-    let (outcome, warnings) = call::function(context, &mut child, run, task, input.clone(), lease).await;
+    let started_at = ctx.now();
+    let (outcome, warnings) = call::function(ctx, &mut child, input.clone()).await;
     // Tear down the child before `decide` (which may run a `ready_by` rule), so it holds no
     // memory or downstream pools while the decision runs.
     drop(child);
-    let ended_at = clock.now();
-    decide(context, run, chain_ignores_conditions, task, input, outcome, warnings, started_at, ended_at, lease, clock)
-        .await
+    let ended_at = ctx.now();
+    decide(ctx, input, outcome, warnings, started_at, ended_at).await
 }
 
 /// Records the function's start, which takes the run's turn: what to record instead when it
-/// cannot.
-#[allow(clippy::result_large_err)] // As for `prepare`.
-async fn take_turn(context: &WorkerContext, run: &RunRow, task: &RegisteredTask) -> Result<(), Decision> {
-    let held = Held { run_id: run.run_id, fence: run.fence };
-    let starting = claim::function_started(&context.pool, held, context.registry.settings.lease);
+/// cannot. Checks lease stop, worker shutdown, and `cancel_requested_by IS NULL` so a cancelled
+/// run never increments `calls` or starts its function.
+async fn take_turn(ctx: &RunCtx<'_>) -> Result<(), Box<Decision>> {
+    if let Some(reason) = ctx.lease.stop.borrow().clone() {
+        return Err(Box::new(match reason {
+            StopReason::CancelRequested(by) => {
+                Decision::End(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by)))
+            }
+            StopReason::Unreachable => unreachable(ctx.worker, ctx.run),
+            StopReason::Lost => Decision::Nothing,
+        }));
+    }
+    if ctx.worker.shutdown.stop_running.is_cancelled() {
+        return Err(Box::new(Decision::put_back(
+            Duration::ZERO,
+            "the worker shut down before the run's function was called",
+        )));
+    }
+    let starting = claim::function_started(&ctx.worker.pool, ctx.held(), ctx.worker.registry.settings.lease);
     match answered(ANSWER_WITHIN, starting).await {
         Ok(FunctionStart::Started) => Ok(()),
-        Ok(FunctionStart::TurnTaken) => Err(waiting_turn(task)),
-        Ok(FunctionStart::Lost) => Err(Decision::Nothing),
+        Ok(FunctionStart::TurnTaken) => Err(Box::new(waiting_turn(ctx.task))),
+        Ok(FunctionStart::CancelRequested(by)) => {
+            Err(Box::new(Decision::End(Ending::new(RunStatus::Cancelled, reasons::cancelled(&by)))))
+        }
+        Ok(FunctionStart::Lost) => Err(Box::new(Decision::Nothing)),
         Err(error) => Err(Decision::database(error)),
     }
 }
