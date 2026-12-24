@@ -44,12 +44,23 @@ pub(crate) async fn schedules(
     date: Option<Date>,
     page: &PageRequest,
 ) -> Result<CalendarPage<ScheduleDay>, Error> {
+    Ok(schedules_with_overrides(ops, date, page).await?.0)
+}
+
+/// As [`schedules`], also returning the override rows already fetched for `date` so the console
+/// board does not re-query `schedule_override`.
+pub(crate) async fn schedules_with_overrides(
+    ops: &Operations,
+    date: Option<Date>,
+    page: &PageRequest,
+) -> Result<(CalendarPage<ScheduleDay>, Vec<crate::rpc::types::OverrideView>), Error> {
     let registry = &ops.registry;
     let cursor = page.cursor.as_deref().map(SchedulesCursor::parse).transpose()?;
     let date = date_of(registry, date, cursor.as_ref().map(|cursor| cursor.date))?;
     let size = page_size(page);
     let names: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
-    let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
+    let override_rows = overrides::rows_in_range(&ops.pool, &names, date, date).await?;
+    let overrides: Vec<ScheduleOverride> = override_rows.iter().cloned().map(ScheduleOverride::from).collect();
     let now = Timestamp::now();
     let ended = ended_early(ops, &overrides, now).await?;
     let mut days = Vec::new();
@@ -79,7 +90,6 @@ pub(crate) async fn schedules(
     let listed = page_of(days, size, |(position, ..)| SchedulesCursor::text(date, position));
 
     let page_names: Vec<&str> = listed.items.iter().map(|(_, schedule, _)| schedule.name.as_str()).collect();
-    let paused = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, page_names.iter().copied()).await?;
     let firing: Vec<(&str, &Fires)> = listed
         .items
         .iter()
@@ -89,12 +99,25 @@ pub(crate) async fn schedules(
         })
         .collect();
     let windows: Vec<Window<'_>> = firing.iter().map(|(name, fires)| (*name, fires.first, fires.last)).collect();
-    let outcomes = outcomes_of(ops, &windows, now).await?;
+    let (paused, outcomes) = tokio::try_join!(
+        async {
+            views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, page_names.iter().copied())
+                .await
+                .map_err(Error::from)
+        },
+        outcomes_of(ops, &windows, now),
+    )?;
     let latest: Vec<OccurrenceKey> = outcomes
         .iter()
         .filter_map(|(name, rows)| Some((name.clone(), rows.iter().map(|row| row.latest).max()?)))
         .collect();
     let became = what_became(ops, &latest).await?;
+    let page_set: HashSet<&str> = page_names.into_iter().collect();
+    let page_overrides = override_rows
+        .into_iter()
+        .filter(|row| page_set.contains(row.schedule.as_str()))
+        .map(crate::operations::overrides::override_view)
+        .collect();
     let items = listed
         .items
         .into_iter()
@@ -115,7 +138,7 @@ pub(crate) async fn schedules(
             }
         })
         .collect();
-    Ok(CalendarPage { date, items, next_cursor: listed.next_cursor })
+    Ok((CalendarPage { date, items, next_cursor: listed.next_cursor }, page_overrides))
 }
 
 /// The occurrences on a date in time order, then by schedule name, or only `schedule`'s, or only
@@ -171,9 +194,11 @@ pub(crate) async fn occurrences(
         page_of(found, size, |(at, schedule)| OccurrencesCursor::text(date, from, only.is_some(), *at, schedule));
 
     let page_names: HashSet<&str> = listed.items.iter().map(|(_, schedule)| schedule.name.as_str()).collect();
-    let paused = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, page_names).await?;
     let keys: Vec<OccurrenceKey> = listed.items.iter().map(|(at, schedule)| (schedule.name.clone(), *at)).collect();
-    let mut became = what_became(ops, &keys).await?;
+    let (paused, mut became) = tokio::try_join!(
+        async { views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, page_names).await.map_err(Error::from) },
+        what_became(ops, &keys),
+    )?;
     let items = listed
         .items
         .into_iter()

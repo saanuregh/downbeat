@@ -6,6 +6,7 @@ use crate::rpc::types::{PauseKind, ScheduleFailing, ScheduleView};
 use jiff::Timestamp;
 
 use super::{Error, Operations};
+use crate::registry::Registry;
 use crate::schedule::CompiledSchedule;
 use crate::schedule::plan;
 use crate::store::{overrides, schedules};
@@ -31,9 +32,11 @@ pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Ve
         .filter_map(|(_, schedule, since, error)| Some((schedule?, ScheduleFailing { since: since?, error: error? })))
         .collect();
     let (from, to) = overrides::look_ahead(now);
-    let ahead = overrides::in_range(&ops.pool, &names, from, to).await?;
+    let (ahead, mut pauses) = tokio::try_join!(
+        overrides::in_range(&ops.pool, &names, from, to),
+        views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names.iter().copied()),
+    )?;
     let next = plan::next_occurrences(&ops.registry, &chosen, ahead, now);
-    let mut pauses = views::active_pauses_of_kind(&ops.pool, PauseKind::Schedule, names).await?;
     let views = chosen
         .into_iter()
         .map(|schedule| ScheduleView {
@@ -42,7 +45,7 @@ pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Ve
             times: crate::describe::schedule(schedule),
             next_occurrence: next.get(&schedule.name).copied(),
             paused: pauses.remove(&schedule.name),
-            input_now: input_now(ops, schedule),
+            input_now: input_now(&ops.registry, schedule),
             failing: failing.remove(&schedule.name),
         })
         .collect();
@@ -51,8 +54,8 @@ pub(crate) async fn schedules(ops: &Operations, task: Option<&str>) -> Result<Ve
 
 /// The input Run now would start the schedule's task with, read as the task's input type reads it;
 /// `None` without one, and when the type fails, which Run now reports.
-fn input_now(ops: &Operations, schedule: &CompiledSchedule) -> Option<serde_json::Value> {
-    let task = ops.registry.task(schedule.task)?;
+pub(crate) fn input_now(registry: &Registry, schedule: &CompiledSchedule) -> Option<serde_json::Value> {
+    let task = registry.task(schedule.task)?;
     let keyed = task.spec.keyed(schedule.input.clone(), false).ok()?;
     Some(keyed.input).filter(|input| !input.is_null())
 }

@@ -35,7 +35,7 @@ fn override_cursor(text: &str) -> Result<(Date, String), Error> {
     Ok((date.parse().map_err(|_| bad_cursor())?, schedule.to_owned()))
 }
 
-fn override_view(row: OverrideRow) -> OverrideView {
+pub(crate) fn override_view(row: OverrideRow) -> OverrideView {
     OverrideView {
         override_id: row.override_id,
         schedule: row.schedule,
@@ -51,14 +51,21 @@ pub(crate) async fn effects(ops: &Operations, date: Date, schedules: &[String]) 
     if schedules.is_empty() {
         return Err(Error::BadRequest("name at least one schedule".to_owned()));
     }
-    // A name given twice is one schedule, whose rules are asked once.
+    // A name given twice is one schedule, whose rules are asked once; validate every schedule
+    // before reading Postgres so an unknown schedule costs zero round trips.
     let mut given = HashSet::new();
-    let names: Vec<&str> = schedules.iter().map(String::as_str).filter(|name| given.insert(*name)).collect();
+    let mut chosen = Vec::new();
+    for name in schedules.iter().map(String::as_str) {
+        if given.insert(name) {
+            chosen.push(known_schedule(&ops.registry, name)?);
+        }
+    }
+    let names: Vec<&str> = chosen.iter().map(|schedule| schedule.name.as_str()).collect();
     let overrides = overrides::in_range(&ops.pool, &names, date, date).await?;
     let now = Timestamp::now();
     let mut effects = Vec::new();
-    for name in names {
-        let schedule = known_schedule(&ops.registry, name)?;
+    for schedule in chosen {
+        let name = schedule.name.as_str();
         let (plan, _) = plan::plan_for(&ops.registry, schedule, &overrides, date).map_err(Error::RuleFailed)?;
         let all = schedule.occurrences_on(date, &plan).len();
         let left = schedule.occurrences_after(date, &plan, Some(now)).count();
@@ -96,26 +103,20 @@ pub(crate) async fn add_override(
     if mode == Mode::Preview {
         return Ok(Acted::preview(effects, Vec::new()));
     }
-    let names: BTreeSet<&str> = request.schedules.iter().map(String::as_str).collect();
+    let names: Vec<&str> = request.schedules.iter().map(String::as_str).collect::<BTreeSet<_>>().into_iter().collect();
     let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
-    let mut ids = Vec::new();
-    for name in names {
-        let id = overrides::save(&mut transaction, name, request.date, &request.note, by).await?;
-        ids.push(id);
-        // Saving an override marks the schedule due, so its next time is worked out again.
-        schedules::due_now(&mut transaction, name).await?;
-        audit::record(
-            &mut transaction,
-            by,
-            AuditAction::AddOverride,
-            None,
-            None,
-            Some(name),
-            json!({ "date": request.date, "note": request.note }),
-        )
-        .await?;
-    }
+    let ids = overrides::save_many(&mut transaction, &names, request.date, &request.note, by).await?;
+    // Saving overrides marks the schedules due, so their next times are worked out again.
+    schedules::due_now_many(&mut transaction, &names).await?;
+    audit::record_many_schedules(
+        &mut transaction,
+        by,
+        AuditAction::AddOverride,
+        &names,
+        json!({ "date": request.date, "note": request.note }),
+    )
+    .await?;
     transaction.commit().await?;
     Ok(Acted::Done(Done { message: effects.join(" "), ids, ..Done::default() }))
 }

@@ -16,10 +16,7 @@ const BATCH: i64 = 500;
 /// Rows removed per statement from each auxiliary table, keeping every delete well under the
 /// statement timeout.
 const AUX_BATCH: i64 = 5_000;
-/// How long one pass may keep deleting. Each batch looks through every chain old enough to go, so a
-/// long backlog goes slowest: measured at about 500 chains a second with 1,500,000 waiting. A pass still
-/// keeps up with far more than the tens of thousands of runs a day the engine is sized for, and
-/// whatever is left waits for the next pass.
+/// How long one pass may keep deleting before yielding; whatever is left waits for the next pass.
 const PASS_BUDGET: Duration = Duration::from_secs(300);
 /// The least time chains are kept whose first task this build does not have: it was removed or
 /// renamed, or belongs to a newer build in a rolling deploy, whose chains are recent. A build rolled back
@@ -67,9 +64,10 @@ pub(crate) async fn prune(connection: &mut PgConnection, registry: &Registry) ->
         "DELETE FROM downbeat.audit
           WHERE ctid IN (
               SELECT a.ctid FROM downbeat.audit a
-               WHERE a.audit_id IN (SELECT audit_id FROM downbeat.audit ORDER BY audit_id LIMIT $1)
-                 AND a.at < now() - interval '1 year'
+               WHERE a.at < now() - interval '1 year'
                  AND NOT EXISTS (SELECT 1 FROM downbeat.event_delivery d WHERE d.audit_id = a.audit_id)
+               ORDER BY a.at ASC, a.audit_id ASC
+               LIMIT $1
                FOR UPDATE OF a SKIP LOCKED)",
     ] {
         delete_batched(connection, sql, started).await?;
@@ -103,10 +101,15 @@ async fn delete_batched(connection: &mut PgConnection, sql: &'static str, starte
 /// The chains a task started that may go: nothing in them is unfinished, nothing in them is waiting
 /// for a callback, and none holds a task's latest success, by the rule `expect_success_every` reads
 /// (`store::history::waits_for_success`), which a backfill's success never is.
+///
+/// Split into separate `NOT EXISTS` predicates (instead of one `LEFT JOIN run_delivery`) so Postgres
+/// checks `run_unfinished` and `run_delivery` via small anti-joins instead of sequentially scanning
+/// all of `downbeat.run`.
 const PRUNABLE: &str = concat!(
     "
-    NOT EXISTS (SELECT 1 FROM downbeat.run r LEFT JOIN downbeat.run_delivery d ON d.run_id = r.run_id
-                 WHERE r.chain_id = c.chain_id AND (r.finished_at IS NULL OR d.run_id IS NOT NULL))
+    NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id AND r.finished_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM downbeat.run r JOIN downbeat.run_delivery d ON d.run_id = r.run_id
+                     WHERE r.chain_id = c.chain_id)
     AND NOT EXISTS (
         SELECT 1 FROM downbeat.run h
          WHERE h.chain_id = c.chain_id AND c.backfill_id IS NULL AND h.status = 'succeeded' AND NOT h.dry_run
@@ -172,23 +175,28 @@ pub(crate) async fn lock_older_than(
     let keep_unknown_for = retention.iter().map(|(_, keep_for)| *keep_for).fold(KEEP_UNKNOWN_TASKS_FOR, Duration::max);
     let (tasks, keep_for): (Vec<&str>, Vec<PgInterval>) =
         retention.iter().map(|(task, keep_for)| (*task, interval(*keep_for))).unzip();
-    // A chain is at least as old as its runs' ends, so the chains started long enough ago are the only
-    // ones to look into. They are found first, apart: left to join them with the tasks under the `LIMIT`,
-    // the planner chose a loop over every task for each chain (37 s over 1,500,000 chains, against
-    // 0.15 s). The shortest retention lets the scan pass over recent chains before the join.
-    // The plan's estimated cost passes the threshold for compiling it, and compiling took longer
-    // than running it.
+    // `chain_started_at` lets each batch walk the oldest chains in order and stop after `BATCH`
+    // prunable rows instead of materializing every old chain on every batch. Looking up each task's
+    // retention via a scalar subquery against the tiny `kept` CTE preserves the index scan order
+    // (a `LEFT JOIN kept` turned into a hash join that destroyed order and sorted all old chains).
+    // The plan's estimated cost can still pass the JIT threshold, and compiling takes longer than
+    // running a single 500-chain batch.
     sqlx::query("SET LOCAL jit = off").execute(&mut **transaction).await?;
     let candidates = format!(
-        "WITH old AS MATERIALIZED (
-             SELECT c.chain_id, COALESCE(kept.keep_for, $4) AS keep_for FROM downbeat.chain c
-               LEFT JOIN unnest($1::text[], $2::interval[]) AS kept(task, keep_for) ON kept.task = c.first_task
-              WHERE c.started_at < now() - COALESCE(kept.keep_for, $4)
-                AND c.started_at < now() - (SELECT LEAST(min(keep_for), $4) FROM unnest($2::interval[]) AS keep_for))
-         SELECT c.chain_id FROM old JOIN downbeat.chain c ON c.chain_id = old.chain_id
-          WHERE {PRUNABLE}
-            AND NOT EXISTS (SELECT 1 FROM downbeat.run r WHERE r.chain_id = c.chain_id
-                               AND GREATEST(r.finished_at, r.marked_at) >= now() - old.keep_for)
+        "WITH kept AS MATERIALIZED (
+             SELECT task, keep_for FROM unnest($1::text[], $2::interval[]) AS t(task, keep_for)
+         )
+         SELECT c.chain_id
+           FROM downbeat.chain c
+          WHERE c.started_at < now() - COALESCE(LEAST((SELECT min(keep_for) FROM kept), $4), $4)
+            AND c.started_at < now() - COALESCE((SELECT keep_for FROM kept WHERE task = c.first_task), $4)
+            AND {PRUNABLE}
+            AND NOT EXISTS (
+                SELECT 1 FROM downbeat.run r
+                 WHERE r.chain_id = c.chain_id
+                   AND GREATEST(r.finished_at, r.marked_at)
+                       >= now() - COALESCE((SELECT keep_for FROM kept WHERE task = c.first_task), $4))
+          ORDER BY c.started_at
           LIMIT $3 {LOCKING}"
     );
     sqlx::query_scalar(AssertSqlSafe(candidates))

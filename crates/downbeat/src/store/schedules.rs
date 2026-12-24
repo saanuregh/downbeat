@@ -115,8 +115,17 @@ pub(crate) async fn lock_due(
 
 /// Makes a schedule due now, so its next time is worked out again.
 pub(crate) async fn due_now(connection: &mut PgConnection, schedule: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = $1")
-        .bind(schedule)
+    due_now_many(connection, &[schedule]).await
+}
+
+/// Makes every schedule in `schedules` due now in one statement, so their next times are worked
+/// out again.
+pub(crate) async fn due_now_many(connection: &mut PgConnection, schedules: &[&str]) -> sqlx::Result<()> {
+    if schedules.is_empty() {
+        return Ok(());
+    }
+    sqlx::query("UPDATE downbeat.schedule_state SET next_due_at = now() WHERE schedule = ANY($1)")
+        .bind(schedules)
         .execute(connection)
         .await?;
     Ok(())

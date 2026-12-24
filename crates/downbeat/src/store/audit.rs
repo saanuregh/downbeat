@@ -32,6 +32,30 @@ pub(crate) async fn record(
     Ok(())
 }
 
+/// Records the same action for every schedule in `schedules` in one statement.
+pub(crate) async fn record_many_schedules(
+    connection: &mut PgConnection,
+    actor: &str,
+    action: AuditAction,
+    schedules: &[&str],
+    detail: Value,
+) -> sqlx::Result<()> {
+    if schedules.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO downbeat.audit (actor, action, schedule, detail)
+         SELECT $1, $2, schedule, $4 FROM unnest($3::text[]) AS schedule",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(schedules)
+    .bind(detail)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// An engine event stored in `downbeat.audit.detail` for delivery to `on_event`.
 ///
 /// Kept separate from the public [`Event`] so persisted JSON wire shapes cannot drift with
@@ -180,11 +204,19 @@ pub(crate) struct AuditFilters {
     pub(crate) task: Option<String>,
 }
 
-/// One page of the audit trail, newest first, after the entry with the id `before`; `limit` rows at most.
+/// Keyset position for [`page`]. New cursors carry `(at, audit_id)` directly so paging stays
+/// valid even if the cursor row is later pruned; legacy integer cursors remain readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuditCursor {
+    AtId(Timestamp, i64),
+    LegacyId(i64),
+}
+
+/// One page of the audit trail, newest first, after `before`; `limit` rows at most.
 pub(crate) async fn page(
     executor: impl sqlx::PgExecutor<'_>,
     filters: &AuditFilters,
-    before: Option<i64>,
+    before: Option<AuditCursor>,
     limit: i64,
 ) -> sqlx::Result<Vec<AuditRow>> {
     let AuditFilters { from, to, actor, action, task } = filters;
@@ -206,12 +238,25 @@ pub(crate) async fn page(
     if let Some(task) = task {
         sql.push(" AND task_name = ").push_bind(task.as_str());
     }
-    if let Some(before) = before {
-        sql.push(" AND (at, audit_id) < ((SELECT at FROM downbeat.audit WHERE audit_id = ").push_bind(before);
-        sql.push("), ").push_bind(before).push(")");
+    match before {
+        Some(AuditCursor::AtId(at, id)) => {
+            sql.push(" AND (at, audit_id) < (").push_bind(at.to_sqlx()).push(", ").push_bind(id).push(")");
+        }
+        Some(AuditCursor::LegacyId(id)) => {
+            // Preserve legacy integer cursors without returning an empty page if the row was pruned.
+            sql.push(" AND CASE WHEN EXISTS (SELECT 1 FROM downbeat.audit WHERE audit_id = ")
+                .push_bind(id)
+                .push(") THEN (at, audit_id) < ((SELECT at FROM downbeat.audit WHERE audit_id = ")
+                .push_bind(id)
+                .push("), ")
+                .push_bind(id)
+                .push(") ELSE audit_id < ")
+                .push_bind(id)
+                .push(" END");
+        }
+        None => {}
     }
-    // By time, so the index on it finds the dates asked for: in the order of the ids Postgres walks back
-    // from the newest entry.
+    // By time, so `audit_at_id` serves date ranges and keyset pages without sorting.
     sql.push(" ORDER BY at DESC, audit_id DESC LIMIT ").push_bind(limit);
     sql.build_query_as().fetch_all(executor).await
 }

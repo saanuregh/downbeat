@@ -340,3 +340,37 @@ async fn a_run_started_a_month_ahead_that_just_failed_stays() {
     measure::prune(&database.pool, definition()).await.unwrap();
     assert_eq!(count(&database.pool, runs_left).await, 0, "it goes once its end is old too");
 }
+
+#[tokio::test]
+async fn audit_pruning_is_not_wedged_by_five_thousand_undelivered_rows() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    // 5,050 old audit rows held in event_delivery with lower audit_ids, followed by 10 old
+    // delivered rows with higher audit_ids: pruning must skip the held rows and delete all 10.
+    sqlx::raw_sql(
+        "WITH held AS (
+             INSERT INTO downbeat.audit (at, actor, action)
+             SELECT now() - interval '14 months', 'held', 'test'
+               FROM generate_series(1, 5050)
+             RETURNING audit_id
+         )
+         INSERT INTO downbeat.event_delivery (audit_id) SELECT audit_id FROM held;
+         INSERT INTO downbeat.audit (at, actor, action)
+         SELECT now() - interval '13 months', 'prunable', 'test'
+           FROM generate_series(1, 10);",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    measure::prune(pool, definition()).await.unwrap();
+
+    let (held_left, prunable_left): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE actor = 'held'), count(*) FILTER (WHERE actor = 'prunable')
+           FROM downbeat.audit WHERE action = 'test'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((held_left, prunable_left), (5050, 0), "undelivered rows stay while prunable ones are deleted");
+}

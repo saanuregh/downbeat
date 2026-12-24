@@ -273,3 +273,123 @@ async fn a_task_s_overdue_and_recovered_events_are_told_in_order() {
     pass().await;
     assert!(owed().await.is_empty());
 }
+
+#[tokio::test]
+async fn consecutive_on_event_failures_trip_the_breaker_and_push_uncalled_rows_ahead() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    finished_chain(pool, "basics", "echo", &(1..=10).collect::<Vec<_>>(), false).await;
+    sqlx::query(
+        "INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run
+         ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let failing = definition_without_callbacks().on_event(move |_delivery: downbeat::EventDelivery| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.fetch_add(1, Ordering::Relaxed);
+            Err::<(), String>("webhook down".into())
+        }
+    });
+
+    downbeat::measure::deliver_callbacks(pool, failing).await.unwrap();
+
+    assert_eq!(calls.load(Ordering::Relaxed), 3, "stops after 3 consecutive failures instead of hammering all 10");
+    let (five_min, short_backoff): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE deliver_after > now() + interval '4 minutes'),
+                count(*) FILTER (WHERE deliver_after BETWEEN now() + interval '15 seconds' AND now() + interval '45 seconds')
+           FROM downbeat.run_delivery",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((five_min, short_backoff), (3, 7), "3 failed rows wait 5m; 7 uncalled rows back off 30s");
+}
+
+#[tokio::test]
+async fn a_marked_run_delivery_carries_marked_at_as_its_event_timestamp() {
+    use std::sync::{Arc, Mutex};
+
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let chain = finished_chain(pool, "basics", "echo", &[48 * 60], false).await;
+    let marked_at: jiff_sqlx::Timestamp = sqlx::query_scalar(
+        "UPDATE downbeat.run
+            SET status = 'succeeded', marked_by = 'alice', marked_at = now(), note = 'fixed'
+          WHERE chain_id = $1
+          RETURNING marked_at",
+    )
+    .bind(chain)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM downbeat.run WHERE chain_id = $1
+         ON CONFLICT (run_id) DO UPDATE SET deliver_after = now()",
+    )
+    .bind(chain)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let recorded: Arc<Mutex<Vec<(String, jiff::Timestamp)>>> = Arc::default();
+    let sink = Arc::clone(&recorded);
+    let def = definition_without_callbacks().on_event(move |delivery: downbeat::EventDelivery| {
+        let sink = Arc::clone(&sink);
+        async move {
+            sink.lock().unwrap().push((delivery.id, delivery.at));
+            Ok::<(), String>(())
+        }
+    });
+
+    downbeat::measure::deliver_callbacks(pool, def).await.unwrap();
+
+    let seen = recorded.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].0.ends_with(":marked"), "{seen:?}");
+    assert_eq!(seen[0].1, marked_at.to_jiff(), "delivery.at uses marked_at instead of the 2-day-old finished_at");
+}
+
+#[tokio::test]
+async fn unknown_events_during_a_rolling_deploy_do_not_trip_the_circuit_breaker() {
+    use std::sync::{Arc, Mutex};
+
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    // Three unknown events from a newer build sitting ahead of a known task_overdue alert.
+    for i in 0..3 {
+        support::pending_event(pool, serde_json::json!({ "event": "future_event", "seq": i }), "0 seconds").await;
+    }
+    let known = support::pending_event(
+        pool,
+        serde_json::json!({ "event": "task_overdue", "task": "echo", "overdue_since": "2030-01-01T00:00:00Z" }),
+        "0 seconds",
+    )
+    .await;
+
+    let delivered: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = Arc::clone(&delivered);
+    let def = definition_without_callbacks().on_event(move |delivery: downbeat::EventDelivery| {
+        let sink = Arc::clone(&sink);
+        async move {
+            sink.lock().unwrap().push(delivery.id);
+            Ok::<(), String>(())
+        }
+    });
+
+    downbeat::measure::deliver_callbacks(pool, def).await.unwrap();
+
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        vec![known.to_string()],
+        "the known alert behind 3 unknown events is still delivered immediately in the same pass"
+    );
+}

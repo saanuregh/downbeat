@@ -98,24 +98,35 @@ pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, id: i64) -> sqlx::R
         .await
 }
 
-/// Saves a schedule's override of a date, replacing any it had; returns its id.
-pub(crate) async fn save(
+/// Saves a date's override for every schedule in `schedules` in one statement, replacing any they
+/// had; returns each override's id in the same order as `schedules`.
+pub(crate) async fn save_many(
     connection: &mut PgConnection,
-    schedule: &str,
+    schedules: &[&str],
     date: Date,
     note: &str,
     by: &str,
-) -> sqlx::Result<i64> {
+) -> sqlx::Result<Vec<i64>> {
+    if schedules.is_empty() {
+        return Ok(Vec::new());
+    }
     sqlx::query_scalar(
-        "INSERT INTO downbeat.schedule_override (schedule, date, note, created_by) VALUES ($1, $2, $3, $4)
-             ON CONFLICT (schedule, date) DO UPDATE SET note = EXCLUDED.note, created_by = EXCLUDED.created_by
-             RETURNING override_id",
+        "WITH saved AS (
+            INSERT INTO downbeat.schedule_override (schedule, date, note, created_by)
+            SELECT schedule, $2, $3, $4 FROM unnest($1::text[]) AS schedule
+                ON CONFLICT (schedule, date) DO UPDATE SET note = EXCLUDED.note, created_by = EXCLUDED.created_by
+            RETURNING schedule, override_id
+         )
+         SELECT s.override_id
+           FROM unnest($1::text[]) WITH ORDINALITY AS wanted(schedule, pos)
+           JOIN saved s ON s.schedule = wanted.schedule
+          ORDER BY wanted.pos",
     )
-    .bind(schedule)
+    .bind(schedules)
     .bind(date.to_sqlx())
     .bind(note)
     .bind(by)
-    .fetch_one(connection)
+    .fetch_all(connection)
     .await
 }
 

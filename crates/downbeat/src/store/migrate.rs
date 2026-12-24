@@ -4,7 +4,9 @@
 //! schema during a rolling deploy. An engine refuses to start against a schema that has a
 //! migration it does not know and that is marked as breaking.
 
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
+
+use super::{ANSWER_WITHIN, answered};
 
 struct Migration {
     version: i32,
@@ -12,6 +14,12 @@ struct Migration {
     sql: &'static str,
     /// Whether engines that do not know this migration must stop.
     breaking: bool,
+    /// Whether the SQL runs inside `BEGIN ... COMMIT`. Non-transactional migrations run a single
+    /// statement such as `CREATE/DROP INDEX CONCURRENTLY` outside any transaction block.
+    transactional: bool,
+    /// When a non-transactional migration creates an index `CONCURRENTLY`, name it here so a retry
+    /// drops an `INVALID` index left behind by an earlier failed build before re-creating it.
+    concurrent_index: Option<&'static str>,
 }
 
 const MIGRATIONS: &[Migration] = &[
@@ -21,12 +29,64 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0002_one_run_table.sql"),
         // 0.1 and 0.2 know only version 1, which this replaces, so they must stop at this one.
         breaking: true,
+        transactional: true,
+        concurrent_index: None,
     },
     Migration {
         version: 3,
         name: "audit_at",
         sql: include_str!("../../migrations/0003_audit_at.sql"),
         breaking: false,
+        transactional: true,
+        concurrent_index: None,
+    },
+    Migration {
+        version: 4,
+        name: "fillfactor",
+        sql: include_str!("../../migrations/0004_fillfactor.sql"),
+        breaking: false,
+        transactional: true,
+        concurrent_index: None,
+    },
+    Migration {
+        version: 5,
+        name: "chain_started_at",
+        sql: include_str!("../../migrations/0005_chain_started_at.sql"),
+        breaking: false,
+        transactional: false,
+        concurrent_index: Some("chain_started_at"),
+    },
+    Migration {
+        version: 6,
+        name: "audit_at_id",
+        sql: include_str!("../../migrations/0006_audit_at_id.sql"),
+        breaking: false,
+        transactional: false,
+        concurrent_index: Some("audit_at_id"),
+    },
+    Migration {
+        version: 7,
+        name: "drop_superseded_audit_at",
+        sql: include_str!("../../migrations/0007_drop_superseded_audit_at.sql"),
+        breaking: false,
+        transactional: false,
+        concurrent_index: None,
+    },
+    Migration {
+        version: 8,
+        name: "run_failed",
+        sql: include_str!("../../migrations/0008_run_failed.sql"),
+        breaking: false,
+        transactional: false,
+        concurrent_index: Some("run_failed"),
+    },
+    Migration {
+        version: 9,
+        name: "drop_run_attention",
+        sql: include_str!("../../migrations/0009_drop_run_attention.sql"),
+        breaking: false,
+        transactional: false,
+        concurrent_index: None,
     },
 ];
 
@@ -41,17 +101,40 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
         up_to_date_or_refused => return up_to_date_or_refused,
     }
     let mut connection = pool.acquire().await.map_err(crate::Error::database)?;
-    // Another process may hold the lock for as long as its migration takes. The setting would
-    // outlive this function on the connection, so it is closed rather than returned to the pool.
+    // Another process may hold the lock for as long as its migration takes. The session settings
+    // would outlive this function on the connection, so it is closed rather than returned to the
+    // pool.
     connection.close_on_drop();
-    sqlx::query("SET statement_timeout = 0").execute(&mut *connection).await.map_err(crate::Error::database)?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(MIGRATION_LOCK)
-        .execute(&mut *connection)
+    answered(ANSWER_WITHIN, async {
+        sqlx::query("SET statement_timeout = 0").execute(&mut *connection).await?;
+        // Keep DDL from queueing indefinitely behind long transactions and blocking live traffic.
+        sqlx::query("SET lock_timeout = '30s'").execute(&mut *connection).await?;
+        Ok(())
+    })
+    .await
+    .map_err(crate::Error::database)?;
+    // Acquire `MIGRATION_LOCK` via non-blocking `pg_try_advisory_lock` polling instead of a
+    // blocking `pg_advisory_lock` query. A waiting process holding an active `pg_advisory_lock`
+    // query keeps a virtual transaction id open, which deadlocks against `CREATE/DROP INDEX
+    // CONCURRENTLY` in the lock holder (Postgres's WaitForLockers waits for all active vxids).
+    loop {
+        let locked: bool = answered(
+            ANSWER_WITHIN,
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(MIGRATION_LOCK).fetch_one(&mut *connection),
+        )
         .await
         .map_err(crate::Error::database)?;
+        if locked {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let applied = apply(&mut connection).await;
-    let unlocked = sqlx::query("SELECT pg_advisory_unlock($1)").bind(MIGRATION_LOCK).execute(&mut *connection).await;
+    let unlocked = answered(
+        ANSWER_WITHIN,
+        sqlx::query("SELECT pg_advisory_unlock($1)").bind(MIGRATION_LOCK).execute(&mut *connection),
+    )
+    .await;
     if let Err(error) = &unlocked
         && applied.is_err()
     {
@@ -63,20 +146,21 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), crate::Error> {
 }
 
 async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> {
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS downbeat")
+    answered(ANSWER_WITHIN, async {
+        sqlx::query("CREATE SCHEMA IF NOT EXISTS downbeat").execute(&mut *connection).await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS downbeat.migration (
+                version integer NOT NULL,
+                name text NOT NULL,
+                breaking boolean NOT NULL,
+                applied_at timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT migration_pk PRIMARY KEY (version)
+            )",
+        )
         .execute(&mut *connection)
-        .await
-        .map_err(crate::Error::database)?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS downbeat.migration (
-            version integer NOT NULL,
-            name text NOT NULL,
-            breaking boolean NOT NULL,
-            applied_at timestamptz NOT NULL DEFAULT now(),
-            CONSTRAINT migration_pk PRIMARY KEY (version)
-        )",
-    )
-    .execute(&mut *connection)
+        .await?;
+        Ok(())
+    })
     .await
     .map_err(crate::Error::database)?;
 
@@ -87,17 +171,66 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
     for migration in
         MIGRATIONS.iter().filter(|migration| !applied.iter().any(|(version, _)| *version == migration.version))
     {
-        let mut transaction = sqlx::Connection::begin(&mut *connection).await.map_err(crate::Error::database)?;
-        sqlx::raw_sql(migration.sql).execute(&mut *transaction).await.map_err(crate::Error::database)?;
-        sqlx::query("INSERT INTO downbeat.migration (version, name, breaking) VALUES ($1, $2, $3)")
-            .bind(migration.version)
-            .bind(migration.name)
-            .bind(migration.breaking)
-            .execute(&mut *transaction)
+        if migration.transactional {
+            let mut transaction = answered(ANSWER_WITHIN, sqlx::Connection::begin(&mut *connection))
+                .await
+                .map_err(crate::Error::database)?;
+            sqlx::raw_sql(migration.sql).execute(&mut *transaction).await.map_err(crate::Error::database)?;
+            record_migration(&mut *transaction, migration).await?;
+            answered(ANSWER_WITHIN, transaction.commit()).await.map_err(crate::Error::database)?;
+        } else {
+            if let Some(index) = migration.concurrent_index {
+                drop_invalid_index(&mut *connection, index).await?;
+            }
+            sqlx::raw_sql(migration.sql).execute(&mut *connection).await.map_err(crate::Error::database)?;
+            record_migration(&mut *connection, migration).await?;
+        }
+        tracing::info!(version = migration.version, name = migration.name, "applied a downbeat migration");
+    }
+    Ok(())
+}
+
+async fn record_migration(executor: impl sqlx::PgExecutor<'_>, migration: &Migration) -> Result<(), crate::Error> {
+    answered(
+        ANSWER_WITHIN,
+        sqlx::query(
+            "INSERT INTO downbeat.migration (version, name, breaking) VALUES ($1, $2, $3)
+             ON CONFLICT (version) DO NOTHING",
+        )
+        .bind(migration.version)
+        .bind(migration.name)
+        .bind(migration.breaking)
+        .execute(executor),
+    )
+    .await
+    .map_err(crate::Error::database)?;
+    Ok(())
+}
+
+/// Drops `downbeat.<index>` concurrently only if an earlier interrupted `CREATE INDEX CONCURRENTLY`
+/// left it behind in an `INVALID` state, because `IF NOT EXISTS` would otherwise skip rebuilding it.
+async fn drop_invalid_index(connection: &mut sqlx::PgConnection, index: &'static str) -> Result<(), crate::Error> {
+    let invalid: bool = answered(
+        ANSWER_WITHIN,
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_index i
+                   JOIN pg_class c ON c.oid = i.indexrelid
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = 'downbeat' AND c.relname = $1 AND NOT i.indisvalid
+             )",
+        )
+        .bind(index)
+        .fetch_one(&mut *connection),
+    )
+    .await
+    .map_err(crate::Error::database)?;
+    if invalid {
+        tracing::warn!(index, "dropping invalid index left by an earlier interrupted migration");
+        sqlx::raw_sql(AssertSqlSafe(format!("DROP INDEX CONCURRENTLY IF EXISTS downbeat.{index}")))
+            .execute(&mut *connection)
             .await
             .map_err(crate::Error::database)?;
-        transaction.commit().await.map_err(crate::Error::database)?;
-        tracing::info!(version = migration.version, name = migration.name, "applied a downbeat migration");
     }
     Ok(())
 }
@@ -105,10 +238,12 @@ async fn apply(connection: &mut sqlx::PgConnection) -> Result<(), crate::Error> 
 /// With migrating left to a separate step: fails when the schema lacks a migration this engine
 /// knows, or has a breaking one it does not; changes nothing.
 pub(crate) async fn check(pool: &PgPool) -> Result<(), crate::Error> {
-    let exists: bool = sqlx::query_scalar("SELECT to_regclass('downbeat.migration') IS NOT NULL")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::Error::database)?;
+    let exists: bool = answered(
+        ANSWER_WITHIN,
+        sqlx::query_scalar("SELECT to_regclass('downbeat.migration') IS NOT NULL").fetch_one(pool),
+    )
+    .await
+    .map_err(crate::Error::database)?;
     let applied = if exists { applied(pool).await? } else { Vec::new() };
     refuse_newer_breaking(&applied)?;
     refuse_replaced(&applied)?;
@@ -121,8 +256,7 @@ pub(crate) async fn check(pool: &PgPool) -> Result<(), crate::Error> {
 
 /// The applied migrations: version, and whether it was marked breaking.
 async fn applied(executor: impl sqlx::PgExecutor<'_>) -> Result<Vec<(i32, bool)>, crate::Error> {
-    sqlx::query_as("SELECT version, breaking FROM downbeat.migration")
-        .fetch_all(executor)
+    answered(ANSWER_WITHIN, sqlx::query_as("SELECT version, breaking FROM downbeat.migration").fetch_all(executor))
         .await
         .map_err(crate::Error::database)
 }

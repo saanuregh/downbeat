@@ -206,18 +206,26 @@ async fn start_checked(
     mut effects: Vec<String>,
 ) -> Result<Acted<Started>, Error> {
     if mode == Mode::Preview {
-        let CheckedStart { input, input_hash, options, for_date, .. } = request;
         let registry = &ops.registry;
         let now = Timestamp::now();
-        let date = registry.start_date(found, for_date, Some(&input), now).map_err(Error::RuleFailed)?;
+        let date =
+            registry.start_date(found, request.for_date, Some(&request.input), now).map_err(Error::RuleFailed)?;
         // The run is prepared once it is due.
-        let due = options.wait_until.map_or(now, |at| at.max(now));
-        let ignore = options.ignore_conditions;
-        effects.extend(date_effects(registry, found, Some(&input), date, ignore, options.timeout, due)?);
+        let due = request.options.wait_until.map_or(now, |at| at.max(now));
+        let ignore = request.options.ignore_conditions;
+        effects.extend(date_effects(
+            registry,
+            found,
+            Some(&request.input),
+            date,
+            ignore,
+            request.options.timeout,
+            due,
+        )?);
         if !ignore {
-            effects.extend(would_wait(ops, found, &input, date, options.timeout).await?);
+            effects.extend(would_wait(ops, found, &request.input, date, request.options.timeout).await?);
         }
-        return preview_start(ops, found, &input, &input_hash, &options, date, effects).await;
+        return preview_start(ops, found, &request, date, effects).await;
     }
     let started = starting::start(&ops.pool, &ops.registry, request).await?;
     Ok(Acted::Done(started))
@@ -254,16 +262,17 @@ fn repeated_effect(run_id: uuid::Uuid) -> String {
 async fn preview_start(
     ops: &Operations,
     found: &RegisteredTask,
-    input: &Value,
-    input_hash: &str,
-    options: &StartOptions,
+    request: &CheckedStart,
     for_date: Date,
     mut effects: Vec<String>,
 ) -> Result<Acted<Started>, Error> {
+    let options = &request.options;
     let name = found.spec.name;
-    let queued = runs::queued_for_same_work(&ops.pool, name, for_date, input_hash).await?;
+    let queued = runs::queued_for_same_work(&ops.pool, name, for_date, &request.input_hash).await?;
     let begun = if starting::start_wakes_waiting_work(options, &found.spec.limits) {
-        runs::begun_for_same_work(&ops.pool, name, for_date, input_hash).await?
+        let turn_key =
+            starting::turn_key(name, &found.spec.limits, for_date, &request.input_hash, request.turn_value.as_deref());
+        runs::begun_for_same_work(&ops.pool, name, for_date, &request.input_hash, &turn_key).await?
     } else {
         None
     };
@@ -285,7 +294,7 @@ async fn preview_start(
         found,
         joins_queued_work,
         options.dry_run,
-        Some(input_hash),
+        Some(&request.input_hash),
     ) {
         effects.push("If it is not ready, it waits for the task's next scheduled time.".to_owned());
     }
@@ -296,8 +305,11 @@ async fn preview_start(
     } else {
         effects.push(format!("When it ends, it can start: {}.", children.join(", ")));
     }
-    let false_conditions =
-        if options.ignore_conditions { false_conditions(ops, found, input, for_date).await? } else { Vec::new() };
+    let false_conditions = if options.ignore_conditions {
+        false_conditions(ops, found, &request.input, for_date).await?
+    } else {
+        Vec::new()
+    };
     Ok(Acted::preview(effects, false_conditions))
 }
 

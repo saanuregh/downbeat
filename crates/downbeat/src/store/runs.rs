@@ -297,15 +297,14 @@ async fn insert_or_join(
             DO UPDATE SET priority = GREATEST(r.priority, EXCLUDED.priority),
                           due_at = CASE WHEN r.schedule IS NOT NULL THEN r.due_at
                                         ELSE GREATEST(r.due_at, EXCLUDED.due_at) END,
-                          run_at = CASE WHEN r.queued_because = 'scheduled_later' THEN r.run_at
+                          run_at = CASE WHEN r.status <> 'queued' OR r.queued_because = 'scheduled_later' THEN r.run_at
                                         ELSE LEAST(r.run_at, EXCLUDED.run_at) END,
-                          queued_because = CASE WHEN r.queued_because IN ('scheduled_later', 'waiting_for_task')
-                                                     THEN r.queued_because
+                          queued_because = CASE WHEN r.status <> 'queued' OR r.queued_because IN ('scheduled_later', 'waiting_for_task') THEN r.queued_because
                                                 WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.queued_because
                                                 ELSE r.queued_because END,
-                          reason = CASE WHEN r.queued_because IN ('scheduled_later', 'waiting_for_task') THEN r.reason
-                                               WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.reason
-                                               ELSE r.reason END,
+                          reason = CASE WHEN r.status <> 'queued' OR r.queued_because IN ('scheduled_later', 'waiting_for_task') THEN r.reason
+                                        WHEN EXCLUDED.run_at < r.run_at THEN EXCLUDED.reason
+                                        ELSE r.reason END,
                           expires_at = GREATEST(r.expires_at, EXCLUDED.expires_at)
             RETURNING r.run_id, (xmax = 0) AS created, r.chain_id,
                       CASE WHEN xmax <> 0 AND $8 = 'schedule' AND r.started_by = 'schedule' AND r.schedule IS NOT NULL
@@ -490,7 +489,7 @@ pub(crate) async fn turn_holders(
           WHERE turn_key = ANY($1) AND calls > 0 AND finished_at IS NULL
          UNION ALL
          SELECT r.task_name, r.input_hash, r.run_id, r.for_date
-           FROM unnest($2::text[], $3::text[]) AS asked (task_name, input_hash)
+           FROM (SELECT DISTINCT task_name, input_hash FROM unnest($2::text[], $3::text[]) AS t(task_name, input_hash)) AS asked
            JOIN downbeat.run r ON r.task_name = asked.task_name AND r.input_hash = asked.input_hash
                               AND r.function_started_at IS NOT NULL",
     )

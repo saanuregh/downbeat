@@ -50,7 +50,7 @@ pub(crate) struct Shutdown {
 /// What every slot of a worker shares.
 pub(crate) struct WorkerContext {
     pub(crate) pool: PgPool,
-    /// Heartbeats and checkpoints only, so they never wait behind the other statements.
+    /// Heartbeats only, so they never wait behind claims, endings, or user checkpoints.
     leases: PgPool,
     pub(crate) registry: Arc<Registry>,
     pub(crate) id: String,
@@ -268,7 +268,7 @@ async fn execute(context: &WorkerContext, claim: Claim) {
     let clock = DbClock::from_claim(db_now);
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
-    let mut lease = Lease::keep(&context.leases, held, settings.heartbeat, settings.lease, sent);
+    let mut lease = Lease::keep(&context.leases, &context.pool, held, settings.heartbeat, settings.lease, sent);
     let decision = match context.registry.task(&run.task_name) {
         // The worker began to stop while the claim was in flight.
         _ if context.shutdown.stop_claiming.is_cancelled() => {

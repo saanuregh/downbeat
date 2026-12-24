@@ -320,4 +320,16 @@ async fn an_override_for_several_schedules_answers_every_id() {
             .unwrap();
     assert_eq!(ids, stored, "one id per schedule, in the order saved");
     assert_eq!(ids.len(), 2);
+
+    // An unknown schedule among valid ones is refused before saving any override.
+    let bad =
+        OverrideRequest::new(["never_on_the_clock_never_fires", "no_such_schedule"], date("2030-01-08"), "should fail");
+    let refused = rpc.refused(methods::OverridesAdd { request: bad }).await;
+    assert_eq!(refusal(&refused), (Code::Application, Some(ErrorCode::NotFound)), "{refused}");
+    let for_next_day: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.schedule_override WHERE date = DATE '2030-01-08'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(for_next_day, 0, "no override saved when any schedule is unknown");
 }

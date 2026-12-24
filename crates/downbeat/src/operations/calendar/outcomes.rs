@@ -63,8 +63,10 @@ pub(super) async fn what_became(
     }
     let schedules: Vec<&str> = keys.iter().map(|(schedule, _)| schedule.as_str()).collect();
     let due_ats: Vec<Timestamp> = keys.iter().map(|(_, due_at)| *due_at).collect();
-    let runs = history::of_occurrence_keys(&ops.pool, &schedules, &due_ats).await?;
-    let no_runs = schedules::no_runs_at(&ops.pool, &schedules, &due_ats).await?;
+    let (runs, no_runs) = tokio::try_join!(
+        history::of_occurrence_keys(&ops.pool, &schedules, &due_ats),
+        schedules::no_runs_at(&ops.pool, &schedules, &due_ats),
+    )?;
     let runs: HashMap<OccurrenceKey, RunRow> =
         runs.into_iter().filter_map(|run| Some(((run.schedule.clone()?, run.due_at), run))).collect();
     let no_runs: HashMap<OccurrenceKey, NoRun> =

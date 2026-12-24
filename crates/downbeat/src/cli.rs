@@ -416,7 +416,7 @@ async fn serve<S>(
         roles.spawn(async move { Ok(server.await?) });
     }
     if let Some(queues) = queues {
-        let leases = store::open(database.clone(), store::LEASE_CONNECTIONS, store::LEASE_ANSWER_WITHIN).await?;
+        let leases = store::open(database.clone(), store::lease_connections(slots), store::LEASE_ANSWER_WITHIN).await?;
         let worker = crate::worker::serve(engine_pool.clone(), leases, Arc::clone(&registry), queues, shutdown.clone());
         roles.spawn(async move { Ok(worker.await?) });
     }
@@ -572,11 +572,13 @@ fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, St
 
 async fn health<S>(database: PgConnectOptions, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
     let registry = build_registry(definition)?;
-    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(database).await?;
+    let pool = store::open(database, 1, store::LEASE_ANSWER_WITHIN).await?;
     // Seen within two heartbeats: one late heartbeat is not a failed check.
-    let fresh =
-        crate::store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2)
-            .await?;
+    let fresh = store::answered(
+        store::LEASE_ANSWER_WITHIN,
+        store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2),
+    )
+    .await?;
     Ok(if fresh { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
