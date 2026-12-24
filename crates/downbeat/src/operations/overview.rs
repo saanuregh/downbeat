@@ -7,7 +7,7 @@ use crate::overdue;
 use crate::registry::RegisteredTask;
 use crate::rpc::types::{ActivePause, Page, PageRequest, RunStatus, RunSummary, RunView, RunsQuery, ScheduleFailing};
 use crate::store::history::{self, Watched};
-use crate::store::runs::RunRow;
+use crate::store::runs::RunSummaryRow;
 use crate::store::{queues, schedules};
 use crate::views;
 
@@ -87,7 +87,7 @@ pub(crate) async fn overview(ops: &Operations, limit: u32) -> Result<Overview, E
         overdue_fut,
     )?;
 
-    let mut last_runs: HashMap<String, RunRow> =
+    let mut last_runs: HashMap<String, RunSummaryRow> =
         latest_rows.into_iter().map(|row| (row.task_name.clone(), row)).collect();
     let mut needing_attention = Vec::new();
     let mut overdue = Vec::new();

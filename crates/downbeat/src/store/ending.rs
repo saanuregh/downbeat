@@ -147,6 +147,45 @@ pub(crate) async fn finish_in(
     finish(connection, run_id, fence, ending, delivered, &[]).await
 }
 
+/// Set-based batch expiry for [`crate::reaper`]: expires every queued run in the parallel slices
+/// whose fence still matches and whose `expires_at <= now()`, and enqueues `run_delivery` rows when
+/// `delivered` is true, in a single SQL statement.
+pub(crate) async fn expire_batch(
+    connection: &mut PgConnection,
+    run_ids: &[Uuid],
+    fences: &[i64],
+    reasons: &[String],
+    quietly: &[bool],
+    delivered: bool,
+) -> sqlx::Result<u64> {
+    if run_ids.is_empty() {
+        return Ok(0);
+    }
+    sqlx::query_scalar(
+        "WITH ended AS (
+            UPDATE downbeat.run r
+               SET finished_at = now(), fence = r.fence + 1, status = 'expired',
+                   reason = batch.reason, expired_quietly = batch.quietly,
+                   lease_owner = NULL, lease_expires_at = NULL, function_started_at = NULL,
+                   queued_because = NULL, progress = NULL, checkpoint = NULL, cancel_requested_by = NULL
+              FROM unnest($1::uuid[], $2::bigint[], $3::text[], $4::boolean[])
+                   AS batch(run_id, fence, reason, quietly)
+             WHERE r.run_id = batch.run_id AND r.fence = batch.fence
+               AND r.status = 'queued' AND r.expires_at <= now()
+            RETURNING r.run_id),
+         waiting AS (INSERT INTO downbeat.run_delivery (run_id) SELECT run_id FROM ended WHERE $5)
+         SELECT count(*)::bigint FROM ended",
+    )
+    .bind(run_ids)
+    .bind(fences)
+    .bind(reasons)
+    .bind(quietly)
+    .bind(delivered)
+    .fetch_one(connection)
+    .await
+    .map(|n: i64| u64::try_from(n).unwrap_or(0))
+}
+
 /// The tasks whose runs an ending of `task_name` wakes: those that wait for it, when it succeeded.
 fn woken_by<'a>(registry: &'a Registry, task_name: &str, ending: &Ending) -> &'a [&'static str] {
     if ending.status == RunStatus::Succeeded { registry.waiters_of(task_name) } else { &[] }

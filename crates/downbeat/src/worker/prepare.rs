@@ -253,7 +253,7 @@ pub(super) fn cut_short(
 /// input hash, which names its stream of hand-overs.
 #[allow(clippy::result_large_err)]
 async fn handed_over(context: &WorkerContext, run: &RunRow) -> Result<HandedOver, Decision> {
-    let reading = history::by_ids(&context.pool, &run.parents);
+    let reading = history::parents_for_hand_over(&context.pool, &run.parents);
     let parents = answered(ANSWER_WITHIN, reading).await.map_err(Decision::database)?;
     let mut handed = HandedOver { tasks: Vec::new(), outputs: Vec::new(), input_hashes: Vec::new() };
     for parent in parents {

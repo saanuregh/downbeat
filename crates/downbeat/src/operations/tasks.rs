@@ -12,7 +12,7 @@ use crate::registry::RegisteredTask;
 use crate::schedule::{CompiledSchedule, plan};
 use crate::store::history::{self, Watched};
 use crate::store::overrides;
-use crate::store::runs::RunRow;
+use crate::store::runs::RunSummaryRow;
 use crate::views;
 
 pub(crate) async fn tasks(ops: &Operations) -> Result<Vec<TaskView>, Error> {
@@ -107,7 +107,7 @@ async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<T
         views::active_pauses_of_kind(&ops.pool, PauseKind::Task, &names),
         history::waits_for_success(&ops.pool, &watched),
     )?;
-    let mut last_runs: HashMap<String, RunRow> =
+    let mut last_runs: HashMap<String, RunSummaryRow> =
         last_runs.into_iter().map(|row| (row.task_name.clone(), row)).collect();
     let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now);
     let overdue = crate::overdue::evaluate_db(&ops.pool, &ops.registry, tasks, &waits).await?;

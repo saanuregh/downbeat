@@ -6,10 +6,9 @@ use crate::rpc::types::{PauseKind, QueueView, QueuedBecause, WorkerView};
 use jiff::Timestamp;
 
 use super::{Error, Operations};
-use crate::store::queues::{self, QueuedRun};
-use crate::store::runs::RunRow;
+use crate::store::queues::{self, QueuedRun, QueuedSummaryRow};
 use crate::store::workers;
-use crate::views;
+use crate::views::{self, QueuedInfo};
 
 /// Every queue a task uses, by name.
 pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
@@ -38,11 +37,13 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
             }
         }
     }
-    let queued: Vec<RunRow> = sample.into_iter().map(|row| row.run).collect();
+    let queued: Vec<QueuedSummaryRow> = sample.into_iter().map(|row| row.run).collect();
+    let queued_info: Vec<QueuedInfo<'_>> = queued.iter().map(QueuedInfo::from).collect();
     let mut because: HashMap<String, BTreeMap<QueuedBecause, i64>> = HashMap::new();
     // Every row is queued, so only its waiting reason is needed (skipping `expected_durations` and
     // reusing the already-fetched running workers).
-    let reasons = views::queued_reasons(&ops.pool, &ops.registry, &queued, Some((&serving_counts, db_now))).await?;
+    let reasons =
+        views::queued_reasons(&ops.pool, &ops.registry, &queued_info, Some((&serving_counts, db_now))).await?;
     for (run, reason) in queued.into_iter().zip(reasons) {
         if let Some((reason, _)) = reason {
             *because.entry(run.queue).or_default().entry(reason).or_default() += 1;

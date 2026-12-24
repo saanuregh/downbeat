@@ -2,13 +2,31 @@
 
 use std::collections::HashMap;
 
-use super::runs::RunRow;
+use crate::rpc::types::{QueuedBecause, RunStatus};
+use jiff::Timestamp;
+use uuid::Uuid;
 
-/// A queued run, with how many runs are queued in its queue.
+/// Narrow projection of a queued run carrying only the columns [`crate::views::queued_reasons`]
+/// and [`crate::operations::queues`] need, omitting large JSONB and text payloads.
+#[derive(sqlx::FromRow)]
+pub(crate) struct QueuedSummaryRow {
+    pub(crate) run_id: Uuid,
+    pub(crate) task_name: String,
+    pub(crate) queue: String,
+    pub(crate) status: RunStatus,
+    pub(crate) turn_key: Option<String>,
+    pub(crate) input_hash: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) run_at: Timestamp,
+    pub(crate) queued_because: Option<QueuedBecause>,
+    pub(crate) reason: Option<String>,
+}
+
+/// A queued run summary, with how many runs are queued in its queue.
 #[derive(sqlx::FromRow)]
 pub(crate) struct QueuedRun {
     #[sqlx(flatten)]
-    pub(crate) run: RunRow,
+    pub(crate) run: QueuedSummaryRow,
     pub(crate) queued_in_queue: i64,
 }
 
@@ -20,10 +38,14 @@ pub(crate) async fn longest_waiting(
     queues: &[String],
 ) -> sqlx::Result<Vec<QueuedRun>> {
     sqlx::query_as(
-        "SELECT r.*, c.queued_in_queue FROM unnest($1::text[]) AS q(name)
+        "SELECT r.run_id, r.task_name, r.queue, r.status, r.turn_key, r.input_hash, r.run_at,
+                r.queued_because, r.reason, c.queued_in_queue
+           FROM unnest($1::text[]) AS q(name)
           CROSS JOIN LATERAL (SELECT count(*) AS queued_in_queue FROM downbeat.run
                                WHERE queue = q.name AND status = 'queued') c
-          CROSS JOIN LATERAL (SELECT * FROM downbeat.run WHERE queue = q.name AND status = 'queued'
+          CROSS JOIN LATERAL (SELECT run_id, task_name, queue, status, turn_key, input_hash, run_at,
+                                     queued_because, reason
+                                FROM downbeat.run WHERE queue = q.name AND status = 'queued'
                                ORDER BY run_at LIMIT 500) r",
     )
     .bind(queues)

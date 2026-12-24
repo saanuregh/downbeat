@@ -251,15 +251,30 @@ async fn a_run_whose_worker_died_before_its_function_started_is_queued_again_wit
     let database = Database::fresh().await;
     let client = InAppClient::connect(definition, &database.url).await.unwrap();
     let run = queued_echo(&client, "claimed by a worker that died").await;
-    // As if a worker had claimed it and died while preparing it.
+    // As if a worker had claimed an older queued run and died while preparing it.
     sql(
         &database,
         "UPDATE downbeat.run SET status = 'running', fence = fence + 1, lease_owner = 'gone-1',
-                lease_expires_at = now() - interval '1 hour'
+                run_at = now() - interval '30 minutes', lease_expires_at = now() - interval '1 hour'
           WHERE run_id = $1",
         run,
     )
     .await;
+    let original_run_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT run_at FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    let engine = downbeat::measure::Engine::new(definition()).unwrap();
+    assert_eq!(engine.sweep(&database.pool).await, Vec::<String>::new());
+    let (status, after_run_at): (String, jiff_sqlx::Timestamp) =
+        sqlx::query_as("SELECT status, run_at FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "queued");
+    assert_eq!(after_run_at.to_jiff(), original_run_at.to_jiff(), "unstarted take-back preserves FIFO run_at");
 
     let _app = App::start(&database);
     let done = finished(&database.pool, run, SOON).await;
@@ -362,6 +377,44 @@ async fn more_failing_runs_than_a_batch_hold_up_no_later_run() {
         .await
         .unwrap();
     assert_eq!(left, 150, "the runs that cannot end are still there");
+}
+
+#[tokio::test]
+async fn set_based_expiry_handles_multiple_batches_quiet_flags_and_deliveries() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let mut loud = Vec::with_capacity(120);
+    for i in 0..120 {
+        loud.push(client.start(echo, Text { text: format!("loud {i}") }).await.unwrap().run_id());
+    }
+    let quiet = client
+        .start(dated_tasks::starts_by_midnight_quietly, ())
+        .for_date(downbeat::date!("2099-01-02"))
+        .await
+        .unwrap()
+        .run_id();
+    // Put every run on the exact same expired timestamp so batch 2 must advance by `(expires_at, run_id)`.
+    sqlx::query("UPDATE downbeat.run SET expires_at = now() - interval '1 minute'").execute(pool).await.unwrap();
+
+    let engine = downbeat::measure::Engine::new(definition().on_event(|_| async {})).unwrap();
+    let failed = engine.sweep(pool).await;
+    assert!(failed.is_empty(), "{failed:?}");
+
+    let (expired_loud, expired_quiet): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE status = 'expired' AND NOT expired_quietly),
+                count(*) FILTER (WHERE status = 'expired' AND expired_quietly)
+           FROM downbeat.run",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((expired_loud, expired_quiet), (120, 1));
+    let queued_deliveries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downbeat.run_delivery").fetch_one(pool).await.unwrap();
+    assert_eq!(queued_deliveries, 121, "every batch-expired run was queued for delivery");
+    assert_eq!(finished(pool, quiet, SOON).await.status, "expired");
+    assert_eq!(finished(pool, loud[119], SOON).await.status, "expired");
 }
 
 /// Runs of a task at priority 0, queued two hours ago, put straight into the table.

@@ -9,7 +9,6 @@ use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::types::PgInterval;
-use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
@@ -86,6 +85,68 @@ pub(crate) struct RunRow {
     pub(crate) expired_quietly: bool,
 }
 
+/// Narrow projection of `downbeat.run` carrying everything [`crate::views::summary`] and the
+/// task, overview, calendar, and retry-preview views need, omitting large JSONB and text payloads
+/// (`input`, `output`, `call_log`, `checkpoint`, `stderr_tail`, `error_chain`).
+#[derive(Debug, Clone, FromRow)]
+pub(crate) struct RunSummaryRow {
+    pub(crate) run_id: Uuid,
+    pub(crate) task_name: String,
+    pub(crate) status: RunStatus,
+    pub(crate) schedule: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) due_at: Timestamp,
+    pub(crate) actor: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) created_at: Timestamp,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) started_at: Option<Timestamp>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) finished_at: Option<Timestamp>,
+    pub(crate) reason: Option<String>,
+    pub(crate) warnings: Option<Vec<String>>,
+    pub(crate) marked_by: Option<String>,
+    pub(crate) expired_quietly: bool,
+    pub(crate) dry_run: bool,
+}
+
+/// Column list matching [`RunSummaryRow`], prefixed with `$alias` (e.g. `""` or `"r."`).
+macro_rules! summary_columns {
+    ($alias:literal) => {
+        concat!(
+            $alias,
+            "run_id, ",
+            $alias,
+            "task_name, ",
+            $alias,
+            "status, ",
+            $alias,
+            "schedule, ",
+            $alias,
+            "due_at, ",
+            $alias,
+            "actor, ",
+            $alias,
+            "created_at, ",
+            $alias,
+            "started_at, ",
+            $alias,
+            "finished_at, ",
+            $alias,
+            "reason, ",
+            $alias,
+            "warnings, ",
+            $alias,
+            "marked_by, ",
+            $alias,
+            "expired_quietly, ",
+            $alias,
+            "dry_run"
+        )
+    };
+}
+pub(super) use summary_columns;
+
 impl RunRow {
     /// Whether the function has been called at least once: the run has begun its work.
     pub(crate) fn has_begun(&self) -> bool {
@@ -94,10 +155,7 @@ impl RunRow {
 
     /// The timeout a person gave this run, if they gave one.
     pub(crate) fn timeout_override(&self) -> Option<Timeout> {
-        self.timeout_override.as_ref().map(|interval| match u64::try_from(interval.microseconds) {
-            Ok(micros) if micros > 0 => Timeout::After(Duration::from_micros(micros)),
-            _ => Timeout::Never,
-        })
+        self.timeout_override.as_ref().map(Timeout::from_interval)
     }
 }
 
@@ -109,6 +167,22 @@ pub(crate) enum Timeout {
 }
 
 impl Timeout {
+    /// Decodes a Postgres `interval` into a timeout; zero or negative means no timeout.
+    fn from_interval(interval: &PgInterval) -> Self {
+        const MICROS_PER_DAY: i128 = 86_400_000_000;
+        // Postgres stores `interval` as `(months, days, microseconds)`; treat a calendar month as
+        // 30 days (as Postgres's `justify_interval` does) so manually written intervals such as
+        // `interval '1 day'` never silently collapse to `Timeout::Never`.
+        let total = i128::from(interval.microseconds)
+            + i128::from(interval.days) * MICROS_PER_DAY
+            + i128::from(interval.months) * 30 * MICROS_PER_DAY;
+        if total > 0 {
+            Timeout::After(Duration::from_micros(u64::try_from(total).unwrap_or(u64::MAX)))
+        } else {
+            Timeout::Never
+        }
+    }
+
     /// Stored as an interval; zero means no timeout.
     fn as_interval(self) -> PgInterval {
         interval(match self {
@@ -386,45 +460,6 @@ pub(crate) struct Call {
     pub(crate) ended: CallEnded,
 }
 
-/// Puts a lost run whose function never started back in the queue with its fence raised, so its
-/// old worker's later writes change nothing. Nothing counts.
-pub(crate) async fn take_back_unstarted(connection: &mut PgConnection, run_id: Uuid, reason: &str) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE downbeat.run SET status = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
-                    queued_because = 'no_free_worker', reason = $2
-              WHERE run_id = $1",
-    )
-    .bind(run_id)
-    .bind(reason)
-    .execute(connection)
-    .await?;
-    Ok(())
-}
-
-/// Puts a lost run whose call failed back in the queue with its fence raised, for another attempt
-/// after `delay`: the failure counts, and the call is logged.
-pub(crate) async fn take_back_for_retry(
-    connection: &mut PgConnection,
-    run_id: Uuid,
-    delay: Duration,
-    reason: &str,
-    call: &Call,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE downbeat.run SET status = 'queued', fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
-                run_at = now() + $2, function_started_at = NULL, failures = failures + 1,
-                queued_because = 'backing_off', reason = $3, call_log = downbeat.append_call(call_log, $4)
-          WHERE run_id = $1",
-    )
-    .bind(run_id)
-    .bind(interval(delay))
-    .bind(reason)
-    .bind(Json(call))
-    .execute(connection)
-    .await?;
-    Ok(())
-}
-
 /// Asks the worker holding a run to stop it; seen at its next heartbeat. A request for the same work no
 /// longer joins the run, because it is about to end without doing it.
 pub(crate) async fn request_cancel(connection: &mut PgConnection, run_id: Uuid, actor: &str) -> sqlx::Result<()> {
@@ -454,9 +489,15 @@ pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, run_id: Uuid) -> sq
     sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1").bind(run_id).fetch_optional(executor).await
 }
 
-/// The runs with these ids, finished or not; as many as there are ids at most.
-pub(crate) async fn by_ids(executor: impl sqlx::PgExecutor<'_>, run_ids: &[Uuid]) -> sqlx::Result<Vec<RunRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = ANY($1)").bind(run_ids).fetch_all(executor).await
+/// Summaries of the runs with these ids, finished or not; as many as there are ids at most.
+pub(crate) async fn summaries_by_ids(
+    executor: impl sqlx::PgExecutor<'_>,
+    run_ids: &[Uuid],
+) -> sqlx::Result<Vec<RunSummaryRow>> {
+    sqlx::query_as(concat!("SELECT ", summary_columns!(""), " FROM downbeat.run WHERE run_id = ANY($1)"))
+        .bind(run_ids)
+        .fetch_all(executor)
+        .await
 }
 
 /// A run's chain and task.
@@ -532,4 +573,22 @@ pub(crate) async fn chain_unfinished(executor: impl sqlx::PgExecutor<'_>, chain_
         .bind(chain_id)
         .fetch_one(executor)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_from_interval_honors_days_and_months() {
+        assert_eq!(Timeout::from_interval(&PgInterval { months: 0, days: 0, microseconds: 0 }), Timeout::Never);
+        assert_eq!(
+            Timeout::from_interval(&PgInterval { months: 0, days: 1, microseconds: 0 }),
+            Timeout::After(Duration::from_hours(24))
+        );
+        assert_eq!(
+            Timeout::from_interval(&PgInterval { months: 1, days: 2, microseconds: 500_000 }),
+            Timeout::After(Duration::from_hours(32 * 24) + Duration::from_millis(500))
+        );
+    }
 }

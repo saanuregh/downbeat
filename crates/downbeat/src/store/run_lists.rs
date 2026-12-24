@@ -1,12 +1,14 @@
 //! The one list of runs (`GET /runs`): a page of unfinished runs and a page of finished ones, each
-//! filtered and ordered newest first in the database, and one run as its own view reads it. A list reads only what its views show: not the call log, the error chain or the end of the
-//! standard error, which only one run's detail shows, nor a checkpoint, of which a view shows only
-//! whether there is one.
+//! filtered and ordered newest first in the database, and one run as its own view reads it. A list
+//! reads only the columns [`crate::views::listed_run`] and [`crate::views::unfinished`] actually
+//! use — omitting `call_log`, `error_chain`, `stderr_tail`, `parents`, `checkpoint` blobs, and
+//! worker-internal flags.
 
-use crate::rpc::types::{FailedBecause, RunStatus, SkippedBecause, StartedBy};
+use crate::rpc::types::{FailedBecause, QueuedBecause, RunStatus, SkippedBecause, StartedBy};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
+use serde_json::Value;
 use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
 
@@ -30,17 +32,117 @@ pub(crate) struct RunFilters<'a> {
     pub(crate) failed_because: Option<FailedBecause>,
 }
 
-/// The columns a list shows, with an empty call log, no error chain or standard error, and a stand-in
-/// for a checkpoint that says only whether there is one; and the database's time.
-const LISTED_COLUMNS: &str = "run_id, task_name, queue, priority, status, due_at, started_by, schedule, chain_id,
-    parents, input, input_hash, for_date, turn_key, joins_queued_work, dry_run, ignore_conditions, without_children,
-    calls, failures, interruptions, '[]'::jsonb AS call_log, actor, created_at, started_at, reason, run_at, timeout_override, fence,
-    lease_owner, function_started_at, queued_because, progress,
-    CASE WHEN checkpoint IS NOT NULL THEN 'true'::jsonb END AS checkpoint, finished_at, skipped_because,
-    failed_because, NULL::text[] AS error_chain, output, NULL::text AS stderr_tail, warnings, marked_by, marked_at,
-    note, expired_quietly, now() AS read_at";
+/// Narrow projection of `downbeat.run` for `GET /runs` (omits `call_log`, `error_chain`,
+/// `stderr_tail`, `parents`, `checkpoint` payload, `joins_queued_work`, `ignore_conditions`,
+/// `without_children`, `timeout_override`, and `fence`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct ListedRunRow {
+    pub(crate) run_id: Uuid,
+    pub(crate) task_name: String,
+    pub(crate) queue: String,
+    pub(crate) priority: i16,
+    pub(crate) status: RunStatus,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) due_at: Timestamp,
+    pub(crate) started_by: StartedBy,
+    pub(crate) schedule: Option<String>,
+    pub(crate) chain_id: Uuid,
+    pub(crate) input: Option<Value>,
+    pub(crate) input_hash: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub(crate) for_date: Date,
+    pub(crate) turn_key: Option<String>,
+    pub(crate) dry_run: bool,
+    pub(crate) calls: i32,
+    pub(crate) failures: i32,
+    pub(crate) interruptions: i32,
+    pub(crate) actor: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) created_at: Timestamp,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) started_at: Option<Timestamp>,
+    pub(crate) reason: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) run_at: Timestamp,
+    pub(crate) lease_owner: Option<String>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) function_started_at: Option<Timestamp>,
+    pub(crate) queued_because: Option<QueuedBecause>,
+    pub(crate) progress: Option<String>,
+    pub(crate) has_checkpoint: bool,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) finished_at: Option<Timestamp>,
+    pub(crate) skipped_because: Option<SkippedBecause>,
+    pub(crate) failed_because: Option<FailedBecause>,
+    pub(crate) output: Option<Value>,
+    pub(crate) warnings: Option<Vec<String>>,
+    pub(crate) marked_by: Option<String>,
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) marked_at: Option<Timestamp>,
+    pub(crate) note: Option<String>,
+    pub(crate) expired_quietly: bool,
+}
 
-/// A run, and the database's time when it was read, which says how long a running one has run.
+impl From<RunRow> for ListedRunRow {
+    fn from(row: RunRow) -> Self {
+        Self {
+            run_id: row.run_id,
+            task_name: row.task_name,
+            queue: row.queue,
+            priority: row.priority,
+            status: row.status,
+            due_at: row.due_at,
+            started_by: row.started_by,
+            schedule: row.schedule,
+            chain_id: row.chain_id,
+            input: row.input,
+            input_hash: row.input_hash,
+            for_date: row.for_date,
+            turn_key: row.turn_key,
+            dry_run: row.dry_run,
+            calls: row.calls,
+            failures: row.failures,
+            interruptions: row.interruptions,
+            actor: row.actor,
+            created_at: row.created_at,
+            started_at: row.started_at,
+            reason: row.reason,
+            run_at: row.run_at,
+            lease_owner: row.lease_owner,
+            function_started_at: row.function_started_at,
+            queued_because: row.queued_because,
+            progress: row.progress,
+            has_checkpoint: row.checkpoint.is_some(),
+            finished_at: row.finished_at,
+            skipped_because: row.skipped_because,
+            failed_because: row.failed_because,
+            output: row.output,
+            warnings: row.warnings,
+            marked_by: row.marked_by,
+            marked_at: row.marked_at,
+            note: row.note,
+            expired_quietly: row.expired_quietly,
+        }
+    }
+}
+
+/// One listed run together with the database's clock when the page was read.
+#[derive(sqlx::FromRow)]
+pub(crate) struct ReadListedRun {
+    #[sqlx(flatten)]
+    pub(crate) row: ListedRunRow,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) read_at: Timestamp,
+}
+
+/// The columns matching [`ReadListedRun`].
+const LISTED_COLUMNS: &str = "run_id, task_name, queue, priority, status, due_at, started_by, schedule, chain_id,
+    input, input_hash, for_date, turn_key, dry_run, calls, failures, interruptions, actor, created_at, started_at,
+    reason, run_at, lease_owner, function_started_at, queued_because, progress,
+    (checkpoint IS NOT NULL) AS has_checkpoint, finished_at, skipped_because, failed_because, output, warnings,
+    marked_by, marked_at, note, expired_quietly, now() AS read_at";
+
+/// One whole run, and the database's time when it was read (for `GET /runs/{id}`).
 #[derive(sqlx::FromRow)]
 pub(crate) struct ReadRun {
     #[sqlx(flatten)]
@@ -111,7 +213,7 @@ pub(crate) async fn page(
     filters: &RunFilters<'_>,
     before: Option<(Timestamp, Uuid)>,
     fetch: i64,
-) -> sqlx::Result<Vec<ReadRun>> {
+) -> sqlx::Result<Vec<ReadListedRun>> {
     query(half, filters, before, fetch).build_query_as().fetch_all(executor).await
 }
 
