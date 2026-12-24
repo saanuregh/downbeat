@@ -18,6 +18,8 @@ use sqlx::{Connection, PgPool};
 use crate::definition::Migrations;
 pub(crate) use answered::answered;
 pub(crate) use migrate::migrate;
+#[cfg(feature = "measure")]
+pub(crate) use migrate::migrate_with_lock_timeout;
 
 /// Connects, refuses a server older than Postgres 16, and brings the schema up to date, or with
 /// [`Migrations::Manual`] checks that it is.

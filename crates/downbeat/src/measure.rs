@@ -207,6 +207,12 @@ pub async fn fire_due_schedules<S>(pool: &PgPool, definition: Definition<S>) -> 
     Engine::new(definition)?.fire_due(pool).await
 }
 
+/// Applies pending migrations with a custom transactional DDL `lock_timeout`, for tests verifying
+/// that non-transactional `CONCURRENTLY` index builds wait out open snapshots instead of timing out.
+pub async fn migrate_with_lock_timeout(pool: &PgPool, lock_timeout: Duration) -> Result<(), crate::Error> {
+    crate::store::migrate_with_lock_timeout(pool, lock_timeout).await
+}
+
 /// The registry a role would build from this definition, or the definition's problems as an error.
 fn registry<S>(definition: Definition<S>) -> sqlx::Result<Registry> {
     Registry::build(definition).map_err(|problems| sqlx::Error::Protocol(format!("{problems:?}")))

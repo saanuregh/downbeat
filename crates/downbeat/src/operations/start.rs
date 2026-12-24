@@ -218,6 +218,9 @@ async fn start_checked(
         let timeout = starting::timeout_of(&request.options);
         effects.extend(date_effects(registry, found, Some(&request.input), date, ignore, timeout, due)?);
         if !ignore {
+            for reason in unmet_skip_conditions(ops, found, &request, date).await? {
+                effects.push(format!("Would be skipped: {reason}."));
+            }
             effects.extend(would_wait(ops, found, &request.input, date, timeout).await?);
         }
         return preview_start(ops, found, &request, date, effects).await;
@@ -305,19 +308,21 @@ async fn preview_start(
     Ok(Acted::preview(effects, false_conditions))
 }
 
-/// The conditions of a task that are false right now, for a start that would ignore them. Unlike
-/// preparing a run, every condition is evaluated, and one that panics or errs counts as false.
-async fn false_conditions(
+/// Conditions that would skip a run right now (`accepts`, `latest_date_only`, and `needs`). Used
+/// both for plain preview `effects` and as the skip half of `false_conditions` under
+/// `ignore_conditions`. Unlike preparing a run, every condition is evaluated, and one that panics
+/// or errs counts as false.
+async fn unmet_skip_conditions(
     ops: &Operations,
     found: &RegisteredTask,
     request: &CheckedStart,
     for_date: Date,
 ) -> Result<Vec<String>, Error> {
-    let mut false_now = Vec::new();
+    let mut unmet = Vec::new();
     if let Some(rule) = &found.spec.accepts
         && !evaluate::accepts(found, &request.input).unwrap_or(false)
     {
-        false_now.push(format!("{} does not accept this input", rule.name));
+        unmet.push(format!("{} does not accept this input", rule.name));
     }
     let history = StoreHistory(&ops.pool);
     if found.spec.latest_date_only {
@@ -333,15 +338,28 @@ async fn false_conditions(
             Turn::SameWork => conditions::SameInput::Hash(&request.input_hash),
         };
         if let Some(newer) = history.newest_success_after(found.spec.name, for_date, same).await? {
-            false_now.push(format!("only the latest date runs; {for_date} is older than {newer}"));
+            unmet.push(format!("only the latest date runs; {for_date} is older than {newer}"));
         }
     }
     for need in &found.needs {
         let met = conditions::fact_holds(&ops.registry, need, for_date, &history).await?;
         if !met.map_err(Error::RuleFailed)? {
-            false_now.push(format!("needs {}", need.task));
+            unmet.push(format!("needs {}", need.task));
         }
     }
+    Ok(unmet)
+}
+
+/// The conditions of a task that are false right now, for a start that would ignore them. Unlike
+/// preparing a run, every condition is evaluated, and one that panics or errs counts as false.
+async fn false_conditions(
+    ops: &Operations,
+    found: &RegisteredTask,
+    request: &CheckedStart,
+    for_date: Date,
+) -> Result<Vec<String>, Error> {
+    let mut false_now = unmet_skip_conditions(ops, found, request, for_date).await?;
+    let history = StoreHistory(&ops.pool);
     let unmet = task_waits::unmet(&ops.registry, found, for_date, &history).await?;
     false_now.extend(unmet.map_err(Error::RuleFailed)?.into_iter().map(|task| format!("waits for {task}")));
     // A link's `.when_changed()` is not listed: it applies only to runs that link starts.

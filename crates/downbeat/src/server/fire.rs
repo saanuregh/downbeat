@@ -106,7 +106,15 @@ async fn fire_batch(
             // A run that could not be stored, for a rule or a database error, leaves nothing of the
             // firing behind.
             Err(error) => {
-                savepoint.rollback().await?;
+                if let Err(rollback_error) = savepoint.rollback().await {
+                    tracing::warn!(
+                        schedule = name,
+                        %error,
+                        %rollback_error,
+                        "savepoint rollback failed after storing a schedule firing failed"
+                    );
+                    return Err(rollback_error);
+                }
                 let fired = Fired::could_not_fire(watermark, now, error);
                 schedules::fired(&mut transaction, &name, fired.watermark, fired.next_due_at, build).await?;
                 fired

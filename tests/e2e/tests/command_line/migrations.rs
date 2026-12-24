@@ -7,7 +7,7 @@ use crate::support;
 
 use downbeat::{Error, InAppClient};
 use downbeat_e2e::*;
-use support::{App, Database, SOON, finished};
+use support::{App, Database, SOON, eventually, finished};
 
 /// Runs the test product with these arguments until it exits; whether it succeeded, and its standard error.
 fn run_product(database: &Database, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
@@ -147,6 +147,63 @@ async fn migrating_a_schema_of_0_6_adds_the_fillfactor_and_concurrent_indexes() 
     sqlx::query("DELETE FROM downbeat.migration WHERE version = 5").execute(&database.pool).await.unwrap();
     downbeat::migrate(&database.url).await.unwrap();
     InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_index_migrations_wait_out_an_open_snapshot_past_lock_timeout() {
+    let database = Database::fresh().await;
+    sqlx::raw_sql(
+        "DROP INDEX IF EXISTS downbeat.chain_started_at;
+         DELETE FROM downbeat.migration WHERE version = 5;
+         CREATE TABLE IF NOT EXISTS public.unrelated_snapshot (id int)",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    // Hold a REPEATABLE READ snapshot on an unrelated table across the 200 ms DDL lock_timeout so
+    // `CREATE INDEX CONCURRENTLY`'s WaitForLockers phase must wait past lock_timeout before ending.
+    let mut tx = database.pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.unwrap();
+    let _: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.unrelated_snapshot").fetch_one(&mut *tx).await.unwrap();
+
+    let migrate_pool = database.pool.clone();
+    let mut migrating = tokio::spawn(async move {
+        downbeat::measure::migrate_with_lock_timeout(&migrate_pool, std::time::Duration::from_millis(200)).await
+    });
+
+    // Wait until Postgres shows `CREATE INDEX CONCURRENTLY` waiting on our snapshot's virtualxid.
+    eventually(
+        &database.pool,
+        "SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND wait_event_type = 'Lock'
+                AND query ILIKE '%CREATE INDEX CONCURRENTLY%chain_started_at%'
+         )",
+        SOON,
+    )
+    .await;
+
+    // Hold the snapshot past the 200 ms transactional lock_timeout and verify the migration does not
+    // cancel early; then release the snapshot and assert the valid index is created.
+    let early = tokio::time::timeout(std::time::Duration::from_millis(450), &mut migrating).await;
+    assert!(early.is_err(), "concurrent migration should keep waiting past lock_timeout, got {early:?}");
+    tx.commit().await.unwrap();
+    migrating.await.unwrap().expect("concurrent migration succeeds once snapshot ends");
+
+    let valid: bool = sqlx::query_scalar(
+        "SELECT i.indisvalid
+           FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'downbeat' AND c.relname = 'chain_started_at'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(valid, "chain_started_at must be valid");
 }
 
 // 0.2 and older made schema version 1, and its tables are not these.
