@@ -17,7 +17,7 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
         ops.registry.tasks.values().map(|task| task.spec.limits.queue.name().to_owned()).collect();
     names.sort();
     names.dedup();
-    let (workers, mut paused_queues, sample, running) = tokio::try_join!(
+    let ((workers, db_now), mut paused_queues, sample, running) = tokio::try_join!(
         workers::running(&ops.pool, ops.registry.settings.heartbeat),
         views::active_pauses_of_kind(&ops.pool, PauseKind::Queue, &names),
         queues::longest_waiting(&ops.pool, &names),
@@ -30,20 +30,29 @@ pub(crate) async fn queues(ops: &Operations) -> Result<Vec<QueueView>, Error> {
             .and_modify(|(_, oldest)| *oldest = (*oldest).min(run.run_at))
             .or_insert((*queued_in_queue, run.run_at));
     }
+    let mut serving_counts: HashMap<String, i64> = HashMap::new();
+    for (_, queues, _, _) in &workers {
+        if let Some(map) = queues.as_object() {
+            for queue in map.keys() {
+                *serving_counts.entry(queue.clone()).or_default() += 1;
+            }
+        }
+    }
     let queued: Vec<RunRow> = sample.into_iter().map(|row| row.run).collect();
-    let run_queues: Vec<String> = queued.iter().map(|run| run.queue.clone()).collect();
     let mut because: HashMap<String, BTreeMap<QueuedBecause, i64>> = HashMap::new();
-    // Every row is queued, so every view has a reason, and none needs to know how long it has run.
-    for (queue, view) in run_queues.into_iter().zip(views::unfinished(&ops.pool, &ops.registry, queued, None).await?) {
-        if let Some(reason) = view.queued_because {
-            *because.entry(queue).or_default().entry(reason).or_default() += 1;
+    // Every row is queued, so only its waiting reason is needed (skipping `expected_durations` and
+    // reusing the already-fetched running workers).
+    let reasons = views::queued_reasons(&ops.pool, &ops.registry, &queued, Some((&serving_counts, db_now))).await?;
+    for (run, reason) in queued.into_iter().zip(reasons) {
+        if let Some((reason, _)) = reason {
+            *because.entry(run.queue).or_default().entry(reason).or_default() += 1;
         }
     }
     let mut views = Vec::new();
     for name in names {
         let because = because.remove(&name).unwrap_or_default();
         let queued = queued_in.get(&name).map_or(0, |(count, _)| *count);
-        let longest = queued_in.get(&name).map(|(_, oldest)| Timestamp::now().duration_since(*oldest).as_secs().max(0));
+        let longest = queued_in.get(&name).map(|(_, oldest)| db_now.duration_since(*oldest).as_secs().max(0));
         let running = running.get(&name).copied().unwrap_or(0);
         let serving = workers
             .iter()

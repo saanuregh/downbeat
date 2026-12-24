@@ -56,19 +56,31 @@ pub(crate) async fn seen_on_host(
     .await
 }
 
+type RawRunningRow =
+    (Option<String>, Option<serde_json::Value>, Option<String>, Option<jiff_sqlx::Timestamp>, jiff_sqlx::Timestamp);
+
 /// The running workers, which send a heartbeat every `heartbeat`: id, queues with their slots, build,
-/// and when each was last seen.
-pub(crate) async fn running(executor: impl sqlx::PgExecutor<'_>, heartbeat: Duration) -> sqlx::Result<Vec<WorkerRow>> {
-    let rows: Vec<(String, serde_json::Value, String, jiff_sqlx::Timestamp)> = sqlx::query_as(
-        "SELECT worker_id, queues, build, last_seen_at FROM downbeat.worker WHERE last_seen_at > now() - $1",
+/// and when each was last seen, together with the database's `now()` read in the same statement.
+pub(crate) async fn running(
+    executor: impl sqlx::PgExecutor<'_>,
+    heartbeat: Duration,
+) -> sqlx::Result<(Vec<WorkerRow>, Timestamp)> {
+    let rows: Vec<RawRunningRow> = sqlx::query_as(
+        "SELECT w.worker_id, w.queues, w.build, w.last_seen_at, now()
+               FROM (SELECT 1) AS single_row
+               LEFT JOIN downbeat.worker w ON w.last_seen_at > now() - $1",
     )
     .bind(super::interval(seen_running(heartbeat)))
     .fetch_all(executor)
     .await?;
-    Ok(rows
+    let now = rows.first().map_or_else(Timestamp::now, |row| row.4.to_jiff());
+    let workers = rows
         .into_iter()
-        .map(|(worker_id, queues, build, last_seen_at)| (worker_id, queues, build, last_seen_at.to_jiff()))
-        .collect())
+        .filter_map(|(worker_id, queues, build, last_seen_at, _)| {
+            Some((worker_id?, queues?, build?, last_seen_at?.to_jiff()))
+        })
+        .collect();
+    Ok((workers, now))
 }
 
 /// How many running workers, which send a heartbeat every `heartbeat`, serve each of these queues, and the

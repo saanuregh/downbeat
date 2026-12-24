@@ -23,8 +23,9 @@ use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, start_backfill};
-use crate::operations::{schedules, tasks};
-use crate::rpc::types::{BackfillRequest, TaskView};
+use crate::operations::schedules;
+use crate::registry::RegisteredTask;
+use crate::rpc::types::BackfillRequest;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router
@@ -83,22 +84,23 @@ fn title(name: &str) -> String {
 
 async fn backfill_form(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
-    let ops = page.ops();
-    let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
-        .map_err(|error| page.err(error))?;
-    let first = schedules.into_iter().find_map(|schedule| Some((schedule.name, schedule.input_now?)));
+    let registry = page.ops().registry();
+    let found = crate::operations::task(registry, &name).map_err(|error| page.err(error))?;
+    let first = registry
+        .schedules
+        .values()
+        .filter(|schedule| schedule.task == found.spec.name)
+        .find_map(|schedule| Some((schedule.name.as_str(), schedules::input_now(registry, schedule)?)));
     let filled_from =
         first.as_ref().map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now."));
-    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), first.as_ref().map(|(_, input)| input));
     let (errors, range) = (FieldErrors::default(), Range::default());
-    page.ok(backfill_page(&page, &task, &form, &errors, &range, filled_from.as_deref(), None))
+    page.ok(backfill_page(&page, found, &form, &errors, &range, filled_from.as_deref(), None))
 }
 
 async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let (ops, zone) = (page.ops(), page.zone());
-    let task = tasks::task(ops, &name).await.map_err(|error| page.err(error))?;
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let range = Range::posted(&fields);
@@ -108,7 +110,7 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
         read => {
             let errors = FieldErrors(read.err().into_iter().chain(input.err()).flat_map(|errors| errors.0).collect());
             let form = form.refilled(&fields);
-            let shown = backfill_page(&page, &task, &form, &errors, &range, None, None);
+            let shown = backfill_page(&page, found, &form, &errors, &range, None, None);
             return Ok(page.render(StatusCode::UNPROCESSABLE_ENTITY, shown));
         }
     };
@@ -123,7 +125,7 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
     };
     let refill = |status, refused: Option<String>| {
         let form = form.refilled(&fields);
-        let shown = backfill_page(&page, &task, &form, &FieldErrors::default(), &range, None, refused.as_deref());
+        let shown = backfill_page(&page, found, &form, &FieldErrors::default(), &range, None, refused.as_deref());
         std::future::ready(page.render(status, shown))
     };
     Ok(act_or_form(
@@ -160,19 +162,20 @@ async fn cancel(ctx: PageCtx, Path((name, raw_id)): Path<(String, String)>, fiel
 
 fn backfill_page(
     page: &Page,
-    task: &TaskView,
+    task: &RegisteredTask,
     form: &ShapeForm,
     errors: &FieldErrors,
     range: &Range,
     filled_from: Option<&str>,
     refused: Option<&str>,
 ) -> Html {
-    let path = task_path(&task.name);
-    let passed_over = task.dates.as_ref().map(|rule| format!(" Dates {rule} turns off are passed over."));
+    let name = task.spec.name;
+    let path = task_path(name);
+    let passed_over = task.spec.dates.as_ref().map(|rule| format!(" Dates {} turns off are passed over.", rule.name));
     let (from_error, to_error) = (errors.of(FROM), errors.of(TO));
     let takes_input = !form.is_empty();
     html! {
-        (heading(page.clock(), &title(&task.name), None))
+        (heading(page.clock(), &title(name), None))
         (refusal(refused))
         form.panel method="post" action=(format!("{path}/backfill")) data-test="backfill-form" {
             (csrf_field(page.session()))

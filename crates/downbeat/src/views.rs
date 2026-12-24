@@ -76,8 +76,10 @@ pub(crate) async fn unfinished(
         return Ok(Vec::new());
     }
     let tasks: Vec<String> = rows.iter().map(|row| row.task_name.clone()).collect();
-    let durations = crate::store::history::expected_durations(pool, &tasks).await?;
-    let reasons = queued_reasons(pool, registry, &rows).await?;
+    let (durations, reasons) = tokio::try_join!(
+        crate::store::history::expected_durations(pool, &tasks),
+        queued_reasons(pool, registry, &rows, None),
+    )?;
     let mut views = Vec::with_capacity(rows.len());
     for (row, queued) in rows.into_iter().zip(reasons) {
         let expected = durations.get(&row.task_name);
@@ -96,11 +98,14 @@ pub(crate) async fn unfinished(
 
 /// Why each queued row is not running, and `None` for a running one, in the order of the rows.
 /// `paused`, `waiting_turn` and `no_free_worker` are worked out now, in that order of precedence;
-/// the others were stored by whoever queued the run.
-async fn queued_reasons(
+/// the others were stored by whoever queued the run. When `prefetched_workers` is supplied, the
+/// caller's queue-to-worker counts and database `now()` are reused instead of querying
+/// `workers::serving` again.
+pub(crate) async fn queued_reasons(
     pool: &PgPool,
     registry: &Registry,
     rows: &[RunRow],
+    prefetched_workers: Option<(&HashMap<String, i64>, Timestamp)>,
 ) -> sqlx::Result<Vec<Option<(QueuedBecause, String)>>> {
     let waiting = |row: &RunRow| row.status != RunStatus::Running;
     let mut reasons: Vec<Option<(QueuedBecause, String)>> = vec![None; rows.len()];
@@ -163,11 +168,18 @@ async fn queued_reasons(
     if queues.is_empty() {
         return Ok(reasons);
     }
-    // Whether a run is due later, and how long it has waited, is judged by the database's clock,
-    // read in the same query, which answers a row for every queue asked.
-    let counted = workers::serving(pool, &queues, registry.settings.heartbeat).await?;
-    let now = counted.first().map_or_else(Timestamp::now, |(_, _, now)| *now);
-    let serving: HashMap<String, i64> = counted.into_iter().map(|(queue, count, _)| (queue, count)).collect();
+    let (owned_serving, now);
+    let serving: &HashMap<String, i64> = if let Some((serving, db_now)) = prefetched_workers {
+        now = db_now;
+        serving
+    } else {
+        // Whether a run is due later, and how long it has waited, is judged by the database's
+        // clock, read in the same query, which answers a row for every queue asked.
+        let counted = workers::serving(pool, &queues, registry.settings.heartbeat).await?;
+        now = counted.first().map_or_else(Timestamp::now, |(_, _, now)| *now);
+        owned_serving = counted.into_iter().map(|(queue, count, _)| (queue, count)).collect();
+        &owned_serving
+    };
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, reason)| waiting(row) && reason.is_none()) {
         *reason = Some(stored_or_no_free_worker(row, serving.get(&row.queue).copied().unwrap_or(0), now));
     }

@@ -59,7 +59,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let runs_query = RunsQuery::new().task(&name).limit(RECENT_RUNS);
     let backfills_page = PageRequest { limit: Some(BACKFILLS_SHOWN), cursor: page.query(query)?.cursor };
     let (shown, schedules, runs, backfills, everything) = tokio::try_join!(
-        tasks::task(ops, &name),
+        tasks::task_summary(ops, &name),
         schedules::schedules(ops, Some(&name)),
         runs::runs(ops, &runs_query),
         backfills::backfills(ops, Some(&name), &backfills_page),

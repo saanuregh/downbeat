@@ -50,17 +50,19 @@ pub(super) async fn wake_waiting(connection: &mut PgConnection, run: &NewRun) ->
 }
 
 /// The begun run of the same work that a start would join and wake, as [`wake_waiting`] finds it,
-/// without waking it: for a start's preview.
+/// without waking it: for a start's preview. Served by the `run_turn` index.
 pub(crate) async fn begun_for_same_work(
     executor: impl sqlx::PgExecutor<'_>,
     task: &str,
     for_date: Date,
     input_hash: &str,
+    turn_key: &str,
 ) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar(concat!("SELECT run_id FROM downbeat.run WHERE ", begun_same_work!()))
+    sqlx::query_scalar(concat!("SELECT run_id FROM downbeat.run WHERE turn_key = $4 AND ", begun_same_work!()))
         .bind(task)
         .bind(for_date.to_sqlx())
         .bind(input_hash)
+        .bind(turn_key)
         .fetch_optional(executor)
         .await
 }

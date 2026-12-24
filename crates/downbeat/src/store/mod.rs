@@ -55,11 +55,26 @@ pub(crate) async fn open(
     connections: u32,
     answer_within: Duration,
 ) -> Result<PgPool, crate::Error> {
+    const IDLE_TEST_AFTER: Duration = Duration::from_secs(30);
     let statement_timeout = format!("{}s", STATEMENT_TIMEOUT.as_secs());
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(10))
-        // sqlx pings a returned connection itself, with no limit; this runs before that.
+        // sqlx's default `test_before_acquire(true)` adds a synchronous ping RTT before every
+        // query even on connections released moments ago; only test connections idle long enough
+        // for a network hop or server restart to have dropped them silently.
+        .test_before_acquire(false)
+        .before_acquire(move |connection, meta| {
+            Box::pin(async move {
+                if meta.idle_for < IDLE_TEST_AFTER {
+                    return Ok(true);
+                }
+                answered(answer_within, connection.ping()).await.map(|()| true)
+            })
+        })
+        // sqlx pings a returned connection itself on release with no silence limit; this runs
+        // before that so a connection dropped mid-query on a vanished host is closed within
+        // `answer_within` instead of hanging until TCP retries expire.
         .after_release(move |connection, _| {
             Box::pin(async move { answered(answer_within, connection.ping()).await.map(|()| true) })
         })
@@ -90,8 +105,8 @@ pub(crate) fn engine_connections(slots: u32) -> u32 {
     (8 + slots.div_ceil(2)).min(40)
 }
 
-/// The size of a worker's own pool for heartbeats and checkpoints, which must never wait behind
-/// other statements, or a busy pool could let a held run's lease lapse.
+/// The size of a worker's own pool for heartbeats and worker presence only, so heartbeats never
+/// wait behind claims, endings, or user `run.checkpoint()` traffic.
 pub(crate) const LEASE_CONNECTIONS: u32 = 2;
 
 /// The size of the HTTP listener's own pool, which the RPC, the console and `/readyz` use, so

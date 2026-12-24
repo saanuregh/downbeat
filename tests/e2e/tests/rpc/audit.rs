@@ -116,3 +116,39 @@ async fn a_queue_s_pause_and_resume_name_the_queue() {
     let queues: Vec<_> = page.items.iter().map(|entry| (entry.action, entry.detail["queue"].as_str())).collect();
     assert_eq!(queues, [(AuditAction::Resume, Some("default")), (AuditAction::Pause, Some("default"))]);
 }
+
+#[tokio::test]
+async fn audit_pagination_continues_even_if_the_cursor_row_was_pruned() {
+    let (database, rpc) = fresh_keyed_rpc().await;
+    for index in 1..=4 {
+        sqlx::query(
+            "INSERT INTO downbeat.audit (at, actor, action, detail)
+             VALUES (now() - make_interval(mins => $1), $2, 'pause', '{}'::jsonb)",
+        )
+        .bind(10 - index)
+        .bind(format!("actor-{index}"))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    }
+
+    let first = rpc.call(methods::AuditList { page: PageRequest { limit: Some(2), cursor: None } }).await;
+    assert_eq!(first.items.iter().map(|entry| entry.actor.as_str()).collect::<Vec<_>>(), ["actor-4", "actor-3"]);
+    let cursor = first.next_cursor.expect("a cursor for the second page");
+    let pruned_id = first.items[1].audit_id;
+
+    sqlx::query("DELETE FROM downbeat.audit WHERE audit_id = $1")
+        .bind(pruned_id)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+    let second = rpc.call(methods::AuditList { page: PageRequest { limit: Some(2), cursor: Some(cursor) } }).await;
+    assert_eq!(second.items.iter().map(|entry| entry.actor.as_str()).collect::<Vec<_>>(), ["actor-2", "actor-1"]);
+
+    // Legacy integer cursors also stay readable when the referenced row was pruned.
+    let legacy = rpc
+        .call(methods::AuditList { page: PageRequest { limit: Some(2), cursor: Some(pruned_id.to_string()) } })
+        .await;
+    assert_eq!(legacy.items.iter().map(|entry| entry.actor.as_str()).collect::<Vec<_>>(), ["actor-2", "actor-1"]);
+}

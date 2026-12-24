@@ -21,7 +21,7 @@ use super::{DATE_FIELD, FIND_FIELD, SCHEDULE_FIELD, Show, View};
 use crate::console::Page;
 use crate::console::components::{CURSOR, Clock, csrf_field, pager, with_query};
 use crate::console::forms::action::NOTE_FIELD;
-use crate::operations::{Error, Operations, calendar, chains, overrides};
+use crate::operations::{Error, Operations, calendar, chains};
 use crate::registry::FollowOn;
 use crate::rpc::types::{OverrideView, PageRequest, RunStatus, RunSummary, ScheduleDay, ScheduleDayState};
 use crate::store::chains::RunBeside;
@@ -62,13 +62,11 @@ impl<'a> Board<'a> {
     pub(super) async fn read(ops: &'a Operations, date: Date, cursor: Option<String>) -> Result<Board<'a>, Error> {
         let registry = ops.registry();
         let listed = PageRequest { limit: Some(MOST), cursor: cursor.clone() };
-        let found = calendar::schedules(ops, Some(date), &listed).await?;
+        let (found, turned_off) = calendar::schedules_with_overrides(ops, Some(date), &listed).await?;
         let leads_on = |task: &str| registry.children.get(task).is_some_and(|children| !children.is_empty());
         let leading: Vec<Uuid> =
             found.items.iter().filter(|day| leads_on(&day.task)).filter_map(|day| Some(latest(day)?.run_id)).collect();
-        let names: Vec<&str> = found.items.iter().map(|day| day.schedule.as_str()).collect();
-        let (turned_off, runs) =
-            tokio::try_join!(overrides::on_date(ops, date, &names), chains::runs_beside(ops, &leading))?;
+        let runs = chains::runs_beside(ops, &leading).await?;
         let mut turned_off: HashMap<String, OverrideView> =
             turned_off.into_iter().map(|item| (item.schedule.clone(), item)).collect();
         let mut beside: HashMap<Uuid, HashMap<String, RunBeside>> = HashMap::new();

@@ -31,7 +31,7 @@ pub(crate) trait Source {
     const CLAIM: &'static str;
     /// Deletes a batch of waiting rows, by their keys (`= ANY($1)`).
     const CLEAR_BATCH: &'static str;
-    /// Makes a batch of claimed rows due again, by their keys (`= ANY($1)`).
+    /// Makes a batch of claimed rows due again after `$2`, by their keys (`= ANY($1)`).
     const PUT_BACK: &'static str;
 
     fn key(row: &Self::Row) -> Self::Key;
@@ -60,9 +60,9 @@ pub(crate) async fn clear_batch<S: Source>(pool: &PgPool, keys: &[S::Key]) -> sq
     Ok(())
 }
 
-/// Makes a batch of claimed rows due again by their keys: nothing was called for them.
-pub(crate) async fn put_back<S: Source>(pool: &PgPool, keys: &[S::Key]) -> sqlx::Result<()> {
-    sqlx::query(S::PUT_BACK).bind(keys).execute(pool).await?;
+/// Makes a batch of claimed rows due again after `delay` by their keys: nothing was called for them.
+pub(crate) async fn put_back<S: Source>(pool: &PgPool, keys: &[S::Key], delay: Duration) -> sqlx::Result<()> {
+    sqlx::query(S::PUT_BACK).bind(keys).bind(interval(delay)).execute(pool).await?;
     Ok(())
 }
 
@@ -91,7 +91,7 @@ impl Source for FinishedRuns {
     // the row ahead, so a row still ahead is one nothing has touched since.
     const CLEAR_BATCH: &'static str =
         "DELETE FROM downbeat.run_delivery WHERE run_id = ANY($1) AND deliver_after > now()";
-    const PUT_BACK: &'static str = "UPDATE downbeat.run_delivery SET deliver_after = now() WHERE run_id = ANY($1)";
+    const PUT_BACK: &'static str = "UPDATE downbeat.run_delivery SET deliver_after = now() + $2 WHERE run_id = ANY($1)";
 
     fn key(row: &ClaimedRun) -> Uuid {
         row.row.run_id
@@ -143,7 +143,8 @@ impl Source for Events {
         SELECT a.audit_id, a.at, a.detail, a.at < now() - interval '1 day' AS stale
           FROM downbeat.audit a JOIN due ON due.audit_id = a.audit_id";
     const CLEAR_BATCH: &'static str = "DELETE FROM downbeat.event_delivery WHERE audit_id = ANY($1)";
-    const PUT_BACK: &'static str = "UPDATE downbeat.event_delivery SET deliver_after = now() WHERE audit_id = ANY($1)";
+    const PUT_BACK: &'static str =
+        "UPDATE downbeat.event_delivery SET deliver_after = now() + $2 WHERE audit_id = ANY($1)";
 
     fn key(row: &EventRow) -> i64 {
         row.audit_id

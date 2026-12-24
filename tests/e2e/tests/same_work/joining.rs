@@ -317,3 +317,41 @@ async fn a_start_after_a_cancel_does_not_join_the_run_being_stopped() {
         assert!(matches!(again, Started::New(_)), "{task}: {again:?} while {stopping} stops");
     }
 }
+
+#[tokio::test]
+async fn joining_a_preparing_running_run_preserves_its_run_at_and_leaves_queued_because_null() {
+    let database = Database::fresh().await;
+    let client = InAppClient::connect(definition, &database.url).await.unwrap();
+    let input = Text { text: "preparing".into() };
+    let run = client.start(echo, input.clone()).await.unwrap().run_id();
+    // Simulate a worker that just claimed the run and is inside prepare() (`calls = 0`), with
+    // `run_at` slightly in the future so an incoming join has `EXCLUDED.run_at < r.run_at`.
+    sqlx::query(
+        "UPDATE downbeat.run
+            SET status = 'running', lease_owner = 'w', lease_expires_at = now() + interval '1 minute',
+                run_at = now() + interval '10 seconds', queued_because = NULL, reason = 'preparing'
+          WHERE run_id = $1",
+    )
+    .bind(run)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let before_run_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT run_at FROM downbeat.run WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+
+    let joined = client.start(echo, input).await.unwrap();
+    assert_eq!(joined, Started::Joined(run));
+
+    let (after_run_at, queued_because, reason): (jiff_sqlx::Timestamp, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT run_at, queued_because, reason FROM downbeat.run WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(after_run_at.to_jiff(), before_run_at.to_jiff(), "running row's run_at stays untouched");
+    assert_eq!(queued_because, None, "running row never gets queued_because overwritten");
+    assert_eq!(reason.as_deref(), Some("preparing"), "running row's reason stays untouched");
+}

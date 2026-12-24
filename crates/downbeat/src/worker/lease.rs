@@ -30,18 +30,27 @@ pub(crate) struct Lease {
     progress: Arc<Mutex<Option<String>>>,
     pub(crate) stop: watch::Receiver<Option<StopReason>>,
     heartbeat_loop: JoinHandle<()>,
-    pool: PgPool,
+    /// Separate from the heartbeat pool so rapid `run.checkpoint()` traffic cannot starve heartbeats
+    /// across healthy slots.
+    checkpoints: PgPool,
     held: Held,
 }
 
 impl Lease {
     /// Keeps the lease the claim sent at `claimed` took, for `length` from then.
-    pub(crate) fn keep(pool: &PgPool, held: Held, heartbeat: Duration, length: Duration, claimed: Instant) -> Lease {
+    pub(crate) fn keep(
+        leases: &PgPool,
+        checkpoints: &PgPool,
+        held: Held,
+        heartbeat: Duration,
+        length: Duration,
+        claimed: Instant,
+    ) -> Lease {
         let progress: Arc<Mutex<Option<String>>> = Arc::default();
         let (signal, stop) = watch::channel(None);
-        let beating = Beating { pool: pool.clone(), held, heartbeat, length, claimed };
+        let beating = Beating { pool: leases.clone(), held, heartbeat, length, claimed };
         let heartbeat_loop = tokio::spawn(beat(beating, Arc::clone(&progress), signal));
-        Lease { progress, stop, heartbeat_loop, pool: pool.clone(), held }
+        Lease { progress, stop, heartbeat_loop, checkpoints: checkpoints.clone(), held }
     }
 
     /// Saved with the next heartbeat. Progress left when the call ends is not saved.
@@ -51,7 +60,7 @@ impl Lease {
 
     /// Stores a checkpoint now. False when the run is no longer held, so nothing was stored.
     pub(crate) async fn checkpoint(&self, state: &Value) -> sqlx::Result<bool> {
-        claim::store_checkpoint(&self.pool, self.held, state).await
+        claim::store_checkpoint(&self.checkpoints, self.held, state).await
     }
 }
 

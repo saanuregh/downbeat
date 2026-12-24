@@ -97,21 +97,55 @@ async fn migrate_refuses_a_schema_with_a_newer_breaking_migration() {
 }
 
 #[tokio::test]
-async fn migrating_a_schema_of_0_6_adds_the_index_on_the_audits_time() {
+async fn migrating_a_schema_of_0_6_adds_the_fillfactor_and_concurrent_indexes() {
     let database = Database::fresh().await;
-    sqlx::raw_sql("DROP INDEX downbeat.audit_at; DELETE FROM downbeat.migration WHERE version = 3")
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "DROP INDEX IF EXISTS downbeat.audit_at;
+         DROP INDEX IF EXISTS downbeat.audit_at_id;
+         DROP INDEX IF EXISTS downbeat.chain_started_at;
+         DROP INDEX IF EXISTS downbeat.run_failed;
+         ALTER TABLE downbeat.run RESET (fillfactor);
+         DELETE FROM downbeat.migration WHERE version >= 3",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let error = InAppClient::connect(definition_with_manual_migrations, &database.url).await.err().unwrap();
     assert!(matches!(error, Error::OlderSchema { found: 2, .. }), "{error}");
 
     downbeat::migrate(&database.url).await.unwrap();
-    let added: bool = sqlx::query_scalar("SELECT to_regclass('downbeat.audit_at') IS NOT NULL")
+    let (chain_idx, audit_idx, old_audit_idx, failed_idx, old_attention_idx): (bool, bool, bool, bool, bool) =
+        sqlx::query_as(
+            "SELECT to_regclass('downbeat.chain_started_at') IS NOT NULL,
+                    to_regclass('downbeat.audit_at_id') IS NOT NULL,
+                    to_regclass('downbeat.audit_at') IS NOT NULL,
+                    to_regclass('downbeat.run_failed') IS NOT NULL,
+                    to_regclass('downbeat.run_attention') IS NOT NULL",
+        )
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    assert!(added);
+    assert!(chain_idx, "chain_started_at created concurrently");
+    assert!(audit_idx, "audit_at_id created concurrently");
+    assert!(!old_audit_idx, "superseded audit_at dropped");
+    assert!(failed_idx, "run_failed created concurrently");
+    assert!(!old_attention_idx, "superseded run_attention dropped");
+
+    let run_options: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'downbeat' AND c.relname = 'run'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(
+        run_options.as_deref().is_some_and(|opts| opts.iter().any(|opt| opt == "fillfactor=80")),
+        "downbeat.run fillfactor=80: {run_options:?}"
+    );
+
+    // Re-running a non-transactional CONCURRENTLY migration when its index already exists is idempotent.
+    sqlx::query("DELETE FROM downbeat.migration WHERE version = 5").execute(&database.pool).await.unwrap();
+    downbeat::migrate(&database.url).await.unwrap();
     InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
 }
 

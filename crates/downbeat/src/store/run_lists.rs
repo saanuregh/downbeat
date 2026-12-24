@@ -122,15 +122,19 @@ fn query(
         sql.push(" AND input ->> ").push_bind(field.clone()).push(" = ").push_bind(value.clone());
     }
     if let Some(status) = filters.status {
-        sql.push(" AND status = ").push_bind(status);
+        // Emit a literal status so generic plans can match partial indexes (`run_failed`,
+        // `run_claim`, `run_running`, `run_success`) directly.
+        sql.push(" AND status = '").push(status.as_str()).push("'");
     }
     if let Some(because) = filters.skipped_because {
         sql.push(" AND skipped_because = ").push_bind(because);
     }
     if let Some(because) = filters.failed_because {
-        // Only a failed run has a reason it failed; the literal status lets the partial index of
-        // runs that need attention serve the filter.
-        sql.push(" AND status = 'failed' AND failed_because = ").push_bind(because);
+        // Only a failed run has a reason it failed; the literal status lets `run_failed` serve it.
+        if filters.status != Some(RunStatus::Failed) {
+            sql.push(" AND status = 'failed'");
+        }
+        sql.push(" AND failed_because = ").push_bind(because);
     }
     if let Some((at, id)) = before {
         sql.push(format!(" AND ({time}, run_id) < (")).push_bind(at.to_sqlx()).push(", ").push_bind(id).push(")");
@@ -144,7 +148,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_filter_by_how_runs_failed_names_the_failed_status_as_the_attention_index_does() {
+    fn status_and_failed_because_emit_literal_statuses_for_partial_indexes() {
         let filters = RunFilters {
             tasks: None,
             started_by: None,
@@ -159,5 +163,9 @@ mod tests {
         };
         let sql = query(Half::Finished, &filters, None, 10).into_string();
         assert!(sql.contains("status = 'failed' AND failed_because = $1"), "{sql}");
+
+        let by_status = RunFilters { status: Some(RunStatus::Failed), failed_because: None, ..filters };
+        let sql = query(Half::Finished, &by_status, None, 10).into_string();
+        assert!(sql.contains("AND status = 'failed' ORDER BY"), "{sql}");
     }
 }

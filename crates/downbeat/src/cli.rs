@@ -572,11 +572,13 @@ fn server_and_key(server_url: Option<String>, local: bool) -> Result<(String, St
 
 async fn health<S>(database: PgConnectOptions, definition: Definition<S>) -> Result<ExitCode, ProcessError> {
     let registry = build_registry(definition)?;
-    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(database).await?;
+    let pool = store::open(database, 1, store::LEASE_ANSWER_WITHIN).await?;
     // Seen within two heartbeats: one late heartbeat is not a failed check.
-    let fresh =
-        crate::store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2)
-            .await?;
+    let fresh = store::answered(
+        store::LEASE_ANSWER_WITHIN,
+        store::workers::seen_on_host(&pool, &crate::worker::host_name(), registry.settings.heartbeat * 2),
+    )
+    .await?;
     Ok(if fresh { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 

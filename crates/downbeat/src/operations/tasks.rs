@@ -22,9 +22,19 @@ pub(crate) async fn tasks(ops: &Operations) -> Result<Vec<TaskView>, Error> {
 
 pub(crate) async fn task(ops: &Operations, name: &str) -> Result<TaskView, Error> {
     let task = super::task(&ops.registry, name)?;
-    let mut view = task_views(ops, &[task]).await?.remove(0);
-    view.recent_dates = recent_dates(ops, task).await?;
+    let one = [task];
+    let (mut views, recent_dates) = tokio::try_join!(task_views(ops, &one), recent_dates(ops, task))?;
+    let mut view = views.remove(0);
+    view.recent_dates = recent_dates;
     Ok(view)
+}
+
+/// One task's view without its `recent_dates` calendar strip, for console pages that do not render
+/// it.
+#[cfg(feature = "console")]
+pub(crate) async fn task_summary(ops: &Operations, name: &str) -> Result<TaskView, Error> {
+    let task = super::task(&ops.registry, name)?;
+    Ok(task_views(ops, &[task]).await?.remove(0))
 }
 
 /// How many dates the single-task view shows, ending at the task's default date.
@@ -84,20 +94,22 @@ async fn recent_dates(ops: &Operations, task: &RegisteredTask) -> Result<Vec<Rec
 /// `expect_success_every`'s wait only for the tasks that set it.
 async fn task_views(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<TaskView>, Error> {
     let names: Vec<String> = tasks.iter().map(|task| task.spec.name.to_owned()).collect();
-    let last_runs = history::latest_of_tasks(&ops.pool, &names).await?;
-    let mut last_runs: HashMap<String, RunRow> =
-        last_runs.into_iter().map(|row| (row.task_name.clone(), row)).collect();
     let schedules: Vec<&CompiledSchedule> =
         tasks.iter().flat_map(|task| &task.schedules).filter_map(|name| ops.registry.schedules.get(name)).collect();
     let schedule_names: Vec<&str> = schedules.iter().map(|schedule| schedule.name.as_str()).collect();
     let now = Timestamp::now();
     let (from, to) = overrides::look_ahead(now);
-    let ahead = overrides::in_range(&ops.pool, &schedule_names, from, to).await?;
-    let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now);
-    let expected = history::expected_durations(&ops.pool, &names).await?;
-    let mut paused_tasks = views::active_pauses_of_kind(&ops.pool, PauseKind::Task, &names).await?;
     let watched: Vec<Watched> = tasks.iter().filter_map(|task| task.watched()).collect();
-    let waits = history::waits_for_success(&ops.pool, &watched).await?;
+    let (last_runs, ahead, expected, mut paused_tasks, waits) = tokio::try_join!(
+        history::latest_of_tasks(&ops.pool, &names),
+        overrides::in_range(&ops.pool, &schedule_names, from, to),
+        history::expected_durations(&ops.pool, &names),
+        views::active_pauses_of_kind(&ops.pool, PauseKind::Task, &names),
+        history::waits_for_success(&ops.pool, &watched),
+    )?;
+    let mut last_runs: HashMap<String, RunRow> =
+        last_runs.into_iter().map(|row| (row.task_name.clone(), row)).collect();
+    let next = plan::next_occurrences(&ops.registry, &schedules, ahead, now);
     let overdue = crate::overdue::evaluate_db(&ops.pool, &ops.registry, tasks, &waits).await?;
     let mut views = Vec::with_capacity(tasks.len());
     for task in tasks {
