@@ -120,8 +120,13 @@ console variables only to `server`.
 - **Migrations**: by default, roles apply pending `downbeat` schema migrations on start under an
   advisory lock. To migrate in a separate deploy step instead, set
   `.migrations(Migrations::Manual)` on the definition and run `<binary> migrate` before deploying.
-  `InAppClient::connect` migrates by default too. A schema made by downbeat 0.2 or older cannot be
-  upgraded, and is refused: drop the `downbeat` schema, which deletes its runs and history, and migrate again.
+  `InAppClient::connect` migrates by default too. Concurrent index migrations (`CREATE`/`DROP INDEX
+  CONCURRENTLY`) do not block normal reads or writes, but Postgres waits for every open transaction
+  in the same database (including unrelated tables) to finish before completing them; additive
+  migrations can safely run while the previous build is still up: when long queries share the
+  database, run `<binary> migrate` before stopping the old server so schedules keep firing. A schema
+  made by downbeat 0.2 or older cannot be upgraded, and is refused: drop the `downbeat` schema,
+  which deletes its runs and history, and migrate again.
 - **Deploying a new version**: stop the old server before the new one starts (on ECS, a minimum healthy
   percent of 0 and a maximum of 100). Due schedules wait and run late: each runs its newest missed
   time, unless that time's latest start has passed. Servers of two versions running at once share the
