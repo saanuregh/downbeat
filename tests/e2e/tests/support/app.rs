@@ -103,6 +103,23 @@ impl App {
         }
     }
 
+    /// Waits for a short-lived command (such as `migrate`) to exit on its own within `SOON`.
+    pub async fn wait_until_exited(&mut self) -> std::process::ExitStatus {
+        let deadline = tokio::time::Instant::now() + SOON;
+        loop {
+            if let Some(status) = self.process.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the app (pid {}) did not exit in time:\n{}",
+                self.pid(),
+                self.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn pid(&self) -> u32 {
         self.process.id()
     }

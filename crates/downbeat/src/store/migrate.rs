@@ -131,6 +131,7 @@ pub(crate) async fn migrate_with_lock_timeout(pool: &PgPool, lock_timeout: Durat
     // blocking `pg_advisory_lock` query. A waiting process holding an active `pg_advisory_lock`
     // query keeps a virtual transaction id open, which deadlocks against `CREATE/DROP INDEX
     // CONCURRENTLY` in the lock holder (Postgres's WaitForLockers waits for all active vxids).
+    let mut waited_for_lock = false;
     loop {
         let locked: bool = answered(
             ANSWER_WITHIN,
@@ -140,6 +141,10 @@ pub(crate) async fn migrate_with_lock_timeout(pool: &PgPool, lock_timeout: Durat
         .map_err(crate::Error::database)?;
         if locked {
             break;
+        }
+        if !waited_for_lock {
+            tracing::info!("waiting for another process to finish downbeat migrations");
+            waited_for_lock = true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -203,6 +208,11 @@ async fn apply(connection: &mut sqlx::PgConnection, lock_timeout: &str) -> Resul
             record_migration(&mut *transaction, migration).await?;
             answered(ANSWER_WITHIN, transaction.commit()).await.map_err(crate::Error::database)?;
         } else {
+            tracing::info!(
+                version = migration.version,
+                name = migration.name,
+                "applying a concurrent downbeat migration; may wait for open transactions in the database"
+            );
             // `CREATE/DROP INDEX CONCURRENTLY` waits for older open snapshots without blocking
             // reads or writes; clear `lock_timeout` so a long unrelated transaction does not
             // cancel the build and leave an invalid index behind, then restore it before recording.

@@ -149,9 +149,9 @@ async fn migrating_a_schema_of_0_6_adds_the_fillfactor_and_concurrent_indexes() 
     InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
 }
 
-#[tokio::test]
-async fn concurrent_index_migrations_wait_out_an_open_snapshot_past_lock_timeout() {
-    let database = Database::fresh().await;
+/// Removes migration 5 (`chain_started_at`) and opens a `REPEATABLE READ` snapshot on an unrelated
+/// table so `CREATE INDEX CONCURRENTLY` must wait for the returned transaction to end.
+async fn hold_unrelated_snapshot_before_migration_5(database: &Database) -> sqlx::Transaction<'_, sqlx::Postgres> {
     sqlx::raw_sql(
         "DROP INDEX IF EXISTS downbeat.chain_started_at;
          DELETE FROM downbeat.migration WHERE version = 5;
@@ -161,12 +161,19 @@ async fn concurrent_index_migrations_wait_out_an_open_snapshot_past_lock_timeout
     .await
     .unwrap();
 
-    // Hold a REPEATABLE READ snapshot on an unrelated table across the 200 ms DDL lock_timeout so
-    // `CREATE INDEX CONCURRENTLY`'s WaitForLockers phase must wait past lock_timeout before ending.
     let mut tx = database.pool.begin().await.unwrap();
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.unwrap();
     let _: i64 =
         sqlx::query_scalar("SELECT count(*) FROM public.unrelated_snapshot").fetch_one(&mut *tx).await.unwrap();
+    tx
+}
+
+#[tokio::test]
+async fn concurrent_index_migrations_wait_out_an_open_snapshot_past_lock_timeout() {
+    let database = Database::fresh().await;
+    // Hold a REPEATABLE READ snapshot on an unrelated table across the 200 ms DDL lock_timeout so
+    // `CREATE INDEX CONCURRENTLY`'s WaitForLockers phase must wait past lock_timeout before ending.
+    let tx = hold_unrelated_snapshot_before_migration_5(&database).await;
 
     let migrate_pool = database.pool.clone();
     let mut migrating = tokio::spawn(async move {
@@ -204,6 +211,45 @@ async fn concurrent_index_migrations_wait_out_an_open_snapshot_past_lock_timeout
     .await
     .unwrap();
     assert!(valid, "chain_started_at must be valid");
+}
+
+#[tokio::test]
+async fn migrate_logs_before_concurrent_steps_and_while_waiting_for_the_migration_lock() {
+    let database = Database::fresh().await;
+    let tx = hold_unrelated_snapshot_before_migration_5(&database).await;
+
+    let mut first = App::logging(&database, &["migrate"], ScheduleGroup::Base);
+    first.wait_until_logged("applying a concurrent downbeat migration").await;
+
+    let mut second = App::logging(&database, &["migrate"], ScheduleGroup::Base);
+    second.wait_until_logged("waiting for another process to finish downbeat migrations").await;
+    let first_before_commit = first.log();
+    assert!(
+        !first_before_commit.contains("applied a downbeat migration"),
+        "the concurrent-migration log fires before the migration completes:\n{first_before_commit}"
+    );
+    assert!(
+        first_before_commit.contains("version=5") && first_before_commit.contains("chain_started_at"),
+        "the concurrent-migration log names the version and migration before it completes:\n{first_before_commit}"
+    );
+
+    // Keep the snapshot open across several 50 ms advisory-lock polls so `second` retries while
+    // `first` still holds the lock, exercising the log-once guard.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    tx.commit().await.unwrap();
+    let first_status = first.wait_until_exited().await;
+    let second_status = second.wait_until_exited().await;
+    assert!(first_status.success(), "first migrate failed ({first_status}):\n{}", first.log());
+    assert!(second_status.success(), "second migrate failed ({second_status}):\n{}", second.log());
+
+    let first_log = first.log();
+    let second_log = second.log();
+    assert!(first_log.contains("applied a downbeat migration"), "completion logged:\n{first_log}");
+    assert_eq!(
+        second_log.matches("waiting for another process to finish downbeat migrations").count(),
+        1,
+        "lock-wait message is logged once, not on every poll:\n{second_log}"
+    );
 }
 
 // 0.2 and older made schema version 1, and its tables are not these.
