@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::Simulator;
 use super::engine::{ActiveBackfill, ActivePause};
 use super::types::{Pause, SimError};
-use crate::operations::backfills;
+use crate::operations::{self, backfills};
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::rpc::types::{BackfillState, RunStatus, StartRequest, StartedBy};
@@ -142,7 +142,7 @@ impl<'a, T: TaskRef> SimStart<'a, T> {
                 return if earlier_hash == &hash {
                     Ok(Started::Repeated(*run_id))
                 } else {
-                    Err(SimError::Conflict(starting::key_used_for_another_request().to_string()))
+                    Err(SimError::Conflict(operations::Error::KeyUsed.to_string()))
                 };
             }
             Some((map_key, hash))

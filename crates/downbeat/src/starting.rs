@@ -130,13 +130,6 @@ impl CheckedStart {
     }
 }
 
-/// The refusal of a key used before for another request.
-pub(crate) fn key_used_for_another_request() -> operations::Error {
-    operations::Error::Conflict(
-        "this idempotency key was used for a different start; use a new key for a new request".to_owned(),
-    )
-}
-
 /// The longest `one_at_a_time_per` value a turn key holds as it is.
 const LONGEST_TURN_VALUE: usize = 200;
 
@@ -297,7 +290,7 @@ async fn create_started(
     {
         return match idempotency::earlier(&mut *transaction, keyed).await? {
             Some(Earlier::Same(run_id)) => Ok(Started::Repeated(run_id)),
-            Some(Earlier::Different) => Err(key_used_for_another_request()),
+            Some(Earlier::Different) => Err(operations::Error::KeyUsed),
             // Pruning removed the old key between the two statements.
             None => Err(operations::Error::Conflict(
                 "the earlier start with this key has just expired; try again".to_owned(),

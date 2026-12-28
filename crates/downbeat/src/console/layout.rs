@@ -109,6 +109,13 @@ pub(super) fn error_page(ctx: &PageCtx, current: Option<Section>, kind: &PageErr
         PageErrorKind::NotFound => {
             (StatusCode::NOT_FOUND, "Page not found", "There is no page at this address.".to_owned())
         }
+        PageErrorKind::OpenedByAddress => (
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Nothing to open here",
+            "This address works only from its button. Go to the page with the button, such as the run's or the \
+             task's, and press it there."
+                .to_owned(),
+        ),
         PageErrorKind::BadRequest(message) => (StatusCode::BAD_REQUEST, "Not possible", message.clone()),
         PageErrorKind::Operation(error) => failure(error),
     };
@@ -123,4 +130,10 @@ pub(super) fn error_page(ctx: &PageCtx, current: Option<Section>, kind: &PageErr
 /// Every address no page serves is answered with the not-found page, inside the frame.
 pub(super) async fn not_found(ctx: PageCtx) -> Response {
     error_page(&ctx, None, &PageErrorKind::NotFound)
+}
+
+/// Every address that takes only an action's form is answered with a page saying so when it is opened by
+/// itself, as from the address bar or a copied link.
+pub(super) async fn opened_by_address(ctx: PageCtx) -> Response {
+    error_page(&ctx, None, &PageErrorKind::OpenedByAddress)
 }

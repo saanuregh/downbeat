@@ -125,6 +125,9 @@ pub(crate) enum Error {
     /// The request is well formed but the state it acts on does not allow it now.
     #[error("{0}")]
     Conflict(String),
+    /// The request's idempotency key was used before, for another request.
+    #[error("this idempotency key was used for a different start; use a new key for a new request")]
+    KeyUsed,
     /// A value in the request does not fit what it is for, such as an output that does not match
     /// the task's output type.
     #[error("{0}")]
