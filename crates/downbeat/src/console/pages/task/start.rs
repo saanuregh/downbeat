@@ -30,7 +30,7 @@ use crate::console::forms::{Fields, parse_date};
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::start::{Idempotency, start as start_task, start_schedule};
-use crate::operations::{runs, schedules, tasks};
+use crate::operations::{Error, runs, schedules, tasks};
 use crate::rpc::types::{DateState, ScheduleView, StartRequest, TaskView};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -52,6 +52,9 @@ const IGNORE_CONDITIONS: &str = "ignore_conditions";
 /// The field holding the idempotency key of the form, or of a schedule's "Run now", so a confirm posted
 /// twice starts one run.
 pub(super) const START_KEY: &str = "start_key";
+/// What the start form says for [`Error::KeyUsed`], as when a person goes back to a form that started a
+/// run and changes it. They see no key, and the form shown again carries a new one.
+const FORM_USED: &str = "This form already started a run. Press Preview again to start another one.";
 
 /// The options of a start as the form shows them.
 #[derive(Debug, Clone, Default)]
@@ -179,7 +182,12 @@ async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageRe
         &page,
         &action,
         &fields,
-        move |mode| async move { start_task(ops, &actor, mode, &task, &request, idempotency).await },
+        move |mode| async move {
+            start_task(ops, &actor, mode, &task, &request, idempotency).await.map_err(|error| match error {
+                Error::KeyUsed => Error::Conflict(FORM_USED.to_owned()),
+                error => error,
+            })
+        },
         |started| format!("/runs/{}", started.run_id()),
         refill,
     )
@@ -214,9 +222,7 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     let page = ctx.section(Section::Tasks);
     let ops = page.ops();
     if ops.registry().schedules.get(&schedule).is_none_or(|found| found.task != name) {
-        return page
-            .err(crate::operations::Error::NotFound(format!("task {name} has no schedule {schedule}")))
-            .into_response();
+        return page.err(Error::NotFound(format!("task {name} has no schedule {schedule}"))).into_response();
     }
     let actor = page.session().actor();
     let title = format!("Run {schedule} now?");

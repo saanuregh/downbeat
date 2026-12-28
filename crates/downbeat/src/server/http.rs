@@ -140,7 +140,8 @@ pub(crate) async fn serve(
 }
 
 /// Sets `X-Content-Type-Options: nosniff` and defaults `Cache-Control` to `no-store` across `/rpc`,
-/// `/healthz`, `/readyz`, and console responses (preserving `immutable` on `/assets/*`).
+/// `/healthz`, `/readyz`, and console responses (preserving what the console sets itself: `immutable` on
+/// `/assets/*`, and `private, no-cache` on its answers to forms).
 async fn default_security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();

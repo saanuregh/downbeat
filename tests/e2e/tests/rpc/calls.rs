@@ -108,7 +108,10 @@ async fn a_start_with_an_idempotency_key_creates_one_run() {
         idempotency_key: Some("order-7".into()),
     };
     let repeated: Preview = rpc.preview(preview(input(json!({ "text": "once" })).even_if_queued())).await;
-    assert!(repeated.effects.iter().any(|effect| effect.contains("earlier start with this key")), "{repeated:?}");
+    assert!(
+        repeated.effects.iter().any(|effect| effect.starts_with("This was already started as run ")),
+        "{repeated:?}"
+    );
     let day = downbeat::date!("2030-01-07");
     for (request, what) in [
         (input(json!({ "text": "twice" })).even_if_queued(), "another input"),

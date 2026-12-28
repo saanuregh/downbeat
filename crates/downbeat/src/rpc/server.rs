@@ -318,6 +318,7 @@ fn failure(error: operations::Error) -> Failure {
             Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, message)
         }
         operations::Error::Conflict(message) => Failure::application(ErrorCode::Conflict, message),
+        operations::Error::KeyUsed => Failure::application(ErrorCode::Conflict, error.to_string()),
         operations::Error::BadInput(message) => Failure::application(ErrorCode::BadInput, message),
         operations::Error::RuleFailed(_) => {
             tracing::error!(%error, "a rule of the product failed in an RPC call");

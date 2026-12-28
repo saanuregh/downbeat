@@ -168,7 +168,7 @@ pub(crate) fn failure(error: &Error) -> (StatusCode, &'static str, String) {
     let (status, heading) = match error {
         Error::NotFound(_) => (StatusCode::NOT_FOUND, "Not found"),
         Error::BadRequest(_) => (StatusCode::BAD_REQUEST, "Not possible"),
-        Error::Conflict(_) => (StatusCode::CONFLICT, "Not possible now"),
+        Error::Conflict(_) | Error::KeyUsed => (StatusCode::CONFLICT, "Not possible now"),
         Error::BadInput(_) => (StatusCode::UNPROCESSABLE_ENTITY, "Not accepted"),
         Error::RuleFailed(_) => {
             tracing::error!(%error, "a rule of the product failed in the console");

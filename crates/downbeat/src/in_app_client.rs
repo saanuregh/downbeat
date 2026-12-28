@@ -146,6 +146,7 @@ impl<'a, J> IntoFuture for InAppStart<'a, J> {
                     operations::Error::BadRequest(message) | operations::Error::Conflict(message) => {
                         Error::Refused(message)
                     }
+                    operations::Error::KeyUsed => Error::Refused(error.to_string()),
                     operations::Error::BadInput(message) => Error::input(message),
                     operations::Error::RuleFailed(error) => Error::Dates { task: name.to_owned(), error },
                     operations::Error::Database(error) => Error::database(error),

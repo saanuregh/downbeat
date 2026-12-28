@@ -98,6 +98,54 @@ async fn an_unknown_address_gets_the_not_found_page_in_the_frame() {
 }
 
 #[tokio::test]
+async fn an_action_opened_by_its_address_gets_a_page_in_the_frame() {
+    let (_database, _app, console) = fresh_local_console().await;
+    let run = uuid::Uuid::nil();
+    for path in [
+        format!("/runs/{run}/cancel"),
+        format!("/runs/{run}/check-now"),
+        format!("/runs/{run}/retry"),
+        format!("/runs/{run}/restart"),
+        format!("/chains/{run}/cancel"),
+        format!("/calendar/runs/{run}/retry"),
+        "/calendar/overrides".to_owned(),
+        "/calendar/overrides/1/remove".to_owned(),
+        "/pauses/task/echo/resume".to_owned(),
+        "/tasks/dated/backfills/1/cancel".to_owned(),
+        "/tasks/echo/schedules/any/run-now".to_owned(),
+    ] {
+        let page = console.get(&path).await;
+        assert_eq!((page.status, page.headers["allow"].to_str().unwrap()), (405, "POST"), "{path}");
+        assert_eq!(page.text("heading").as_deref(), Some("Nothing to open here"), "{path}");
+        assert!(page.text("person").is_some(), "{path} is shown in the frame");
+    }
+}
+
+#[tokio::test]
+async fn a_page_answering_a_form_may_be_kept_to_go_back_to() {
+    let (_database, _app, console) = fresh_local_console().await;
+    let start = "/tasks/echo/start";
+    let preview = console.preview(start, &[("date_choice", "latest")]).await;
+    let form_again = console.back(&preview).await;
+    let refused = console.preview(start, &[("date_choice", "another")]).await;
+    let not_found = console.preview("/nowhere", &[]).await;
+    let answers = [
+        ("preview", 200, preview),
+        ("Back", 200, form_again),
+        ("refused", 422, refused),
+        ("not found", 404, not_found),
+    ];
+    for (what, status, page) in answers {
+        assert_eq!(
+            (page.status, &page.headers["cache-control"]),
+            (status, &"private, no-cache".parse().unwrap()),
+            "{what}"
+        );
+    }
+    assert_eq!(console.page(start).await.headers["cache-control"], "no-store", "the form opened by its address");
+}
+
+#[tokio::test]
 async fn every_answer_carries_a_strict_content_policy() {
     let (_database, _app, console) = fresh_local_console().await;
     for path in ["/", "/runs", "/nowhere", "/assets/style.css", "/assets/favicon.svg", "/favicon.ico", "/auth/sign-in"]

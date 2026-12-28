@@ -190,7 +190,7 @@ async fn repeated(
             Ok(Some(Acted::preview(effects, Vec::new())))
         }
         Some(Earlier::Same(run_id)) => Ok(Some(Acted::Done(Started::Repeated(run_id)))),
-        Some(Earlier::Different) => Err(starting::key_used_for_another_request()),
+        Some(Earlier::Different) => Err(Error::KeyUsed),
         None => Ok(None),
     }
 }
@@ -250,10 +250,7 @@ async fn would_wait(
 
 /// What a preview says when an earlier start with the same key and request answers instead.
 fn repeated_effect(run_id: uuid::Uuid) -> String {
-    format!(
-        "Would answer with run {}, which an earlier start with this key created; nothing new would start.",
-        reasons::short(run_id)
-    )
+    format!("This was already started as run {}; nothing new would start.", reasons::short(run_id))
 }
 
 /// `for_date` is the run's date, from `Registry::start_date`.

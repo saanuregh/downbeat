@@ -27,7 +27,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -91,6 +91,7 @@ pub(crate) async fn service(config: Option<Config>, operations: Operations, zone
 fn router(state: Arc<Console>) -> Router {
     let authenticated = pages::register(Router::new())
         .fallback(layout::not_found)
+        .method_not_allowed_fallback(layout::opened_by_address)
         .layer(middleware::from_fn_with_state(Arc::clone(&state), session::signed_in));
     Router::new()
         .route("/assets/style.css", get(assets::style))
@@ -115,9 +116,16 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; st
 /// Wraps every request the console answers: adds console-specific security headers (the listener
 /// layer in `server/http.rs` adds `X-Content-Type-Options: nosniff` and default
 /// `Cache-Control: no-store` across all routes).
+///
+/// The answer to a form is `private, no-cache` instead: a browser never posts a form again by itself,
+/// so without a copy of its own, going back to a preview or a refused form shows an error page.
 async fn security(request: Request, next: Next) -> Response {
+    let posted = request.method() == Method::POST;
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
+    if posted {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    }
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CONTENT_SECURITY_POLICY));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
@@ -255,6 +263,7 @@ struct PageErrorInner {
 #[derive(Debug)]
 pub(crate) enum PageErrorKind {
     NotFound,
+    OpenedByAddress,
     BadRequest(String),
     Operation(crate::operations::Error),
 }

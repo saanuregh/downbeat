@@ -456,6 +456,15 @@ async fn a_start_or_backfill_confirmed_twice_makes_one() {
     assert_eq!(first.text("heading"), again.text("heading"), "the second confirm opens the same run");
     assert_eq!(runs_of(&database.pool, "echo").await.len(), 1, "one run");
 
+    // As going back to the form after its run started, and changing it.
+    let changed = [("input.text", "changed"), ("start_key", key.as_str())];
+    let refused = console.preview("/tasks/echo/start", &changed).await;
+    let says = "This form already started a run. Press Preview again to start another one.";
+    assert_eq!((refused.status, refused.text("refused").as_deref()), (409, Some(says)));
+    let key = refused.attribute("input[name=\"start_key\"]", "value").expect("the form again carries a key");
+    console.act("/tasks/echo/start", &[("input.text", "changed"), ("start_key", &key)]).await;
+    assert_eq!(runs_of(&database.pool, "echo").await.len(), 2, "another run");
+
     let last = a_recent_weekday();
     let (from, to) = (last.checked_sub(Span::new().days(3)).unwrap().to_string(), last.to_string());
     let range = [("from", from.as_str()), ("to", to.as_str())];
