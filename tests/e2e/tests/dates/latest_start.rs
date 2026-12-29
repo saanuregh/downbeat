@@ -161,7 +161,7 @@ async fn an_automatic_retry_after_the_latest_start_expires() {
 }
 
 #[tokio::test]
-async fn a_backfill_past_the_latest_start_expires_each_date() {
+async fn a_backfill_of_a_task_past_its_latest_start_expires_each_date() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
@@ -171,7 +171,7 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
     let request = BackfillRequest::new("starts_by_midnight", first, last).continue_on_failure();
     let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
-    eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
+    eventually(pool, &format!("SELECT state = 'failed' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
     let runs: Vec<(Option<jiff_sqlx::Date>, String, String)> = sqlx::query_as(
         "SELECT for_date, status, reason FROM downbeat.run
@@ -185,6 +185,30 @@ async fn a_backfill_past_the_latest_start_expires_each_date() {
     let expected: Vec<(Option<Date>, String, String)> =
         [first, last].into_iter().map(|day| (Some(day), "expired".to_owned(), past_midnight(day))).collect();
     assert_eq!(runs, expected);
+}
+
+/// In a backfill, a follower whose latest start had passed for the date is skipped as `too_late`: the
+/// date is done, and nobody is told. A start by hand for the same date still expires it.
+#[tokio::test]
+async fn a_backfill_skips_a_follower_past_its_latest_start() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let rpc = local_rpc(&database).await;
+    let day = utc_today().yesterday().unwrap();
+    let request = BackfillRequest::new("leads_to_a_deadline", day, day);
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
+    let id = started.id.expect("a backfill's id");
+    eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
+    rpc.start("leads_to_a_deadline", &()).for_date(day).send().await.unwrap();
+    let followers = "SELECT status, skipped_because, reason, calls FROM downbeat.run
+                      WHERE task_name = 'follows_with_a_deadline' AND finished_at IS NOT NULL ORDER BY created_at";
+    eventually(pool, &format!("SELECT count(*) = 2 FROM ({followers}) ended"), SOON).await;
+    let ended: Vec<(String, Option<String>, String, i32)> = sqlx::query_as(followers).fetch_all(pool).await.unwrap();
+    let too_late = format!(
+        "Skipped: too late for {day} when this backfill reached it; its latest start was {day} 00:00 (by_its_midnight)."
+    );
+    assert_eq!(ended[0], ("skipped".to_owned(), Some("too_late".to_owned()), too_late, 0));
+    assert_eq!(ended[1], ("expired".to_owned(), None, past_midnight(day), 0));
 }
 
 #[tokio::test]

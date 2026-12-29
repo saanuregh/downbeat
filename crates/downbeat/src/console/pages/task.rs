@@ -16,13 +16,14 @@ use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::backfill::{backfill_path, cancel_form, state_badge};
 use super::calendar::board_of_task;
 use super::pause::pause_path;
 use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, with_query,
+    Clock, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, whole_dates, with_query,
 };
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
@@ -328,12 +329,12 @@ fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Html {
     let id = backfill.backfill_id;
     html! {
         tr data-test="backfill-row" {
-            td.mono { (id) }
+            td.mono { a href=(backfill_path(id)) id=(format!("backfill-{id}")) data-test="backfill-link" { (id) } }
             td { span.nowrap { (backfill.from) } " to " span.nowrap { (backfill.to) } }
             td {
-                (backfill.state.as_str())
+                (state_badge(backfill.state))
                 @if let Some(reason) = &backfill.reason {
-                    div.muted { (reason.as_str()) }
+                    div.muted { (whole_dates(reason)) }
                 }
             }
             td.nowrap { (backfill.reached) }
@@ -341,12 +342,7 @@ fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Html {
             td { (started) }
             td {
                 @if backfill.state == BackfillState::Running {
-                    div.actions {
-                        form.inline method="post" action=(format!("{}/backfills/{id}/cancel", task_path(&backfill.task))) {
-                            (csrf_field(page.session()))
-                            button.danger-quiet id=(format!("cancel-backfill-{id}")) data-test="cancel-backfill" { "Cancel…" }
-                        }
-                    }
+                    div.actions { (cancel_form(page, backfill)) }
                 }
             }
         }

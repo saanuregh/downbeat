@@ -1,21 +1,19 @@
-//! Operational controls and typed start/run_now/backfill builders for [`super::Simulator`].
+//! Operational controls and typed start/run_now builders for [`super::Simulator`].
 
 use std::future::{IntoFuture, Ready, ready};
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use jiff::civil::Date;
 use serde::Serialize;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::Simulator;
-use super::engine::{ActiveBackfill, ActivePause};
+use super::engine::ActivePause;
 use super::types::{Pause, SimError};
-use crate::operations::{self, backfills};
+use crate::operations;
 use crate::reasons;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{BackfillState, RunStatus, StartRequest, StartedBy};
+use crate::rpc::types::{RunStatus, StartRequest, StartedBy};
 use crate::schedule::{WindowTime, instant_of, plan};
 use crate::starting;
 use crate::store::ending::Ending;
@@ -231,95 +229,6 @@ impl<'a> SimRunNow<'a> {
     }
 }
 
-/// Builder for an ordered sequential backfill in [`Simulator`]. Await it to start the backfill;
-/// awaiting does not move the simulator's clock.
-#[must_use = "await it to start the simulated backfill"]
-pub struct SimBackfill<'a, T: TaskRef> {
-    sim: &'a mut Simulator,
-    task: T,
-    dates: RangeInclusive<Date>,
-    input: Option<T::Input>,
-    schedule: Option<String>,
-    continue_on_failure: bool,
-}
-
-impl<T: TaskRef> std::fmt::Debug for SimBackfill<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SimBackfill")
-            .field("task", &self.task.task_name())
-            .field("dates", &self.dates)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'a, T: TaskRef> SimBackfill<'a, T> {
-    pub(super) fn new(sim: &'a mut Simulator, task: T, dates: RangeInclusive<Date>) -> Self {
-        SimBackfill { sim, task, dates, input: None, schedule: None, continue_on_failure: false }
-    }
-
-    /// Supplies explicit input for every date in the backfill.
-    pub fn with_input(mut self, input: T::Input) -> Self {
-        self.input = Some(input);
-        self
-    }
-
-    /// Takes input from and records the backfill under this schedule.
-    ///
-    /// # Panics
-    ///
-    /// When `schedule` is a bare handle whose task has no schedule without a label.
-    pub fn for_schedule(mut self, schedule: impl ScheduleRef) -> Self {
-        self.schedule = Some(schedule_name_in(&self.sim.registry, schedule));
-        self
-    }
-
-    /// Continues to the next date even if a date's chain fails.
-    pub fn continue_on_failure(mut self) -> Self {
-        self.continue_on_failure = true;
-        self
-    }
-
-    /// Starts the backfill (running one date at a time, in order) and returns its backfill id.
-    fn enqueue(self) -> Result<i64, SimError> {
-        let name = self.task.task_name().to_owned();
-        let task = self.sim.active_task(&name)?;
-        let task_name = task.spec.name;
-        let (from, to) = (*self.dates.start(), *self.dates.end());
-        backfills::refuse(task, self.schedule.as_deref(), self.input.is_some(), from, to)
-            .map_err(SimError::BadRequest)?;
-        let schedule = self.schedule.as_ref().and_then(|name| self.sim.registry.schedules.get(name));
-        let raw_input = match self.input {
-            Some(input) => serde_json::to_value(input).map_err(|e| SimError::BadInput(e.to_string()))?,
-            None => schedule.map_or(Value::Null, |schedule| schedule.input.clone()),
-        };
-        let work = task.spec.keyed(raw_input, true).map_err(SimError::BadInput)?;
-        let mut dates = Vec::new();
-        for date in crate::dates::days_through(from, to) {
-            if !task.has_date(date, Some(&work.input)).map_err(SimError::RuleFailed)? {
-                continue;
-            }
-            dates.push(date);
-        }
-        if dates.is_empty() {
-            return Err(SimError::EmptyBackfill);
-        }
-        let id = self.sim.next_backfill_id;
-        self.sim.next_backfill_id += 1;
-        self.sim.backfills.push(ActiveBackfill {
-            id,
-            task: task_name,
-            schedule: self.schedule,
-            work,
-            dates,
-            next_index: 0,
-            current_chain_id: None,
-            continue_on_failure: self.continue_on_failure,
-            state: BackfillState::Running,
-        });
-        Ok(id)
-    }
-}
-
 impl<T: TaskRef> IntoFuture for SimStart<'_, T> {
     type Output = Result<Started, SimError>;
     type IntoFuture = Ready<Self::Output>;
@@ -350,25 +259,8 @@ impl IntoFuture for SimRunNow<'_> {
     }
 }
 
-impl<T: TaskRef> IntoFuture for SimBackfill<'_, T> {
-    type Output = Result<i64, SimError>;
-    type IntoFuture = Ready<Self::Output>;
-
-    /// Starts the backfill (running one date at a time, in order) and gives its backfill id; the
-    /// clock does not move.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SimError`] if the task or schedule is unknown, the task is switched off or
-    /// latest-date-only, the schedule belongs to another task, input fails validation, a date rule
-    /// fails, or no dates match.
-    fn into_future(self) -> Self::IntoFuture {
-        ready(self.enqueue())
-    }
-}
-
 impl Simulator {
-    fn active_task(&self, name: &str) -> Result<&RegisteredTask, SimError> {
+    pub(super) fn active_task(&self, name: &str) -> Result<&RegisteredTask, SimError> {
         let task = self.registry.task(name).ok_or_else(|| SimError::UnknownTask(name.to_owned()))?;
         if let Some(reason) = task.off() {
             return Err(SimError::TaskOff(reasons::off(task.spec.name, reason)));
@@ -390,11 +282,6 @@ impl Simulator {
     pub fn run_now(&mut self, schedule: impl ScheduleRef) -> SimRunNow<'_> {
         let schedule = schedule_name_in(&self.registry, schedule);
         SimRunNow::new(self, schedule)
-    }
-
-    /// Starts an ordered sequential backfill over `dates` (one date at a time).
-    pub fn backfill<T: TaskRef>(&mut self, task: T, dates: RangeInclusive<Date>) -> SimBackfill<'_, T> {
-        SimBackfill::new(self, task, dates)
     }
 
     fn known_schedule(&self, name: &str) -> Result<(), SimError> {

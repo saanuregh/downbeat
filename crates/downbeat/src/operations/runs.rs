@@ -190,7 +190,7 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
     // The run keeps its chain while it is unfinished, so a chain that is gone means the run is too.
     let cancelled = match lock_chain(&mut transaction, run.chain_id).await? {
         Some(chain) => {
-            cancel::cancel_run(&mut transaction, &ops.registry, run.run_id, &reasons::cancelled(by), by, chain).await?
+            cancel::cancel_run(&mut transaction, &ops.registry, run.run_id, &reasons::cancelled(by), by, &chain).await?
         }
         None => Cancelled::Gone,
     };
@@ -227,13 +227,13 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     super::refuse_off(found)?;
     starting::refuse_dry_run(found, row.dry_run).map_err(Error::BadInput)?;
     if mode == Mode::Preview {
-        let chain = chains::flags(&ops.pool, row.chain_id).await?;
+        let chain = chains::flags(&ops.pool, row.chain_id, &row.task_name).await?;
         if chain.cancelled {
             return Err(chain_cancelled());
         }
         refuse_unfinished_in_chain(&ops.pool, &row).await?;
         // The new run is for the same date, and obeys the task's date rules as any start, unless
-        // its chain was started with `ignore_conditions`.
+        // its chain was started with `ignore_conditions` or its backfill lifts them for the task.
         let now = crate::store::database_now(&ops.pool).await?;
         let (input, ignore) = (row.input.as_ref(), chain.ignores_conditions);
         let mut effects = super::start::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
@@ -258,12 +258,22 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     // again, it builds its input from what its parents handed over.
     let run_started_by =
         if row.input.is_none() && row.started_by == StartedBy::Link { StartedBy::Link } else { actor.started_by() };
+    let mut transaction = ops.pool.begin().await?;
+    let chain = lock_chain(&mut transaction, row.chain_id).await?;
+    let chain = chain.ok_or_else(|| no_run(id))?;
+    if chain.cancelled {
+        return Err(chain_cancelled());
+    }
+    // Under the chain's lock, so two retries sent at once start one run.
+    refuse_unfinished_in_chain(&mut *transaction, &row).await?;
     let run = NewRun {
         turn_key: row.turn_key.clone(),
         input: row.input.clone(),
         input_hash: row.input_hash.clone(),
         dry_run: row.dry_run,
         without_children: row.without_children,
+        // Asked for by the backfill that made the chain, for every run of the task in it.
+        ignore_conditions: chain.choices.ignores_conditions_of(&row.task_name),
         actor: Some(by.to_owned()),
         ..NewRun::new(
             &row.task_name,
@@ -273,14 +283,6 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
             row.for_date,
         )
     };
-    let mut transaction = ops.pool.begin().await?;
-    let chain = lock_chain(&mut transaction, row.chain_id).await?;
-    let chain = chain.ok_or_else(|| no_run(id))?;
-    if chain.cancelled {
-        return Err(chain_cancelled());
-    }
-    // Under the chain's lock, so two retries sent at once start one run.
-    refuse_unfinished_in_chain(&mut *transaction, &row).await?;
     let created = runs::create(&mut transaction, &run).await?;
     audit::record(
         &mut transaction,
@@ -321,11 +323,14 @@ pub(crate) async fn mark_succeeded(
         crate::guard::guarded(&what, || (found.spec.normalize_output)(request.output, true)).map_err(|error| {
             Error::BadInput(format!("the output does not match {}'s output type: {error}", row.task_name))
         })?;
-    // A run started without children starts none when it is marked, as when it ends.
+    // A run started without children starts none when it is marked, as when it ends, and one in a
+    // backfill's chain none that the backfill leaves out.
     let children: Vec<&str> = if row.without_children {
         Vec::new()
     } else {
-        ops.registry.children_created(&row.task_name, row.dry_run).map(|child| child.spec.name).collect()
+        let left_out = chains::get(&ops.pool, row.chain_id).await?.map_or_default(|chain| chain.leave_out);
+        let children = ops.registry.children_created(&row.task_name, row.dry_run).map(|child| child.spec.name);
+        children.filter(|child| !left_out.iter().any(|name| name == child)).collect()
     };
     // A dry run's success meets no wait, so it wakes nothing.
     let waiters = if row.dry_run { &[][..] } else { ops.registry.waiters_of(&row.task_name) };
@@ -368,7 +373,7 @@ pub(crate) async fn mark_succeeded(
     let created = if updated.without_children {
         0
     } else {
-        ending::create_children(&mut transaction, &ops.registry, &updated, chain).await?
+        ending::create_children(&mut transaction, &ops.registry, &updated, &chain).await?
     };
     audit::record(
         &mut transaction,

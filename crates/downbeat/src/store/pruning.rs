@@ -25,16 +25,6 @@ const KEEP_UNKNOWN_TASKS_FOR: Duration = Duration::from_hours(90 * 24);
 
 pub(crate) async fn prune(connection: &mut PgConnection, registry: &Registry) -> sqlx::Result<()> {
     let started = Instant::now();
-    delete_batched(
-        connection,
-        "DELETE FROM downbeat.backfill
-          WHERE ctid IN (
-              SELECT ctid FROM downbeat.backfill
-               WHERE state <> 'running' AND created_at < now() - interval '30 days'
-               LIMIT $1 FOR UPDATE SKIP LOCKED)",
-        started,
-    )
-    .await?;
     let retention: Vec<(&str, Duration)> =
         registry.tasks.iter().map(|(name, task)| (*name, task.spec.limits.keep_runs_for)).collect();
     while prune_older_than(connection, &retention).await? == BATCH && started.elapsed() < PASS_BUDGET {}
@@ -46,6 +36,13 @@ pub(crate) async fn prune(connection: &mut PgConnection, registry: &Registry) ->
         }
     }
     for sql in [
+        // A chain's choices are read from its backfill, by a retry as by the backfill itself.
+        "DELETE FROM downbeat.backfill
+          WHERE ctid IN (
+              SELECT b.ctid FROM downbeat.backfill b
+               WHERE b.state <> 'running' AND b.created_at < now() - interval '30 days'
+                 AND NOT EXISTS (SELECT 1 FROM downbeat.chain c WHERE c.backfill_id = b.backfill_id)
+               LIMIT $1 FOR UPDATE OF b SKIP LOCKED)",
         "DELETE FROM downbeat.occurrence_without_run
           WHERE ctid IN (
               SELECT ctid FROM downbeat.occurrence_without_run
@@ -99,8 +96,9 @@ async fn delete_batched(connection: &mut PgConnection, sql: &'static str, starte
 }
 
 /// The chains a task started that may go: nothing in them is unfinished, nothing in them is waiting
-/// for a callback, and none holds a task's latest success, by the rule `expect_success_every` reads
-/// (`store::history::waits_for_success`), which a backfill's success never is.
+/// for a callback, none holds a task's latest success, by the rule `expect_success_every` reads
+/// (`store::history::waits_for_success`), which a backfill's success never is, and no running backfill
+/// made them: it counts its dates from them when it ends.
 ///
 /// Split into separate `NOT EXISTS` predicates (instead of one `LEFT JOIN run_delivery`) so Postgres
 /// checks `run_unfinished` and `run_delivery` via small anti-joins instead of sequentially scanning
@@ -121,7 +119,9 @@ const PRUNABLE: &str = concat!(
     fresh_success!("l"),
     " ORDER BY ",
     succeeded_at!("l"),
-    " DESC LIMIT 1))"
+    " DESC LIMIT 1))
+    AND (c.backfill_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM downbeat.backfill b WHERE b.backfill_id = c.backfill_id AND b.state = 'running'))"
 );
 
 /// Ends a query that names candidate chains (as `c`) so that it returns only those whose lock it

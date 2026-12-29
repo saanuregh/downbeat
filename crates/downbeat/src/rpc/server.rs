@@ -179,7 +179,8 @@ fn envelope(body: Value) -> Result<(Value, Request), (Value, Failure)> {
 /// Runs the operation a call names, and its answer as JSON.
 async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Failure> {
     use crate::operations::{
-        audit, backfills, calendar, chains, overrides, pauses, pipelines, queues, report, runs, schedules, start, tasks,
+        audit, backfill_results, backfills, calendar, chains, overrides, pauses, pipelines, queues, report, runs,
+        schedules, start, tasks,
     };
     let actor = &actor;
     match call {
@@ -243,6 +244,10 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         }
         Request::BackfillsList { task, page } => {
             value::<methods::BackfillsList>(backfills::backfills(ops, task.as_deref(), &page).await)
+        }
+        Request::BackfillsGet { id } => value::<methods::BackfillsGet>(backfill_results::results(ops, id).await),
+        Request::BackfillsDates { id, not_done, page } => {
+            value::<methods::BackfillsDates>(backfill_results::dates(ops, id, not_done, &page).await)
         }
         Request::BackfillsStart { request, preview } => {
             acted::<methods::BackfillsStart>(backfills::start_backfill(ops, actor, mode(preview), request).await)

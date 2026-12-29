@@ -60,6 +60,20 @@ pub(crate) fn breakable(name: &str) -> Html {
     }
 }
 
+/// `text` with each date in it on one line, where a browser would break it after a hyphen.
+pub(crate) fn whole_dates(text: &str) -> Html {
+    html! {
+        @for (nth, word) in text.split(' ').enumerate() {
+            @if nth > 0 { " " }
+            @if word.get(..10).is_some_and(|start| start.parse::<Date>().is_ok()) {
+                span.nowrap { (word) }
+            } @else {
+                (word)
+            }
+        }
+    }
+}
+
 /// A table of rows the page writes, with the `data-test` hook `test`; or, with no rows, the
 /// sentence `empty` instead.
 pub(crate) fn data_table(test: &str, rows: usize, empty: &str, content: impl ToHtml) -> Html {

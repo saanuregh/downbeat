@@ -1,4 +1,4 @@
-//! Simulated server background loops: schedule firing, sequential backfills, and overdue watching.
+//! Simulated server background loops: schedule firing and overdue watching.
 
 use std::collections::HashSet;
 
@@ -6,13 +6,12 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use super::Simulator;
-use super::engine::ActiveBackfill;
 use super::types::{SimEvent, SimNoRunBecause};
 use crate::conditions::History;
 use crate::events::Event;
 use crate::overdue;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{BackfillState, PauseKind, QueuedBecause, RunStatus, StartedBy};
+use crate::rpc::types::{PauseKind, QueuedBecause};
 use crate::schedule::ScheduledRun;
 use crate::schedule::firing::{self, Fired};
 use crate::schedule::plan;
@@ -89,66 +88,6 @@ impl Simulator {
             None => self.record_no_run(this, run_id, SimNoRunBecause::Joined),
         }
         Ok(())
-    }
-
-    pub(super) fn backfill_ready(&self, backfill: &ActiveBackfill) -> bool {
-        match backfill.current_chain_id {
-            None => true,
-            Some(chain_id) => self
-                .runs_by_chain
-                .get(&chain_id)
-                .is_none_or(|indices| !indices.iter().any(|&i| self.runs[i].status.is_unfinished())),
-        }
-    }
-
-    /// Moves each running backfill one date on once its current date's chain has finished, as
-    /// `server/backfill.rs` does: one date at a time, in order, stopping at a date whose chain
-    /// failed, expired or was cancelled unless it continues on failure. A chain whose waiting runs
-    /// are all stuck is first skipped ([`Simulator::skip_stuck_backfill_waiters`]).
-    pub(super) async fn drive_backfills(&mut self) -> bool {
-        let mut acted = false;
-        for index in 0..self.backfills.len() {
-            if self.backfills[index].state != BackfillState::Running {
-                continue;
-            }
-            if let Some(chain_id) = self.backfills[index].current_chain_id {
-                let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
-                if chain_indices.iter().any(|&i| self.runs[i].status.is_unfinished())
-                    && !self.skip_stuck_backfill_waiters(self.backfills[index].id, chain_id).await
-                {
-                    continue;
-                }
-                let chain_indices = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
-                let chain_failed = chain_indices.iter().any(|&i| {
-                    matches!(self.runs[i].status, RunStatus::Failed | RunStatus::Expired | RunStatus::Cancelled)
-                });
-                self.backfills[index].current_chain_id = None;
-                if chain_failed && !self.backfills[index].continue_on_failure {
-                    self.backfills[index].state = BackfillState::Failed;
-                    acted = true;
-                    continue;
-                }
-            }
-            let next_index = self.backfills[index].next_index;
-            if next_index >= self.backfills[index].dates.len() {
-                self.backfills[index].state = BackfillState::Done;
-                acted = true;
-                continue;
-            }
-            let date = self.backfills[index].dates[next_index];
-            self.backfills[index].next_index += 1;
-            let backfill = &self.backfills[index];
-            let task = &self.registry.tasks[backfill.task];
-            let new = NewRun {
-                schedule: backfill.schedule.clone(),
-                ..NewRun::of_work(task, backfill.work.clone(), StartedBy::Backfill, Some(backfill.id), date)
-            };
-            if let Created::New { chain_id, .. } = self.enqueue_run(new) {
-                self.backfills[index].current_chain_id = Some(chain_id);
-            }
-            acted = true;
-        }
-        acted
     }
 
     pub(super) fn wait_for_task(&self, task: &RegisteredTask) -> Option<(Timestamp, Option<(Timestamp, Date)>)> {

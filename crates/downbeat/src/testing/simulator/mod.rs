@@ -8,6 +8,7 @@
 //! queued work, the reaper's expiry sweep and the backfill driver. Those copies follow the engine's
 //! SQL; the end-to-end test `simulator_matches_the_engine` plays one scenario through both.
 
+mod backfills;
 mod engine;
 mod ops;
 mod server;
@@ -27,7 +28,7 @@ use uuid::Uuid;
 use crate::definition::Definition;
 use crate::events::Event;
 use crate::registry::Registry;
-use crate::rpc::types::{BackfillState, PauseKind, RunView};
+use crate::rpc::types::{PauseKind, RunView};
 use crate::schedule::plan::ScheduleOverride;
 use crate::schedule::{WindowTime, instant_of};
 use crate::state::LazyState;
@@ -37,10 +38,10 @@ use crate::testing::handles::{TaskRef, task_name, task_name_in, task_named};
 use crate::testing::record::Successes;
 use crate::testing::test_run::{ProgramHandler, Records};
 
-use engine::{
-    ActiveBackfill, ActivePause, ChainState, ErasedDuration, ErasedStub, InFlightCall, ScheduleState, StubCallOutput,
-};
-pub use ops::{SimBackfill, SimRunNow, SimStart};
+use backfills::ActiveBackfill;
+pub use backfills::SimBackfill;
+use engine::{ActivePause, ChainState, ErasedDuration, ErasedStub, InFlightCall, ScheduleState, StubCallOutput};
+pub use ops::{SimRunNow, SimStart};
 pub use types::{Pause, SimError, SimEvent, SimNoRun, SimNoRunBecause, SimRecord, StubContext};
 
 /// A deterministic, database-free, discrete-event simulator for a [`Definition`].
@@ -487,22 +488,6 @@ impl Simulator {
     #[must_use]
     pub fn is_overdue(&self, task: impl TaskRef) -> bool {
         self.registry.task(&task_name_in(&self.registry, task)).is_some_and(|task| self.is_task_overdue(task))
-    }
-
-    /// Current state of a simulated backfill created by [`Self::backfill`]: `Failed` once it stops at
-    /// a date whose chain failed, expired or was cancelled, or when its task is not in the
-    /// definition. The simulator has no way to cancel a backfill.
-    ///
-    /// # Panics
-    ///
-    /// Panics if no backfill with `id` exists.
-    #[must_use]
-    pub fn backfill_state(&self, id: i64) -> BackfillState {
-        self.backfills
-            .iter()
-            .find(|backfill| backfill.id == id)
-            .unwrap_or_else(|| panic!("no simulated backfill with id {id}"))
-            .state
     }
 
     /// Formats a human-readable chronological trace of runs, no-runs, and events for debugging

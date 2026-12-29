@@ -365,16 +365,18 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
     assert_eq!(missing.texts("field-error"), ["Required."], "the last date");
 
     let preview = console.preview("/tasks/dated/backfill", &range).await;
-    assert_eq!(
-        effects(&preview),
-        format!("Would run dated for each of its dates from {from} to {to}, one date at a time.")
-    );
+    assert_eq!(preview.text("subtitle"), Some(format!("{from} to {to} · 5 dates · times in UTC")));
+    assert_eq!(preview.texts("verdict"), ["5 run", "5 run"], "dated, and notes_dated after it");
+    assert!(preview.text("question").is_none(), "nothing leaves a date not done");
     let backfills = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downbeat.backfill").fetch_one(&database.pool);
     assert_eq!(backfills().await.unwrap(), 0, "a preview starts nothing");
 
-    let task = console.act("/tasks/dated/backfill", &range).await;
-    assert_eq!(task.text("heading").as_deref(), Some("dated"), "back on the task's page");
+    let started = console.act("/tasks/dated/backfill", &range).await;
+    assert_eq!(started.text("heading").as_deref(), Some("Backfill 1"), "on to the backfill's page");
+    assert_eq!(started.text("subtitle"), Some(format!("dated, {from} to {to} · times in UTC")));
+    let task = console.page("/tasks/dated").await;
     assert_eq!(task.texts("backfill-row").len(), 1);
+    assert_eq!(task.attribute("[data-test=backfill-link]", "href").as_deref(), Some("/backfills/1"));
     let by: String =
         sqlx::query_scalar("SELECT created_by FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
     assert_eq!(by, "local@localhost");
@@ -392,6 +394,7 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
         sqlx::query_scalar("SELECT backfill_id FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
     let page = console.page(&format!("/runs/{run}")).await;
     assert_eq!(page.text("Started by"), Some(format!("local@localhost, backfill {backfill}")), "names the backfill");
+    assert_eq!(page.attribute("[data-test=backfill-link]", "href").as_deref(), Some("/backfills/1"));
 }
 
 #[tokio::test]
@@ -401,9 +404,9 @@ async fn a_running_backfill_is_cancelled_after_a_preview() {
     console.act("/pauses/task/dated", &[("note", "hold"), ("until_resumed", "true")]).await;
     let last = a_recent_weekday();
     let (from, to) = (last.checked_sub(Span::new().days(6)).unwrap().to_string(), last.to_string());
-    let task = console.act("/tasks/dated/backfill", &[("from", &from), ("to", &to)]).await;
+    let started = console.act("/tasks/dated/backfill", &[("from", &from), ("to", &to)]).await;
     let cancel =
-        task.attribute("form:has(> [data-test=cancel-backfill])", "action").expect("a running one is cancelled");
+        started.attribute("form:has(> [data-test=cancel-backfill])", "action").expect("a running one is cancelled");
     let state = || sqlx::query_scalar::<_, String>("SELECT state FROM downbeat.backfill").fetch_one(&database.pool);
 
     let preview = console.preview(&cancel, &[]).await;
@@ -415,10 +418,13 @@ async fn a_running_backfill_is_cancelled_after_a_preview() {
     assert!(effects(&preview).contains("cancel the date it is running now"), "{}", effects(&preview));
     assert_eq!(state().await.unwrap(), "running", "a preview cancels nothing");
 
-    let task = console.act(&cancel, &[]).await;
-    assert_eq!(task.text("heading").as_deref(), Some("dated"), "back on the task's page");
+    let ended = console.act(&cancel, &[]).await;
+    assert_eq!(ended.text("heading").as_deref(), Some("Backfill 1"), "back on the backfill's page");
+    assert_eq!(ended.text("state").as_deref(), Some("cancelled"));
+    assert!(ended.text("cancel-backfill").is_none(), "an ended backfill offers no cancel");
+    assert_eq!(ended.text("run-again").as_deref(), Some("Run the rest…"));
+    let task = console.page("/tasks/dated").await;
     assert!(task.text("backfill-row").unwrap().contains("cancelled"), "{:?}", task.text("backfill-row"));
-    assert!(task.text("cancel-backfill").is_none(), "an ended backfill offers no cancel");
     assert_eq!(state().await.unwrap(), "cancelled");
     let again = console.preview(&cancel, &[("confirm", "yes")]).await;
     assert_eq!((again.status, again.text("refused").as_deref().is_some()), (409, true));

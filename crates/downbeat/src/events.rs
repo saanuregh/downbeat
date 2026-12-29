@@ -15,18 +15,20 @@
 //! | A not-ready call began at or after the entry's `ready_by` (the run fails) | Yes |
 //! | A run expired: past its `start_within`, `start_by`, `finish_by` or its schedule's window, while it waited for its time, for another task (`.waits_for`), or as not ready | Yes, unless its entry or schedule says `.expire_quietly()`; an `every` schedule's runs always expire quietly |
 //! | A run succeeded with warnings (`run.warn`) | Yes, unless a person marked it as succeeded |
-//! | A run succeeded, was skipped (by a rule, `skip`, `replaced` by a newer hand-over, or a need or wait no backfill can meet) or was cancelled | No |
+//! | A run succeeded, was skipped (by a rule, `skip`, `replaced` by a newer hand-over, `too_late` in a backfill, or a need or wait no backfill can meet) or was cancelled | No |
 //! | A worker stopped responding while a function ran ([`Event::WorkerLost`]) | Yes |
 //! | A task has not succeeded within its `expect_success_every` ([`Event::TaskOverdue`]) | Yes; [`Event::TaskRecovered`] closes it |
 //! | A schedule cannot fire ([`Event::ScheduleFailed`]) | Yes |
 //! | Occurrences were dropped after an outage ([`Event::OccurrencesDropped`]) | Yes, unless the schedule's runs expire quietly |
 //! | A worker could not reach the database for longer than a lease ([`Event::DatabaseUnreachable`]) | Yes |
+//! | A backfill ended ([`Event::BackfillEnded`]) | Yes when it `failed`: a date is not done, even when only a skip left it so |
 //!
 //! A run that waits, whether for its date's time, as not ready, or for another task, sends nothing
 //! until it ends.
 
-use crate::rpc::types::{RunStatus, RunView};
+use crate::rpc::types::{BackfillState, RunStatus, RunView};
 use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -97,13 +99,29 @@ pub enum Event {
         /// The worker that lost the database.
         worker: String,
     },
+    /// A backfill ended by itself; one a person cancelled is not told.
+    BackfillEnded {
+        /// The backfill's id.
+        backfill_id: i64,
+        /// The task it ran.
+        task: String,
+        /// Its first date.
+        from: Date,
+        /// Its last date.
+        to: Date,
+        /// `done` when every date is done, else `failed`.
+        state: BackfillState,
+        /// How its dates came out, in a sentence.
+        reason: String,
+    },
 }
 
 impl Event {
     /// Whether someone should be told now: a run that was not a dry run and failed, expired without
     /// its entry or schedule saying `.expire_quietly()`, or succeeded with warnings without a person
     /// marking it so; an overdue task, a schedule that cannot fire, dropped occurrences of a schedule
-    /// whose runs do not expire quietly, a lost worker, or an unreachable database.
+    /// whose runs do not expire quietly, a lost worker, an unreachable database, or a backfill that
+    /// left a date not done.
     pub fn needs_attention(&self) -> bool {
         match self {
             Event::Finished(run) => run.needs_attention(),
@@ -112,6 +130,7 @@ impl Event {
             | Event::ScheduleFailed { .. }
             | Event::DatabaseUnreachable { .. } => true,
             Event::OccurrencesDropped { quiet, .. } => !quiet,
+            Event::BackfillEnded { state, .. } => *state == BackfillState::Failed,
             Event::TaskRecovered { .. } => false,
         }
     }
@@ -133,6 +152,8 @@ impl Event {
             Event::OccurrencesDropped { schedule, .. } => format!("schedule {schedule} dropped occurrences"),
             Event::ScheduleFailed { schedule, .. } => format!("schedule {schedule} cannot fire"),
             Event::DatabaseUnreachable { .. } => "a worker could not reach the database".to_owned(),
+            // The same however it ended, so a later backfill that is done can resolve the incident.
+            Event::BackfillEnded { task, .. } => format!("{task} backfill"),
         }
     }
 
@@ -161,6 +182,9 @@ impl Event {
             Event::ScheduleFailed { schedule, error } => format!("Schedule {schedule} cannot fire: {error}"),
             Event::DatabaseUnreachable { worker } => {
                 format!("Worker {worker} could not reach the database and stopped its running functions.")
+            }
+            Event::BackfillEnded { backfill_id, task, from, to, reason, .. } => {
+                format!("Backfill {backfill_id} of {task}, {from} to {to}: {reason}")
             }
         }
     }
@@ -202,6 +226,11 @@ mod tests {
         Event::Finished(view)
     }
 
+    fn backfill_ended(state: BackfillState, reason: &str) -> Event {
+        let (from, to) = (jiff::civil::date(2030, 1, 1), jiff::civil::date(2030, 1, 9));
+        Event::BackfillEnded { backfill_id: 7, task: "nightly".into(), from, to, state, reason: reason.into() }
+    }
+
     #[test]
     fn group_keys_name_the_task_or_schedule_and_never_a_run() {
         let run_id = Uuid::from_u128(0xabcd_1234);
@@ -228,6 +257,8 @@ mod tests {
             ),
             (Event::ScheduleFailed { schedule: "hourly".into(), error: "boom".into() }, "schedule hourly cannot fire"),
             (Event::DatabaseUnreachable { worker: "w1".into() }, "a worker could not reach the database"),
+            (backfill_ended(BackfillState::Failed, "x"), "nightly backfill"),
+            (backfill_ended(BackfillState::Done, "x"), "nightly backfill"),
         ];
         for (event, key) in cases {
             assert_eq!(event.group_key(), key, "{event:?}");
@@ -313,6 +344,16 @@ mod tests {
                 Event::TaskRecovered { task: "nightly".into(), overdue_since: at(4) },
                 false,
                 "nightly has succeeded again after being overdue since 2030-01-02 04:00 UTC.",
+            ),
+            (
+                backfill_ended(BackfillState::Failed, "Stopped at 2030-01-03: nightly failed: boom."),
+                true,
+                "Backfill 7 of nightly, 2030-01-01 to 2030-01-09: Stopped at 2030-01-03: nightly failed: boom.",
+            ),
+            (
+                backfill_ended(BackfillState::Done, "Every date is done."),
+                false,
+                "Backfill 7 of nightly, 2030-01-01 to 2030-01-09: Every date is done.",
             ),
         ];
         for (event, needs_attention, summary) in cases {

@@ -180,6 +180,39 @@ async fn pruning_removes_old_finished_backfills_and_keeps_running_ones() {
     assert_eq!(states, ["running"], "a finished backfill goes after 30 days; a running one stays");
 }
 
+// A backfill counts how its dates came out from its chains when it ends, and what a person does to one of
+// them later goes by the choices the backfill holds.
+#[tokio::test]
+async fn a_running_backfill_keeps_its_chains_and_an_ended_one_stays_as_long_as_they_do() {
+    let database = Database::fresh().await;
+    let pool = &database.pool;
+    let backfill: i64 = sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by)
+         VALUES ('keeps_three', '2026-01-01', '2026-01-31', '2026-01-06', 'test') RETURNING backfill_id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for minutes in 1..=5 {
+        finished_chain(pool, "chain_rules", "keeps_three", &[minutes], false).await;
+    }
+    sqlx::query("UPDATE downbeat.chain SET backfill_id = $1").bind(backfill).execute(pool).await.unwrap();
+
+    measure::prune(pool, definition()).await.unwrap();
+    assert_eq!(chains(pool).await.len(), 5);
+
+    let ended = "UPDATE downbeat.backfill SET state = 'done', created_at = now() - interval '31 days'";
+    sqlx::query(ended).execute(pool).await.unwrap();
+    measure::prune(pool, definition()).await.unwrap();
+    assert_eq!(chains(pool).await.len(), 3, "once it has ended, they go as any other");
+    let backfills = "SELECT count(*) FROM downbeat.backfill";
+    assert_eq!(count(pool, backfills).await, 1, "a retry of what is left still needs it");
+
+    age_every_chain(&database).await;
+    measure::prune(pool, definition()).await.unwrap();
+    assert_eq!((chains(pool).await.len(), count(pool, backfills).await), (0, 0), "it goes with the last of them");
+}
+
 // Pruning removes chains in statements of at most 500.
 #[tokio::test]
 async fn pruning_deletes_at_most_five_hundred_chains_per_statement() {

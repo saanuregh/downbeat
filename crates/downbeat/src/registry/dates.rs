@@ -6,8 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::Value;
 
-use crate::dates::latest_on_or_before;
-use crate::dates::{Bound, Window};
+use crate::dates::{Bound, Window, days_through, latest_on_or_before};
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::TimeFn;
 use crate::zone::IanaZone;
@@ -26,6 +25,17 @@ impl RegisteredTask {
     /// Whether a date is one of the task's, as [`RegisteredTask::date_off_by`] says.
     pub(crate) fn has_date(&self, date: Date, input: Option<&Value>) -> Result<bool, String> {
         Ok(self.date_off_by(date, input)?.is_none())
+    }
+
+    /// The task's dates from `first` through `last`, in order, each asked about as it is reached.
+    pub(crate) fn dates_in(
+        &self,
+        first: Date,
+        last: Date,
+        input: Option<&Value>,
+    ) -> impl Iterator<Item = Result<Date, String>> {
+        days_through(first, last)
+            .filter_map(move |date| self.has_date(date, input).map(|has| has.then_some(date)).transpose())
     }
 
     /// A run's window for `date`: what each of the task's time functions gives for it, read in

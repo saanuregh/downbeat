@@ -149,7 +149,7 @@ impl<J: Task, P> Entry<'_, J, P> {
     /// have the run's date, is not waited for. For a task a link starts through `.when_changed()`,
     /// only the newest hand-over runs once the wait is over: an older one ends `skipped`
     /// (`replaced`). In a backfill, waiting runs that nothing left in the date's chain can meet
-    /// are skipped (`need_not_met`), so the backfill moves on.
+    /// are skipped (`need_not_met`), and the date is not done.
     pub fn waits_for(self, fact: TaskFact) -> Self {
         self.entry.waits.push(fact.spec);
         self
@@ -329,7 +329,8 @@ impl<J: Task, P> Entry<'_, J, P> {
     /// No call of a run for a date starts after the time this named function gives for the date: a
     /// run that would ends `expired`. A run waiting for another task (`.waits_for`) ends `expired`
     /// just after that time. A run parked as not ready for the task's next scheduled time does not:
-    /// it ends when a scheduled time wakes it, or at its expiry. Default: none.
+    /// it ends when a scheduled time wakes it, or at its expiry. In a backfill, a run a link starts
+    /// for a date whose time has passed is skipped instead (`too_late`). Default: none.
     pub fn start_by<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
         self.entry.note(".start_by");
         self.entry.task.start_by = Some(crate::schedule::erase_time(function, "start_by function", rule_name::<F>()));
@@ -339,7 +340,8 @@ impl<J: Task, P> Entry<'_, J, P> {
     /// Every call of a run for a date must be able to end by the time this named function gives for
     /// the date: a call starts only while its timeout and time to stop still fit before it, and a
     /// run that would start one later ends `expired`. A call with no timeout must start by the time
-    /// itself. With `start_by` too, the earlier latest start holds. Default: none.
+    /// itself. With `start_by` too, the earlier latest start holds. In a backfill, a run a link
+    /// starts too late for its date is skipped instead (`too_late`). Default: none.
     pub fn finish_by<F: TimeFunction<J::Input, M>, M>(self, function: F) -> Self {
         self.entry.note(".finish_by");
         self.entry.task.finish_by = Some(crate::schedule::erase_time(function, "finish_by function", rule_name::<F>()));

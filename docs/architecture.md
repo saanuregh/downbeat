@@ -56,6 +56,7 @@ flowchart LR
 | Authoring & validation | `task/`, `pipeline/`, `schedule/`, `dates.rs`, `registry/`, `year_ahead.rs` |
 | Conditions & evaluation | `evaluate.rs`, `conditions.rs`, `overdue.rs`, `reasons.rs` |
 | Worker & child execution | `worker/`, `child_process/`, `process.rs`, `program_runner.rs` |
+| Backfills | `backfill/` (`mod.rs` when a date is done, `plan.rs` the preview, `choices.rs`), `server/backfill.rs` |
 | Server loops & reaper | `server/`, `reaper.rs`, `periodic.rs` |
 | Database & migrations | `store/` (`migrate.rs`, `claim.rs`, `ending.rs`, `cancel.rs`, `runs.rs`, `history.rs`), `migrations/` |
 | API, console & shared ops | `operations/`, `rpc/`, `console/`, `starting.rs`, `views.rs` |

@@ -337,10 +337,10 @@ async fn outage_catchup_dropped_occurrences_overrides_pauses_backfills_and_overd
     assert!(sim.advance_until(|s| s.backfill_state(bf1) != BackfillState::Running, 1.hours()).await);
     assert_eq!(sim.backfill_state(bf1), BackfillState::Failed);
 
-    // Ordered backfill with continue_on_failure completes all 3 dates in order.
+    // Ordered backfill with continue_on_failure goes through all 3 dates in order, one of them not done.
     let bf2 = sim.backfill(daily_task, monday..=wednesday).continue_on_failure().await.unwrap();
     assert!(sim.advance_until(|s| s.backfill_state(bf2) != BackfillState::Running, 1.hours()).await);
-    assert_eq!(sim.backfill_state(bf2), BackfillState::Done);
+    assert_eq!(sim.backfill_state(bf2), BackfillState::Failed);
 
     // Dry run start works for SupportsDryRun tasks.
     sim.use_real(daily_task);

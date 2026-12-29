@@ -155,14 +155,24 @@ impl Page {
     fn press(&self, button: &str) -> (String, Vec<(String, String)>) {
         let form = Selector::parse("[data-test=\"confirm-form\"]").unwrap();
         let form = self.html.select(&form).next().unwrap_or_else(|| panic!("no confirm form:\n{}", self.html.html()));
-        let inputs = Selector::parse("input[name]").unwrap();
+        let unchosen = ":not([type=radio]:not([checked])):not([type=checkbox]:not([checked]))";
+        let inputs = Selector::parse(&format!("input[name]{unchosen}")).unwrap();
+        let options = Selector::parse("option[selected], option:first-child").unwrap();
+        // A list posts its chosen option, or its first.
+        let lists = Selector::parse("select[name]").unwrap();
+        let lists = form.select(&lists).map(|list| {
+            let options: Vec<_> = list.select(&options).map(|option| option.value()).collect();
+            let chosen = options.iter().find(|option| option.attr("selected").is_some()).or(options.first());
+            let value = chosen.and_then(|option| option.attr("value")).unwrap_or_default();
+            (list.value().attr("name").unwrap().to_owned(), value.to_owned())
+        });
         let pressed = Selector::parse(&format!("button[name][data-test=\"{button}\"]")).unwrap();
         let pressed = form.select(&pressed).next().unwrap_or_else(|| panic!("no button {button} with a field"));
         let fields = form.select(&inputs).chain([pressed]).map(|input| {
             let value = input.value();
             (value.attr("name").unwrap().to_owned(), value.attr("value").unwrap_or_default().to_owned())
         });
-        (form.value().attr("action").expect("a form's address").to_owned(), fields.collect())
+        (form.value().attr("action").expect("a form's address").to_owned(), fields.chain(lists).collect())
     }
 
     /// The text of the first element with this `data-test` hook, trimmed.

@@ -33,11 +33,11 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
-| `DOWNBEAT_LOCAL` | `server`, `start` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL` on `server`, and with `DOWNBEAT_API_KEY` or a non-loopback `DOWNBEAT_SERVER_URL` on `start`. |
+| `DOWNBEAT_LOCAL` | `server`, `start`, `backfill` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL` on `server`, and with `DOWNBEAT_API_KEY` or a non-loopback `DOWNBEAT_SERVER_URL` on `start` and `backfill`. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 8 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
 | `DOWNBEAT_LOG_FORMAT` | all | `text` | `text` or `json` for logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
 | `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and content digest | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit for a readable label. |
-| `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start` | None | The server to call and the key to call it with. |
+| `DOWNBEAT_SERVER_URL`, `DOWNBEAT_API_KEY` | `start`, `backfill` | None | The server to call and the key to call it with. |
 
 downbeat takes its Postgres settings only from these two variables:
 
@@ -86,6 +86,38 @@ a browser already signed in to the provider is not signed in to the console with
 
 To keep console secrets out of task code, run `server` and `worker` as separate processes and pass
 console variables only to `server`.
+
+## Backfills
+
+A backfill runs a task, and what follows it, for each of the task's dates in a range: one date at a
+time, oldest first. Start one from the task's page in the console, with `backfills.start`, or with
+`<binary> backfill <task> --from <date> --to <date>`; `--help` lists its options. To fill in what a
+task that follows others is missing, start with the first task of its chain: the console offers it.
+
+- **Preview it first.** The preview says what every task of the chain would do on each date, by the
+  rules its runs go by: run, be skipped, or be blocked by a task that has no success on record and
+  that the backfill would not run. What only a run's output can settle, it says "may". It looks at
+  the first 366 dates.
+- **Choose what a blocked task does**, for each task: run what it lacks first on each date it is
+  missing (`run_first`), run it without its conditions (`ignore_conditions_of`), or leave it out with
+  what follows it (`leave_out`). The console asks before it offers to start.
+- A date is **done** unless one of its runs failed, expired, was cancelled, or was skipped because
+  something it needs or waits for is missing (`need_not_met`). Any other skip means there was nothing
+  to do.
+- **Run what is missing.** With `only_missing`, which the console chooses, a backfill passes over each
+  date on which the latest run of every task it would run succeeded or had nothing to do. "Run the
+  rest…" on an ended backfill's page starts a new one that way.
+- Its page in the console, `backfills.get` and `backfills.dates` say what happened on each date and how
+  each task fared, a run retried since included. They read the runs, so they show what has not been
+  deleted yet.
+- A date that is not done stops the backfill, unless it continues on failure. The backfill ends `done`
+  only when every date is done; otherwise it ends `failed`, and its reason says why. A run of an earlier
+  date that someone retries meanwhile is waited for before the next date starts.
+- A follower whose `start_by` or `finish_by` had passed for an old date is skipped (`too_late`).
+- **After an upgrade from 0.8 or older**, start a backfill once every server and worker runs the new
+  version. An older one ignores `only_missing`, which the console chooses, and what was chosen for a
+  task, so it would run every date and every task.
+- `on_event` gets one `Event::BackfillEnded`, which needs attention when the backfill `failed`.
 
 ## Health, shutdown, and migrations
 

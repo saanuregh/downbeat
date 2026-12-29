@@ -153,7 +153,7 @@ fn stopped_by_task_rules(
     date: Date,
     input: &Value,
 ) -> Option<Outcome<Value>> {
-    if let Err(fate) = conditions::check_date_and_window(registry, task, date, input, None, Timestamp::now()) {
+    if let Err(fate) = conditions::check_date_and_window(registry, task, date, input, None, None, Timestamp::now()) {
         return Some(match fate {
             Fate::Skipped { reason, .. } => Outcome::Skipped(reason),
             Fate::Expired { reason } => Outcome::Failed(reason),

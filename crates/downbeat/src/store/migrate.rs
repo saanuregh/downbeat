@@ -95,6 +95,30 @@ const MIGRATIONS: &[Migration] = &[
         transactional: false,
         concurrent_index: None,
     },
+    Migration {
+        version: 10,
+        name: "chain_backfill",
+        sql: include_str!("../../migrations/0010_chain_backfill.sql"),
+        breaking: false,
+        transactional: false,
+        concurrent_index: Some("chain_backfill"),
+    },
+    Migration {
+        version: 11,
+        name: "backfill_choices",
+        sql: include_str!("../../migrations/0011_backfill_choices.sql"),
+        breaking: false,
+        transactional: true,
+        concurrent_index: None,
+    },
+    Migration {
+        version: 12,
+        name: "backfill_only_missing",
+        sql: include_str!("../../migrations/0012_backfill_only_missing.sql"),
+        breaking: false,
+        transactional: true,
+        concurrent_index: None,
+    },
 ];
 
 /// Arbitrary, fixed: the advisory lock that serialises migrations across processes.

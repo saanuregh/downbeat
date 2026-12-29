@@ -377,21 +377,39 @@ async fn the_newest_of_three_hand_overs_runs() {
 
 /// A backfill of `starts_two_waiters`, whose two followers wait for `awaited_by_a_waiter`: on the
 /// first date that task has succeeded, so they run; on the second nothing will run it, so both are
-/// skipped at one poll, and the backfill, which does not continue on failure, goes on: a skip is
-/// not a failure.
+/// skipped at one poll, and the backfill stops there and tells the product, because the date is not
+/// done. One that continues on failure goes through both dates and says so.
 #[tokio::test]
-async fn a_backfill_skips_and_continues() {
+async fn a_backfill_stops_at_a_date_a_wait_leaves_not_done() {
     let database = Database::fresh().await;
     let pool = &database.pool;
     let rpc = local_rpc(&database).await;
-    let (first, second) = (date("2026-01-05"), date("2026-01-06"));
+    let (first, second, third) = (date("2026-01-05"), date("2026-01-06"), date("2026-01-07"));
     let awaited = rpc.start_task_with("awaited_by_a_waiter", input(()).for_date(first)).await.run_id();
     assert_eq!(finished(pool, awaited, SOON).await.status, "succeeded");
 
-    let request = BackfillRequest::new("starts_two_waiters", first, second);
+    let request = BackfillRequest::new("starts_two_waiters", first, third);
+    let preview: Preview = rpc.preview(methods::BackfillsStart { request: request.clone() }).await;
+    let blocked = "on 2 of 3 dates: it waits for awaited_by_a_waiter, which has no success on record, and this \
+                   backfill would not run it.";
+    assert_eq!(
+        preview.effects[..6],
+        [
+            format!(
+                "Would run starts_two_waiters for each of its 3 dates from {first} to {third}, one date at a time, \
+                 oldest first."
+            ),
+            "first_chained_waiter would run on 1 of 3 dates.".to_owned(),
+            format!("first_chained_waiter would be blocked {blocked}"),
+            "second_chained_waiter would run on 1 of 3 dates.".to_owned(),
+            format!("second_chained_waiter would be blocked {blocked}"),
+            format!("It would stop at {second}, the first date that is not done."),
+        ],
+        "as it then comes out"
+    );
     let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
-    eventually(pool, &format!("SELECT state = 'done' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
+    eventually(pool, &format!("SELECT state = 'failed' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
 
     let waiters: Vec<(jiff_sqlx::Date, String, Option<String>, String, i32)> = sqlx::query_as(
         "SELECT for_date, status, skipped_because, reason, calls FROM downbeat.run
@@ -405,7 +423,7 @@ async fn a_backfill_skips_and_continues() {
         assert_eq!((for_date.to_jiff(), status.as_str(), *calls), (first, "succeeded", 1), "{reason}");
     }
     let sentence = format!(
-        "Skipped: awaited_by_a_waiter has not succeeded for {second}, and nothing left in this backfill will run it."
+        "Skipped: awaited_by_a_waiter has no success on record for {second}, and nothing left in this backfill will run it."
     );
     for (for_date, status, because, reason, calls) in &waiters[2..] {
         assert_eq!(
@@ -413,11 +431,28 @@ async fn a_backfill_skips_and_continues() {
             (second, "skipped", Some("need_not_met"), &sentence, 0)
         );
     }
-    let (state, reason): (String, Option<String>) =
-        sqlx::query_as("SELECT state, reason FROM downbeat.backfill WHERE backfill_id = $1")
-            .bind(id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(state, "done", "{reason:?}");
+    let left = format!("first_chained_waiter skipped: {}", sentence.trim_start_matches("Skipped: "));
+    assert_eq!(told_ended(pool, id).await, ("failed".to_owned(), format!("Stopped at {second}: {left}")));
+
+    let request = BackfillRequest::new("starts_two_waiters", first, second).continue_on_failure();
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
+    let id = started.id.expect("a backfill's id");
+    eventually(pool, &format!("SELECT state = 'failed' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
+    let reason = format!("1 of 2 dates is not done. It is {second}: {left}");
+    assert_eq!(told_ended(pool, id).await, ("failed".to_owned(), reason));
+}
+
+/// The state and reason the engine's one event about the backfill's end told, which are those stored.
+async fn told_ended(pool: &PgPool, backfill_id: i64) -> (String, String) {
+    let told: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT a.detail->>'state', a.detail->>'reason', (b.state, b.reason) = (a.detail->>'state', a.detail->>'reason')
+           FROM downbeat.audit a JOIN downbeat.backfill b ON b.backfill_id = (a.detail->>'backfill_id')::bigint
+          WHERE a.action = 'event' AND a.detail->>'event' = 'backfill_ended' AND b.backfill_id = $1",
+    )
+    .bind(backfill_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let [(state, reason, true)] = told.as_slice() else { panic!("one event, as stored: {told:?}") };
+    (state.clone(), reason.clone())
 }

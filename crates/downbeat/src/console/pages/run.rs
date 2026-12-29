@@ -14,6 +14,7 @@ use maud::{Html, html};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::backfill::backfill_path;
 use crate::console::components::{
     Clock, csrf_field, data_table, duration, heading, live, path_segment, status_badge, took,
 };
@@ -92,6 +93,12 @@ fn run_body(page: &Page, view: &RunView) -> Html {
                     div.fact {
                         div.k { "Chain" }
                         div.v.mono { a href=(chain_href) id="chain-link" data-test="chain-link" { (chain_label) } }
+                    }
+                    @if let Some(backfill) = view.detail.as_ref().and_then(|detail| detail.backfill_id) {
+                        div.fact {
+                            div.k { "Backfill" }
+                            div.v { a href=(backfill_path(backfill)) id="backfill-link" data-test="backfill-link" { (backfill) } }
+                        }
                     }
                     @if let Some((href, name)) = pipeline {
                         div.fact { div.k { "Pipeline" } div.v { a href=(href) id="pipeline-link" { (name) } } }

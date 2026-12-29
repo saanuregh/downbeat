@@ -11,7 +11,7 @@ use crate::reasons::{self, NotInChain, ParentRun};
 use crate::registry::RegisteredTask;
 #[cfg(feature = "console")]
 use crate::store::chains::RunBeside;
-use crate::store::chains::{self, ChainRow, RunInChain};
+use crate::store::chains::{self, ChainAndLeftOut, ChainRow, RunInChain};
 use crate::store::ending::lock_chain;
 use crate::store::runs;
 use crate::store::{audit, cancel};
@@ -33,8 +33,8 @@ pub(crate) async fn runs_beside(ops: &Operations, run_ids: &[Uuid]) -> Result<Ve
 /// newest [`RUNS_PER_TASK`] runs of each.
 pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error> {
     let chain = chains::get(&ops.pool, id).await?;
-    let ChainRow { pipeline, first_task, started_at, cancelled_at, cancelled_by, .. } =
-        chain.ok_or_else(|| no_chain(id))?;
+    let ChainAndLeftOut { chain, leave_out } = chain.ok_or_else(|| no_chain(id))?;
+    let ChainRow { pipeline, first_task, started_at, cancelled_at, cancelled_by, .. } = chain;
     let (unfinished, ended): (Vec<RunInChain>, Vec<RunInChain>) =
         chains::runs_in(&ops.pool, id, RUNS_PER_TASK).await?.into_iter().partition(|run| run.unfinished);
 
@@ -52,7 +52,9 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
     }
     // Every run in a chain is a dry run or none is.
     let dry_run = ended.iter().chain(&unfinished).any(|run| run.dry_run);
-    let left_out = if dry_run { left_out_of_dry_chain(ops, &order, &first_task) } else { HashMap::new() };
+    let no_dry_run = left_out(ops, &order, &first_task, &|task| dry_run && !task.can_run(true));
+    let by_backfill = |task: &RegisteredTask| leave_out.iter().any(|name| name == task.spec.name);
+    let by_backfill = left_out(ops, &order, &first_task, &by_backfill);
     let mut nodes = Vec::new();
     for task in &order {
         let runs: Vec<RunSummary> =
@@ -60,7 +62,10 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
         let found = ops.registry.task(task);
         let parents = found.map_or_default(|found| parents_in_chain(found, &order));
         let reason = runs.is_empty().then(|| {
-            let left_out_for = left_out.get(task.as_str()).copied();
+            let left_out_for = no_dry_run
+                .get(task.as_str())
+                .map(|out| NotInChain::NoDryRun(out))
+                .or_else(|| by_backfill.get(task.as_str()).map(|out| NotInChain::LeftOut(out)));
             let off = found.and_then(RegisteredTask::off).map(|reason| (task.as_str(), reason));
             why_not(&parents, &ended, &unfinished, cancelled_at.is_some(), left_out_for, off)
         });
@@ -81,23 +86,29 @@ fn parents_in_chain(task: &RegisteredTask, reachable: &[String]) -> Vec<String> 
     }
 }
 
-/// The tasks a dry chain leaves out, each with the task it is left out for: a task below a
-/// left-out task is left out for the one above it, and otherwise a task that does not fit a dry
-/// chain is left out for itself. The chain's first task is never left out: the chain began with it.
-fn left_out_of_dry_chain<'a>(ops: &Operations, order: &'a [String], first_task: &str) -> HashMap<&'a str, &'a str> {
+/// The tasks a chain leaves out, each with the task it is left out for: a task below a left-out task
+/// is left out for the one above it, and otherwise a task that is `out` is left out for itself. The
+/// chain's first task is never left out: the chain began with it.
+fn left_out<'a>(
+    ops: &Operations,
+    order: &'a [String],
+    first_task: &str,
+    out: &dyn Fn(&RegisteredTask) -> bool,
+) -> HashMap<&'a str, &'a str> {
     let mut found = HashMap::new();
     for task in order {
-        left_out_for(ops, order, first_task, task, &mut found);
+        left_out_for(ops, order, first_task, out, task, &mut found);
     }
     found.into_iter().filter_map(|(task, left_out)| Some((task, left_out?))).collect()
 }
 
-/// The task a dry chain leaves `task` out for, if any, remembered in `found`. Links form no cycle
+/// The task a chain leaves `task` out for, if any, remembered in `found`. Links form no cycle
 /// (`check`), so the walk up through the parents ends.
 fn left_out_for<'a>(
     ops: &Operations,
     order: &'a [String],
     first_task: &str,
+    out: &dyn Fn(&RegisteredTask) -> bool,
     task: &'a str,
     found: &mut HashMap<&'a str, Option<&'a str>>,
 ) -> Option<&'a str> {
@@ -109,8 +120,8 @@ fn left_out_for<'a>(
             let parents = parents_in_chain(registered, order);
             let parents = parents.iter().filter_map(|parent| order.iter().find(|at| *at == parent));
             let above =
-                parents.map(String::as_str).find_map(|parent| left_out_for(ops, order, first_task, parent, found));
-            above.or_else(|| (!registered.can_run(true)).then_some(task))
+                parents.map(String::as_str).find_map(|parent| left_out_for(ops, order, first_task, out, parent, found));
+            above.or_else(|| out(registered).then_some(task))
         }
         _ => None,
     };
@@ -118,14 +129,14 @@ fn left_out_for<'a>(
     left_out
 }
 
-/// Why a task the chain could reach has no run in it. `left_out_for` is the task a dry chain left
-/// it out for, if it did.
+/// Why a task the chain could reach has no run in it. `left_out` says what it is left out for, if it
+/// is.
 fn why_not(
     parents: &[String],
     ended: &[RunInChain],
     unfinished: &[RunInChain],
     cancelled: bool,
-    left_out_for: Option<&str>,
+    left_out: Option<NotInChain<'_>>,
     off: Option<(&str, &str)>,
 ) -> String {
     if cancelled {
@@ -134,8 +145,8 @@ fn why_not(
     if let Some((task, reason)) = off {
         return reasons::not_in_chain(NotInChain::Off(task, reason));
     }
-    if let Some(task) = left_out_for {
-        return reasons::not_in_chain(NotInChain::NoDryRun(task));
+    if let Some(left_out) = left_out {
+        return reasons::not_in_chain(left_out);
     }
     reasons::not_in_chain(reasons::parent_holding_back(parents.iter().map(String::as_str), |parent| {
         if unfinished.iter().any(|run| run.task_name == parent) {

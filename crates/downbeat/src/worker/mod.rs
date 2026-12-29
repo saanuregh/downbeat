@@ -67,6 +67,7 @@ struct RunCtx<'a> {
     worker: &'a WorkerContext,
     run: &'a mut RunRow,
     chain_ignores_conditions: bool,
+    in_backfill: bool,
     task: &'a RegisteredTask,
     lease: &'a mut Lease,
     clock: DbClock,
@@ -315,7 +316,7 @@ impl DbClock {
 /// Executes one claimed run and records how its turn ended. The lease is kept until the decision is
 /// written.
 async fn execute(context: &WorkerContext, claim: Claim) {
-    let Claim { claimed: Claimed { mut run, chain_ignores_conditions, db_now }, sent } = claim;
+    let Claim { claimed: Claimed { mut run, chain_ignores_conditions, in_backfill, db_now }, sent } = claim;
     let clock = DbClock::from_claim(db_now);
     let held = Held { run_id: run.run_id, fence: run.fence };
     let settings = &context.registry.settings;
@@ -340,6 +341,7 @@ async fn execute(context: &WorkerContext, claim: Claim) {
                 worker: context,
                 run: &mut run,
                 chain_ignores_conditions,
+                in_backfill,
                 task,
                 lease: &mut lease,
                 clock,

@@ -354,6 +354,7 @@ async fn insert_or_join(
     let queued_because = run.not_before.map(|_| QueuedBecause::ScheduledLater);
     let timeout = run.timeout_override.map(Timeout::as_interval);
 
+    // A backfill names each task whose runs ignore conditions, so its chain as a whole ignores none.
     // A scheduled run keeps its own `due_at` on any conflict update so calendar links by
     // `(schedule, due_at)` stay intact unless a take-over updates both columns below. RETURNING
     // cannot read EXCLUDED, so it compares the incoming due time with the preserved `r.due_at`,
@@ -393,7 +394,7 @@ async fn insert_or_join(
                       r.due_at),
          c AS (
             INSERT INTO downbeat.chain (chain_id, pipeline, first_task, backfill_id, ignore_conditions)
-            SELECT r.chain_id, $24, $2, $25, $17 FROM r WHERE r.created AND $26)
+            SELECT r.chain_id, $24, $2, $25, $17 AND $25 IS NULL FROM r WHERE r.created AND $26)
          SELECT run_id, created, chain_id, taken_from, due_at FROM r",
     )
     .bind(run_id)
@@ -564,14 +565,6 @@ pub(crate) async fn tasks_unfinished_in_chain(
     sqlx::query_scalar("SELECT task_name FROM downbeat.run WHERE chain_id = $1 AND finished_at IS NULL")
         .bind(chain_id)
         .fetch_all(executor)
-        .await
-}
-
-/// Whether a chain has an unfinished run.
-pub(crate) async fn chain_unfinished(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE chain_id = $1 AND finished_at IS NULL)")
-        .bind(chain_id)
-        .fetch_one(executor)
         .await
 }
 

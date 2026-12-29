@@ -41,8 +41,8 @@ curl -sS https://downbeat.internal/rpc \
 - **Errors**: match on `error.data.code` (such as `not_found`, `conflict`, `bad_input`, `database`),
   not the message string.
 
-Operators can also start a task from the CLI with `<binary> start` using `DOWNBEAT_SERVER_URL` and
-`DOWNBEAT_API_KEY`.
+Operators can also start a task from the CLI with `<binary> start`, or backfill one with
+`<binary> backfill`, using `DOWNBEAT_SERVER_URL` and `DOWNBEAT_API_KEY`.
 
 ## Rust client (`downbeat-client`)
 

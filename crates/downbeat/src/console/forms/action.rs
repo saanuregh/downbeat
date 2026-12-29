@@ -14,13 +14,15 @@
 //! 3. When the operation refuses or fails, the page shows why, with Back.
 //!
 //! An action posted from a form a person types into uses [`act_or_form`], where a refusal and Back
-//! both show that form again with what was typed.
+//! both show that form again with what was typed. One whose preview is more than a list, such as a
+//! backfill's, does those steps itself with [`confirmed`], [`goes_back`], [`refused`] and the pieces of
+//! the confirm form: [`carried`], [`confirm_button`] and [`back_button`].
 
 use std::future::Future;
 
 use axum::http::StatusCode;
 use axum::response::Response;
-use maud::html;
+use maud::{Html, html};
 
 use super::Fields;
 use crate::console::Page;
@@ -105,7 +107,7 @@ where
     Form: FnOnce(StatusCode, Option<String>) -> FormFut,
     FormFut: Future<Output = Response>,
 {
-    if fields.get(BACK_FIELD).is_some() {
+    if goes_back(fields) {
         return form(StatusCode::OK, None).await;
     }
     match moved_on(fields, run, done).await {
@@ -123,18 +125,62 @@ where
     Fut: Future<Output = Result<Acted<T>, Error>>,
     Done: FnOnce(T) -> String,
 {
-    let confirmed = fields.get(CONFIRM_FIELD) == Some("yes");
-    match run(if confirmed { Mode::Apply } else { Mode::Preview }).await {
+    match run(if confirmed(fields) { Mode::Apply } else { Mode::Preview }).await {
         Ok(Acted::Done(result)) => Ok(Page::see_other(&done(result))),
         Ok(Acted::Previewed(preview)) => {
             Err(Shown::Preview { effects: preview.effects, false_conditions: preview.false_conditions })
         }
-        Err(error) => Err(refused(&error)),
+        Err(error) => Err(Shown::refused(&error)),
     }
 }
 
+/// Whether the person confirmed what the preview showed.
+pub(crate) fn confirmed(fields: &Fields) -> bool {
+    fields.get(CONFIRM_FIELD) == Some("yes")
+}
+
+/// Whether the person pressed the preview's Back, to see the form again.
+pub(crate) fn goes_back(fields: &Fields) -> bool {
+    fields.get(BACK_FIELD).is_some()
+}
+
+/// The status and the sentence of an operation's refusal or failure.
+pub(crate) fn refused(error: &Error) -> (StatusCode, String) {
+    let (status, _, message) = failure(error);
+    (status, message)
+}
+
+/// The posted fields a confirm form posts again, hidden, but those `asked` for in the form itself, and
+/// the CSRF field.
+pub(crate) fn carried(page: &Page, fields: &Fields, asked: impl Fn(&str) -> bool) -> Html {
+    let kept =
+        fields.iter().filter(|(name, _)| ![CSRF_FIELD, CONFIRM_FIELD, BACK_FIELD].contains(name) && !asked(name));
+    html! {
+        @for (name, value) in kept {
+            input type="hidden" name=(name) value=(value);
+        }
+        (csrf_field(page.session()))
+    }
+}
+
+/// The button that confirms. It carries the field, so that Back never confirms, even when a server that
+/// does not know its field answers it, as in a rolling deploy.
+pub(crate) fn confirm_button(tone: Tone, label: &str) -> Html {
+    let class = match tone {
+        Tone::Primary => "primary",
+        Tone::Danger => "danger",
+    };
+    html! { button class=(class) name=(CONFIRM_FIELD) value="yes" data-test="confirm" { (label) } }
+}
+
+/// The confirm form's Back, which posts its fields back to the action's form.
+pub(crate) fn back_button() -> Html {
+    // Without `formnovalidate` the browser would ask for a required field before going back.
+    html! { button name=(BACK_FIELD) value="yes" formnovalidate data-test="back" { "Back" } }
+}
+
 /// Why a form's action was refused, when it was, above the form shown again.
-pub(crate) fn refusal(message: Option<&str>) -> maud::Html {
+pub(crate) fn refusal(message: Option<&str>) -> Html {
     html! {
         @if let Some(message) = message {
             div.panel.failed data-test="refused" {
@@ -160,10 +206,10 @@ where
     Fut: Future<Output = Result<T, Error>>,
     Done: FnOnce(T) -> String,
 {
-    let shown = if fields.get(CONFIRM_FIELD) == Some("yes") {
+    let shown = if confirmed(fields) {
         match run().await {
             Ok(result) => return Page::see_other(&done(result)),
-            Err(error) => refused(&error),
+            Err(error) => Shown::refused(&error),
         }
     } else {
         Shown::Preview { effects: vec![effect], false_conditions: Vec::new() }
@@ -171,23 +217,12 @@ where
     render_action(page, action, Some(back), fields, shown)
 }
 
-fn refused(error: &Error) -> Shown {
-    let (status, _, message) = failure(error);
-    Shown::Refused(status, message)
-}
-
 /// The action's page: what it would do with the confirm form, or why it was refused. Back leads to
 /// `back`, or without one posts the fields back to the action's form.
 fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &Fields, shown: Shown) -> Response {
-    let button = match action.tone {
-        Tone::Primary => "primary",
-        Tone::Danger => "danger",
-    };
     let address = page.address();
     let note_value = fields.get(NOTE_FIELD).unwrap_or_default();
-    let kept = fields.iter().filter(|(name, _)| {
-        *name != CSRF_FIELD && *name != CONFIRM_FIELD && !(action.note != Note::Absent && *name == NOTE_FIELD)
-    });
+    let asked = |name: &str| action.note != Note::Absent && name == NOTE_FIELD;
     let status = match &shown {
         Shown::Preview { .. } => StatusCode::OK,
         Shown::Refused(status, _) => *status,
@@ -195,8 +230,7 @@ fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &
     let back = html! {
         @match back {
             Some(back) => { a.button href=(back) data-test="back" { "Back" } }
-            // Without `formnovalidate` the browser would ask for a required note before going back.
-            None => { button name=(BACK_FIELD) value="yes" formnovalidate data-test="back" { "Back" } }
+            None => { (back_button()) }
         }
     };
     let body = html! {
@@ -219,10 +253,7 @@ fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &
                         }
                     }
                     form method="post" action=(address) data-test="confirm-form" {
-                        @for (name, value) in kept {
-                            input type="hidden" name=(name) value=(value);
-                        }
-                        (csrf_field(page.session()))
+                        (carried(page, fields, asked))
                         @if action.note != Note::Absent {
                             label for="note" { "Note (kept in the audit)" }
                             input
@@ -234,9 +265,7 @@ fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &
                                 required[action.note == Note::Required];
                         }
                         div.actions {
-                            // The button carries the field, so that Back never confirms, even when a server
-                            // that does not know its field answers it, as in a rolling deploy.
-                            button class=(button) name=(CONFIRM_FIELD) value="yes" data-test="confirm" { (action.confirm) }
+                            (confirm_button(action.tone, action.confirm))
                             (back)
                         }
                     }
@@ -261,4 +290,11 @@ enum Shown {
     },
     /// The status and the sentence of a refusal or failure.
     Refused(StatusCode, String),
+}
+
+impl Shown {
+    fn refused(error: &Error) -> Shown {
+        let (status, message) = refused(error);
+        Shown::Refused(status, message)
+    }
 }

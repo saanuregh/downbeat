@@ -19,10 +19,13 @@ mod tasks;
 
 pub(crate) use codes::strict;
 pub use codes::{
-    AuditAction, BackfillState, CallEnded, DateState, ErrorCode, FailedBecause, PauseKind, QueuedBecause, RunStatus,
-    SkippedBecause, StartedBy, UnknownWord,
+    AuditAction, BackfillDateState, BackfillState, CallEnded, DateState, ErrorCode, FailedBecause, PauseKind,
+    QueuedBecause, RunStatus, SkippedBecause, StartedBy, UnknownWord,
 };
-pub use operations::{ActivePause, AuditEntry, BackfillView, PauseView, QueueView, WorkerView};
+pub use operations::{
+    ActivePause, AuditEntry, BackfillDate, BackfillOutcome, BackfillResults, BackfillTaskResults, BackfillView,
+    PauseView, QueueView, WorkerView,
+};
 pub use queries::{PageRequest, RunsQuery};
 pub use report::{DayReport, Report, TaskReport};
 pub use requests::{BackfillRequest, MarkSucceededRequest, OverrideRequest, PauseRequest, StartRequest};

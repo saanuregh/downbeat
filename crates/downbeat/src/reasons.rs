@@ -13,7 +13,9 @@ use crate::task::Turn;
 use crate::units::format_duration;
 use crate::zone::IanaZone;
 
+mod backfills;
 mod task_waits;
+pub(crate) use backfills::*;
 pub(crate) use task_waits::*;
 
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
@@ -114,6 +116,15 @@ pub(crate) fn waiting_for_date(date: Date, not_before: &Bound, zone: &IanaZone) 
 pub(crate) fn past_latest_start(date: Date, latest: &LatestStart, zone: &IanaZone) -> String {
     format!(
         "Expired: its latest start for {date} was {} ({}).",
+        latest_start_time(latest, zone),
+        latest_start_basis(latest, zone)
+    )
+}
+
+/// A run a link made in a backfill for a date whose latest start had passed by then.
+pub(crate) fn too_late_in_backfill(date: Date, latest: &LatestStart, zone: &IanaZone) -> String {
+    format!(
+        "Skipped: too late for {date} when this backfill reached it; its latest start was {} ({}).",
         latest_start_time(latest, zone),
         latest_start_basis(latest, zone)
     )
@@ -376,6 +387,8 @@ pub(crate) enum NotInChain<'a> {
     NoDryRun(&'a str),
     /// The task is off in this deployment: its name and why.
     Off(&'a str, &'a str),
+    /// The backfill that made the chain leaves out this task, or the task above it: that task's name.
+    LeftOut(&'a str),
     ParentUnfinished(&'a str),
     ParentNotRun(&'a str),
     /// A parent ended in a way the link does not accept: its name and status.
@@ -412,6 +425,7 @@ pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
         NotInChain::ChainCancelled => "Did not run: the chain was cancelled.".to_owned(),
         NotInChain::NoDryRun(task) => format!("Left out: this chain is a dry run, and {task} does not take `DryRun`."),
         NotInChain::Off(task, reason) => format!("Left out: {}.", off(task, reason)),
+        NotInChain::LeftOut(task) => format!("Left out: this backfill does not run {task}."),
         NotInChain::ParentUnfinished(parent) => format!("Waiting: {parent} has not finished in this chain."),
         NotInChain::ParentNotRun(parent) => format!("Waiting: {parent} has not run in this chain."),
         NotInChain::ParentEnded(parent, status) => format!("Did not run: {parent} {status} in this chain."),
@@ -500,27 +514,6 @@ pub(crate) fn marked_succeeded(by: &str, note: &str) -> String {
 /// The first line of a message, for a sentence that must stay one line.
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text).trim_end_matches('.')
-}
-
-pub(crate) fn backfill_stopped_at(date: Date, failed: &str) -> String {
-    format!("Stopped at {date}: {failed}.")
-}
-
-pub(crate) fn backfill_done() -> String {
-    "Every date has run.".to_owned()
-}
-
-pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
-    format!("Stopped: {error}.")
-}
-
-/// A running backfill of a task or schedule that the servers still running do not have, which
-/// nothing has moved for `for_at_least`.
-pub(crate) fn backfill_not_in_any_build(for_at_least: std::time::Duration) -> String {
-    format!(
-        "Stopped: nothing has moved it for {}, and no running server has its task or schedule.",
-        format_duration(for_at_least)
-    )
 }
 
 #[cfg(test)]

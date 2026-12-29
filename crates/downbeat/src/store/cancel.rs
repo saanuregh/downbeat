@@ -27,7 +27,7 @@ pub(crate) async fn cancel_run(
     run_id: Uuid,
     reason: &str,
     by: &str,
-    chain: LockedChain,
+    chain: &LockedChain,
 ) -> sqlx::Result<Cancelled> {
     let row: Option<RunRow> =
         sqlx::query_as("SELECT * FROM downbeat.run WHERE run_id = $1 AND finished_at IS NULL FOR UPDATE")
@@ -69,8 +69,9 @@ pub(crate) async fn cancel_chain(
     .bind(chain_id)
     .fetch_all(&mut *connection)
     .await?;
+    let cancelled = LockedChain { cancelled: true, ..LockedChain::default() };
     for run_id in unfinished {
-        cancel_run(connection, registry, run_id, reason, by, LockedChain { cancelled: true }).await?;
+        cancel_run(connection, registry, run_id, reason, by, &cancelled).await?;
     }
     Ok(true)
 }

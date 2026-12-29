@@ -197,6 +197,12 @@ pub async fn waits_for_awaited(_run: Run) -> TaskResult<()> {
     Ok(())
 }
 
+/// Waits for `waits_for_awaited`, a task that waits itself.
+#[task]
+pub async fn waits_for_a_waiter(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
 /// Awaited by `waits_for_two`, beside `awaited_by_a_waiter`.
 #[task]
 pub async fn also_awaited(_run: Run) -> TaskResult<()> {
@@ -286,6 +292,7 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
     pipeline.task(shows_what_it_gets);
     pipeline.task(awaited_by_a_waiter);
     pipeline.task(waits_for_awaited).waits_for(awaited_by_a_waiter.done_on_same_date());
+    pipeline.task(waits_for_a_waiter).waits_for(waits_for_awaited.done_on_same_date());
     pipeline.task(also_awaited);
     pipeline
         .task(waits_for_two)

@@ -1,0 +1,77 @@
+//! What became of a backfill: how many of its dates are done, how each of its tasks fared, and each
+//! date with what happened on it.
+
+use super::backfills::{backfill_view, stored};
+use super::{Error, Operations, bad_cursor, page_of, page_size};
+use crate::reasons;
+use crate::rpc::types::{
+    BackfillDate, BackfillDateState, BackfillOutcome, BackfillResults, BackfillTaskResults, Page, PageRequest,
+};
+use crate::store::backfill_results::{self, DateRow};
+
+/// One backfill, with how its dates came out so far.
+pub(crate) async fn results(ops: &Operations, id: i64) -> Result<BackfillResults, Error> {
+    let row = stored(ops, None, id).await?;
+    let (tally, outcomes) =
+        tokio::try_join!(backfill_results::tally(&ops.pool, id, false), backfill_results::outcomes(&ops.pool, id))?;
+    let mut tasks: Vec<BackfillTaskResults> = Vec::new();
+    for (task, status, skipped_because, dates) in outcomes {
+        let outcome = BackfillOutcome { status, skipped_because, dates };
+        match tasks.last_mut().filter(|last| last.task == task) {
+            Some(same) => same.outcomes.push(outcome),
+            None => tasks.push(BackfillTaskResults { task, outcomes: vec![outcome] }),
+        }
+    }
+    let order: Vec<&str> = ops.registry.tasks_as_written().map(|task| task.spec.name).collect();
+    tasks.sort_by_key(|found| order.iter().position(|name| *name == found.task).unwrap_or(usize::MAX));
+    Ok(BackfillResults {
+        done: tally.dates - tally.not_done - tally.unfinished,
+        not_done: tally.not_done,
+        unfinished: tally.unfinished,
+        tasks,
+        backfill: backfill_view(row),
+    })
+}
+
+/// The dates a backfill has started, newest first, or only those that ended not done.
+pub(crate) async fn dates(
+    ops: &Operations,
+    id: i64,
+    only_not_done: bool,
+    page: &PageRequest,
+) -> Result<Page<BackfillDate>, Error> {
+    let size = page_size(page);
+    let before = page.cursor.as_deref().map(|cursor| cursor.parse().map_err(|_| bad_cursor())).transpose()?;
+    stored(ops, None, id).await?;
+    let rows = backfill_results::dates(&ops.pool, id, only_not_done, before, size + 1).await?;
+    Ok(page_of(rows.iter().map(date_view).collect(), size, |date: &BackfillDate| date.date.to_string()))
+}
+
+fn date_view(row: &DateRow) -> BackfillDate {
+    let state = state_of(row.unfinished, row.bad);
+    let reason = match (state, &row.task_name, row.status) {
+        (BackfillDateState::NotDone, Some(task), _) => {
+            reasons::left_not_done(task, row.reason.as_deref().unwrap_or_default())
+        }
+        (BackfillDateState::Unfinished, Some(task), Some(status)) => format!("{task} is {status}"),
+        (BackfillDateState::Unfinished, ..) => format!("{} so far", reasons::date_done(row.succeeded, row.skipped)),
+        _ => reasons::date_done(row.succeeded, row.skipped),
+    };
+    BackfillDate {
+        date: row.for_date,
+        state,
+        reason,
+        chain_id: row.chain_id,
+        run_id: row.run_id,
+        started_at: row.started_at,
+        finished_at: row.ended_at.filter(|_| state != BackfillDateState::Unfinished),
+    }
+}
+
+pub(super) fn state_of(unfinished: bool, bad: bool) -> BackfillDateState {
+    match (unfinished, bad) {
+        (true, _) => BackfillDateState::Unfinished,
+        (false, true) => BackfillDateState::NotDone,
+        (false, false) => BackfillDateState::Done,
+    }
+}

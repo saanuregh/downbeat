@@ -151,6 +151,7 @@ pub(crate) fn interval(duration: Duration) -> sqlx::postgres::types::PgInterval 
 }
 
 pub(crate) mod audit;
+pub(crate) mod backfill_results;
 pub(crate) mod backfills;
 pub(crate) mod cancel;
 pub(crate) mod chains;
