@@ -391,6 +391,19 @@ words! {
 }
 
 words! {
+    /// How a date of a backfill stands.
+    BackfillDateState {
+        /// One of its runs has not ended, or the backfill has not moved on from it.
+        Unfinished => "unfinished",
+        /// No task's latest run for it failed, expired, was cancelled, or was skipped for something it
+        /// needs or waits for (`need_not_met`).
+        Done => "done",
+        /// One was. `reason` says which.
+        NotDone => "not_done",
+    }
+}
+
+words! {
     /// What kind of error a call failed with, as an RPC error answer's `data.code` says it.
     ErrorCode {
         /// The call's params are not valid for it.

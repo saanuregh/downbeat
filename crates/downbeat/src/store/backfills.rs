@@ -1,10 +1,6 @@
 //! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
 
-use crate::backfill::Tally;
 use crate::backfill::choices::Choices;
-#[cfg(doc)]
-use crate::backfill::leaves_not_done;
-use crate::reasons;
 use crate::rpc::types::BackfillState;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -29,6 +25,7 @@ pub(crate) struct BackfillRow {
     pub(crate) reached: Date,
     pub(crate) current_chain_id: Option<Uuid>,
     pub(crate) continue_on_failure: bool,
+    pub(crate) only_missing: bool,
     #[sqlx(flatten)]
     pub(crate) choices: Choices,
     pub(crate) state: BackfillState,
@@ -46,6 +43,7 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) from: Date,
     pub(crate) to: Date,
     pub(crate) continue_on_failure: bool,
+    pub(crate) only_missing: bool,
     pub(crate) choices: &'a Choices,
     pub(crate) by: &'a str,
 }
@@ -129,76 +127,6 @@ pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) ->
     .await
 }
 
-/// Whether a task's latest run, of the alias, leaves its date not done: [`leaves_not_done`]
-/// in SQL; change them together.
-macro_rules! not_done {
-    ($run:literal) => {
-        concat!(
-            "(",
-            $run,
-            ".status IN ('failed', 'expired', 'cancelled') OR ",
-            $run,
-            ".skipped_because IS NOT DISTINCT FROM 'need_not_met')"
-        )
-    };
-}
-
-/// Each task's latest run in the chain `$chain`, an unfinished one first. A run marked as succeeded
-/// counts from the marking.
-macro_rules! latest_in_chain {
-    ($chain:literal) => {
-        concat!(
-            "SELECT DISTINCT ON (task_name) run_id, task_name, for_date, status, skipped_because, reason,
-                    GREATEST(finished_at, marked_at) AS ended_at
-               FROM downbeat.run WHERE chain_id = ",
-            $chain,
-            " ORDER BY task_name, GREATEST(finished_at, marked_at) DESC NULLS FIRST"
-        )
-    };
-}
-
-/// What leaves a finished chain's date not done, by [`leaves_not_done`]: the first of its tasks to
-/// end so, and how, in [`reasons::left_not_done`]'s words; `None` when the date is done.
-pub(crate) async fn left_not_done(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
-    let first: Option<(String, String)> = sqlx::query_as(concat!(
-        "SELECT l.task_name, l.reason FROM (",
-        latest_in_chain!("$1"),
-        ") l WHERE ",
-        not_done!("l"),
-        " ORDER BY l.ended_at, l.task_name LIMIT 1"
-    ))
-    .bind(chain_id)
-    .fetch_optional(connection)
-    .await?;
-    Ok(first.map(|(task, reason)| reasons::left_not_done(&task, &reason)))
-}
-
-/// How the dates the backfill started came out so far. Reads its chains through `chain_backfill`
-/// and each one's runs through `run_chain`: a few runs for each of at most ten years of dates.
-pub(crate) async fn tally(connection: &mut PgConnection, backfill_id: i64) -> sqlx::Result<Tally> {
-    let (dates, not_done, date, task, reason): (i64, i64, Option<jiff_sqlx::Date>, Option<String>, Option<String>) =
-        sqlx::query_as(concat!(
-            "WITH latest AS MATERIALIZED (
-                SELECT l.* FROM downbeat.chain c CROSS JOIN LATERAL (",
-            latest_in_chain!("c.chain_id"),
-            ") l WHERE c.backfill_id = $1),
-             bad AS (SELECT * FROM latest l WHERE ",
-            not_done!("l"),
-            ")
-             SELECT (SELECT count(DISTINCT for_date) FROM latest), (SELECT count(DISTINCT for_date) FROM bad),
-                    first.for_date, first.task_name, first.reason
-               FROM (SELECT 1) one LEFT JOIN (SELECT * FROM bad ORDER BY for_date, ended_at, task_name LIMIT 1) first ON true"
-        ))
-        .bind(backfill_id)
-        .fetch_one(connection)
-        .await?;
-    let first = date
-        .zip(task)
-        .zip(reason)
-        .map(|((date, task), reason)| format!("{}: {}", date.to_jiff(), reasons::left_not_done(&task, &reason)));
-    Ok(Tally { dates, not_done, first })
-}
-
 /// An unfinished run of a backfill's chain, as its driver reads it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct UnfinishedRun {
@@ -278,8 +206,8 @@ pub(crate) async fn finish(
 pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill<'_>) -> sqlx::Result<i64> {
     sqlx::query_scalar(
         "INSERT INTO downbeat.backfill (task_name, schedule, input, from_date, to_date, reached, continue_on_failure,
-                                        created_by, run_first, ignore_conditions_of, leave_out)
-         VALUES ($1, $2, $3, $4, $5, $4, $6, $7, $8, $9, $10) RETURNING backfill_id",
+                                        created_by, run_first, ignore_conditions_of, leave_out, only_missing)
+         VALUES ($1, $2, $3, $4, $5, $4, $6, $7, $8, $9, $10, $11) RETURNING backfill_id",
     )
     .bind(backfill.task)
     .bind(backfill.schedule)
@@ -291,6 +219,7 @@ pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill
     .bind(&backfill.choices.run_first)
     .bind(&backfill.choices.ignore_conditions_of)
     .bind(&backfill.choices.leave_out)
+    .bind(backfill.only_missing)
     .fetch_one(connection)
     .await
 }

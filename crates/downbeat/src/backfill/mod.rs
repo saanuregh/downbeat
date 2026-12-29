@@ -1,13 +1,16 @@
 //! What a backfill's dates come to: the one rule for whether a date is done, which the driver
 //! ([`crate::server`]), a backfill's results and `testing::Simulator` share. The driver itself is
-//! `server/backfill.rs`, and its statements are in `store/backfills.rs`.
+//! `server/backfill.rs`, and its statements are in `store/backfills.rs` and
+//! `store/backfill_results.rs`.
 //!
 //! A date is done when no task's latest run in it failed, expired, was cancelled, or was skipped
 //! because something it needs or waits for is missing. Any other skip means there was nothing to
 //! do. A date that is not done stops the backfill unless it continues on failure, and a backfill
 //! ends `done` only when every date it went through is done.
 
+pub(crate) mod asked;
 pub(crate) mod choices;
+pub(crate) mod facts;
 pub(crate) mod plan;
 
 use serde_json::Value;
@@ -15,7 +18,7 @@ use serde_json::Value;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::rpc::types::BackfillState;
-#[cfg(any(doc, feature = "testing"))]
+#[cfg(any(doc, feature = "testing", feature = "console"))]
 use crate::rpc::types::{RunStatus, SkippedBecause};
 
 /// The input every date's run of a backfill takes: its own, else the one its schedule supplies, else none.
@@ -32,8 +35,8 @@ pub(crate) fn input_of(registry: &Registry, own: Option<&Value>, schedule: Optio
 }
 
 /// Whether a task whose latest run for a date ended so leaves the date not done.
-/// `store::backfills`' `not_done!` is the same rule in SQL; change them together.
-#[cfg(any(doc, feature = "testing"))]
+/// `store::backfill_results`' `not_done!` is the same rule in SQL; change them together.
+#[cfg(any(doc, feature = "testing", feature = "console"))]
 pub(crate) fn leaves_not_done(status: RunStatus, skipped_because: Option<SkippedBecause>) -> bool {
     match status {
         RunStatus::Failed | RunStatus::Expired | RunStatus::Cancelled => true,
@@ -49,6 +52,8 @@ pub(crate) struct Tally {
     pub(crate) dates: i64,
     /// How many of them are not done.
     pub(crate) not_done: i64,
+    /// How many of them have a run that has not ended.
+    pub(crate) unfinished: i64,
     /// The first of those, and what left it so: `<date>: ` and [`reasons::left_not_done`].
     pub(crate) first: Option<String>,
 }

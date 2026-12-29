@@ -6,7 +6,6 @@
 //! settle is [`Verdict::May`], never a promise. A plan asks the product's rules about each date, so
 //! make it on a thread that may block.
 
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -14,12 +13,11 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use super::choices::{Choices, first_input};
+use super::facts::{Facts, InputKey, Settled};
 use crate::dates::{CallAt, LatestStart, SetBy};
 use crate::evaluate;
 use crate::pipeline::{FactSpec, FactTest, LinkInput, LinkSpec};
 use crate::registry::{RegisteredTask, Registry};
-use crate::starting::turn_key;
-use crate::task::Turn;
 
 /// The most dates a plan looks at, the first ones: each asks the product's rules of every task.
 pub(crate) const DATES_LOOKED_AT: usize = 366;
@@ -94,98 +92,32 @@ pub(crate) enum Missing {
     NeedsWithin(&'static str, Duration),
 }
 
-/// What a plan reads from the history.
-#[derive(Debug, Default)]
-pub(crate) struct Facts {
-    /// The tasks with a success for a date.
-    pub(crate) done: HashSet<(&'static str, Date)>,
-    /// The tasks with an unfinished run for a date.
-    pub(crate) under_way: HashSet<(&'static str, Date)>,
-    /// The `done_within` needs that hold now.
-    pub(crate) within: HashSet<(&'static str, Duration)>,
-    /// The newest date each `latest_date_only` task has succeeded for with [`SameInput`] of this text.
-    ///
-    /// [`SameInput`]: crate::conditions::SameInput
-    pub(crate) newest: HashMap<(&'static str, String), Date>,
-}
-
-/// Which [`Facts`] a plan of a chain needs.
-#[derive(Debug, Default)]
-pub(crate) struct Wanted {
-    /// The tasks whose successes and unfinished runs count, for every date.
-    pub(crate) on_dates: Vec<&'static str>,
-    pub(crate) within: Vec<(&'static str, Duration)>,
-    pub(crate) newest: Vec<(&'static str, String)>,
-}
-
-impl Wanted {
-    pub(crate) fn of(route: &Route<'_>) -> Result<Wanted, String> {
-        let mut wanted = Wanted::default();
-        for member in &route.members {
-            let task = member.task;
-            if member.runs_first(route) || member.link.is_some_and(|link| link.when_changed.is_some()) {
-                add(&mut wanted.on_dates, task.spec.name);
-            }
-            for fact in task.needs.iter().chain(&task.waits) {
-                match fact.test {
-                    FactTest::DoneWithin(within) => add(&mut wanted.within, (fact.task, within)),
-                    FactTest::DoneOnSameDate => add(&mut wanted.on_dates, fact.task),
-                }
-            }
-            if task.spec.latest_date_only
-                && let Some(input) = member.input()
-            {
-                add(&mut wanted.newest, (task.spec.name, same_input(task, input)?));
-            }
-        }
-        Ok(wanted)
-    }
-}
-
-fn add<T: PartialEq>(list: &mut Vec<T>, item: T) {
-    if !list.contains(&item) {
-        list.push(item);
-    }
-}
-
-/// What `latest_date_only` tells the runs of `task` apart by, for a run with `input`: its turn key
-/// under `one_at_a_time_per`, which is the same for every date, else its input's hash.
-fn same_input(task: &RegisteredTask, input: &Value) -> Result<String, String> {
-    let keyed = task.spec.keyed(input.clone(), false)?;
-    Ok(match task.spec.limits.turn {
-        Turn::OneAtATimePer(_) => {
-            turn_key(task.spec.name, &task.spec.limits, Date::ZERO, &keyed.hash, keyed.turn_value.as_deref())
-        }
-        Turn::SameWork => keyed.hash,
-    })
-}
-
 /// The tasks each date can reach: a chain for every task chosen to run first, then the backfill's own,
 /// each in the order an indented list shows it.
 pub(crate) struct Route<'a> {
-    members: Vec<Member<'a>>,
-    /// The position of the backfill's own task.
-    own: usize,
+    pub(super) members: Vec<Member<'a>>,
+    /// The position of the backfill's own task, whose chain is the last.
+    pub(super) own: usize,
     choices: &'a Choices,
 }
 
 /// A task of a [`Route`].
-struct Member<'a> {
-    task: &'a RegisteredTask,
+pub(super) struct Member<'a> {
+    pub(super) task: &'a RegisteredTask,
     /// The position of the task its chain begins with.
     begins_at: usize,
     /// How many links lead to it; 0 for a task that begins a chain.
     depth: usize,
     /// The link that starts it: a chain reaches a task through one at most (`check`). None for a task
     /// that begins a chain.
-    link: Option<&'a LinkSpec>,
+    pub(super) link: Option<&'a LinkSpec>,
     /// The input of a task that begins a chain.
     given: Option<Value>,
 }
 
 impl Member<'_> {
     /// Its input; `None` when its parents must run first.
-    fn input(&self) -> Option<&Value> {
+    pub(super) fn input(&self) -> Option<&Value> {
         match self.link.map(|link| &link.input) {
             None => self.given.as_ref(),
             _ if !self.task.spec.takes_input => Some(&Value::Null),
@@ -208,7 +140,7 @@ impl Member<'_> {
     }
 
     /// Whether it was chosen to run first on each date.
-    fn runs_first(&self, route: &Route<'_>) -> bool {
+    pub(super) fn runs_first(&self, route: &Route<'_>) -> bool {
         self.link.is_none() && self.begins_at != route.own
     }
 }
@@ -252,6 +184,8 @@ impl<'a> Route<'a> {
 pub(crate) struct Plan {
     /// How many dates the backfill has.
     pub(crate) dates: usize,
+    /// How many more its task has in the range, on which nothing is missing, in a backfill of what is.
+    pub(crate) passed_over: usize,
     /// How many of them, the first ones, the rest counts.
     pub(crate) looked_at: usize,
     /// A row for each task of each chain, in the order they run.
@@ -299,7 +233,15 @@ pub(crate) fn plan(
         verdicts: Vec::new(),
     };
     let rows = route.members.iter().map(row).collect();
-    let mut plan = Plan { dates: dates.len(), looked_at, rows, not_done: 0, first_not_done: None, forgotten: None };
+    let mut plan = Plan {
+        dates: dates.len(),
+        passed_over: 0,
+        looked_at,
+        rows,
+        not_done: 0,
+        first_not_done: None,
+        forgotten: None,
+    };
     // The tasks something lacks, each with the first date it does.
     let mut lacked: Vec<(&'static str, Date)> = Vec::new();
     for &date in &dates[..looked_at] {
@@ -332,6 +274,40 @@ pub(crate) fn plan(
     });
     plan.forgotten = forgotten.min();
     Ok(plan)
+}
+
+/// Of `dates`, those a backfill of what is missing runs: something it would run has neither succeeded
+/// for the date nor ended with nothing to do. What follows a task that had nothing to do is not
+/// missing, because nothing would start it.
+pub(crate) fn dates_missing_something(
+    registry: &Registry,
+    route: &Route<'_>,
+    dates: &[Date],
+    facts: &Facts,
+    now: Timestamp,
+) -> Result<Vec<Date>, String> {
+    let mut missing = Vec::new();
+    for &date in dates {
+        let mut on_date = OnDate { registry, route, facts, date, now, found: vec![Found::NotYet; route.members.len()] };
+        let settled = |task: &'static str| facts.settled.get(&(task, date));
+        for (index, member) in route.members.iter().enumerate() {
+            // A task of a chain that runs first is there only for the backfill's own, which is then missing.
+            if index < route.own || settled(member.task.spec.name).is_some() {
+                continue;
+            }
+            let parents = member.link.map_or(&[][..], |link| &link.parents);
+            if !parents.iter().all(|parent| settled(parent) == Some(&Settled::Succeeded)) {
+                continue;
+            }
+            if let Some(Verdict::Runs | Verdict::May(_) | Verdict::Expires(_) | Verdict::Blocked(_)) =
+                on_date.verdict(index)?
+            {
+                missing.push(date);
+                break;
+            }
+        }
+    }
+    Ok(missing)
 }
 
 impl Missing {
@@ -460,7 +436,7 @@ impl OnDate<'_> {
         }
         if task.spec.latest_date_only {
             match input {
-                Some(input) => match self.facts.newest.get(&(name, same_input(task, input)?)) {
+                Some(input) => match self.facts.newest.get(&(name, InputKey::of(task, input)?)) {
                     Some(&newer) if newer > self.date => {
                         return Ok(Verdict::Skipped(Because::NotLatestDate(newer)));
                     }

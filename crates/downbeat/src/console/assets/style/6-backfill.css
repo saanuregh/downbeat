@@ -1,4 +1,15 @@
-/* Backfills: the preview's plan. */
+/* Backfills: the preview's plan, and a backfill's page. */
+
+/* The first and last date side by side. */
+.range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.range label {
+  margin-top: 0;
+}
 
 /* A question about a task leads the page, as wide as the plan under it. */
 .panel.decide {
@@ -71,3 +82,42 @@ tr:has(+ .continued) > td {
 .step.depth-3 { padding-left: 60px; }
 .step.depth-4 { padding-left: 80px; }
 .step.depth-5 { padding-left: 100px; }
+
+/* A backfill's dates, a mark each as in the report, on as many lines as they need. */
+.strip {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.day-marks.wrap {
+  flex-wrap: wrap;
+  height: auto;
+  row-gap: 6px;
+}
+
+.day-marks > .run {
+  width: var(--dot);
+  height: var(--dot);
+  margin: 0 calc((var(--mark) - var(--dot)) / 2);
+  border-radius: 50%;
+  background: var(--run);
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 1px;
+}
+
+/* On several lines a mark's reach stops short of the lines beside its own. */
+.day-marks.wrap > a::after {
+  inset: -3px -2px;
+}
+
+/* The strip's first and last date. */
+.ends {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  margin: var(--space-1) 0 0;
+  font-variant-numeric: tabular-nums;
+}

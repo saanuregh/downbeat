@@ -48,7 +48,13 @@ impl Preview<'_> {
     pub(super) fn render(&self, fields: &Fields, changed: bool) -> Html {
         let Preview { page, plan, .. } = *self;
         let BackfillRequest { task, from, to, continue_on_failure, .. } = self.request;
-        let dates = if plan.dates == 1 { "1 date".to_owned() } else { format!("{} dates", plan.dates) };
+        let all = plan.dates + plan.passed_over;
+        let dates = if all == 1 { "1 date".to_owned() } else { format!("{all} dates") };
+        let dates = if self.request.only_missing && all > 0 {
+            format!("{} of {dates}, those with something missing", plan.dates)
+        } else {
+            dates
+        };
         let questions = self.questions();
         let answered = questions.iter().all(Question::is_answered);
         let table = self.table(&questions);
@@ -59,7 +65,14 @@ impl Preview<'_> {
                 (carried(page, fields, Answers::is_field))
                 (self.answers.previewed())
                 @if plan.dates == 0 {
-                    p.empty data-test="nothing-to-run" { (task) " has no date in this range, so nothing would run." }
+                    p.empty data-test="nothing-to-run" {
+                        @if plan.passed_over == 0 {
+                            (task) " has no date in this range, so nothing would run."
+                        } @else {
+                            "Nothing is missing on these dates, so nothing would run. To run them again, go back and \
+                             choose every date."
+                        }
+                    }
                 } @else {
                     @if changed {
                         p.message.paused data-test="changed" { "You changed what runs, so nothing has started. This is the new plan." }

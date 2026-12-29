@@ -7,6 +7,7 @@ use maud::{Html, html};
 use crate::backfill::choices::Choices;
 use crate::console::forms::Fields;
 use crate::registry::{RegisteredTask, Registry};
+use crate::rpc::types::BackfillView;
 
 /// `choice.<task>` holds the answer for a task.
 const CHOICE: &str = "choice.";
@@ -83,6 +84,33 @@ impl Answers {
         }
         choices.keep_reached(registry, task);
         choices
+    }
+
+    /// The answers that gave `earlier` its choices, as hidden fields. A task that ran first answers for each
+    /// task that needs or waits for it.
+    pub(super) fn again(registry: &Registry, task: &RegisteredTask, earlier: &BackfillView) -> Html {
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let named = [(Answer::IgnoreConditions, &earlier.ignore_conditions_of), (Answer::LeaveOut, &earlier.leave_out)];
+        for (answer, names) in named {
+            fields.extend(names.iter().map(|name| (choice_field(name), answer.value().to_owned())));
+        }
+        let begins = earlier.run_first.iter().filter_map(|name| registry.task(name)).chain([task]);
+        let after = begins.clone().flat_map(|first| registry.follow_ons(first.spec.name));
+        let reached = begins.chain(after.filter_map(|after| registry.task(after.task)));
+        for task in reached {
+            let facts = task.needs.iter().chain(&task.waits).map(|fact| fact.task);
+            let first: Vec<&str> = facts.filter(|other| earlier.run_first.iter().any(|first| first == other)).collect();
+            let field = choice_field(task.spec.name);
+            if !first.is_empty() && !fields.iter().any(|(name, _)| *name == field) {
+                fields.push((field, Answer::RunFirst.value().to_owned()));
+                fields.push((format!("{LACKS}{}", task.spec.name), first.join(" ")));
+            }
+        }
+        html! {
+            @for (name, value) in fields {
+                input type="hidden" name=(name) value=(value);
+            }
+        }
     }
 
     fn text(&self) -> String {

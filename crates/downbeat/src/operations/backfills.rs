@@ -9,16 +9,15 @@ use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, 
 use serde_json::{Value, json};
 
 use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, page_of, page_size, task};
+use crate::backfill::asked::{Asked, NotAnswered};
 use crate::backfill::choices::Choices;
 use crate::backfill::input_of;
-use crate::backfill::plan::{DATES_LOOKED_AT, Facts, Plan, Route, Wanted, plan};
-use crate::conditions::SameInput;
+use crate::backfill::plan::Plan;
 use crate::reasons;
-use crate::registry::{RegisteredTask, Registry};
+use crate::registry::RegisteredTask;
 use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
-use crate::store::{audit, cancel, history};
-use crate::task::Turn;
+use crate::store::{audit, cancel};
 
 /// The longest range one backfill covers, in days.
 const MAX_DAYS: i32 = 3660;
@@ -48,7 +47,7 @@ pub(crate) async fn backfill(ops: &Operations, task: &str, id: i64) -> Result<Ba
         .ok_or_else(|| Error::NotFound(format!("there is no backfill {id} of {task}")))
 }
 
-fn backfill_view(row: BackfillRow) -> BackfillView {
+pub(super) fn backfill_view(row: BackfillRow) -> BackfillView {
     BackfillView {
         backfill_id: row.backfill_id,
         task: row.task_name,
@@ -66,6 +65,7 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
         state: row.state,
         reason: row.reason,
         continue_on_failure: row.continue_on_failure,
+        only_missing: row.only_missing,
         run_first: row.choices.run_first,
         ignore_conditions_of: row.choices.ignore_conditions_of,
         leave_out: row.choices.leave_out,
@@ -134,6 +134,7 @@ fn new_backfill<'a>(
         from: request.from,
         to: request.to,
         continue_on_failure: request.continue_on_failure,
+        only_missing: request.only_missing,
         choices,
         by,
     }
@@ -152,81 +153,21 @@ pub(crate) async fn plan_backfill(ops: &Operations, actor: &Actor, request: &Bac
     }
     let (input, choices) = checked;
     let input = input_of(&ops.registry, input.as_ref(), request.schedule.as_deref()).map_err(Error::RuleFailed)?;
-    let asked = Arc::new(Asked { task: request.task.clone(), input, choices });
-    let (from, to, asking) = (request.from, request.to, Arc::clone(&asked));
-    let (dates, wanted) = asking_rules(ops, move |registry| {
-        let task = asking.task(registry)?;
-        let mut dates = Vec::new();
-        for date in crate::dates::days_through(from, to) {
-            if task.has_date(date, Some(&asking.input))? {
-                dates.push(date);
-            }
-        }
-        Ok((dates, Wanted::of(&asking.route(registry)?)?))
-    })
-    .await?;
-    let facts = read_facts(ops, &wanted, &dates[..dates.len().min(DATES_LOOKED_AT)]).await?;
-    let now = crate::store::database_now(&ops.pool).await?;
-    asking_rules(ops, move |registry| plan(registry, &asked.route(registry)?, &dates, &facts, now)).await
+    let asked = Asked::new(Arc::clone(&ops.registry), request.task.clone(), input, choices);
+    let dates = asked.dates(request.from, request.to).await?;
+    let all = dates.len();
+    let dates = if request.only_missing { asked.missing(&ops.pool, dates).await? } else { dates };
+    let passed_over = all - dates.len();
+    Ok(Plan { passed_over, ..asked.plan(&ops.pool, dates).await? })
 }
 
-/// The backfill a plan is made for.
-struct Asked {
-    task: String,
-    input: Value,
-    choices: Choices,
-}
-
-impl Asked {
-    fn task<'a>(&self, registry: &'a Registry) -> Result<&'a RegisteredTask, String> {
-        registry.task(&self.task).ok_or_else(|| format!("task {} is not in this build", self.task))
-    }
-
-    fn route<'a>(&'a self, registry: &'a Registry) -> Result<Route<'a>, String> {
-        Ok(Route::of(registry, self.task(registry)?, self.input.clone(), &self.choices))
-    }
-}
-
-/// Calls the product's rules many times, on a thread that may block.
-async fn asking_rules<T: Send + 'static>(
-    ops: &Operations,
-    ask: impl FnOnce(&Registry) -> Result<T, String> + Send + 'static,
-) -> Result<T, Error> {
-    let registry = Arc::clone(&ops.registry);
-    match tokio::task::spawn_blocking(move || ask(&registry)).await {
-        Ok(answer) => answer.map_err(Error::RuleFailed),
-        Err(join) => Err(Error::RuleFailed(join.to_string())),
-    }
-}
-
-async fn read_facts(ops: &Operations, wanted: &Wanted, dates: &[Date]) -> Result<Facts, Error> {
-    let mut facts = Facts::default();
-    let Some(&first) = dates.first() else { return Ok(facts) };
-    if !wanted.on_dates.is_empty() {
-        for (task, date, done) in history::stands_on_dates(&ops.pool, &wanted.on_dates, dates).await? {
-            if let Some(&task) = wanted.on_dates.iter().find(|name| **name == task) {
-                if done {
-                    facts.done.insert((task, date))
-                } else {
-                    facts.under_way.insert((task, date))
-                };
-            }
+impl From<NotAnswered> for Error {
+    fn from(error: NotAnswered) -> Error {
+        match error {
+            NotAnswered::Rule(error) => Error::RuleFailed(error),
+            NotAnswered::Database(error) => error.into(),
         }
     }
-    for &(task, within) in &wanted.within {
-        if history::succeeded_within(&ops.pool, task, within).await? {
-            facts.within.insert((task, within));
-        }
-    }
-    for (task, same) in &wanted.newest {
-        let by_turn =
-            ops.registry.task(task).is_some_and(|task| matches!(task.spec.limits.turn, Turn::OneAtATimePer(_)));
-        let input = if by_turn { SameInput::Turn(same) } else { SameInput::Hash(same) };
-        if let Some(newest) = history::newest_success_after(&ops.pool, task, first, input).await? {
-            facts.newest.insert((*task, same.clone()), newest);
-        }
-    }
-    Ok(facts)
 }
 
 /// Starts a backfill of a task over a date range. Applied, it answers the backfill's id.

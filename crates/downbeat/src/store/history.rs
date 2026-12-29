@@ -207,6 +207,50 @@ pub(crate) async fn stands_on_dates(
     Ok(rows.into_iter().map(|(task, date, done)| (task, date.to_jiff(), done)).collect())
 }
 
+/// A finished run of task `t.name` for date `d.date` that [`settled_on_dates`] counts.
+macro_rules! ended_on {
+    () => {
+        "r.task_name = t.name AND r.for_date = d.date AND r.finished_at IS NOT NULL AND NOT r.dry_run
+         AND ($3::text IS NULL OR EXISTS (
+              SELECT 1 FROM downbeat.run own
+               WHERE own.chain_id = r.chain_id AND own.task_name = $3 AND own.input_hash = $4))"
+    };
+}
+
+/// For a backfill of what is missing: which of `tasks` need no run for which of `dates`, and whether
+/// that is because one succeeded; the others' latest run was skipped with nothing to do
+/// ([`crate::backfill`]). With `own_input`, a task and its input's hash, only runs in the chain of a run
+/// of that task with that input count. Dry runs never do. Each pair reads its runs through
+/// `run_by_date`, as in [`stands_on_dates`], the latest only when none succeeded.
+pub(crate) async fn settled_on_dates(
+    executor: impl sqlx::PgExecutor<'_>,
+    tasks: &[&str],
+    dates: &[Date],
+    own_input: Option<(&str, &str)>,
+) -> sqlx::Result<Vec<(String, Date, bool)>> {
+    let rows: Vec<(String, jiff_sqlx::Date, bool)> = sqlx::query_as(concat!(
+        "SELECT t.name, d.date, success.found IS NOT NULL
+               FROM unnest($1::text[]) AS t(name) CROSS JOIN unnest($2::date[]) AS d(date)
+               LEFT JOIN LATERAL (
+                    SELECT true AS found FROM downbeat.run r WHERE ",
+        ended_on!(),
+        " AND r.status = 'succeeded' LIMIT 1) success ON true
+               LEFT JOIN LATERAL (
+                    SELECT r.status, r.skipped_because FROM downbeat.run r WHERE success.found IS NULL AND ",
+        ended_on!(),
+        " ORDER BY r.finished_at DESC LIMIT 1) latest ON true
+              WHERE success.found
+                 OR (latest.status = 'skipped' AND latest.skipped_because IS DISTINCT FROM 'need_not_met')"
+    ))
+    .bind(tasks)
+    .bind(super::pg_time::dates(dates))
+    .bind(own_input.map(|(task, _)| task))
+    .bind(own_input.map(|(_, hash)| hash))
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(task, date, succeeded)| (task, date.to_jiff(), succeeded)).collect())
+}
+
 /// The newest date after `for_date` the task has succeeded for with the `same` input, not as a dry
 /// run, if any.
 pub(crate) async fn newest_success_after(

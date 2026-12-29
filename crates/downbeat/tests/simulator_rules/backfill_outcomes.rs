@@ -134,3 +134,22 @@ async fn a_date_whose_first_task_fails_is_not_done_and_still_runs_the_rest_when_
     assert_eq!(until_ended(&mut sim, again).await.0, BackfillState::Done);
     assert_eq!(statuses(&sim, minutes).len(), 6, "five, then the one that had failed");
 }
+
+#[tokio::test]
+async fn a_backfill_of_what_is_missing_runs_only_those_dates() {
+    let mut sim = simulator();
+    let bad = [date!("2026-12-15"), date!("2026-12-17")];
+    sim.stub(load, move |run| if bad.contains(&run.for_date) { fail_without_retry("no rows") } else { Ok(()) });
+    let backfill = sim.backfill(archive, FIRST..=LAST).continue_on_failure().await.unwrap();
+    assert_eq!(until_ended(&mut sim, backfill).await.0, BackfillState::Failed);
+
+    sim.stub_ok(load, ());
+    let missing = sim.backfill(archive, FIRST..=LAST).only_missing().await.unwrap();
+    assert_eq!(until_ended(&mut sim, missing).await, (BackfillState::Done, "Every date is done.".to_owned()));
+    let dates: Vec<Date> = sim.runs_of(archive).iter().skip(5).map(|run| run.for_date).collect();
+    assert_eq!(dates, bad, "a date whose follower was too late has nothing missing");
+
+    let nothing = sim.backfill(archive, FIRST..=LAST).only_missing().await.unwrap();
+    let reason = "No date in the range had to run.".to_owned();
+    assert_eq!(until_ended(&mut sim, nothing).await, (BackfillState::Done, reason));
+}

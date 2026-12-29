@@ -103,6 +103,12 @@ time, oldest first. Start one from the task's page in the console or with `backf
 - A date is **done** unless one of its runs failed, expired, was cancelled, or was skipped because
   something it needs or waits for is missing (`need_not_met`). Any other skip means there was nothing
   to do.
+- **Run what is missing.** With `only_missing`, which the console chooses, a backfill passes over each
+  date on which every task it would run has succeeded or had nothing to do. "Run the rest…" on an ended
+  backfill's page starts a new one that way.
+- Its page in the console, `backfills.get` and `backfills.dates` say what happened on each date and how
+  each task fared, a run retried since included. They read the runs, so they show what has not been
+  deleted yet.
 - A date that is not done stops the backfill, unless it continues on failure. The backfill ends `done`
   only when every date is done; otherwise it ends `failed`, and its reason says why.
 - A follower whose `start_by` or `finish_by` had passed for an old date is skipped (`too_late`).

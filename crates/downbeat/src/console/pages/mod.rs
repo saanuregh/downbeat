@@ -2,6 +2,7 @@
 //! so a screen grows without touching this file or `console/mod.rs`.
 
 mod audit;
+mod backfill;
 mod calendar;
 mod chain;
 mod overview;
@@ -25,6 +26,7 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = overview::register(router);
     let router = tasks::register(router);
     let router = task::register(router);
+    let router = backfill::register(router);
     let router = runs::register(router);
     let router = run::register(router);
     let router = chain::register(router);

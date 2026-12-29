@@ -3,9 +3,9 @@
 //! method's own type.
 
 use crate::types::{
-    ActivePause, AuditEntry, BackfillRequest, BackfillView, CalendarEntry, CalendarPage, ChainView, Done,
-    MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest, PipelineView,
-    QueueView, Report, RunView, RunsQuery, ScheduleDay, ScheduleView, StartRequest, Started, TaskView,
+    ActivePause, AuditEntry, BackfillDate, BackfillRequest, BackfillResults, BackfillView, CalendarEntry, CalendarPage,
+    ChainView, Done, MarkSucceededRequest, OverrideRequest, OverrideView, Page, PageRequest, PauseKind, PauseRequest,
+    PipelineView, QueueView, Report, RunView, RunsQuery, ScheduleDay, ScheduleView, StartRequest, Started, TaskView,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -446,6 +446,22 @@ methods! {
         #[serde(flatten)]
         page: PageRequest,
     } -> Page<BackfillView>,
+    /// One backfill, with how its dates have come out so far.
+    "backfills.get" => BackfillsGet {
+        /// The backfill's id.
+        id: i64,
+    } -> BackfillResults,
+    /// The dates a backfill has started, newest first, with what happened on each.
+    "backfills.dates" => BackfillsDates {
+        /// The backfill's id.
+        id: i64,
+        /// Only the dates that ended not done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_done: bool,
+        /// Which page: `limit` and `cursor`.
+        #[serde(flatten)]
+        page: PageRequest,
+    } -> Page<BackfillDate>,
     /// A task run for each of its dates in a range. The answer's `id` is the backfill's.
     "backfills.start" => BackfillsStart {
         /// The task, its dates and its input.

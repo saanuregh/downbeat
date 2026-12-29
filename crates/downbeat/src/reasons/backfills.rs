@@ -15,10 +15,17 @@ pub(crate) fn would_backfill(
     plan: &Plan,
     continue_on_failure: bool,
 ) -> Vec<String> {
-    let dates = match plan.dates {
-        0 => return vec![format!("Would run nothing: {task} has no date from {from} to {to}.")],
-        1 => "its one date".to_owned(),
-        dates => format!("each of its {dates} dates"),
+    let all = plan.dates + plan.passed_over;
+    let dates = match (plan.dates, plan.passed_over) {
+        (0, 0) => return vec![format!("Would run nothing: {task} has no date from {from} to {to}.")],
+        (0, _) => {
+            return vec![format!(
+                "Would run nothing: nothing is missing on any of {task}'s {all} dates from {from} to {to}."
+            )];
+        }
+        (1, 0) => "its one date".to_owned(),
+        (dates, 0) => format!("each of its {dates} dates"),
+        (dates, _) => format!("{dates} of its {all} dates, those with something missing,"),
     };
     let mut said = vec![format!("Would run {task} for {dates} from {from} to {to}, one date at a time, oldest first.")];
     if plan.looked_at < plan.dates {
@@ -171,6 +178,15 @@ fn uncapitalised(sentence: &str) -> String {
 /// `reason`, a sentence that begins with its status.
 pub(crate) fn left_not_done(task: &str, reason: &str) -> String {
     format!("{task} {}", uncapitalised(reason.trim_end_matches('.')))
+}
+
+/// What happened on a date of a backfill that is done.
+pub(crate) fn date_done(succeeded: i64, skipped: i64) -> String {
+    match (succeeded, skipped) {
+        (succeeded, 0) => format!("{succeeded} succeeded"),
+        (0, skipped) => format!("{skipped} skipped"),
+        (succeeded, skipped) => format!("{succeeded} succeeded, {skipped} skipped"),
+    }
 }
 
 /// `left` is [`left_not_done`].

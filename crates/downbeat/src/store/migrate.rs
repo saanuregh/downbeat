@@ -111,6 +111,14 @@ const MIGRATIONS: &[Migration] = &[
         transactional: true,
         concurrent_index: None,
     },
+    Migration {
+        version: 12,
+        name: "backfill_only_missing",
+        sql: include_str!("../../migrations/0012_backfill_only_missing.sql"),
+        breaking: false,
+        transactional: true,
+        concurrent_index: None,
+    },
 ];
 
 /// Arbitrary, fixed: the advisory lock that serialises migrations across processes.

@@ -2,6 +2,7 @@
 
 mod backfill_choices;
 mod backfill_dates;
+mod backfill_results;
 mod backfills;
 mod firing;
 mod firing_failures;

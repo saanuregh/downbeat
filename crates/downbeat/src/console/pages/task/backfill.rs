@@ -1,8 +1,9 @@
-//! Backfilling a dated task: `GET /tasks/{name}/backfill` asks for the first and last date, the
-//! input every date's run takes (filled from the first schedule's input now), and whether to go on
-//! past a date that is not done. It posts to `POST /tasks/{name}/backfill`, which shows the form again
+//! Backfilling a dated task: `GET /tasks/{name}/backfill` asks for the first and last date, whether
+//! every date runs or only those with something missing, the input every date's run takes (filled from
+//! the first schedule's input now), and whether to go on past a date that is not done; with
+//! `?again=<id>` it is filled in as that backfill was. It posts to `POST /tasks/{name}/backfill`, which shows the form again
 //! with each field's error or why the backfill was refused, or the preview ([`preview`]), then starts
-//! the backfill on confirm and goes back to the task's page.
+//! the backfill on confirm and goes to its page ([`super::super::backfill`]).
 //! `POST /tasks/{name}/backfills/{id}/cancel` previews and, confirmed, cancels a running one.
 
 mod answers;
@@ -11,17 +12,21 @@ mod preview;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use maud::{Html, html};
+use serde::Deserialize;
 use serde_json::Value;
 
 use self::answers::Answers;
 use self::preview::Preview;
+use super::super::backfill::backfill_path;
 use super::start::check;
 use super::task_path;
 use crate::backfill::choices::Choices;
+use crate::backfill::input_of;
 use crate::console::components::{csrf_field, error_id, field_error, heading};
 use crate::console::forms::action::{Action, Note, Tone, confirm_then_act, confirmed, goes_back, refusal, refused};
 use crate::console::forms::input::{FieldError, FieldErrors};
@@ -29,9 +34,9 @@ use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, plan_backfill, start_backfill};
-use crate::operations::{Mode, schedules};
+use crate::operations::{Acted, Mode, schedules};
 use crate::registry::RegisteredTask;
-use crate::rpc::types::BackfillRequest;
+use crate::rpc::types::{BackfillRequest, BackfillView};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router
@@ -42,20 +47,40 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 const FROM: &str = "from";
 const TO: &str = "to";
 const CONTINUE_ON_FAILURE: &str = "continue_on_failure";
+/// Which dates run: [`MISSING`], which the empty form chooses, or [`EVERY`].
+const DATES: &str = "dates";
+const MISSING: &str = "missing";
+const EVERY: &str = "every";
 
 /// The backfill's own fields as the form shows them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Range {
     from: String,
     to: String,
+    only_missing: bool,
     continue_on_failure: bool,
 }
 
 impl Range {
+    fn empty() -> Range {
+        Range { from: String::new(), to: String::new(), only_missing: true, continue_on_failure: false }
+    }
+
+    /// What `backfill` left, to run again.
+    fn again(backfill: &BackfillView) -> Range {
+        Range {
+            from: backfill.from.to_string(),
+            to: backfill.to.to_string(),
+            only_missing: true,
+            continue_on_failure: backfill.continue_on_failure,
+        }
+    }
+
     fn posted(fields: &Fields) -> Range {
         Range {
             from: fields.get(FROM).unwrap_or_default().trim().to_owned(),
             to: fields.get(TO).unwrap_or_default().trim().to_owned(),
+            only_missing: fields.get(DATES) == Some(MISSING),
             continue_on_failure: fields.get(CONTINUE_ON_FAILURE) == Some("true"),
         }
     }
@@ -76,6 +101,9 @@ impl Range {
         if !input.is_null() {
             request = request.input(input);
         }
+        if self.only_missing {
+            request = request.only_missing();
+        }
         if self.continue_on_failure {
             request = request.continue_on_failure();
         }
@@ -88,20 +116,54 @@ fn title(name: &str) -> String {
     format!("Backfill {name}")
 }
 
-async fn backfill_form(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
+#[derive(Deserialize)]
+struct Again {
+    /// The backfill to fill the form in as.
+    again: Option<i64>,
+}
+
+async fn backfill_form(
+    ctx: PageCtx,
+    Path(name): Path<String>,
+    query: Result<Query<Again>, QueryRejection>,
+) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
-    let registry = page.ops().registry();
+    let ops = page.ops();
+    let registry = ops.registry();
     let found = crate::operations::task(registry, &name).map_err(|error| page.err(error))?;
-    let first = registry
-        .schedules
-        .values()
-        .filter(|schedule| schedule.task == found.spec.name)
-        .find_map(|schedule| Some((schedule.name.as_str(), schedules::input_now(registry, schedule)?)));
-    let filled_from =
-        first.as_ref().map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now."));
-    let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), first.as_ref().map(|(_, input)| input));
-    let (errors, range) = (FieldErrors::default(), Range::default());
-    let shown = FormPage { form, errors, range, filled_from, refused: None, carried: html! {} };
+    let again = match page.query(query)?.again {
+        Some(id) => Some(stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?),
+        None => None,
+    };
+    let shape = |input: Option<&Value>| ShapeForm::from_shape(Side::Input, found.spec.input_shape(), input);
+    let shown = if let Some(earlier) = &again {
+        let input = input_of(registry, earlier.input.as_ref(), earlier.schedule.as_deref()).ok();
+        FormPage {
+            form: shape(input.as_ref().filter(|input| !input.is_null())),
+            errors: FieldErrors::default(),
+            range: Range::again(earlier),
+            filled_from: None,
+            again: Some(earlier.backfill_id),
+            refused: None,
+            carried: Answers::again(registry, found, earlier),
+        }
+    } else {
+        let first = registry
+            .schedules
+            .values()
+            .filter(|schedule| schedule.task == found.spec.name)
+            .find_map(|schedule| Some((schedule.name.as_str(), schedules::input_now(registry, schedule)?)));
+        FormPage {
+            form: shape(first.as_ref().map(|(_, input)| input)),
+            errors: FieldErrors::default(),
+            range: Range::empty(),
+            filled_from: first
+                .map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now.")),
+            again: None,
+            refused: None,
+            carried: html! {},
+        }
+    };
     page.ok(shown.render(&page, found))
 }
 
@@ -130,7 +192,10 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
         Ok(None)
     } else if confirmed(&fields) && !changed {
         match start_backfill(ops, &actor, Mode::Apply, request).await {
-            Ok(_) => return Ok(Page::see_other(&task_path(&name))),
+            Ok(Acted::Done(done)) => {
+                return Ok(Page::see_other(&done.id.map_or_else(|| task_path(&name), backfill_path)));
+            }
+            Ok(Acted::Previewed(_)) => Ok(None),
             Err(error) => Err(error),
         }
     } else {
@@ -157,7 +222,7 @@ async fn cancel(ctx: PageCtx, Path((name, raw_id)): Path<(String, String)>, fiel
     let id: i64 = page.parse_path(&raw_id)?;
     let (ops, actor) = (page.ops(), page.session().actor());
     let shown = stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?;
-    let (title, back) = (format!("Cancel backfill {id}?"), task_path(&name));
+    let (title, back) = (format!("Cancel backfill {id}?"), backfill_path(id));
     let subtitle = format!("{name}, {} to {}", shown.from, shown.to);
     let action = Action {
         title: &title,
@@ -179,6 +244,8 @@ struct FormPage {
     range: Range,
     /// Where the input it is filled with comes from.
     filled_from: Option<String>,
+    /// The backfill it is filled in as.
+    again: Option<i64>,
     /// Why the backfill was refused.
     refused: Option<String>,
     /// What the preview's own questions were answered, for the next preview.
@@ -193,15 +260,14 @@ impl FormPage {
         range: Range,
         refused: Option<String>,
     ) -> FormPage {
-        FormPage { form, errors, range, filled_from: None, refused, carried: Answers::carried(fields) }
+        FormPage { form, errors, range, filled_from: None, again: None, refused, carried: Answers::carried(fields) }
     }
 
     fn render(&self, page: &Page, task: &RegisteredTask) -> Html {
-        let FormPage { form, errors, range, filled_from, refused, carried } = self;
+        let FormPage { form, errors, range, filled_from, again, refused, carried } = self;
         let name = task.spec.name;
         let path = task_path(name);
-        let passed_over =
-            task.spec.dates.as_ref().map(|rule| format!(" Dates {} turns off are passed over.", rule.name));
+        let own_dates = task.spec.dates.as_ref().map(|rule| format!(" Only the task's own dates run ({}).", rule.name));
         let (from_error, to_error) = (errors.of(FROM), errors.of(TO));
         let takes_input = !form.is_empty();
         html! {
@@ -210,33 +276,54 @@ impl FormPage {
             form.panel method="post" action=(format!("{path}/backfill")) data-test="backfill-form" {
                 (csrf_field(page.session()))
                 (carried)
-                p.muted {
-                    "Runs the task once for each of its dates in the range, one date at a time, oldest first, \
-                     stopping at the first date that is not done unless told to go on."
-                    @if let Some(passed_over) = passed_over {
-                        (passed_over)
+                @if let Some(earlier) = again {
+                    p.muted data-test="again" {
+                        "Filled in as "
+                        a href=(backfill_path(*earlier)) { "backfill " (earlier) }
+                        " was, for the dates it left with something missing."
                     }
                 }
-                label for="from" { "First date" }
-                input
-                    id="from"
-                    type="date"
-                    name=(FROM)
-                    value=(range.from.as_str())
-                    data-test="from"
-                    aria-invalid=[from_error.is_some().then_some("true")]
-                    aria-describedby=[from_error.is_some().then(|| error_id("from"))];
-                (field_error("from", from_error))
-                label for="to" { "Last date" }
-                input
-                    id="to"
-                    type="date"
-                    name=(TO)
-                    value=(range.to.as_str())
-                    data-test="to"
-                    aria-invalid=[to_error.is_some().then_some("true")]
-                    aria-describedby=[to_error.is_some().then(|| error_id("to"))];
-                (field_error("to", to_error))
+            div.range {
+                div {
+                    label for="from" { "First date" }
+                    input
+                        id="from"
+                        type="date"
+                        name=(FROM)
+                        value=(range.from.as_str())
+                        data-test="from"
+                        aria-invalid=[from_error.is_some().then_some("true")]
+                        aria-describedby=[from_error.is_some().then(|| error_id("from"))];
+                    (field_error("from", from_error))
+                }
+                div {
+                    label for="to" { "Last date" }
+                    input
+                        id="to"
+                        type="date"
+                        name=(TO)
+                        value=(range.to.as_str())
+                        data-test="to"
+                        aria-invalid=[to_error.is_some().then_some("true")]
+                        aria-describedby=[to_error.is_some().then(|| error_id("to"))];
+                    (field_error("to", to_error))
+                }
+            }
+            p.hint {
+                "One date at a time, oldest first."
+                @if let Some(own) = own_dates { (own) }
+            }
+            fieldset.choices {
+                legend { "Which dates" }
+                (explained(
+                    DATES,
+                    MISSING,
+                    range.only_missing,
+                    "Dates with something missing",
+                    "A date is passed over when every task this would run has succeeded for it, or had nothing to do.",
+                ))
+                (explained(DATES, EVERY, !range.only_missing, "Every date, again", "To redo work, such as after a fix."))
+            }
                 @if takes_input {
                     h2 { "Input, the same for every date" }
                     @if let Some(filled_from) = filled_from {
@@ -255,6 +342,16 @@ impl FormPage {
                     a.button href=(path.as_str()) data-test="back" { "Back" }
                 }
             }
+        }
+    }
+}
+
+/// One of a group of choices, with a line under it that says what it does.
+fn explained(name: &str, value: &str, chosen: bool, label: &str, hint: &str) -> Html {
+    html! {
+        label.choice.explained {
+            input type="radio" name=(name) value=(value) checked[chosen] data-test=(value);
+            span { (label) span.hint { (hint) } }
         }
     }
 }

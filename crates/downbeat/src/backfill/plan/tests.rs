@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::Definition;
+use crate::backfill::facts::Wanted;
 use crate::pipeline::{
     HandsOver as _, MapExt as _, Parents, TaskFacts as _, WhenExt as _, one_parent, one_parent_ignored,
 };
@@ -116,7 +117,7 @@ impl Case {
         let task = registry.task("archive").unwrap();
         self.choices.refuse(&registry, task).unwrap();
         let route = Route::of(&registry, task, Value::Null, &self.choices);
-        let wanted = Wanted::of(&route).unwrap();
+        let wanted = Wanted::of(&route, false).unwrap();
         let mut facts = Facts::default();
         facts.done.extend(self.done.iter().filter(|(task, _)| wanted.on_dates.contains(task)));
         for (task, same) in wanted.newest {

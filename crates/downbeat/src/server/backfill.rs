@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::backfill::asked::{Asked, NotAnswered};
 use crate::backfill::choices::first_input;
 use crate::backfill::input_of;
 use crate::dates::days_through;
@@ -22,8 +23,8 @@ use crate::registry::Registry;
 use crate::store::audit::{self, StoredEvent};
 use crate::store::backfills::{self, BackfillRow};
 use crate::store::ending::{self, Ending};
-use crate::store::history;
 use crate::store::runs::{self, NewRun};
+use crate::store::{backfill_results, history};
 use crate::task::KeyedInput;
 use crate::task_waits::{self, BackfillWaiter};
 use crate::worker::StoreHistory;
@@ -101,7 +102,7 @@ async fn finish_after_last(
     registry: &Registry,
     backfill: &BackfillRow,
 ) -> sqlx::Result<()> {
-    let (state, reason) = backfills::tally(&mut *connection, backfill.backfill_id).await?.ending();
+    let (state, reason) = backfill_results::tally(&mut *connection, backfill.backfill_id, true).await?.ending();
     finish(connection, registry, backfill, state, &reason).await
 }
 
@@ -143,7 +144,7 @@ async fn check_current_chain(
     let begun = backfills::chain_begun(connection, chain).await?;
     if !backfill.continue_on_failure
         && let Some((_, date)) = begun
-        && let Some(left) = backfills::left_not_done(connection, chain).await?
+        && let Some(left) = backfill_results::left_not_done(connection, chain).await?
     {
         let reason = reasons::backfill_stopped_at(date, &left);
         finish(connection, registry, backfill, BackfillState::Failed, &reason).await?;
@@ -154,7 +155,8 @@ async fn check_current_chain(
 
 /// One step of the backfill; returns the current chain when it is still unfinished.
 ///
-/// When one of its tasks has a `dates` rule (product code that may scan up to 3,660 dates), the
+/// When one of its tasks has a `dates` rule (product code that may scan up to 3,660 dates), or it runs
+/// only what is missing, the
 /// transaction is released before evaluating [`next_step`] on a blocking thread, then re-acquired and
 /// checked optimistically against `(reached, current_chain_id)` and [`check_current_chain`] so no
 /// `FOR UPDATE` lock or async worker thread is held across user code, while concurrent retries or
@@ -176,7 +178,7 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
     let has_dates_rule = std::iter::once(&backfill.task_name)
         .chain(&backfill.choices.run_first)
         .any(|name| registry.task(name).is_some_and(|task| task.spec.dates.is_some()));
-    if !has_dates_rule {
+    if !has_dates_rule && !backfill.only_missing {
         let next = next_step(registry, &backfill, begun.as_ref());
         apply_next_step(&mut transaction, registry, &backfill, next).await?;
         transaction.commit().await?;
@@ -186,13 +188,48 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
     // Release the DB lock before evaluating user `dates` rules on the blocking pool.
     let expected = (backfill.reached, backfill.current_chain_id);
     drop(transaction);
-    let (reg, row) = (Arc::clone(registry), backfill);
+    // `reached` moves on to the first date something is missing on, or past the last date.
+    let mut row = backfill;
+    if row.only_missing && begun.as_ref().is_none_or(|(task, _)| !row.choices.run_first.contains(task)) {
+        match first_missing(pool, registry, &row).await {
+            Ok(Some(date)) => row.reached = date,
+            Ok(None) => return apply_unless_moved(pool, registry, backfill_id, expected, Ok(None)).await,
+            Err(NotAnswered::Rule(error)) => {
+                return apply_unless_moved(pool, registry, backfill_id, expected, Err(error)).await;
+            }
+            Err(NotAnswered::Database(error)) => return Err(error),
+        }
+    }
+    let reg = Arc::clone(registry);
     let next = match tokio::task::spawn_blocking(move || next_step(&reg, &row, begun.as_ref())).await {
         Ok(result) => result,
         Err(join) if join.is_cancelled() => return Ok(None),
         Err(join) => Err(join.to_string()),
     };
 
+    apply_unless_moved(pool, registry, backfill_id, expected, next).await
+}
+
+/// The first date from where the backfill reached on which something it would run is missing.
+async fn first_missing(
+    pool: &PgPool,
+    registry: &Arc<Registry>,
+    backfill: &BackfillRow,
+) -> Result<Option<Date>, NotAnswered> {
+    let input = input_of(registry, backfill.input.as_ref(), backfill.schedule.as_deref()).map_err(NotAnswered::Rule)?;
+    let asked = Asked::new(Arc::clone(registry), backfill.task_name.clone(), input, backfill.choices.clone());
+    asked.first_missing(pool, backfill.reached, backfill.to_date).await
+}
+
+/// Applies `next`, worked out while the backfill was not locked, unless it has moved from `expected`
+/// since. Returns the current chain when it is unfinished again.
+async fn apply_unless_moved(
+    pool: &PgPool,
+    registry: &Registry,
+    backfill_id: i64,
+    expected: (Date, Option<Uuid>),
+    next: Result<Option<NextStep>, String>,
+) -> sqlx::Result<Option<Uuid>> {
     let mut transaction = pool.begin().await?;
     let Some(fresh) = backfills::lock_one(&mut transaction, backfill_id).await? else {
         return Ok(None);

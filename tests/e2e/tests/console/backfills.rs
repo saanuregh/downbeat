@@ -1,7 +1,7 @@
 //! The console's backfills: the preview asks about each task that would leave dates not done, and
 //! starts only as it was previewed.
 
-use crate::support::fresh_local_console;
+use crate::support::{SOON, eventually, fresh_local_console};
 
 const BACKFILL: &str = "/tasks/starts_two_waiters/backfill";
 const RANGE: [(&str, &str); 2] = [("from", "2026-01-05"), ("to", "2026-01-06")];
@@ -55,4 +55,37 @@ async fn dates_may_stay_not_done_only_in_a_backfill_that_goes_on() {
     let goes_on = console.preview(BACKFILL, &goes_on).await;
     assert_eq!(goes_on.text("stops").as_deref(), Some("It would go on, and end failed: all 2 dates are not done."));
     assert!(goes_on.text("confirm").is_some());
+}
+
+#[tokio::test]
+async fn a_backfills_page_leads_from_a_date_that_is_not_done_to_mending_it() {
+    let (database, _app, console) = fresh_local_console().await;
+    let answers = [
+        ("lacks.first_chained_waiter", "awaited_by_a_waiter"),
+        ("choice.first_chained_waiter", "as_is"),
+        ("choice.second_chained_waiter", "leave_out"),
+        ("continue_on_failure", "true"),
+    ];
+    let request = [&RANGE[..], &answers].concat();
+    console.act(BACKFILL, &request).await;
+    eventually(&database.pool, "SELECT state = 'failed' FROM downbeat.backfill", SOON).await;
+
+    let ended = console.page("/backfills/1").await;
+    assert_eq!(ended.text("state").as_deref(), Some("failed"));
+    assert_eq!(ended.text("counts").as_deref(), Some("0 done · 2 not done"));
+    assert_eq!(ended.texts("date-row").len(), 2);
+    assert_eq!(ended.text("Left out").as_deref(), Some("second_chained_waiter"));
+    let retry = ended.attribute("form:has(> [data-test=retry])", "action").expect("a date not done is retried");
+    assert!(retry.starts_with("/runs/") && retry.ends_with("/retry"), "{retry}");
+    let all = console.page("/backfills/1?dates=all").await;
+    assert_eq!(all.texts("date-row").len(), 2);
+
+    assert_eq!(ended.text("run-again").as_deref(), Some("Run the 2 again…"));
+    let form = console.page(&ended.attribute("[data-test=run-again]", "href").unwrap()).await;
+    assert_eq!(form.attribute("#from", "value").as_deref(), Some("2026-01-05"));
+    assert!(form.attribute("[data-test=missing][checked]", "name").is_some(), "only the dates it left");
+    assert!(form.attribute("#continue-on-failure[checked]", "name").is_some());
+    assert_eq!(form.attribute("[name='choice.second_chained_waiter']", "value").as_deref(), Some("leave_out"));
+    assert_eq!(console.get("/backfills/2").await.status, 404);
+    assert_eq!(console.get("/tasks/dated/backfill?again=1").await.status, 404, "another task's backfill");
 }

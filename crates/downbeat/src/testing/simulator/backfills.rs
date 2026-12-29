@@ -1,7 +1,7 @@
 //! Ordered backfills in [`Simulator`]: starting one, and the driver, which follows
 //! `server/backfill.rs`: one date at a time, on the same rule for whether a date is done.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::{IntoFuture, Ready, ready};
 use std::ops::RangeInclusive;
 
@@ -13,13 +13,15 @@ use uuid::Uuid;
 use super::Simulator;
 use super::types::{SimError, SimEvent, SimRun};
 use crate::backfill::choices::{Choices, first_input};
+use crate::backfill::facts::{Facts, Settled, Wanted};
+use crate::backfill::plan::{Route, dates_missing_something};
 use crate::backfill::{Tally, leaves_not_done};
 use crate::conditions::History as _;
 use crate::events::Event;
 use crate::operations::backfills;
 use crate::reasons;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::{BackfillState, StartedBy};
+use crate::rpc::types::{BackfillState, RunStatus, StartedBy};
 use crate::store::runs::{Created, NewRun};
 use crate::task::KeyedInput;
 use crate::testing::handles::{ScheduleRef, TaskRef, schedule_name_in, task_name};
@@ -33,6 +35,7 @@ pub(super) struct ActiveBackfill {
     pub(super) next_index: usize,
     pub(super) current_chain_id: Option<Uuid>,
     pub(super) continue_on_failure: bool,
+    pub(super) only_missing: bool,
     pub(super) choices: Choices,
     pub(super) range: (Date, Date),
     pub(super) state: BackfillState,
@@ -49,6 +52,7 @@ pub struct SimBackfill<'a, T: TaskRef> {
     input: Option<T::Input>,
     schedule: Option<String>,
     continue_on_failure: bool,
+    only_missing: bool,
     choices: Choices,
 }
 
@@ -63,8 +67,16 @@ impl<T: TaskRef> std::fmt::Debug for SimBackfill<'_, T> {
 
 impl<'a, T: TaskRef> SimBackfill<'a, T> {
     pub(super) fn new(sim: &'a mut Simulator, task: T, dates: RangeInclusive<Date>) -> Self {
-        let choices = Choices::default();
-        SimBackfill { sim, task, dates, input: None, schedule: None, continue_on_failure: false, choices }
+        SimBackfill {
+            sim,
+            task,
+            dates,
+            input: None,
+            schedule: None,
+            continue_on_failure: false,
+            only_missing: false,
+            choices: Choices::default(),
+        }
     }
 
     /// Supplies explicit input for every date in the backfill.
@@ -86,6 +98,13 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
     /// Goes on past a date that is not done.
     pub fn continue_on_failure(mut self) -> Self {
         self.continue_on_failure = true;
+        self
+    }
+
+    /// Passes over each date on which nothing is missing: every task the backfill would run has
+    /// succeeded for it, or had nothing to do.
+    pub fn only_missing(mut self) -> Self {
+        self.only_missing = true;
         self
     }
 
@@ -144,6 +163,7 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
             next_index: 0,
             current_chain_id: None,
             continue_on_failure: self.continue_on_failure,
+            only_missing: self.only_missing,
             choices: self.choices,
             range: (from, to),
             state: BackfillState::Running,
@@ -266,15 +286,19 @@ impl Simulator {
         index: usize,
         begun: Option<(String, Date)>,
     ) -> Result<Option<NewRun>, String> {
-        let backfill = &mut self.backfills[index];
-        let run_first = &backfill.choices.run_first;
+        let run_first = &self.backfills[index].choices.run_first;
         let begun = begun.and_then(|(name, date)| Some((run_first.iter().position(|first| *first == name)?, date)));
         let (date, left) = if let Some((nth, date)) = begun {
             (date, nth + 1)
         } else {
-            let Some(&date) = backfill.dates.get(backfill.next_index) else { return Ok(None) };
-            backfill.next_index += 1;
-            (date, 0)
+            loop {
+                let backfill = &mut self.backfills[index];
+                let Some(&date) = backfill.dates.get(backfill.next_index) else { return Ok(None) };
+                backfill.next_index += 1;
+                if !backfill.only_missing || self.misses_something(index, date).await? {
+                    break (date, 0);
+                }
+            }
         };
         let backfill = &self.backfills[index];
         let run = |task: &RegisteredTask, work| NewRun {
@@ -318,40 +342,102 @@ impl Simulator {
         self.runs_by_chain.get(&chain_id).into_iter().flatten().map(|&idx| &self.runs[idx])
     }
 
-    /// The chain's date and what leaves it not done, as `store::backfills::left_not_done` finds it:
-    /// the first of its tasks whose latest run does.
+    /// The chain's date and what leaves it not done, as `store::backfill_results::left_not_done` finds
+    /// it.
     fn left_not_done(&self, chain_id: Uuid) -> Option<(Date, String)> {
-        let mut latest: BTreeMap<&str, (Option<Timestamp>, &SimRun)> = BTreeMap::new();
-        for run in self.runs_of_chain(chain_id) {
-            let ended = run.finished_at.max(run.marked_at);
-            // An unfinished run is the latest; of two that ended at one instant, the one made later.
-            let newer = |(at, _): &(Option<Timestamp>, &SimRun)| at.is_some() && (ended.is_none() || ended >= *at);
-            if latest.get(run.task.as_str()).is_none_or(newer) {
-                latest.insert(&run.task, (ended, run));
-            }
-        }
-        latest
-            .into_values()
-            .filter(|(_, run)| leaves_not_done(run.status, run.skipped_because))
-            .min_by_key(|(ended, _)| *ended)
-            .map(|(_, run)| {
-                (run.for_date, reasons::left_not_done(&run.task, run.reason.as_deref().unwrap_or_default()))
-            })
+        first_not_done(self.runs_of_chain(chain_id))
     }
 
-    /// How the backfill's dates came out so far, as `store::backfills::tally` counts them.
+    /// How the backfill's dates came out so far, as `store::backfill_results::tally` counts them.
     fn tally(&self, backfill_id: i64) -> Tally {
-        let mut dates = BTreeSet::new();
-        let mut not_done: BTreeMap<Date, String> = BTreeMap::new();
-        for (&chain_id, _) in self.chains.iter().filter(|(_, chain)| chain.backfill_id == Some(backfill_id)) {
-            dates.extend(self.runs_of_chain(chain_id).map(|run| run.for_date));
-            not_done.extend(self.left_not_done(chain_id));
+        let mut dates: BTreeMap<Date, Vec<&SimRun>> = BTreeMap::new();
+        for run in &self.runs {
+            if self.chains.get(&run.chain_id).is_some_and(|chain| chain.backfill_id == Some(backfill_id)) {
+                dates.entry(run.for_date).or_default().push(run);
+            }
         }
         let count = |len: usize| i64::try_from(len).unwrap_or(i64::MAX);
+        let unfinished = |runs: &Vec<&SimRun>| runs.iter().any(|run| run.status.is_unfinished());
+        let not_done: Vec<_> = dates.values().filter_map(|runs| first_not_done(runs.iter().copied())).collect();
         Tally {
             dates: count(dates.len()),
             not_done: count(not_done.len()),
-            first: not_done.first_key_value().map(|(date, left)| format!("{date}: {left}")),
+            unfinished: count(dates.values().filter(|runs| unfinished(runs)).count()),
+            first: not_done.first().map(|(date, left)| format!("{date}: {left}")),
         }
     }
+
+    /// Whether something the backfill would run is missing for `date`, by the rule its driver asks
+    /// ([`dates_missing_something`]) of the simulator's record.
+    async fn misses_something(&self, index: usize, date: Date) -> Result<bool, String> {
+        let backfill = &self.backfills[index];
+        let task = &self.registry.tasks[backfill.task];
+        let route = Route::of(&self.registry, task, backfill.work.input.clone(), &backfill.choices);
+        let facts = self.facts(&Wanted::of(&route, true)?, date).await;
+        Ok(!dates_missing_something(&self.registry, &route, &[date], &facts, self.now)?.is_empty())
+    }
+
+    /// What `Wanted::read` reads from the database, for one date.
+    async fn facts(&self, wanted: &Wanted, date: Date) -> Facts {
+        let (mut facts, history) = (Facts::default(), self.successes.at(self.now));
+        let runs = |task: &str| {
+            let runs = self.runs_by_task.get(task).into_iter().flatten().map(|&idx| &self.runs[idx]);
+            runs.filter(move |run| run.for_date == date && !run.dry_run)
+        };
+        for &task in &wanted.on_dates {
+            let Ok(done) = history.succeeded_on_date(task, date).await;
+            if done {
+                facts.done.insert((task, date));
+            }
+            if runs(task).any(|run| run.status.is_unfinished()) {
+                facts.under_way.insert((task, date));
+            }
+        }
+        for &(task, within) in &wanted.within {
+            let Ok(holds) = history.succeeded_within(task, within).await;
+            if holds {
+                facts.within.insert((task, within));
+            }
+        }
+        for (task, input) in &wanted.newest {
+            let Ok(newest) = history.newest_success_after(task, date, input.as_same_input()).await;
+            facts.newest.extend(newest.map(|newest| ((*task, input.clone()), newest)));
+        }
+        let follows_own_input = |run: &SimRun| match &wanted.own_input {
+            Some((own, hash)) => {
+                self.runs_of_chain(run.chain_id).any(|run| run.task == *own && run.input_hash.as_ref() == Some(hash))
+            }
+            None => true,
+        };
+        for &task in &wanted.settled {
+            let ended = runs(task).filter(|run| run.finished_at.is_some() && follows_own_input(run));
+            let best = ended.max_by_key(|run| (run.status == RunStatus::Succeeded, run.finished_at));
+            let settled = best.and_then(|run| match run.status {
+                RunStatus::Succeeded => Some(Settled::Succeeded),
+                RunStatus::Skipped if !leaves_not_done(run.status, run.skipped_because) => Some(Settled::NothingToDo),
+                _ => None,
+            });
+            facts.settled.extend(settled.map(|settled| ((task, date), settled)));
+        }
+        facts
+    }
+}
+
+/// The date of these runs of one date and what leaves it not done: the first of its tasks whose latest
+/// run does.
+fn first_not_done<'a>(runs: impl Iterator<Item = &'a SimRun>) -> Option<(Date, String)> {
+    let mut latest: BTreeMap<&str, (Option<Timestamp>, usize, &SimRun)> = BTreeMap::new();
+    for (made, run) in runs.enumerate() {
+        let ended = run.finished_at.max(run.marked_at);
+        // An unfinished run is the latest; of two that ended at one instant, the one made later.
+        let newer = |(at, ..): &(Option<Timestamp>, usize, &SimRun)| at.is_some() && (ended.is_none() || ended >= *at);
+        if latest.get(run.task.as_str()).is_none_or(newer) {
+            latest.insert(&run.task, (ended, made, run));
+        }
+    }
+    latest
+        .into_values()
+        .filter(|(.., run)| leaves_not_done(run.status, run.skipped_because))
+        .min_by_key(|(ended, made, _)| (*ended, *made))
+        .map(|(.., run)| (run.for_date, reasons::left_not_done(&run.task, run.reason.as_deref().unwrap_or_default())))
 }
