@@ -24,14 +24,19 @@ pub(crate) fn would_backfill(
     if plan.looked_at < plan.dates {
         said.push(format!("What follows is for the first {} dates.", plan.looked_at));
     }
-    for PlanRow { task, depth, verdicts } in &plan.rows {
-        for (verdict, count) in verdicts {
+    for row in &plan.rows {
+        for (verdict, count) in &row.verdicts {
             // The first sentence says it of the backfill's own task.
-            if *depth == 0 && *verdict == Verdict::Runs && *count == plan.looked_at {
+            let own = row.depth == 0 && !row.runs_first && !row.ignores_conditions;
+            if own && *verdict == Verdict::Runs && *count == plan.looked_at {
                 continue;
             }
             let why = why(verdict).map_or_default(|why| format!(": {}", uncapitalised(&why)));
-            said.push(format!("{}{why}.", would_become(task, verdict, *count, plan.looked_at)));
+            let sentence = format!("{}{why}.", would_become(row, verdict, *count, plan.looked_at));
+            // A task that two of the chains lead to may fare the same in both.
+            if !said.contains(&sentence) {
+                said.push(sentence);
+            }
         }
     }
     said.extend(would_not_finish(plan, continue_on_failure));
@@ -39,17 +44,22 @@ pub(crate) fn would_backfill(
     said
 }
 
-/// What would become of `task` on `count` of the `all` dates a plan looked at, without its full stop.
-pub(crate) fn would_become(task: &str, verdict: &Verdict, count: usize, all: usize) -> String {
+/// What would become of the row's task on `count` of the `all` dates a plan looked at, without its full
+/// stop.
+pub(crate) fn would_become(row: &PlanRow, verdict: &Verdict, count: usize, all: usize) -> String {
     let would = match verdict {
+        Verdict::Runs if row.runs_first => "would run first",
         Verdict::Runs => "would run",
         Verdict::May(_) => "may run",
         Verdict::Skipped(_) => "would be skipped",
         Verdict::Expires(_) => "would expire",
         Verdict::Blocked(_) => "would be blocked",
         Verdict::NotReached(_) => "would not be reached",
+        Verdict::LeftOut => "would be left out",
     };
-    format!("{task} {would} on {}", of_dates(count, all))
+    let unchecked = matches!(verdict, Verdict::Runs | Verdict::May(_)) && row.ignores_conditions;
+    let unchecked = if unchecked { ", checking none of its conditions" } else { "" };
+    format!("{} {would} on {}{unchecked}", row.task, of_dates(count, all))
 }
 
 /// `count` of the `all` dates, for a sentence.
@@ -84,7 +94,7 @@ pub(crate) fn may_be_forgotten(plan: &Plan) -> Option<String> {
 /// nothing to add. It begins with a word of its own, not a name, so [`uncapitalised`] fits it.
 pub(crate) fn why(verdict: &Verdict) -> Option<String> {
     Some(match verdict {
-        Verdict::Runs => return None,
+        Verdict::Runs | Verdict::LeftOut => return None,
         Verdict::May(DependsOn::When { rule, after }) => {
             format!("Only when {rule} is true of what {} hands over", task_names(after))
         }
@@ -96,6 +106,7 @@ pub(crate) fn why(verdict: &Verdict) -> Option<String> {
         Verdict::May(DependsOn::Time(function)) => format!("Not before its time ({function})"),
         Verdict::May(DependsOn::Other(task)) => format!("Only once {task} has succeeded"),
         Verdict::May(DependsOn::Parent(parent)) | Verdict::NotReached(parent) => format!("Follows {parent}"),
+        Verdict::Skipped(Because::Done) => "It has succeeded already".to_owned(),
         Verdict::Skipped(Because::DateOff(rule)) => format!("Not one of {rule}"),
         Verdict::Skipped(Because::TooLate(function)) => {
             format!("Too late, as its latest start has passed ({function})")
@@ -110,6 +121,7 @@ pub(crate) fn why(verdict: &Verdict) -> Option<String> {
 }
 
 /// What a blocked task lacks, in a few words: "Needs a and waits for b".
+#[cfg(feature = "console")]
 pub(crate) fn lacks(missing: &[Missing]) -> String {
     let (off_record, within) = lacked(missing);
     let all =
@@ -122,8 +134,8 @@ fn blocked(missing: &[Missing]) -> String {
     let ((off_record, tasks), within) = lacked(missing);
     let why = match tasks {
         0 => None,
-        1 => Some("which has no success on record, and nothing in this backfill runs it"),
-        _ => Some("which have no success on record, and nothing in this backfill runs them"),
+        1 => Some("which has no success on record, and this backfill would not run it"),
+        _ => Some("which have no success on record, and this backfill would not run them"),
     };
     let off_record = why.map(|why| format!("{off_record}, {why}"));
     let within = within.into_iter().map(|within| format!("{within}, which it is not now"));

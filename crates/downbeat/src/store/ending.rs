@@ -10,6 +10,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::runs::{Call, NewRun, Place, RunRow, create};
+use crate::backfill::choices::Choices;
 use crate::registry::Registry;
 
 /// Everything recorded about a run's ending.
@@ -70,9 +71,12 @@ impl Ending {
 }
 
 /// A chain, read under its lock.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
 pub(crate) struct LockedChain {
     pub(crate) cancelled: bool,
+    /// What was chosen for its tasks, when a backfill made it.
+    #[sqlx(flatten)]
+    pub(crate) choices: Choices,
 }
 
 /// Takes the chain's lock: its row, `FOR NO KEY UPDATE`, so two holders take turns while inserting
@@ -80,12 +84,15 @@ pub(crate) struct LockedChain {
 /// it. Everything that changes a chain takes it first, so two parents that end at the same instant
 /// never miss each other. `None` when there is no such chain.
 pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<LockedChain>> {
-    let cancelled_at: Option<Option<jiff_sqlx::Timestamp>> =
-        sqlx::query_scalar("SELECT cancelled_at FROM downbeat.chain WHERE chain_id = $1 FOR NO KEY UPDATE")
-            .bind(chain_id)
-            .fetch_optional(connection)
-            .await?;
-    Ok(cancelled_at.map(|cancelled_at| LockedChain { cancelled: cancelled_at.is_some() }))
+    sqlx::query_as(
+        "SELECT c.cancelled_at IS NOT NULL AS cancelled, COALESCE(b.run_first, '{}') AS run_first,
+                COALESCE(b.ignore_conditions_of, '{}') AS ignore_conditions_of, COALESCE(b.leave_out, '{}') AS leave_out
+           FROM downbeat.chain c LEFT JOIN downbeat.backfill b ON b.backfill_id = c.backfill_id
+          WHERE c.chain_id = $1 FOR NO KEY UPDATE OF c",
+    )
+    .bind(chain_id)
+    .fetch_optional(connection)
+    .await
 }
 
 /// Ends a run of `task_name`, if it still has this fence. Returns the finished run, or `None` when
@@ -109,7 +116,7 @@ pub(crate) async fn end(
     let mut transaction = pool.begin().await?;
     // A run keeps its chain, so a chain that is gone means the run is gone too.
     let Some(chain) = lock_chain(&mut transaction, chain_id).await? else { return Ok(None) };
-    let ended = end_locked(&mut transaction, registry, task_name, run_id, fence, &ending, chain).await?;
+    let ended = end_locked(&mut transaction, registry, task_name, run_id, fence, &ending, &chain).await?;
     transaction.commit().await?;
     Ok(ended)
 }
@@ -122,7 +129,7 @@ pub(crate) async fn end_locked(
     run_id: Uuid,
     fence: i64,
     ending: &Ending,
-    chain: LockedChain,
+    chain: &LockedChain,
 ) -> sqlx::Result<Option<RunRow>> {
     let waiters = woken_by(registry, task_name, ending);
     let Some(row) = finish(&mut *connection, run_id, fence, ending, registry.on_event.is_some(), waiters).await? else {
@@ -357,7 +364,8 @@ pub(crate) async fn woken_runs(
 }
 
 /// Creates each child one of whose links now has all its parents succeeded in this chain, unless
-/// the chain was cancelled; a dry run creates only children that take `DryRun`. The caller holds
+/// the chain was cancelled; a dry run creates only children that take `DryRun`, and a backfill's chain
+/// none that the backfill leaves out. The caller holds
 /// the chain's lock. A chain holds one run of a child at most: `check` lets no task lead to the
 /// parents of two links of one child, so at most one of its links can be satisfied in a chain, and
 /// once per chain per child is once per chain per link. Returns how many it created.
@@ -365,7 +373,7 @@ pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,
     ended: &RunRow,
-    chain: LockedChain,
+    chain: &LockedChain,
 ) -> sqlx::Result<usize> {
     if chain.cancelled {
         return Ok(0);
@@ -373,6 +381,9 @@ pub(crate) async fn create_children(
     let mut created = 0;
     for child in registry.children_created(&ended.task_name, ended.dry_run) {
         let child_name = child.spec.name;
+        if chain.choices.leaves_out(child_name) {
+            continue;
+        }
         // A task is a parent in one link of a child at most, which `check` makes sure of.
         let Some(link) = child.links.iter().find(|link| link.parents.contains(&ended.task_name.as_str())) else {
             continue;
@@ -392,6 +403,7 @@ pub(crate) async fn create_children(
         let place = Place::Chain { chain_id: ended.chain_id, parents };
         let run = NewRun {
             dry_run: ended.dry_run,
+            ignore_conditions: chain.choices.ignores_conditions_of(child_name),
             ..NewRun::new(child_name, limits, StartedBy::Link, place, ended.for_date)
         };
         create(connection, &run).await?;

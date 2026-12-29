@@ -9,8 +9,9 @@ use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, 
 use serde_json::{Value, json};
 
 use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, page_of, page_size, task};
+use crate::backfill::choices::Choices;
 use crate::backfill::input_of;
-use crate::backfill::plan::{Chain, DATES_LOOKED_AT, Facts, Plan, Wanted, plan};
+use crate::backfill::plan::{DATES_LOOKED_AT, Facts, Plan, Route, Wanted, plan};
 use crate::conditions::SameInput;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
@@ -65,6 +66,9 @@ fn backfill_view(row: BackfillRow) -> BackfillView {
         state: row.state,
         reason: row.reason,
         continue_on_failure: row.continue_on_failure,
+        run_first: row.choices.run_first,
+        ignore_conditions_of: row.choices.ignore_conditions_of,
+        leave_out: row.choices.leave_out,
         created_by: row.created_by,
         created_at: row.created_at,
     }
@@ -101,28 +105,36 @@ pub(crate) fn refuse(
     Ok(())
 }
 
-/// The input a backfill request gives, as it is stored, once the whole request is known to be good.
-fn checked_input(ops: &Operations, request: &BackfillRequest) -> Result<Option<Value>, Error> {
+/// The input a backfill request gives and what it chose for the tasks, as they are stored, once the
+/// whole request is known to be good.
+fn checked(ops: &Operations, request: &BackfillRequest) -> Result<(Option<Value>, Choices), Error> {
     let found = task(&ops.registry, &request.task)?;
     super::refuse_off(found)?;
     refuse(found, request.schedule.as_deref(), request.input.is_some(), request.from, request.to)
         .map_err(Error::BadRequest)?;
-    let Some(input) = request.input.clone() else { return Ok(None) };
+    let choices = Choices::of(request);
+    choices.refuse(&ops.registry, found).map_err(Error::BadRequest)?;
+    let Some(input) = request.input.clone() else { return Ok((None, choices)) };
     let keyed = found
         .spec
         .keyed(input, true)
         .map_err(|error| Error::BadInput(format!("the input does not match {}'s input type: {error}", request.task)))?;
-    Ok(Some(keyed.input))
+    Ok((Some(keyed.input), choices))
 }
 
-fn new_backfill<'a>(request: &'a BackfillRequest, input: Option<&'a Value>, by: &'a str) -> NewBackfill<'a> {
+fn new_backfill<'a>(
+    request: &'a BackfillRequest,
+    (input, choices): &'a (Option<Value>, Choices),
+    by: &'a str,
+) -> NewBackfill<'a> {
     NewBackfill {
         task: &request.task,
         schedule: request.schedule.as_deref(),
-        input,
+        input: input.as_ref(),
         from: request.from,
         to: request.to,
         continue_on_failure: request.continue_on_failure,
+        choices,
         by,
     }
 }
@@ -134,33 +146,45 @@ fn already_running(BackfillRequest { task, from, to, .. }: &BackfillRequest) -> 
 
 /// What a backfill would do on each date, or why it would be refused. It changes nothing.
 pub(crate) async fn plan_backfill(ops: &Operations, actor: &Actor, request: &BackfillRequest) -> Result<Plan, Error> {
-    let input = checked_input(ops, request)?;
-    let same = new_backfill(request, input.as_ref(), actor.audit_name());
-    if backfills::running_same(&ops.pool, &same).await?.is_some() {
+    let checked = checked(ops, request)?;
+    if backfills::running_same(&ops.pool, &new_backfill(request, &checked, actor.audit_name())).await?.is_some() {
         return Err(already_running(request));
     }
-    let name = task(&ops.registry, &request.task)?.spec.name;
+    let (input, choices) = checked;
     let input = input_of(&ops.registry, input.as_ref(), request.schedule.as_deref()).map_err(Error::RuleFailed)?;
-    let (from, to, chain_input) = (request.from, request.to, input.clone());
+    let asked = Arc::new(Asked { task: request.task.clone(), input, choices });
+    let (from, to, asking) = (request.from, request.to, Arc::clone(&asked));
     let (dates, wanted) = asking_rules(ops, move |registry| {
-        let Some(found) = registry.task(name) else { return Err(format!("task {name} is not in this build")) };
+        let task = asking.task(registry)?;
         let mut dates = Vec::new();
         for date in crate::dates::days_through(from, to) {
-            if found.has_date(date, Some(&chain_input))? {
+            if task.has_date(date, Some(&asking.input))? {
                 dates.push(date);
             }
         }
-        Ok((dates, Wanted::of(&Chain::of(registry, found, &chain_input))?))
+        Ok((dates, Wanted::of(&asking.route(registry)?)?))
     })
     .await?;
-    let looked_at = &dates[..dates.len().min(DATES_LOOKED_AT)];
-    let facts = read_facts(ops, &wanted, looked_at).await?;
+    let facts = read_facts(ops, &wanted, &dates[..dates.len().min(DATES_LOOKED_AT)]).await?;
     let now = crate::store::database_now(&ops.pool).await?;
-    asking_rules(ops, move |registry| {
-        let Some(found) = registry.task(name) else { return Err(format!("task {name} is not in this build")) };
-        plan(registry, &Chain::of(registry, found, &input), &dates, &facts, now)
-    })
-    .await
+    asking_rules(ops, move |registry| plan(registry, &asked.route(registry)?, &dates, &facts, now)).await
+}
+
+/// The backfill a plan is made for.
+struct Asked {
+    task: String,
+    input: Value,
+    choices: Choices,
+}
+
+impl Asked {
+    fn task<'a>(&self, registry: &'a Registry) -> Result<&'a RegisteredTask, String> {
+        registry.task(&self.task).ok_or_else(|| format!("task {} is not in this build", self.task))
+    }
+
+    fn route<'a>(&'a self, registry: &'a Registry) -> Result<Route<'a>, String> {
+        Ok(Route::of(registry, self.task(registry)?, self.input.clone(), &self.choices))
+    }
 }
 
 /// Calls the product's rules many times, on a thread that may block.
@@ -219,9 +243,9 @@ pub(crate) async fn start_backfill(
         let effects = reasons::would_backfill(name, range, &plan, request.continue_on_failure);
         return Ok(Acted::preview(effects, Vec::new()));
     }
-    let input = checked_input(ops, &request)?;
+    let checked = checked(ops, &request)?;
     let by = actor.audit_name();
-    let backfill = new_backfill(&request, input.as_ref(), by);
+    let backfill = new_backfill(&request, &checked, by);
     let mut transaction = ops.pool.begin().await?;
     let id = backfills::create(&mut transaction, &backfill).await.map_err(|error| match &error {
         sqlx::Error::Database(database) if database.constraint() == Some("backfill_once") => already_running(&request),

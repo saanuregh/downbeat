@@ -7,6 +7,7 @@
 //! do. A date that is not done stops the backfill unless it continues on failure, and a backfill
 //! ends `done` only when every date it went through is done.
 
+pub(crate) mod choices;
 pub(crate) mod plan;
 
 use serde_json::Value;

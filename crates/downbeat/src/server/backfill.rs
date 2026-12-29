@@ -1,7 +1,9 @@
-//! Driving backfills: a task run for each of its dates in a range, one date at a time, in order,
-//! each date its own chain. A date's chain whose runs all wait for a task nothing left will run is
-//! skipped, so it does not hold the backfill until it expires ([`crate::task_waits`]). A date that is
-//! not done stops the backfill, unless it continues on failure ([`crate::backfill`]).
+//! Driving backfills: a task run for each of its dates in a range, one date at a time, in order. On
+//! each date the tasks chosen to run first ([`crate::backfill::choices`]) go before it, one after
+//! another, where they have not succeeded for the date. Each task it starts begins a chain of its own.
+//! A chain whose runs all wait for a task nothing left will run is skipped, so it does not hold the
+//! backfill until it expires ([`crate::task_waits`]). A date that is not done stops the backfill,
+//! unless it continues on failure ([`crate::backfill`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -12,7 +14,9 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::backfill::choices::first_input;
 use crate::backfill::input_of;
+use crate::dates::days_through;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::audit::{self, StoredEvent};
@@ -114,57 +118,45 @@ async fn drive_one(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) ->
 
 /// Outcome of inspecting a backfill's current chain inside its `FOR UPDATE` transaction.
 enum ChainCheck {
-    /// No current chain, or the current chain finished and does not stop the backfill.
-    Ready,
-    /// The current chain still has unfinished runs; wait for it before starting another date.
+    /// No current chain, or the current chain finished and does not stop the backfill: the task it began
+    /// with and its date.
+    Ready(Option<(String, Date)>),
+    /// The current chain still has unfinished runs; wait for it before starting another.
     Unfinished(Uuid),
     /// The backfill was marked `Failed` or `Done` in this transaction and needs commit + return.
     Finished,
 }
 
-/// Checks whether `backfill.current_chain_id` is still running, left its date not done
-/// ([`crate::backfill`]) in a backfill that stops there, or completed `Date::MAX`.
+/// Checks whether `backfill.current_chain_id` is still running, or left its date not done
+/// ([`crate::backfill`]) in a backfill that stops there.
 async fn check_current_chain(
     connection: &mut sqlx::PgConnection,
     registry: &Registry,
     backfill: &BackfillRow,
 ) -> sqlx::Result<ChainCheck> {
     let Some(chain) = backfill.current_chain_id else {
-        return Ok(ChainCheck::Ready);
+        return Ok(ChainCheck::Ready(None));
     };
     if runs::chain_unfinished(&mut *connection, chain).await? {
         return Ok(ChainCheck::Unfinished(chain));
     }
-    // `started_date` stores `date.tomorrow()`, which saturates at `Date::MAX`. When
-    // `reached == Date::MAX`, inspect the chain's `for_date` to tell whether `Date::MAX`
-    // itself just finished or `Date::MAX - 1` did.
-    let (last_date, finished_date_max) = if backfill.reached == Date::MAX {
-        match backfills::chain_for_date(connection, chain).await? {
-            Some(Date::MAX) | None => (Date::MAX, true),
-            Some(date) => (date, false),
-        }
-    } else {
-        (backfill.reached.yesterday().unwrap_or(backfill.reached), false)
-    };
+    let begun = backfills::chain_begun(connection, chain).await?;
     if !backfill.continue_on_failure
+        && let Some((_, date)) = begun
         && let Some(left) = backfills::left_not_done(connection, chain).await?
     {
-        let reason = reasons::backfill_stopped_at(last_date, &left);
+        let reason = reasons::backfill_stopped_at(date, &left);
         finish(connection, registry, backfill, BackfillState::Failed, &reason).await?;
         return Ok(ChainCheck::Finished);
     }
-    if finished_date_max {
-        finish_after_last(connection, registry, backfill).await?;
-        return Ok(ChainCheck::Finished);
-    }
-    Ok(ChainCheck::Ready)
+    Ok(ChainCheck::Ready(begun))
 }
 
 /// One step of the backfill; returns the current chain when it is still unfinished.
 ///
-/// When the task has a `dates` rule (product code that may scan up to 3,660 dates), the transaction
-/// is released before evaluating [`next_date`] on a blocking thread, then re-acquired and checked
-/// optimistically against `(reached, current_chain_id)` and [`check_current_chain`] so no
+/// When one of its tasks has a `dates` rule (product code that may scan up to 3,660 dates), the
+/// transaction is released before evaluating [`next_step`] on a blocking thread, then re-acquired and
+/// checked optimistically against `(reached, current_chain_id)` and [`check_current_chain`] so no
 /// `FOR UPDATE` lock or async worker thread is held across user code, while concurrent retries or
 /// manual completions on the current chain still preserve one-date-at-a-time ordering.
 async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> sqlx::Result<Option<Uuid>> {
@@ -172,19 +164,21 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
     let Some(backfill) = backfills::lock_one(&mut transaction, backfill_id).await? else {
         return Ok(None);
     };
-    match check_current_chain(&mut transaction, registry, &backfill).await? {
+    let begun = match check_current_chain(&mut transaction, registry, &backfill).await? {
         ChainCheck::Unfinished(chain) => return Ok(Some(chain)),
         ChainCheck::Finished => {
             transaction.commit().await?;
             return Ok(None);
         }
-        ChainCheck::Ready => {}
-    }
+        ChainCheck::Ready(begun) => begun,
+    };
 
-    let has_dates_rule = registry.task(&backfill.task_name).is_some_and(|task| task.spec.dates.is_some());
-    if !has_dates_rule || backfill.reached > backfill.to_date {
-        let next = next_date(registry, &backfill);
-        apply_next_date(&mut transaction, registry, &backfill, next).await?;
+    let has_dates_rule = std::iter::once(&backfill.task_name)
+        .chain(&backfill.choices.run_first)
+        .any(|name| registry.task(name).is_some_and(|task| task.spec.dates.is_some()));
+    if !has_dates_rule {
+        let next = next_step(registry, &backfill, begun.as_ref());
+        apply_next_step(&mut transaction, registry, &backfill, next).await?;
         transaction.commit().await?;
         return Ok(None);
     }
@@ -193,7 +187,7 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
     let expected = (backfill.reached, backfill.current_chain_id);
     drop(transaction);
     let (reg, row) = (Arc::clone(registry), backfill);
-    let next = match tokio::task::spawn_blocking(move || next_date(&reg, &row)).await {
+    let next = match tokio::task::spawn_blocking(move || next_step(&reg, &row, begun.as_ref())).await {
         Ok(result) => result,
         Err(join) if join.is_cancelled() => return Ok(None),
         Err(join) => Err(join.to_string()),
@@ -212,41 +206,43 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
             transaction.commit().await?;
             return Ok(None);
         }
-        ChainCheck::Ready => {}
+        ChainCheck::Ready(_) => {}
     }
-    apply_next_date(&mut transaction, registry, &fresh, next).await?;
+    apply_next_step(&mut transaction, registry, &fresh, next).await?;
     transaction.commit().await?;
     Ok(None)
 }
 
-/// Applies the result of [`next_date`] inside the caller's locked backfill transaction.
-async fn apply_next_date(
+/// Applies the result of [`next_step`] inside the caller's locked backfill transaction.
+async fn apply_next_step(
     connection: &mut sqlx::PgConnection,
     registry: &Registry,
     backfill: &BackfillRow,
-    next: Result<Option<(Date, KeyedInput)>, String>,
+    next: Result<Option<NextStep>, String>,
 ) -> sqlx::Result<()> {
-    match next {
-        Ok(Some((date, work))) => {
-            let Some(task) = registry.task(&backfill.task_name) else {
-                let error = format!("task {} is not in this build", backfill.task_name);
-                let reason = reasons::backfill_failed(&error);
-                return finish(connection, registry, backfill, BackfillState::Failed, &reason).await;
-            };
-            // A person asked for this date, so no occurrence expiry applies; `start_within` does.
-            let run = NewRun {
-                schedule: backfill.schedule.clone(),
-                actor: Some(backfill.created_by.clone()),
-                ..NewRun::of_work(task, work, StartedBy::Backfill, Some(backfill.backfill_id), date)
-            };
-            let chain = runs::create(connection, &run).await?.chain_id();
-            backfills::started_date(connection, backfill.backfill_id, chain, date.tomorrow().unwrap_or(date)).await
-        }
-        Ok(None) => finish_after_last(connection, registry, backfill).await,
+    let NextStep { date, first, last } = match next {
+        Ok(Some(step)) => step,
+        Ok(None) => return finish_after_last(connection, registry, backfill).await,
         Err(error) => {
-            finish(connection, registry, backfill, BackfillState::Failed, &reasons::backfill_failed(&error)).await
+            let reason = reasons::backfill_failed(&error);
+            return finish(connection, registry, backfill, BackfillState::Failed, &reason).await;
         }
-    }
+    };
+    let names: Vec<&str> = first.iter().map(|(task, _)| *task).collect();
+    let stands =
+        if names.is_empty() { Vec::new() } else { history::stands_on_dates(&mut *connection, &names, &[date]).await? };
+    let done = |task: &str| stands.iter().any(|(name, _, done)| *done && name == task);
+    let (name, work) = first.into_iter().find(|(task, _)| !done(task)).unwrap_or(last);
+    let task = &registry.tasks[name];
+    // A person asked for this date, so no occurrence expiry applies; `start_within` does.
+    let run = NewRun {
+        schedule: backfill.schedule.clone().filter(|_| name == backfill.task_name),
+        actor: Some(backfill.created_by.clone()),
+        ignore_conditions: backfill.choices.ignores_conditions_of(name),
+        ..NewRun::of_work(task, work, StartedBy::Backfill, Some(backfill.backfill_id), date)
+    };
+    let chain = runs::create(connection, &run).await?.chain_id();
+    backfills::started_date(connection, backfill.backfill_id, chain, date.tomorrow().unwrap_or(date)).await
 }
 
 /// The rule for a chain this backfill made whose unfinished runs all wait for a task
@@ -281,30 +277,59 @@ async fn skip_stuck_waiters(pool: &PgPool, registry: &Registry, backfill_id: i64
     Ok(ended_all)
 }
 
-/// The backfill's next date the task's `dates` rule has, from where it reached, with its run's
-/// input; `None` once past the end. An error is a rule or an input that fails.
-fn next_date(registry: &Registry, backfill: &BackfillRow) -> Result<Option<(Date, KeyedInput)>, String> {
-    let name = &backfill.task_name;
-    let Some(task) = registry.task(name) else {
-        return Err(format!("task {name} is not in this build"));
+/// What a backfill starts next, for one date: the first of `first` that has not succeeded for it, else
+/// `last`, the backfill's own task.
+struct NextStep {
+    date: Date,
+    first: Vec<(&'static str, KeyedInput)>,
+    last: (&'static str, KeyedInput),
+}
+
+/// What follows the chain that `begun` says the task and date of: the same date's next task, or after
+/// the backfill's own, the next date its `dates` rule has, from where the backfill reached; `None` once
+/// past the end. A task that runs first is passed over on a date its own rule turns off. An error is a
+/// rule or an input that fails, or a task this build does not have.
+fn next_step(
+    registry: &Registry,
+    backfill: &BackfillRow,
+    begun: Option<&(String, Date)>,
+) -> Result<Option<NextStep>, String> {
+    let known = |name: &str| {
+        let task = registry.task(name).ok_or_else(|| format!("task {name} is not in this build"))?;
+        task.off().map_or(Ok(task), |reason| Err(reasons::off(name, reason)))
     };
-    if let Some(reason) = task.off() {
-        return Err(reasons::off(name, reason));
-    }
+    let task = known(&backfill.task_name)?;
     // A schedule's rule is not asked, since a person chose the dates and the task's own dates rule
     // decides which of them run.
     let input = input_of(registry, backfill.input.as_ref(), backfill.schedule.as_deref())?;
-    let mut date = backfill.reached;
-    while date <= backfill.to_date {
-        // A date the task's `dates` rule turns off is passed over; dated overrides of its schedules
-        // do not apply to the past.
-        if task.has_date(date, Some(&input))? {
-            return Ok(Some((date, task.spec.keyed(input, false)?)));
+    let run_first = &backfill.choices.run_first;
+    let begun_at = |(name, date): &(String, Date)| Some((run_first.iter().position(|first| first == name)?, *date));
+    let (date, left) = if let Some((nth, date)) = begun.and_then(begun_at) {
+        (date, &run_first[nth + 1..])
+    } else {
+        // `reached` stays at `Date::MAX` once that date has started.
+        if begun.is_some_and(|(_, date)| *date == Date::MAX) {
+            return Ok(None);
         }
-        let Ok(next) = date.tomorrow() else {
-            break;
+        // A date the task's `dates` rule turns off is passed over; dated overrides of its schedules do
+        // not apply to the past.
+        let mut dates = days_through(backfill.reached, backfill.to_date);
+        let next = loop {
+            match dates.next() {
+                Some(date) if task.has_date(date, Some(&input))? => break date,
+                Some(_) => {}
+                None => return Ok(None),
+            }
         };
-        date = next;
+        (next, &run_first[..])
+    };
+    let mut first = Vec::new();
+    for name in left {
+        let task = known(name)?;
+        let input = first_input(registry, task);
+        if task.has_date(date, Some(&input))? {
+            first.push((task.spec.name, task.spec.keyed(input, false)?));
+        }
     }
-    Ok(None)
+    Ok(Some(NextStep { date, first, last: (task.spec.name, task.spec.keyed(input, false)?) }))
 }

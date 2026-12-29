@@ -152,10 +152,9 @@ pub(crate) fn refused(error: &Error) -> (StatusCode, String) {
 
 /// The posted fields a confirm form posts again, hidden, but those `asked` for in the form itself, and
 /// the CSRF field.
-pub(crate) fn carried(page: &Page, fields: &Fields, asked: &[&str]) -> Html {
-    let kept = fields
-        .iter()
-        .filter(|(name, _)| ![CSRF_FIELD, CONFIRM_FIELD, BACK_FIELD].contains(name) && !asked.contains(name));
+pub(crate) fn carried(page: &Page, fields: &Fields, asked: impl Fn(&str) -> bool) -> Html {
+    let kept =
+        fields.iter().filter(|(name, _)| ![CSRF_FIELD, CONFIRM_FIELD, BACK_FIELD].contains(name) && !asked(name));
     html! {
         @for (name, value) in kept {
             input type="hidden" name=(name) value=(value);
@@ -223,7 +222,7 @@ where
 fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &Fields, shown: Shown) -> Response {
     let address = page.address();
     let note_value = fields.get(NOTE_FIELD).unwrap_or_default();
-    let asked: &[&str] = if action.note == Note::Absent { &[] } else { &[NOTE_FIELD] };
+    let asked = |name: &str| action.note != Note::Absent && name == NOTE_FIELD;
     let status = match &shown {
         Shown::Preview { .. } => StatusCode::OK,
         Shown::Refused(status, _) => *status,

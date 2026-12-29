@@ -387,6 +387,8 @@ pub(crate) enum NotInChain<'a> {
     NoDryRun(&'a str),
     /// The task is off in this deployment: its name and why.
     Off(&'a str, &'a str),
+    /// The backfill that made the chain leaves out this task, or the task above it: that task's name.
+    LeftOut(&'a str),
     ParentUnfinished(&'a str),
     ParentNotRun(&'a str),
     /// A parent ended in a way the link does not accept: its name and status.
@@ -423,6 +425,7 @@ pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
         NotInChain::ChainCancelled => "Did not run: the chain was cancelled.".to_owned(),
         NotInChain::NoDryRun(task) => format!("Left out: this chain is a dry run, and {task} does not take `DryRun`."),
         NotInChain::Off(task, reason) => format!("Left out: {}.", off(task, reason)),
+        NotInChain::LeftOut(task) => format!("Left out: this backfill does not run {task}."),
         NotInChain::ParentUnfinished(parent) => format!("Waiting: {parent} has not finished in this chain."),
         NotInChain::ParentNotRun(parent) => format!("Waiting: {parent} has not run in this chain."),
         NotInChain::ParentEnded(parent, status) => format!("Did not run: {parent} {status} in this chain."),

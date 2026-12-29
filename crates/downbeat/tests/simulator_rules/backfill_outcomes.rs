@@ -1,6 +1,6 @@
 //! How a backfill ends: `done` only when every date it went through is done, and one event says how
 //! it came out. A follower whose latest start had passed for the date is skipped as `too_late`,
-//! which leaves the date done; a run that failed and was retried to success does too.
+//! which leaves the date done. A task that runs first on a date counts as the rest of the date does.
 
 use downbeat::date;
 use downbeat::prelude::*;
@@ -20,6 +20,17 @@ async fn load(_run: Run, _date: ForDate) -> TaskResult<()> {
 /// Worth writing until the next morning.
 #[task]
 async fn summarise(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn minutes(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Waits for `minutes`.
+#[task]
+async fn chart(_run: Run, _date: ForDate) -> TaskResult<()> {
     Ok(())
 }
 
@@ -96,4 +107,30 @@ async fn a_backfill_that_continues_on_failure_says_how_many_dates_are_not_done()
     let stopping = sim.backfill(archive, FIRST..=LAST).await.unwrap();
     let reason = "Stopped at 2026-12-15: load failed: no rows.";
     assert_eq!(until_ended(&mut sim, stopping).await, (BackfillState::Failed, reason.to_owned()));
+}
+
+#[tokio::test]
+async fn a_date_whose_first_task_fails_is_not_done_and_still_runs_the_rest_when_it_goes_on() {
+    let definition = || {
+        definition().pipeline("minutes", |p| {
+            p.task(minutes);
+            p.task(chart).after(archive).waits_for(minutes.done_on_same_date());
+        })
+    };
+    let mut sim = Simulator::stubbed(definition(), LAST.to_datetime(time!("20:00"))).unwrap();
+    let bad = date!("2026-12-15");
+    sim.stub(minutes, move |run| if run.for_date == bad { fail_without_retry("no file") } else { Ok(()) });
+    let backfill = sim.backfill(archive, FIRST..=LAST).run_first(minutes).continue_on_failure().await.unwrap();
+    let reason = "1 of 5 dates is not done. It is 2026-12-15: minutes failed: no file.";
+    assert_eq!(until_ended(&mut sim, backfill).await, (BackfillState::Failed, reason.to_owned()));
+    assert_eq!(statuses(&sim, archive), [(RunStatus::Succeeded, None); 5], "the date goes on to its own task");
+    let blocked = (RunStatus::Skipped, Some(SkippedBecause::NeedNotMet));
+    let ran = (RunStatus::Succeeded, None);
+    assert_eq!(statuses(&sim, chart), [ran, blocked, ran, ran, ran], "which cannot do without it");
+
+    // Fixed, and asked for again: only the date it is missing runs it.
+    sim.stub_ok(minutes, ());
+    let again = sim.backfill(archive, FIRST..=LAST).run_first(minutes).await.unwrap();
+    assert_eq!(until_ended(&mut sim, again).await.0, BackfillState::Done);
+    assert_eq!(statuses(&sim, minutes).len(), 6, "five, then the one that had failed");
 }

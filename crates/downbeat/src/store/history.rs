@@ -181,12 +181,12 @@ pub(crate) async fn unfinished_on_date(
     .await
 }
 
-/// For a backfill's preview: which of `tasks` has a success, not as a dry run, or an unfinished run
+/// For a backfill and its preview: which of `tasks` has a success, not as a dry run, or an unfinished run
 /// for which of `dates`; a pair with neither has no row. Each pair looks its success up alone, through
 /// `run_by_date`: the `LIMIT` keeps Postgres from reading every run of the tasks instead, as it does for
 /// an `EXISTS`. The unfinished runs are few.
 pub(crate) async fn stands_on_dates(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     tasks: &[&str],
     dates: &[Date],
 ) -> sqlx::Result<Vec<(String, Date, bool)>> {
@@ -202,7 +202,7 @@ pub(crate) async fn stands_on_dates(
     )
     .bind(tasks)
     .bind(super::pg_time::dates(dates))
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     Ok(rows.into_iter().map(|(task, date, done)| (task, date.to_jiff(), done)).collect())
 }

@@ -87,8 +87,17 @@ pub struct BackfillView {
     pub state: BackfillState,
     /// Why it failed or was cancelled, when it did.
     pub reason: Option<String>,
-    /// Whether it goes on to the next date after a failure.
+    /// Whether it goes on past a date that is not done.
     pub continue_on_failure: bool,
+    /// The other tasks it runs first on each date, where they have not succeeded for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_first: Vec<String>,
+    /// The tasks whose runs check none of their conditions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_conditions_of: Vec<String>,
+    /// The tasks it does not run, nor what only they lead to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leave_out: Vec<String>,
     /// Who started it.
     pub created_by: String,
     /// When it was started.

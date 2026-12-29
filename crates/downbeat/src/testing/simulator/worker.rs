@@ -458,9 +458,14 @@ impl Simulator {
         };
         for (task, parents) in followers(&self.registry, &self.runs[idx].task, dry_run, has_run, succeeded) {
             let Some(child) = self.registry.task(task) else { continue };
+            let choices = self.choices_for_chain(chain_id);
+            if choices.is_some_and(|choices| choices.leaves_out(task)) {
+                continue;
+            }
+            let ignore_conditions = choices.is_some_and(|choices| choices.ignores_conditions_of(task));
             let place = Place::Chain { chain_id, parents };
             let new = NewRun::new(task, &child.spec.limits, StartedBy::Link, place, for_date);
-            self.enqueue_run(NewRun { dry_run, ..new });
+            self.enqueue_run(NewRun { dry_run, ignore_conditions, ..new });
         }
     }
 

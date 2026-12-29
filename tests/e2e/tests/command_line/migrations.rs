@@ -97,7 +97,7 @@ async fn migrate_refuses_a_schema_with_a_newer_breaking_migration() {
 }
 
 #[tokio::test]
-async fn migrating_a_schema_of_0_6_adds_the_fillfactor_and_concurrent_indexes() {
+async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
     let database = Database::fresh().await;
     sqlx::raw_sql(
         "DROP INDEX IF EXISTS downbeat.audit_at;
@@ -105,6 +105,9 @@ async fn migrating_a_schema_of_0_6_adds_the_fillfactor_and_concurrent_indexes() 
          DROP INDEX IF EXISTS downbeat.chain_started_at;
          DROP INDEX IF EXISTS downbeat.run_failed;
          DROP INDEX IF EXISTS downbeat.chain_backfill;
+         ALTER TABLE downbeat.backfill DROP COLUMN run_first, DROP COLUMN ignore_conditions_of, DROP COLUMN leave_out;
+         INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by)
+         VALUES ('dated', '2026-01-05', '2026-01-05', '2026-01-05', 'before');
          ALTER TABLE downbeat.run RESET (fillfactor);
          DELETE FROM downbeat.migration WHERE version >= 3",
     )
@@ -130,6 +133,15 @@ async fn migrating_a_schema_of_0_6_adds_the_fillfactor_and_concurrent_indexes() 
             .unwrap();
         assert_eq!(found, exists, "{index}: created concurrently, or dropped once superseded");
     }
+
+    let chosen: i32 = sqlx::query_scalar(
+        "SELECT cardinality(run_first) + cardinality(ignore_conditions_of) + cardinality(leave_out)
+           FROM downbeat.backfill",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(chosen, 0, "a backfill from before chose nothing");
 
     let run_options: Option<Vec<String>> = sqlx::query_scalar(
         "SELECT reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

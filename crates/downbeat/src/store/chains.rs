@@ -19,9 +19,24 @@ pub(crate) struct ChainRow {
     pub(crate) cancelled_by: Option<String>,
 }
 
+/// A chain, with the tasks the backfill that made it, if one did, leaves out.
+#[derive(sqlx::FromRow)]
+pub(crate) struct ChainAndLeftOut {
+    #[sqlx(flatten)]
+    pub(crate) chain: ChainRow,
+    pub(crate) leave_out: Vec<String>,
+}
+
 /// One chain, by id.
-pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<Option<ChainRow>> {
-    sqlx::query_as("SELECT * FROM downbeat.chain WHERE chain_id = $1").bind(chain_id).fetch_optional(executor).await
+pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<Option<ChainAndLeftOut>> {
+    sqlx::query_as(
+        "SELECT c.*, COALESCE(b.leave_out, '{}') AS leave_out
+           FROM downbeat.chain c LEFT JOIN downbeat.backfill b ON b.backfill_id = c.backfill_id
+          WHERE c.chain_id = $1",
+    )
+    .bind(chain_id)
+    .fetch_optional(executor)
+    .await
 }
 
 /// Whether a chain was cancelled, and whether its first run was started with `ignore_conditions`.

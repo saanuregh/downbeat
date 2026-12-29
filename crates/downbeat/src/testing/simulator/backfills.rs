@@ -12,14 +12,17 @@ use uuid::Uuid;
 
 use super::Simulator;
 use super::types::{SimError, SimEvent, SimRun};
+use crate::backfill::choices::{Choices, first_input};
 use crate::backfill::{Tally, leaves_not_done};
+use crate::conditions::History as _;
 use crate::events::Event;
 use crate::operations::backfills;
 use crate::reasons;
+use crate::registry::RegisteredTask;
 use crate::rpc::types::{BackfillState, StartedBy};
 use crate::store::runs::{Created, NewRun};
 use crate::task::KeyedInput;
-use crate::testing::handles::{ScheduleRef, TaskRef, schedule_name_in};
+use crate::testing::handles::{ScheduleRef, TaskRef, schedule_name_in, task_name};
 
 pub(super) struct ActiveBackfill {
     pub(super) id: i64,
@@ -30,6 +33,7 @@ pub(super) struct ActiveBackfill {
     pub(super) next_index: usize,
     pub(super) current_chain_id: Option<Uuid>,
     pub(super) continue_on_failure: bool,
+    pub(super) choices: Choices,
     pub(super) range: (Date, Date),
     pub(super) state: BackfillState,
     pub(super) reason: Option<String>,
@@ -45,6 +49,7 @@ pub struct SimBackfill<'a, T: TaskRef> {
     input: Option<T::Input>,
     schedule: Option<String>,
     continue_on_failure: bool,
+    choices: Choices,
 }
 
 impl<T: TaskRef> std::fmt::Debug for SimBackfill<'_, T> {
@@ -58,7 +63,8 @@ impl<T: TaskRef> std::fmt::Debug for SimBackfill<'_, T> {
 
 impl<'a, T: TaskRef> SimBackfill<'a, T> {
     pub(super) fn new(sim: &'a mut Simulator, task: T, dates: RangeInclusive<Date>) -> Self {
-        SimBackfill { sim, task, dates, input: None, schedule: None, continue_on_failure: false }
+        let choices = Choices::default();
+        SimBackfill { sim, task, dates, input: None, schedule: None, continue_on_failure: false, choices }
     }
 
     /// Supplies explicit input for every date in the backfill.
@@ -77,9 +83,28 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
         self
     }
 
-    /// Continues to the next date even if a date's chain fails.
+    /// Goes on past a date that is not done.
     pub fn continue_on_failure(mut self) -> Self {
         self.continue_on_failure = true;
+        self
+    }
+
+    /// Runs this other task too on each date, before the backfill's task and after those given before
+    /// it, where it has not succeeded for the date.
+    pub fn run_first(mut self, task: impl TaskRef) -> Self {
+        self.choices.run_first.push(task_name(task));
+        self
+    }
+
+    /// Checks none of this task's conditions.
+    pub fn ignore_conditions_of(mut self, task: impl TaskRef) -> Self {
+        self.choices.ignore_conditions_of.push(task_name(task));
+        self
+    }
+
+    /// Does not run this task, nor what only it leads to.
+    pub fn leave_out(mut self, task: impl TaskRef) -> Self {
+        self.choices.leave_out.push(task_name(task));
         self
     }
 
@@ -91,6 +116,7 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
         let (from, to) = (*self.dates.start(), *self.dates.end());
         backfills::refuse(task, self.schedule.as_deref(), self.input.is_some(), from, to)
             .map_err(SimError::BadRequest)?;
+        self.choices.refuse(&self.sim.registry, task).map_err(SimError::BadRequest)?;
         let schedule = self.schedule.as_ref().and_then(|name| self.sim.registry.schedules.get(name));
         let raw_input = match self.input {
             Some(input) => serde_json::to_value(input).map_err(|e| SimError::BadInput(e.to_string()))?,
@@ -118,6 +144,7 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
             next_index: 0,
             current_chain_id: None,
             continue_on_failure: self.continue_on_failure,
+            choices: self.choices,
             range: (from, to),
             state: BackfillState::Running,
             reason: None,
@@ -136,8 +163,8 @@ impl<T: TaskRef> IntoFuture for SimBackfill<'_, T> {
     /// # Errors
     ///
     /// Returns [`SimError`] if the task or schedule is unknown, the task is switched off or
-    /// latest-date-only, the schedule belongs to another task, input fails validation, a date rule
-    /// fails, or no dates match.
+    /// latest-date-only, the schedule belongs to another task, a task it runs first or chooses for is
+    /// not one it can, input fails validation, a date rule fails, or no dates match.
     fn into_future(self) -> Self::IntoFuture {
         ready(self.enqueue())
     }
@@ -184,8 +211,9 @@ impl Simulator {
         }
     }
 
-    /// Moves each running backfill one date on once its current date's chain has finished, as
-    /// `server/backfill.rs` does: one date at a time, in order, stopping at a date that is not done
+    /// Moves each running backfill one step on once its current chain has finished, as
+    /// `server/backfill.rs` does: one date at a time, in order, on each the tasks chosen to run first and
+    /// then its own, stopping at a date that is not done
     /// ([`crate::backfill`]) unless it continues on failure. A chain whose waiting runs are all stuck
     /// is first skipped ([`Simulator::skip_stuck_backfill_waiters`]).
     pub(super) async fn drive_backfills(&mut self) -> bool {
@@ -194,12 +222,14 @@ impl Simulator {
             if self.backfills[index].state != BackfillState::Running {
                 continue;
             }
+            let mut begun = None;
             if let Some(chain_id) = self.backfills[index].current_chain_id {
                 if self.chain_unfinished(chain_id)
                     && !self.skip_stuck_backfill_waiters(self.backfills[index].id, chain_id).await
                 {
                     continue;
                 }
+                begun = self.runs_of_chain(chain_id).next().map(|run| (run.task.clone(), run.for_date));
                 self.backfills[index].current_chain_id = None;
                 if !self.backfills[index].continue_on_failure
                     && let Some((date, left)) = self.left_not_done(chain_id)
@@ -209,27 +239,64 @@ impl Simulator {
                     continue;
                 }
             }
-            let next_index = self.backfills[index].next_index;
-            if next_index >= self.backfills[index].dates.len() {
-                let (state, reason) = self.tally(self.backfills[index].id).ending();
-                self.end_backfill(index, state, reason);
-                acted = true;
-                continue;
-            }
-            let date = self.backfills[index].dates[next_index];
-            self.backfills[index].next_index += 1;
-            let backfill = &self.backfills[index];
-            let task = &self.registry.tasks[backfill.task];
-            let new = NewRun {
-                schedule: backfill.schedule.clone(),
-                ..NewRun::of_work(task, backfill.work.clone(), StartedBy::Backfill, Some(backfill.id), date)
+            acted = true;
+            let new = match self.next_backfill_run(index, begun).await {
+                Ok(Some(new)) => new,
+                Ok(None) => {
+                    let (state, reason) = self.tally(self.backfills[index].id).ending();
+                    self.end_backfill(index, state, reason);
+                    continue;
+                }
+                Err(error) => {
+                    self.end_backfill(index, BackfillState::Failed, reasons::backfill_failed(&error));
+                    continue;
+                }
             };
             if let Created::New { chain_id, .. } = self.enqueue_run(new) {
                 self.backfills[index].current_chain_id = Some(chain_id);
             }
-            acted = true;
         }
         acted
+    }
+
+    /// The run the backfill starts after the chain that `begun` says the task and date of, as
+    /// `server/backfill.rs`'s `next_step` finds it; `None` once past its last date.
+    async fn next_backfill_run(
+        &mut self,
+        index: usize,
+        begun: Option<(String, Date)>,
+    ) -> Result<Option<NewRun>, String> {
+        let backfill = &mut self.backfills[index];
+        let run_first = &backfill.choices.run_first;
+        let begun = begun.and_then(|(name, date)| Some((run_first.iter().position(|first| *first == name)?, date)));
+        let (date, left) = if let Some((nth, date)) = begun {
+            (date, nth + 1)
+        } else {
+            let Some(&date) = backfill.dates.get(backfill.next_index) else { return Ok(None) };
+            backfill.next_index += 1;
+            (date, 0)
+        };
+        let backfill = &self.backfills[index];
+        let run = |task: &RegisteredTask, work| NewRun {
+            ignore_conditions: backfill.choices.ignores_conditions_of(task.spec.name),
+            ..NewRun::of_work(task, work, StartedBy::Backfill, Some(backfill.id), date)
+        };
+        for name in &backfill.choices.run_first[left..] {
+            let task = &self.registry.tasks[name.as_str()];
+            let input = first_input(&self.registry, task);
+            let Ok(done) = self.successes.at(self.now).succeeded_on_date(name, date).await;
+            if task.has_date(date, Some(&input))? && !done {
+                return Ok(Some(run(task, task.spec.keyed(input, false)?)));
+            }
+        }
+        let own = run(&self.registry.tasks[backfill.task], backfill.work.clone());
+        Ok(Some(NewRun { schedule: backfill.schedule.clone(), ..own }))
+    }
+
+    /// What was chosen for the tasks of a chain, when a backfill made it.
+    pub(super) fn choices_for_chain(&self, chain_id: Uuid) -> Option<&Choices> {
+        let made_by = self.chains.get(&chain_id)?.backfill_id?;
+        self.backfills.iter().find(|backfill| backfill.id == made_by).map(|backfill| &backfill.choices)
     }
 
     /// Ends the backfill in this state and tells of it, as the driver's `finish` does.

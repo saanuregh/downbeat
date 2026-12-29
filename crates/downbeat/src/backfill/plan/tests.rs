@@ -75,15 +75,31 @@ struct Case {
     definition: fn() -> Definition,
     done: Vec<(&'static str, Date)>,
     continue_on_failure: bool,
+    choices: Choices,
 }
 
 impl Case {
     fn new(definition: fn() -> Definition) -> Case {
-        Case { definition, done: Vec::new(), continue_on_failure: false }
+        Case { definition, done: Vec::new(), continue_on_failure: false, choices: Choices::default() }
     }
 
     fn done(mut self, task: &'static str, dates: impl IntoIterator<Item = Date>) -> Case {
         self.done.extend(dates.into_iter().map(|date| (task, date)));
+        self
+    }
+
+    fn run_first(mut self, task: &str) -> Case {
+        self.choices.run_first.push(task.to_owned());
+        self
+    }
+
+    fn ignore_conditions_of(mut self, task: &str) -> Case {
+        self.choices.ignore_conditions_of.push(task.to_owned());
+        self
+    }
+
+    fn leave_out(mut self, task: &str) -> Case {
+        self.choices.leave_out.push(task.to_owned());
         self
     }
 
@@ -98,8 +114,9 @@ impl Case {
         sim.run_until_idle().await;
 
         let task = registry.task("archive").unwrap();
-        let chain = Chain::of(&registry, task, &Value::Null);
-        let wanted = Wanted::of(&chain).unwrap();
+        self.choices.refuse(&registry, task).unwrap();
+        let route = Route::of(&registry, task, Value::Null, &self.choices);
+        let wanted = Wanted::of(&route).unwrap();
         let mut facts = Facts::default();
         facts.done.extend(self.done.iter().filter(|(task, _)| wanted.on_dates.contains(task)));
         for (task, same) in wanted.newest {
@@ -108,29 +125,39 @@ impl Case {
             }
         }
         let dates: Vec<Date> = crate::dates::days_through(FIRST, LAST).collect();
-        let plan = plan(&registry, &chain, &dates, &facts, sim.now()).unwrap();
+        let plan = plan(&registry, &route, &dates, &facts, sim.now()).unwrap();
         let mut one_by_one = Vec::new();
         for &date in &dates {
-            let day = super::plan(&registry, &chain, &[date], &facts, sim.now()).unwrap();
+            let day = super::plan(&registry, &route, &[date], &facts, sim.now()).unwrap();
             one_by_one.extend(day.rows.into_iter().map(|row| (date, row.task, row.verdicts[0].0.clone())));
         }
 
         let before = sim.runs().len();
-        let backfill = sim.backfill(archive, FIRST..=LAST).continue_on_failure().await.unwrap();
+        let mut backfill = sim.backfill(archive, FIRST..=LAST).continue_on_failure();
+        for task in &self.choices.run_first {
+            backfill = backfill.run_first(task.as_str());
+        }
+        for task in &self.choices.ignore_conditions_of {
+            backfill = backfill.ignore_conditions_of(task.as_str());
+        }
+        for task in &self.choices.leave_out {
+            backfill = backfill.leave_out(task.as_str());
+        }
+        let backfill = backfill.await.unwrap();
         sim.advance_until(|sim| sim.backfill_state(backfill) != BackfillState::Running, 4.days()).await;
         let runs = sim.runs().split_off(before);
         for (date, task, verdict) in one_by_one {
-            let ended = runs.iter().rfind(|run| run.task == task && run.for_date == date);
+            let ended = runs.iter().find(|run| run.task == task && run.for_date == date);
             let ended = ended.map(|run| (run.status, run.skipped_because));
             let agrees = match verdict {
                 Verdict::Runs => ended == Some((RunStatus::Succeeded, None)),
                 Verdict::May(_) => true,
+                Verdict::Skipped(Because::Done) | Verdict::NotReached(_) | Verdict::LeftOut => ended.is_none(),
                 Verdict::Skipped(_) => ended.is_some_and(|(status, because)| {
                     status == RunStatus::Skipped && because != Some(SkippedBecause::NeedNotMet)
                 }),
                 Verdict::Expires(_) => ended == Some((RunStatus::Expired, None)),
                 Verdict::Blocked(_) => ended == Some((RunStatus::Skipped, Some(SkippedBecause::NeedNotMet))),
-                Verdict::NotReached(_) => ended.is_none(),
             };
             assert!(agrees, "{task} for {date}: planned {verdict:?}, ended {ended:?}");
         }
@@ -162,8 +189,8 @@ async fn a_task_that_waits_for_one_nothing_runs_is_blocked_with_what_follows_it(
     assert_eq!(
         Case::new(files).says().await,
         [
-            "load would be blocked on all 4 dates: it waits for minutes, which has no success on record, and nothing \
-             in this backfill runs it.",
+            "load would be blocked on all 4 dates: it waits for minutes, which has no success on record, and this \
+             backfill would not run it.",
             "cache would not be reached on all 4 dates: follows load.",
             "series would not be reached on all 4 dates: follows load.",
             "It would stop at 2026-12-01, the first date that is not done.",
@@ -275,8 +302,8 @@ async fn a_task_this_backfill_runs_meets_a_wait_or_an_earlier_need() {
             "series would run on all 4 dates.",
             "newest may run on all 4 dates: only once load has succeeded.",
             "other may run on 2 of 4 dates: only once report has succeeded.",
-            "other would be blocked on 2 of 4 dates: it needs minutes, which has no success on record, and nothing in \
-             this backfill runs it.",
+            "other would be blocked on 2 of 4 dates: it needs minutes, which has no success on record, and this \
+             backfill would not run it.",
             "report may run on all 4 dates: only when many_rows is true of what archive hands over.",
             "It would stop at 2026-12-02, the first date that is not done.",
         ]
@@ -301,18 +328,97 @@ async fn a_task_can_lack_more_than_one_thing() {
     assert_eq!(
         Case::new(definition).says().await[0],
         "load would be blocked on all 4 dates: it needs minutes and waits for series, which have no success on record, \
-         and nothing in this backfill runs them; it needs other done within 1h, which it is not now."
+         and this backfill would not run them; it needs other done within 1h, which it is not now."
     );
+}
+
+/// The ways out of `load` being blocked on `minutes`, which another chain makes.
+#[tokio::test]
+async fn a_blocked_task_can_have_its_need_run_first_go_without_it_or_be_left_out() {
+    let definition = || {
+        files().pipeline("minutes", |p| {
+            p.task(report).after(archive).needs(minutes.done_on_same_date());
+        })
+    };
+    assert_eq!(
+        Case::new(definition).done("minutes", [FIRST]).run_first("minutes").says().await,
+        [
+            "minutes would be skipped on 1 of 4 dates: it has succeeded already.",
+            "minutes would run first on 3 of 4 dates.",
+            "load would run on all 4 dates.",
+            "cache would run on all 4 dates.",
+            "series would be skipped on 3 of 4 dates: too late, as its latest start has passed (next_morning).",
+            "series would run on 1 of 4 dates.",
+            "report would run on all 4 dates.",
+        ],
+        "a task before the date's chain meets its waits and needs"
+    );
+    assert_eq!(
+        Case::new(files).ignore_conditions_of("load").ignore_conditions_of("series").says().await,
+        [
+            "load would run on all 4 dates, checking none of its conditions.",
+            "cache would run on all 4 dates.",
+            "series would run on all 4 dates, checking none of its conditions.",
+        ],
+        "each only for the tasks named"
+    );
+    assert_eq!(
+        Case::new(files).leave_out("load").says().await,
+        [
+            "load would be left out on all 4 dates.",
+            "cache would not be reached on all 4 dates: follows load.",
+            "series would not be reached on all 4 dates: follows load.",
+        ],
+        "with what only it leads to"
+    );
+}
+
+#[test]
+fn a_choice_the_backfill_cannot_follow_is_refused() {
+    let definition = files().pipeline("others", |p| {
+        p.task(report);
+        p.task(newest).latest_date_only();
+        p.task(other).off_if(true, "not here");
+    });
+    let registry = Registry::build(definition).unwrap();
+    let refused = |task: &str, choices: Choices| choices.refuse(&registry, registry.task(task).unwrap());
+    let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let first = |names: &[&str]| Choices { run_first: named(names), ..Choices::default() };
+    let without = |names: &[&str]| Choices { leave_out: named(names), ..Choices::default() };
+    assert_eq!(refused("archive", Choices { leave_out: named(&["load"]), ..first(&["minutes"]) }), Ok(()));
+    for (task, choices, why) in [
+        ("archive", first(&["nowhere"]), "there is no task named nowhere"),
+        ("archive", first(&["minutes", "minutes"]), "minutes is named twice in `run_first`"),
+        ("archive", first(&["other"]), "other is off in this deployment: not here"),
+        ("archive", first(&["newest"]), "newest runs for its latest date only, so it cannot run first"),
+        (
+            "archive",
+            first(&["report"]),
+            "report takes an input and has no schedule to take it from, so it cannot run first",
+        ),
+        ("archive", first(&["load"]), "load follows archive already, so it cannot run first"),
+        ("load", first(&["archive"]), "load follows archive: start the backfill from archive instead"),
+        ("archive", without(&["minutes"]), "minutes is not a task this backfill would run"),
+        ("archive", without(&["archive"]), "the backfill starts archive itself, so it cannot leave it out"),
+        (
+            "archive",
+            Choices { ignore_conditions_of: named(&["load"]), ..without(&["load"]) },
+            "load cannot both be left out and run without its conditions",
+        ),
+    ] {
+        assert_eq!(refused(task, choices), Err(why.to_owned()));
+    }
 }
 
 #[test]
 fn a_long_range_is_looked_at_in_part_and_says_what_may_be_forgotten() {
     let registry = Registry::build(files()).unwrap();
-    let chain = Chain::of(&registry, registry.task("archive").unwrap(), &Value::Null);
+    let choices = Choices::default();
+    let route = Route::of(&registry, registry.task("archive").unwrap(), Value::Null, &choices);
     let (from, now) = (date(2025, 1, 1), "2026-12-04T12:00:00Z".parse().unwrap());
     let say = |to| {
         let dates: Vec<Date> = crate::dates::days_through(from, to).collect();
-        would_backfill("archive", (from, to), &plan(&registry, &chain, &dates, &Facts::default(), now).unwrap(), false)
+        would_backfill("archive", (from, to), &plan(&registry, &route, &dates, &Facts::default(), now).unwrap(), false)
     };
     let said = say(date(2026, 6, 30));
     assert_eq!(said[1], "What follows is for the first 366 dates.");

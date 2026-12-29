@@ -390,8 +390,8 @@ async fn a_backfill_stops_at_a_date_a_wait_leaves_not_done() {
 
     let request = BackfillRequest::new("starts_two_waiters", first, third);
     let preview: Preview = rpc.preview(methods::BackfillsStart { request: request.clone() }).await;
-    let blocked = "on 2 of 3 dates: it waits for awaited_by_a_waiter, which has no success on record, and nothing in \
-                   this backfill runs it.";
+    let blocked = "on 2 of 3 dates: it waits for awaited_by_a_waiter, which has no success on record, and this \
+                   backfill would not run it.";
     assert_eq!(
         preview.effects[..6],
         [

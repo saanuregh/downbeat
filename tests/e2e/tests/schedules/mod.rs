@@ -1,5 +1,6 @@
 //! Schedules: firing, rules, overrides, backfills, the lists and running a schedule now.
 
+mod backfill_choices;
 mod backfill_dates;
 mod backfills;
 mod firing;

@@ -190,7 +190,7 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
     // The run keeps its chain while it is unfinished, so a chain that is gone means the run is too.
     let cancelled = match lock_chain(&mut transaction, run.chain_id).await? {
         Some(chain) => {
-            cancel::cancel_run(&mut transaction, &ops.registry, run.run_id, &reasons::cancelled(by), by, chain).await?
+            cancel::cancel_run(&mut transaction, &ops.registry, run.run_id, &reasons::cancelled(by), by, &chain).await?
         }
         None => Cancelled::Gone,
     };
@@ -258,12 +258,22 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     // again, it builds its input from what its parents handed over.
     let run_started_by =
         if row.input.is_none() && row.started_by == StartedBy::Link { StartedBy::Link } else { actor.started_by() };
+    let mut transaction = ops.pool.begin().await?;
+    let chain = lock_chain(&mut transaction, row.chain_id).await?;
+    let chain = chain.ok_or_else(|| no_run(id))?;
+    if chain.cancelled {
+        return Err(chain_cancelled());
+    }
+    // Under the chain's lock, so two retries sent at once start one run.
+    refuse_unfinished_in_chain(&mut *transaction, &row).await?;
     let run = NewRun {
         turn_key: row.turn_key.clone(),
         input: row.input.clone(),
         input_hash: row.input_hash.clone(),
         dry_run: row.dry_run,
         without_children: row.without_children,
+        // Asked for by the backfill that made the chain, for every run of the task in it.
+        ignore_conditions: chain.choices.ignores_conditions_of(&row.task_name),
         actor: Some(by.to_owned()),
         ..NewRun::new(
             &row.task_name,
@@ -273,14 +283,6 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
             row.for_date,
         )
     };
-    let mut transaction = ops.pool.begin().await?;
-    let chain = lock_chain(&mut transaction, row.chain_id).await?;
-    let chain = chain.ok_or_else(|| no_run(id))?;
-    if chain.cancelled {
-        return Err(chain_cancelled());
-    }
-    // Under the chain's lock, so two retries sent at once start one run.
-    refuse_unfinished_in_chain(&mut *transaction, &row).await?;
     let created = runs::create(&mut transaction, &run).await?;
     audit::record(
         &mut transaction,
@@ -368,7 +370,7 @@ pub(crate) async fn mark_succeeded(
     let created = if updated.without_children {
         0
     } else {
-        ending::create_children(&mut transaction, &ops.registry, &updated, chain).await?
+        ending::create_children(&mut transaction, &ops.registry, &updated, &chain).await?
     };
     audit::record(
         &mut transaction,

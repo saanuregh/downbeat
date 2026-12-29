@@ -1,24 +1,59 @@
 /* Backfills: the preview's plan. */
 
-/* The notice leads the page, as wide as the plan under it. */
-.panel.plan-notice {
+/* A question about a task leads the page, as wide as the plan under it. */
+.panel.decide {
   max-width: none;
   padding: var(--space-4) var(--space-5);
+  margin-bottom: var(--space-4);
 }
 
-.plan-notice > p {
+.decide > p {
   color: var(--text-2);
   margin: var(--space-1) 0 0;
 }
 
-.plan-notice > p.lead {
+.decide > p.lead {
   color: var(--text);
   font-weight: 500;
   margin-top: 0;
 }
 
-.plan-notice > p + p.lead {
+.decide > p + p.lead {
   margin-top: var(--space-3);
+}
+
+.decide > fieldset.choices {
+  margin-top: var(--space-3);
+}
+
+/* A choice with a line under it that says what it does. */
+label.choice.explained {
+  align-items: flex-start;
+  margin: var(--space-2) 0 0;
+}
+
+label.choice.explained input {
+  flex: none;
+  margin-top: 3px;
+}
+
+label.choice.explained .hint {
+  display: block;
+  margin-top: 2px;
+}
+
+/* What to do with a task sits at the end of its row, no taller than the row. */
+th.do,
+td.do {
+  width: 150px;
+}
+
+td.do select {
+  width: 126px;
+  height: 28px;
+  margin: -4px 0;
+  padding: 0 6px;
+  font-size: 13px;
 }
 
 /* What else becomes of the task above, on its other dates. */

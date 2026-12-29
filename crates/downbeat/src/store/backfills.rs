@@ -1,6 +1,7 @@
 //! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
 
 use crate::backfill::Tally;
+use crate::backfill::choices::Choices;
 #[cfg(doc)]
 use crate::backfill::leaves_not_done;
 use crate::reasons;
@@ -28,6 +29,8 @@ pub(crate) struct BackfillRow {
     pub(crate) reached: Date,
     pub(crate) current_chain_id: Option<Uuid>,
     pub(crate) continue_on_failure: bool,
+    #[sqlx(flatten)]
+    pub(crate) choices: Choices,
     pub(crate) state: BackfillState,
     pub(crate) reason: Option<String>,
     pub(crate) created_by: String,
@@ -43,10 +46,11 @@ pub(crate) struct NewBackfill<'a> {
     pub(crate) from: Date,
     pub(crate) to: Date,
     pub(crate) continue_on_failure: bool,
+    pub(crate) choices: &'a Choices,
     pub(crate) by: &'a str,
 }
 
-/// The ids of running backfills whose task (and schedule, when named) this build knows and that
+/// The ids of running backfills whose tasks (and schedule, when named) this build knows and that
 /// are ready for attention: either no chain has started yet, their current chain has finished, or
 /// every unfinished run in their current chain is queued as `waiting_for_task` (and may be stuck).
 /// Active backfills whose chain is still running normal work are skipped in Postgres, avoiding N+1
@@ -61,6 +65,7 @@ pub(crate) async fn running_ready(
           WHERE b.state = 'running'
             AND b.task_name = ANY($1)
             AND (b.schedule IS NULL OR b.schedule = ANY($2))
+            AND b.run_first <@ $1
             AND (
                 b.current_chain_id IS NULL
                 OR NOT EXISTS (
@@ -83,7 +88,7 @@ pub(crate) async fn running_ready(
 /// poll, so one that waited this long has no build left to drive it.
 pub(crate) const UNKNOWN_GIVEN_UP_AFTER: std::time::Duration = std::time::Duration::from_hours(24);
 
-/// Fails, with `reason`, each running backfill whose task (or schedule, when named) is not among
+/// Fails, with `reason`, each running backfill with a task (or schedule, when named) not among
 /// these, created over [`UNKNOWN_GIVEN_UP_AFTER`] ago, whose current date's chain has no queued or
 /// running run and no run that ended within that time: nothing could have moved it since. One
 /// another server holds is passed over. Returns those it failed.
@@ -98,7 +103,7 @@ pub(crate) async fn fail_unknown_and_stalled(
           WHERE backfill_id IN (
               SELECT b.backfill_id FROM downbeat.backfill b
                WHERE b.state = 'running'
-                 AND NOT (b.task_name = ANY($1) AND (b.schedule IS NULL OR b.schedule = ANY($2)))
+                 AND NOT (b.task_name = ANY($1) AND (b.schedule IS NULL OR b.schedule = ANY($2)) AND b.run_first <@ $1)
                  AND b.created_at < now() - $4
                  AND NOT EXISTS (SELECT 1 FROM downbeat.run r
                                   WHERE r.chain_id = b.current_chain_id
@@ -225,19 +230,19 @@ pub(crate) async fn unfinished_in_own_chain(
     .await
 }
 
-/// The `for_date` of the first run in `chain_id`, used when `backfill.reached == Date::MAX` to
-/// distinguish a finished `Date::MAX` date from a finished `Date::MAX - 1` date without a schema
-/// column.
-pub(crate) async fn chain_for_date(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<Date>> {
-    let date: Option<jiff_sqlx::Date> =
-        sqlx::query_scalar("SELECT for_date FROM downbeat.run WHERE chain_id = $1 ORDER BY created_at LIMIT 1")
-            .bind(chain_id)
-            .fetch_optional(connection)
-            .await?;
-    Ok(date.map(jiff_sqlx::Date::to_jiff))
+/// The task a chain began with and the date its runs are for, or `None` once it is pruned.
+pub(crate) async fn chain_begun(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<(String, Date)>> {
+    let begun: Option<(String, jiff_sqlx::Date)> = sqlx::query_as(
+        "SELECT c.first_task, r.for_date FROM downbeat.chain c JOIN downbeat.run r ON r.chain_id = c.chain_id
+          WHERE c.chain_id = $1 LIMIT 1",
+    )
+    .bind(chain_id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(begun.map(|(first_task, date)| (first_task, date.to_jiff())))
 }
 
-/// Records the chain of the date a backfill has just started, and the date after it.
+/// Records the chain a backfill has just started, and the date after the one it is for.
 pub(crate) async fn started_date(
     connection: &mut PgConnection,
     backfill_id: i64,
@@ -272,8 +277,9 @@ pub(crate) async fn finish(
 /// Creates a backfill, starting at its first date; returns its id.
 pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill<'_>) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO downbeat.backfill (task_name, schedule, input, from_date, to_date, reached, continue_on_failure, created_by)
-         VALUES ($1, $2, $3, $4, $5, $4, $6, $7) RETURNING backfill_id",
+        "INSERT INTO downbeat.backfill (task_name, schedule, input, from_date, to_date, reached, continue_on_failure,
+                                        created_by, run_first, ignore_conditions_of, leave_out)
+         VALUES ($1, $2, $3, $4, $5, $4, $6, $7, $8, $9, $10) RETURNING backfill_id",
     )
     .bind(backfill.task)
     .bind(backfill.schedule)
@@ -282,6 +288,9 @@ pub(crate) async fn create(connection: &mut PgConnection, backfill: &NewBackfill
     .bind(backfill.to.to_sqlx())
     .bind(backfill.continue_on_failure)
     .bind(backfill.by)
+    .bind(&backfill.choices.run_first)
+    .bind(&backfill.choices.ignore_conditions_of)
+    .bind(&backfill.choices.leave_out)
     .fetch_one(connection)
     .await
 }

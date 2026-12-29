@@ -94,8 +94,12 @@ time, oldest first. Start one from the task's page in the console or with `backf
 
 - **Preview it first.** The preview says what every task of the chain would do on each date, by the
   rules its runs go by: run, be skipped, or be blocked by a task that has no success on record and
-  that nothing in the backfill runs. What only a run's output can settle it says "may". It looks at
+  that the backfill would not run. What only a run's output can settle it says "may". It looks at
   the first 366 dates.
+- **Choose what a blocked task does**, for each task: run what it lacks first on each date it is
+  missing (`run_first`), run it without its conditions (`ignore_conditions_of`), or leave it out with
+  what follows it (`leave_out`). The console asks before it offers to start. Start a backfill that
+  uses these once every server and worker runs a version that knows them.
 - A date is **done** unless one of its runs failed, expired, was cancelled, or was skipped because
   something it needs or waits for is missing (`need_not_met`). Any other skip means there was nothing
   to do.

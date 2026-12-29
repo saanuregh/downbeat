@@ -81,7 +81,7 @@ impl Engine {
         let mut transaction = pool.begin().await?;
         let Some(chain) = ending::lock_chain(&mut transaction, chain_id).await? else { return Ok(false) };
         let ended =
-            ending::end_locked(&mut transaction, &self.registry, &task_name, run_id, fence, &ending, chain).await?;
+            ending::end_locked(&mut transaction, &self.registry, &task_name, run_id, fence, &ending, &chain).await?;
         between().await;
         transaction.commit().await?;
         Ok(ended.is_some())

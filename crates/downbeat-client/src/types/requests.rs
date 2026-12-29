@@ -160,14 +160,36 @@ pub struct BackfillRequest {
     /// `schedule` supplies it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
+    /// Other tasks to run on each date before the task, in this order, where they have not succeeded
+    /// for the date: what a task of the backfill needs or waits for. Each takes no input, or its first
+    /// schedule's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_first: Vec<String>,
+    /// Tasks of the backfill whose runs check none of their conditions. The task's own `dates` rule
+    /// still decides which dates the backfill has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_conditions_of: Vec<String>,
+    /// Tasks not to run, nor what only they lead to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leave_out: Vec<String>,
 }
 
 impl BackfillRequest {
     /// A backfill of a task over `from` to `to`, both included, that stops at the first
-    /// failure. A task that takes an input needs [`BackfillRequest::input`] or
+    /// date that is not done. A task that takes an input needs [`BackfillRequest::input`] or
     /// [`BackfillRequest::schedule`].
     pub fn new(task: impl Into<String>, from: Date, to: Date) -> Self {
-        BackfillRequest { task: task.into(), schedule: None, from, to, continue_on_failure: false, input: None }
+        BackfillRequest {
+            task: task.into(),
+            schedule: None,
+            from,
+            to,
+            continue_on_failure: false,
+            input: None,
+            run_first: Vec::new(),
+            ignore_conditions_of: Vec::new(),
+            leave_out: Vec::new(),
+        }
     }
 
     /// Which of the task's schedules supplies the input, when [`BackfillRequest::input`] is not
@@ -185,10 +207,32 @@ impl BackfillRequest {
         self
     }
 
-    /// Go on to the next date after a failure.
+    /// Go on past a date that is not done.
     #[must_use]
     pub fn continue_on_failure(mut self) -> Self {
         self.continue_on_failure = true;
+        self
+    }
+
+    /// Run this other task too on each date, before the backfill's task and after those given before
+    /// it, where it has not succeeded for the date.
+    #[must_use]
+    pub fn run_first(mut self, task: impl Into<String>) -> Self {
+        self.run_first.push(task.into());
+        self
+    }
+
+    /// Check none of this task's conditions.
+    #[must_use]
+    pub fn ignore_conditions_of(mut self, task: impl Into<String>) -> Self {
+        self.ignore_conditions_of.push(task.into());
+        self
+    }
+
+    /// Do not run this task, nor what only it leads to.
+    #[must_use]
+    pub fn leave_out(mut self, task: impl Into<String>) -> Self {
+        self.leave_out.push(task.into());
         self
     }
 }
@@ -221,6 +265,13 @@ mod tests {
         assert_eq!(
             sent(&BackfillRequest::new("dated", date, date).continue_on_failure()),
             json!({ "task": "dated", "from": "2030-01-07", "to": "2030-01-07", "continue_on_failure": true })
+        );
+        assert_eq!(
+            sent(&BackfillRequest::new("dated", date, date).run_first("a").ignore_conditions_of("b").leave_out("c")),
+            json!({
+                "task": "dated", "from": "2030-01-07", "to": "2030-01-07",
+                "run_first": ["a"], "ignore_conditions_of": ["b"], "leave_out": ["c"]
+            })
         );
         assert_eq!(sent(&StartRequest::new(json!(1)).for_date(date)), json!({ "input": 1, "for_date": "2030-01-07" }));
         assert_eq!(

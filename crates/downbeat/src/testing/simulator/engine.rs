@@ -356,7 +356,9 @@ impl Simulator {
         let (chain_id, parents) = match new.place {
             Place::Chain { chain_id, parents } => (chain_id, parents),
             Place::NewChain { backfill_id, .. } => {
-                let chain = ChainState { backfill_id, ignore_conditions: new.ignore_conditions, cancelled: false };
+                // As the engine, whose backfills name each task whose runs ignore conditions.
+                let ignore_conditions = new.ignore_conditions && backfill_id.is_none();
+                let chain = ChainState { backfill_id, ignore_conditions, cancelled: false };
                 let id = self.next_uuid();
                 self.chains.insert(id, chain);
                 (id, Vec::new())
