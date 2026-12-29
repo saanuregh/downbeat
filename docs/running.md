@@ -92,6 +92,10 @@ console variables only to `server`.
 A backfill runs a task, and what follows it, for each of the task's dates in a range: one date at a
 time, oldest first. Start one from the task's page in the console or with `backfills.start`.
 
+- **Preview it first.** The preview says what every task of the chain would do on each date, by the
+  rules its runs go by: run, be skipped, or be blocked by a task that has no success on record and
+  that nothing in the backfill runs. What only a run's output can settle it says "may". It looks at
+  the first 366 dates.
 - A date is **done** unless one of its runs failed, expired, was cancelled, or was skipped because
   something it needs or waits for is missing (`need_not_met`). Any other skip means there was nothing
   to do.

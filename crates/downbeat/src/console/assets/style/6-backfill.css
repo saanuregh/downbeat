@@ -1,0 +1,38 @@
+/* Backfills: the preview's plan. */
+
+/* The notice leads the page, as wide as the plan under it. */
+.panel.plan-notice {
+  max-width: none;
+  padding: var(--space-4) var(--space-5);
+}
+
+.plan-notice > p {
+  color: var(--text-2);
+  margin: var(--space-1) 0 0;
+}
+
+.plan-notice > p.lead {
+  color: var(--text);
+  font-weight: 500;
+  margin-top: 0;
+}
+
+.plan-notice > p + p.lead {
+  margin-top: var(--space-3);
+}
+
+/* What else becomes of the task above, on its other dates. */
+tr:has(+ .continued) > td {
+  border-bottom: 0;
+}
+
+.continued > td {
+  padding-top: 0;
+}
+
+/* A task in the plan, under the one it follows. */
+.step.depth-1 { padding-left: 20px; }
+.step.depth-2 { padding-left: 40px; }
+.step.depth-3 { padding-left: 60px; }
+.step.depth-4 { padding-left: 80px; }
+.step.depth-5 { padding-left: 100px; }

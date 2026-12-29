@@ -12,7 +12,7 @@ use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{Rpc, fresh_keyed_rpc, fresh_local_rpc, input, refusal};
-use support::{SOON, finished, snapshot, sql};
+use support::{SOON, eventually, finished, snapshot, sql};
 
 type Refusal = (Code, Option<ErrorCode>);
 
@@ -139,4 +139,39 @@ async fn an_override_of_a_schedule_named_twice_looks_at_it_once() {
     let request = OverrideRequest::new(["report", "report"], downbeat::date!("2030-01-07"), "holiday");
     let (_, preview) = previewed(&rpc, methods::OverridesAdd { request }).await;
     assert_eq!(preview.effects, ["report will not run on 2030-01-07, 2 times."]);
+}
+
+#[tokio::test]
+async fn a_backfills_preview_goes_by_what_has_run() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let (monday, tuesday) = (downbeat::date!("2030-01-07"), downbeat::date!("2030-01-08"));
+    let keyed = json!({ "key": "a", "value": "1", "fail": false });
+    let parent = rpc.start_task_with("keyed_parent", input(keyed.clone()).for_date(monday)).await.run_id();
+    assert_eq!(finished(&database.pool, parent, SOON).await.status, "succeeded");
+    let followed =
+        "SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE task_name = 'changed_per_key' AND status = 'succeeded')";
+    eventually(&database.pool, followed, SOON).await;
+    let said = async |request| rpc.preview(methods::BackfillsStart { request }).await.effects;
+
+    assert_eq!(
+        said(BackfillRequest::new("keyed_parent", monday, tuesday).input(keyed)).await[1..],
+        [
+            "changed_per_key may run on 1 of 2 dates: only where keyed_parent hands over something new, as it has \
+             succeeded before.",
+            "changed_per_key would run on 1 of 2 dates.",
+        ]
+    );
+
+    let needs = BackfillRequest::new("needs_recent_note", monday, monday);
+    assert_eq!(
+        said(needs.clone()).await[1..],
+        [
+            "needs_recent_note would be blocked on its one date: it needs notes_dated done within 1m, which it is not \
+             now.",
+            "It would stop at 2030-01-07, the first date that is not done.",
+        ]
+    );
+    let note = rpc.start_task("notes_dated", ()).await.run_id();
+    assert_eq!(finished(&database.pool, note, SOON).await.status, "succeeded");
+    assert_eq!(said(needs).await.len(), 1, "the need holds now");
 }

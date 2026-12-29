@@ -365,10 +365,9 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
     assert_eq!(missing.texts("field-error"), ["Required."], "the last date");
 
     let preview = console.preview("/tasks/dated/backfill", &range).await;
-    assert_eq!(
-        effects(&preview),
-        format!("Would run dated for each of its dates from {from} to {to}, one date at a time.")
-    );
+    assert_eq!(preview.text("subtitle"), Some(format!("{from} to {to} · 5 dates · times in UTC")));
+    assert_eq!(preview.texts("verdict"), ["5 run", "5 run"], "dated, and notes_dated after it");
+    assert!(preview.text("not-done").is_none(), "nothing leaves a date not done");
     let backfills = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downbeat.backfill").fetch_one(&database.pool);
     assert_eq!(backfills().await.unwrap(), 0, "a preview starts nothing");
 

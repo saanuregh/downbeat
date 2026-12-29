@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use crate::rpc::types::{BackfillState, SkippedBecause, StartedBy};
 use jiff::civil::Date;
-use serde_json::Value;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::backfill::input_of;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::audit::{self, StoredEvent};
@@ -291,19 +291,9 @@ fn next_date(registry: &Registry, backfill: &BackfillRow) -> Result<Option<(Date
     if let Some(reason) = task.off() {
         return Err(reasons::off(name, reason));
     }
-    let schedule = match &backfill.schedule {
-        Some(schedule) => {
-            Some(registry.schedules.get(schedule).ok_or_else(|| format!("schedule {schedule} is not in this build"))?)
-        }
-        None => None,
-    };
-    // The backfill's own input, else its schedule's; a schedule's rule is not asked, since a person
-    // chose the dates and the task's own dates rule decides which of them run.
-    let input = match (&backfill.input, schedule) {
-        (Some(input), _) => input.clone(),
-        (None, Some(schedule)) => schedule.input.clone(),
-        (None, None) => Value::Null,
-    };
+    // A schedule's rule is not asked, since a person chose the dates and the task's own dates rule
+    // decides which of them run.
+    let input = input_of(registry, backfill.input.as_ref(), backfill.schedule.as_deref())?;
     let mut date = backfill.reached;
     while date <= backfill.to_date {
         // A date the task's `dates` rule turns off is passed over; dated overrides of its schedules

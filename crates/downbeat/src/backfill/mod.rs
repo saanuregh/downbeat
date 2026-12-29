@@ -7,10 +7,28 @@
 //! do. A date that is not done stops the backfill unless it continues on failure, and a backfill
 //! ends `done` only when every date it went through is done.
 
+pub(crate) mod plan;
+
+use serde_json::Value;
+
 use crate::reasons;
+use crate::registry::Registry;
 use crate::rpc::types::BackfillState;
 #[cfg(any(doc, feature = "testing"))]
 use crate::rpc::types::{RunStatus, SkippedBecause};
+
+/// The input every date's run of a backfill takes: its own, else the one its schedule supplies, else none.
+pub(crate) fn input_of(registry: &Registry, own: Option<&Value>, schedule: Option<&str>) -> Result<Value, String> {
+    match (own, schedule) {
+        (Some(input), _) => Ok(input.clone()),
+        (None, Some(name)) => {
+            let schedule =
+                registry.schedules.get(name).ok_or_else(|| format!("schedule {name} is not in this build"))?;
+            Ok(schedule.input.clone())
+        }
+        (None, None) => Ok(Value::Null),
+    }
+}
 
 /// Whether a task whose latest run for a date ended so leaves the date not done.
 /// `store::backfills`' `not_done!` is the same rule in SQL; change them together.

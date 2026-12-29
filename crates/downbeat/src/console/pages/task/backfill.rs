@@ -1,9 +1,11 @@
 //! Backfilling a dated task: `GET /tasks/{name}/backfill` asks for the first and last date, the
 //! input every date's run takes (filled from the first schedule's input now), and whether to go on
-//! past a failed date. It posts to `POST /tasks/{name}/backfill`, which shows the form again with
-//! each field's error or why the backfill was refused, or the preview, then starts the backfill on
-//! confirm and goes back to the task's page. `POST /tasks/{name}/backfills/{id}/cancel` previews and,
-//! confirmed, cancels a running one.
+//! past a date that is not done. It posts to `POST /tasks/{name}/backfill`, which shows the form again
+//! with each field's error or why the backfill was refused, or the preview ([`preview`]), then starts
+//! the backfill on confirm and goes back to the task's page.
+//! `POST /tasks/{name}/backfills/{id}/cancel` previews and, confirmed, cancels a running one.
+
+mod preview;
 
 use std::sync::Arc;
 
@@ -17,13 +19,13 @@ use serde_json::Value;
 use super::start::check;
 use super::task_path;
 use crate::console::components::{csrf_field, error_id, field_error, heading};
-use crate::console::forms::action::{Action, Note, Tone, act_or_form, confirm_then_act, refusal};
+use crate::console::forms::action::{Action, Note, Tone, confirm_then_act, confirmed, goes_back, refusal, refused};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, start_backfill};
-use crate::operations::schedules;
+use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, plan_backfill, start_backfill};
+use crate::operations::{Mode, schedules};
 use crate::registry::RegisteredTask;
 use crate::rpc::types::BackfillRequest;
 
@@ -115,28 +117,27 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
         }
     };
     let actor = page.session().actor();
-    let title = format!("Backfill {name}?");
-    let action = Action {
-        title: &title,
-        subtitle: None,
-        confirm: "Start the backfill",
-        tone: Tone::Primary,
-        note: Note::Absent,
+    let shown = if goes_back(&fields) {
+        Ok(None)
+    } else if confirmed(&fields) {
+        match start_backfill(ops, &actor, Mode::Apply, request).await {
+            Ok(_) => return Ok(Page::see_other(&task_path(&name))),
+            Err(error) => Err(error),
+        }
+    } else {
+        plan_backfill(ops, &actor, &request).await.map(|plan| Some(preview::plan_page(&page, &request, &plan, &fields)))
     };
-    let refill = |status, refused: Option<String>| {
-        let form = form.refilled(&fields);
-        let shown = backfill_page(&page, found, &form, &FieldErrors::default(), &range, None, refused.as_deref());
-        std::future::ready(page.render(status, shown))
+    let (status, message) = match shown {
+        Ok(Some(preview)) => return Ok(page.titled(format!("Backfill {name}?")).render(StatusCode::OK, preview)),
+        Ok(None) => (StatusCode::OK, None),
+        Err(error) => {
+            let (status, message) = refused(&error);
+            (status, Some(message))
+        }
     };
-    Ok(act_or_form(
-        &page,
-        &action,
-        &fields,
-        move |mode| async move { start_backfill(ops, &actor, mode, request).await },
-        |_| task_path(&name),
-        refill,
-    )
-    .await)
+    let form = form.refilled(&fields);
+    let shown = backfill_page(&page, found, &form, &FieldErrors::default(), &range, None, message.as_deref());
+    Ok(page.render(status, shown))
 }
 
 /// Says what cancelling the backfill does, then on confirm cancels it.
@@ -181,7 +182,7 @@ fn backfill_page(
             (csrf_field(page.session()))
             p.muted {
                 "Runs the task once for each of its dates in the range, one date at a time, oldest first, \
-                 stopping at the first failure unless told to go on."
+                 stopping at the first date that is not done unless told to go on."
                 @if let Some(passed_over) = passed_over {
                     (passed_over)
                 }
@@ -216,8 +217,8 @@ fn backfill_page(
             (check(
                 CONTINUE_ON_FAILURE,
                 range.continue_on_failure,
-                "Continue past a failed date",
-                "Otherwise the backfill stops at the first date that fails.",
+                "Go on past a date that is not done",
+                "Otherwise the backfill stops there, so one problem does not repeat on every date.",
             ))
             div.actions {
                 button.primary data-test="preview" { "Preview" }

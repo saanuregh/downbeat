@@ -389,6 +389,24 @@ async fn a_backfill_stops_at_a_date_a_wait_leaves_not_done() {
     assert_eq!(finished(pool, awaited, SOON).await.status, "succeeded");
 
     let request = BackfillRequest::new("starts_two_waiters", first, third);
+    let preview: Preview = rpc.preview(methods::BackfillsStart { request: request.clone() }).await;
+    let blocked = "on 2 of 3 dates: it waits for awaited_by_a_waiter, which has no success on record, and nothing in \
+                   this backfill runs it.";
+    assert_eq!(
+        preview.effects[..6],
+        [
+            format!(
+                "Would run starts_two_waiters for each of its 3 dates from {first} to {third}, one date at a time, \
+                 oldest first."
+            ),
+            "first_chained_waiter would run on 1 of 3 dates.".to_owned(),
+            format!("first_chained_waiter would be blocked {blocked}"),
+            "second_chained_waiter would run on 1 of 3 dates.".to_owned(),
+            format!("second_chained_waiter would be blocked {blocked}"),
+            format!("It would stop at {second}, the first date that is not done."),
+        ],
+        "as it then comes out"
+    );
     let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'failed' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;

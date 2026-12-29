@@ -1,17 +1,23 @@
-//! Backfills: a dated task run for each of its dates in a range. The list, starting one and
+//! Backfills: a dated task run for each of its dates in a range. The list, previewing, starting and
 //! cancelling one.
+
+use std::sync::Arc;
 
 use jiff::civil::Date;
 
 use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, PageRequest};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, page_of, page_size, task};
+use crate::backfill::input_of;
+use crate::backfill::plan::{Chain, DATES_LOOKED_AT, Facts, Plan, Wanted, plan};
+use crate::conditions::SameInput;
 use crate::reasons;
-use crate::registry::RegisteredTask;
+use crate::registry::{RegisteredTask, Registry};
 use crate::store::backfills::{self, BackfillRow, NewBackfill};
 use crate::store::ending::lock_chain;
-use crate::store::{audit, cancel};
+use crate::store::{audit, cancel, history};
+use crate::task::Turn;
 
 /// The longest range one backfill covers, in days.
 const MAX_DAYS: i32 = 3660;
@@ -95,6 +101,110 @@ pub(crate) fn refuse(
     Ok(())
 }
 
+/// The input a backfill request gives, as it is stored, once the whole request is known to be good.
+fn checked_input(ops: &Operations, request: &BackfillRequest) -> Result<Option<Value>, Error> {
+    let found = task(&ops.registry, &request.task)?;
+    super::refuse_off(found)?;
+    refuse(found, request.schedule.as_deref(), request.input.is_some(), request.from, request.to)
+        .map_err(Error::BadRequest)?;
+    let Some(input) = request.input.clone() else { return Ok(None) };
+    let keyed = found
+        .spec
+        .keyed(input, true)
+        .map_err(|error| Error::BadInput(format!("the input does not match {}'s input type: {error}", request.task)))?;
+    Ok(Some(keyed.input))
+}
+
+fn new_backfill<'a>(request: &'a BackfillRequest, input: Option<&'a Value>, by: &'a str) -> NewBackfill<'a> {
+    NewBackfill {
+        task: &request.task,
+        schedule: request.schedule.as_deref(),
+        input,
+        from: request.from,
+        to: request.to,
+        continue_on_failure: request.continue_on_failure,
+        by,
+    }
+}
+
+/// A request sent twice starts one backfill: the second is refused while the first runs.
+fn already_running(BackfillRequest { task, from, to, .. }: &BackfillRequest) -> Error {
+    Error::Conflict(format!("the same backfill of {task} from {from} to {to} is already running"))
+}
+
+/// What a backfill would do on each date, or why it would be refused. It changes nothing.
+pub(crate) async fn plan_backfill(ops: &Operations, actor: &Actor, request: &BackfillRequest) -> Result<Plan, Error> {
+    let input = checked_input(ops, request)?;
+    let same = new_backfill(request, input.as_ref(), actor.audit_name());
+    if backfills::running_same(&ops.pool, &same).await?.is_some() {
+        return Err(already_running(request));
+    }
+    let name = task(&ops.registry, &request.task)?.spec.name;
+    let input = input_of(&ops.registry, input.as_ref(), request.schedule.as_deref()).map_err(Error::RuleFailed)?;
+    let (from, to, chain_input) = (request.from, request.to, input.clone());
+    let (dates, wanted) = asking_rules(ops, move |registry| {
+        let Some(found) = registry.task(name) else { return Err(format!("task {name} is not in this build")) };
+        let mut dates = Vec::new();
+        for date in crate::dates::days_through(from, to) {
+            if found.has_date(date, Some(&chain_input))? {
+                dates.push(date);
+            }
+        }
+        Ok((dates, Wanted::of(&Chain::of(registry, found, &chain_input))?))
+    })
+    .await?;
+    let looked_at = &dates[..dates.len().min(DATES_LOOKED_AT)];
+    let facts = read_facts(ops, &wanted, looked_at).await?;
+    let now = crate::store::database_now(&ops.pool).await?;
+    asking_rules(ops, move |registry| {
+        let Some(found) = registry.task(name) else { return Err(format!("task {name} is not in this build")) };
+        plan(registry, &Chain::of(registry, found, &input), &dates, &facts, now)
+    })
+    .await
+}
+
+/// Calls the product's rules many times, on a thread that may block.
+async fn asking_rules<T: Send + 'static>(
+    ops: &Operations,
+    ask: impl FnOnce(&Registry) -> Result<T, String> + Send + 'static,
+) -> Result<T, Error> {
+    let registry = Arc::clone(&ops.registry);
+    match tokio::task::spawn_blocking(move || ask(&registry)).await {
+        Ok(answer) => answer.map_err(Error::RuleFailed),
+        Err(join) => Err(Error::RuleFailed(join.to_string())),
+    }
+}
+
+async fn read_facts(ops: &Operations, wanted: &Wanted, dates: &[Date]) -> Result<Facts, Error> {
+    let mut facts = Facts::default();
+    let Some(&first) = dates.first() else { return Ok(facts) };
+    if !wanted.on_dates.is_empty() {
+        for (task, date, done) in history::stands_on_dates(&ops.pool, &wanted.on_dates, dates).await? {
+            if let Some(&task) = wanted.on_dates.iter().find(|name| **name == task) {
+                if done {
+                    facts.done.insert((task, date))
+                } else {
+                    facts.under_way.insert((task, date))
+                };
+            }
+        }
+    }
+    for &(task, within) in &wanted.within {
+        if history::succeeded_within(&ops.pool, task, within).await? {
+            facts.within.insert((task, within));
+        }
+    }
+    for (task, same) in &wanted.newest {
+        let by_turn =
+            ops.registry.task(task).is_some_and(|task| matches!(task.spec.limits.turn, Turn::OneAtATimePer(_)));
+        let input = if by_turn { SameInput::Turn(same) } else { SameInput::Hash(same) };
+        if let Some(newest) = history::newest_success_after(&ops.pool, task, first, input).await? {
+            facts.newest.insert((*task, same.clone()), newest);
+        }
+    }
+    Ok(facts)
+}
+
 /// Starts a backfill of a task over a date range. Applied, it answers the backfill's id.
 pub(crate) async fn start_backfill(
     ops: &Operations,
@@ -102,53 +212,19 @@ pub(crate) async fn start_backfill(
     mode: Mode,
     request: BackfillRequest,
 ) -> Result<Acted, Error> {
-    let found = task(&ops.registry, &request.task)?;
-    super::refuse_off(found)?;
     let name = &request.task;
-    refuse(found, request.schedule.as_deref(), request.input.is_some(), request.from, request.to)
-        .map_err(Error::BadRequest)?;
-    let input = match &request.input {
-        Some(input) => Some(
-            found
-                .spec
-                .keyed(input.clone(), true)
-                .map_err(|error| Error::BadInput(format!("the input does not match {name}'s input type: {error}")))?
-                .input,
-        ),
-        None => None,
-    };
-    let by = actor.audit_name();
-    let backfill = NewBackfill {
-        task: name,
-        schedule: request.schedule.as_deref(),
-        input: input.as_ref(),
-        from: request.from,
-        to: request.to,
-        continue_on_failure: request.continue_on_failure,
-        by,
-    };
-    // A request sent twice starts one backfill: the second is refused while the first runs.
-    let already_running = || {
-        Error::Conflict(format!(
-            "the same backfill of {name} from {} to {} is already running",
-            request.from, request.to
-        ))
-    };
     if mode == Mode::Preview {
-        if backfills::running_same(&ops.pool, &backfill).await?.is_some() {
-            return Err(already_running());
-        }
-        return Ok(Acted::preview(
-            vec![format!(
-                "Would run {name} for each of its dates from {} to {}, one date at a time.",
-                request.from, request.to
-            )],
-            Vec::new(),
-        ));
+        let plan = plan_backfill(ops, actor, &request).await?;
+        let range = (request.from, request.to);
+        let effects = reasons::would_backfill(name, range, &plan, request.continue_on_failure);
+        return Ok(Acted::preview(effects, Vec::new()));
     }
+    let input = checked_input(ops, &request)?;
+    let by = actor.audit_name();
+    let backfill = new_backfill(&request, input.as_ref(), by);
     let mut transaction = ops.pool.begin().await?;
     let id = backfills::create(&mut transaction, &backfill).await.map_err(|error| match &error {
-        sqlx::Error::Database(database) if database.constraint() == Some("backfill_once") => already_running(),
+        sqlx::Error::Database(database) if database.constraint() == Some("backfill_once") => already_running(&request),
         _ => error.into(),
     })?;
     audit::record(

@@ -13,7 +13,9 @@ use crate::task::Turn;
 use crate::units::format_duration;
 use crate::zone::IanaZone;
 
+mod backfills;
 mod task_waits;
+pub(crate) use backfills::*;
 pub(crate) use task_waits::*;
 
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
@@ -509,45 +511,6 @@ pub(crate) fn marked_succeeded(by: &str, note: &str) -> String {
 /// The first line of a message, for a sentence that must stay one line.
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text).trim_end_matches('.')
-}
-
-/// What left a backfill's date not done: the task's run and how it ended, from the run's own
-/// `reason`, a sentence that begins with its status.
-pub(crate) fn left_not_done(task: &str, reason: &str) -> String {
-    let mut chars = reason.trim_end_matches('.').chars();
-    let ended: String = chars.next().map_or_default(|first| first.to_lowercase().chain(chars).collect());
-    format!("{task} {ended}")
-}
-
-/// `left` is [`left_not_done`].
-pub(crate) fn backfill_stopped_at(date: Date, left: &str) -> String {
-    format!("Stopped at {date}: {left}.")
-}
-
-/// A backfill that went through its `dates` dates, all of them done.
-pub(crate) fn backfill_done(dates: i64) -> String {
-    if dates == 0 { "No date in the range had to run.".to_owned() } else { "Every date is done.".to_owned() }
-}
-
-/// A backfill that went through its `dates` dates, `not_done` of them not done; `first` is what the
-/// first of those stopped at, by [`backfill_stopped_at`]'s words.
-pub(crate) fn backfill_not_done(not_done: i64, dates: i64, first: &str) -> String {
-    let (are, the_first) = if not_done == 1 { ("is", "It") } else { ("are", "The first") };
-    let of = if dates == 1 { "date" } else { "dates" };
-    format!("{not_done} of {dates} {of} {are} not done. {the_first} is {first}.")
-}
-
-pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {
-    format!("Stopped: {error}.")
-}
-
-/// A running backfill of a task or schedule that the servers still running do not have, which
-/// nothing has moved for `for_at_least`.
-pub(crate) fn backfill_not_in_any_build(for_at_least: std::time::Duration) -> String {
-    format!(
-        "Stopped: nothing has moved it for {}, and no running server has its task or schedule.",
-        format_duration(for_at_least)
-    )
 }
 
 #[cfg(test)]

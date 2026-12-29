@@ -181,6 +181,32 @@ pub(crate) async fn unfinished_on_date(
     .await
 }
 
+/// For a backfill's preview: which of `tasks` has a success, not as a dry run, or an unfinished run
+/// for which of `dates`; a pair with neither has no row. Each pair looks its success up alone, through
+/// `run_by_date`: the `LIMIT` keeps Postgres from reading every run of the tasks instead, as it does for
+/// an `EXISTS`. The unfinished runs are few.
+pub(crate) async fn stands_on_dates(
+    pool: &PgPool,
+    tasks: &[&str],
+    dates: &[Date],
+) -> sqlx::Result<Vec<(String, Date, bool)>> {
+    let rows: Vec<(String, jiff_sqlx::Date, bool)> = sqlx::query_as(
+        "SELECT t.name, d.date, true AS done
+           FROM unnest($1::text[]) AS t(name) CROSS JOIN unnest($2::date[]) AS d(date)
+          CROSS JOIN LATERAL (SELECT FROM downbeat.run
+                               WHERE task_name = t.name AND for_date = d.date AND finished_at IS NOT NULL
+                                 AND status = 'succeeded' AND NOT dry_run LIMIT 1) success
+         UNION ALL
+         SELECT DISTINCT task_name, for_date, false FROM downbeat.run
+          WHERE task_name = ANY($1) AND for_date = ANY($2) AND finished_at IS NULL AND NOT dry_run",
+    )
+    .bind(tasks)
+    .bind(super::pg_time::dates(dates))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(task, date, done)| (task, date.to_jiff(), done)).collect())
+}
+
 /// The newest date after `for_date` the task has succeeded for with the `same` input, not as a dry
 /// run, if any.
 pub(crate) async fn newest_success_after(

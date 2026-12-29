@@ -65,6 +65,11 @@ impl From<OptDate> for Option<Date> {
     }
 }
 
+/// Converts a slice of dates for binding as a Postgres `date[]` parameter.
+pub(crate) fn dates(values: &[Date]) -> Vec<jiff_sqlx::Date> {
+    values.iter().copied().map(ToSqlx::to_sqlx).collect()
+}
+
 /// Converts a slice of timestamps for binding as a Postgres `timestamptz[]` parameter.
 pub(crate) fn timestamps(values: &[Timestamp]) -> Vec<jiff_sqlx::Timestamp> {
     values.iter().copied().map(ToSqlx::to_sqlx).collect()
