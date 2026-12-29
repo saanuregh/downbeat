@@ -174,7 +174,7 @@ pub(crate) async fn queued_reasons(
     let asked = may_hold(rows.iter().filter(|row| waiting(row)).map(|row| (row.task_name, row.queue)));
     let pauses = active_pauses(pool, &asked).await?;
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, _)| waiting(row)) {
-        *reason = holding(&pauses, row.task_name, row.queue).map(|(_, pause)| {
+        *reason = holding(&pauses, row.task_name, row.queue).next().map(|(_, pause)| {
             (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note))
         });
     }
@@ -268,16 +268,16 @@ pub(crate) async fn why_queued(
     Ok(rows.iter().zip(reasons).filter_map(|(row, reason)| Some((row.run_id, reason?.1))).collect())
 }
 
-/// The pause that holds a run of `task` on `queue`, among those in force: one of everything first, then its
-/// task's, then its queue's.
+/// The pauses that hold a run of `task` on `queue`, among those in force: of everything, of its task, then of
+/// its queue. Its view names the first.
 fn holding<'a>(
     pauses: &'a HashMap<(PauseKind, String), PauseView>,
-    task: &str,
-    queue: &str,
-) -> Option<(&'a (PauseKind, String), &'a PauseView)> {
+    task: &'a str,
+    queue: &'a str,
+) -> impl Iterator<Item = (&'a (PauseKind, String), &'a PauseView)> {
     [(PauseKind::All, PauseKind::EVERYTHING), (PauseKind::Task, task), (PauseKind::Queue, queue)]
         .into_iter()
-        .find_map(|(kind, name)| pauses.get_key_value(&(kind, name.to_owned())))
+        .filter_map(|(kind, name)| pauses.get_key_value(&(kind, name.to_owned())))
 }
 
 /// What a pause of any run of `tasks`, each with its queue, would be under, for [`active_pauses`].
@@ -290,15 +290,17 @@ fn may_hold<'a>(tasks: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(PauseKi
     asked
 }
 
-/// Of these tasks, each with its queue, those whose runs a pause holds now, with the pause; one query.
+/// Of these tasks, each with its queue, those whose runs a pause holds now, with every one that does; one query.
 pub(crate) async fn paused_tasks(
     pool: &PgPool,
     tasks: &[(&'static str, Queue)],
-) -> sqlx::Result<HashMap<&'static str, ActivePause>> {
+) -> sqlx::Result<HashMap<&'static str, Vec<ActivePause>>> {
     let pauses = active_pauses(pool, &may_hold(tasks.iter().map(|(task, queue)| (*task, queue.name())))).await?;
     let held = tasks.iter().filter_map(|(task, queue)| {
-        let ((kind, name), pause) = holding(&pauses, task, queue.name())?;
-        Some((*task, ActivePause { kind: *kind, name: name.clone(), pause: pause.clone() }))
+        let held: Vec<ActivePause> = holding(&pauses, task, queue.name())
+            .map(|((kind, name), pause)| ActivePause { kind: *kind, name: name.clone(), pause: pause.clone() })
+            .collect();
+        (!held.is_empty()).then_some((*task, held))
     });
     Ok(held.collect())
 }

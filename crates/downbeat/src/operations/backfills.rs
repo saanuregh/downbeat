@@ -189,7 +189,7 @@ pub(crate) async fn start_backfill(
     if mode == Mode::Preview {
         let plan = plan_backfill(ops, actor, &request).await?;
         let range = (request.from, request.to);
-        let effects = reasons::would_backfill(name, range, &plan, request.continue_on_failure);
+        let effects = reasons::would_backfill(name, range, &plan, request.continue_on_failure, &ops.registry.zone);
         return Ok(Acted::preview(effects, Vec::new()));
     }
     let checked = checked(ops, &request)?;

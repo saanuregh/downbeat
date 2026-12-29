@@ -65,13 +65,14 @@ fn many_rows(rows: &u32) -> bool {
 struct Case {
     definition: fn() -> Definition,
     done: Vec<&'static str>,
-    pause: Option<Pause>,
+    /// Which nobody lifts.
+    pauses: Vec<Pause>,
     options: StartRequest,
 }
 
 impl Case {
     fn new(definition: fn() -> Definition) -> Case {
-        Case { definition, done: Vec::new(), pause: None, options: StartRequest::default() }
+        Case { definition, done: Vec::new(), pauses: Vec::new(), options: StartRequest::default() }
     }
 
     fn done(mut self, task: &'static str) -> Case {
@@ -108,8 +109,8 @@ impl Case {
         let mut facts = Facts::default();
         facts.done.extend(self.done.iter().filter(|task| wanted.on_dates.contains(task)).map(|task| (*task, DAY)));
         facts.within.extend(wanted.within.iter().filter(|(task, _)| self.done.contains(task)));
-        if let Some(pause) = &self.pause {
-            facts.paused = held_by(pause, &wanted.tasks);
+        facts.paused = held_by(&self.pauses, &wanted.tasks);
+        for pause in &self.pauses {
             sim.pause(pause.clone()).unwrap();
         }
         let due = self.options.wait_until.map_or(sim.now(), |at| at.max(sim.now()));
@@ -137,12 +138,12 @@ impl Case {
             let (soon, later) = (of(&soon), of(&later));
             let quietly = row.expiry.as_ref().is_some_and(|expiry| !expiry.alerts) && !self.options.dry_run;
             let expired = Some((RunStatus::Expired, None, quietly));
-            // Nobody lifts the pause, so what it holds stays queued until it expires; so does a run that waits.
+            // What a pause holds stays queued until it expires; so does a run that waits.
             let queued = soon.is_some_and(|(status, ..)| status == RunStatus::Queued);
-            if self.pause.is_some() {
+            if !self.pauses.is_empty() {
                 let as_planned = match row.verdict.depends_on() {
-                    Some(DependsOn::Paused { made: true, .. }) => queued && later == expired,
-                    Some(DependsOn::Paused { made: false, .. }) => !queued || later == expired,
+                    Some(DependsOn::Paused { surely: true, .. }) => queued && later == expired,
+                    Some(DependsOn::Paused { surely: false, .. }) => !queued || later == expired,
                     _ => !queued || matches!(row.verdict, Verdict::Waits(..)),
                 };
                 assert!(as_planned, "{}: planned {row:?}, was {soon:?}, then {later:?}", row.task);

@@ -139,7 +139,7 @@ impl Preview<'_> {
 fn badge(verdict: &Verdict) -> Html {
     let (tone, word) = match verdict {
         Verdict::Runs => ("ok", "runs"),
-        Verdict::May(DependsOn::Paused { made: true, .. }) => ("wait", "held"),
+        Verdict::May(DependsOn::Paused { surely: true, .. }) => ("wait", "held"),
         Verdict::May(DependsOn::Paused { .. }) => ("wait", "may be held"),
         Verdict::May(_) => ("wait", "may run"),
         Verdict::Waits(None, _) => ("wait", "waits"),

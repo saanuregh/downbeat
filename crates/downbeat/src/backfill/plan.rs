@@ -7,9 +7,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use crate::chain_plan::facts::{Facts, Settled};
-use crate::chain_plan::{DependsOn, Member, Missing, OnDate, Route, Verdict};
+use crate::chain_plan::{Member, Missing, OnDate, Over, Route, Verdict};
 use crate::registry::Registry;
-use crate::rpc::types::ActivePause;
 
 /// The most dates a plan looks at, the first ones: each asks the product's rules of every task.
 pub(crate) const DATES_LOOKED_AT: usize = 366;
@@ -79,11 +78,10 @@ pub(crate) fn plan(
     };
     // The tasks something lacks, each with the first date it does.
     let mut lacked: Vec<(&'static str, Date)> = Vec::new();
-    // A date is done, and the next one started, only once what paused a run of it is over.
-    let mut over: Vec<ActivePause> = Vec::new();
+    // The next date is started only once every run of this one has gone on.
+    let mut over = Over::default();
     for &date in &dates[..looked_at] {
-        let mut on_date = OnDate::new(registry, route, facts, date, now).after(&over);
-        let mut held_by: Vec<ActivePause> = Vec::new();
+        let mut on_date = OnDate::new(registry, route, facts, date, now).with_pauses(over);
         let mut done = true;
         for (index, row) in plan.rows.iter_mut().enumerate() {
             let Some(verdict) = on_date.verdict(index)? else { continue };
@@ -93,15 +91,12 @@ pub(crate) fn plan(
                     lacked.push((other, date));
                 }
             }
-            if let Some(DependsOn::Paused { pause, made: true, .. }) = verdict.depends_on() {
-                held_by.push(pause.clone());
-            }
             match row.verdicts.iter_mut().find(|(known, _)| *known == verdict) {
                 Some((_, count)) => *count += 1,
                 None => row.verdicts.push((verdict, 1)),
             }
         }
-        over.extend(held_by);
+        over = on_date.over_after()?;
         if !done {
             plan.not_done += 1;
             plan.first_not_done.get_or_insert(date);

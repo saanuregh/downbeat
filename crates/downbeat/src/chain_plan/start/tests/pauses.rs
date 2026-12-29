@@ -1,13 +1,16 @@
-//! What a pause of a task, its queue or everything holds of a chain, each case with the same pause in the
-//! simulator, which nobody lifts.
+//! What a pause of a task, its queue or everything holds of a chain. A [`Case`] has the same pauses in the
+//! simulator; [`rows_until`] only plans, for pauses that end by themselves.
+
+use std::collections::HashMap;
 
 use super::*;
-use crate::chain_plan::facts::held_by;
-use crate::reasons::own_run_depends_on;
+use crate::reasons::{held_up, own_run_depends_on};
+use crate::rpc::types::ActivePause;
 use crate::task::Queue;
+use crate::zone::IanaZone;
 
 fn paused(definition: fn() -> Definition, pause: Pause) -> Case {
-    Case { pause: Some(pause), ..Case::new(definition) }
+    Case { pauses: vec![pause], ..Case::new(definition) }
 }
 
 fn task(name: &str) -> Pause {
@@ -105,42 +108,94 @@ async fn a_task_that_may_not_be_reached_may_be_held() {
     assert!(said[0].starts_with("load would be held: "), "{said:?}");
 }
 
-/// The end of a pause and a deadline in one sentence are in one time zone.
-#[test]
-fn the_times_of_a_held_run_are_in_the_product_s_zone() {
-    let definition = Definition::new("Asia/Kolkata").pipeline("zone", |p| {
-        p.task(archive).start_by(tonight);
-    });
-    let registry = Arc::new(Registry::build(definition).unwrap());
+/// The rows of a start of `archive` due at `due`, with these pauses, each until its time.
+fn rows_until(
+    definition: fn() -> Definition,
+    pauses: &[(Pause, Option<&str>)],
+    due: &str,
+) -> (Vec<StartRow>, IanaZone) {
+    let registry = Arc::new(Registry::build(definition()).unwrap());
     let zone = registry.zone.clone();
-    let mut paused = held_by(&task("archive"), &[(archive::NAME, Queue::DEFAULT)]);
-    for by in paused.values_mut() {
-        by.pause.until = Some("2026-12-29T16:00:00Z".parse().unwrap());
-    }
     let options = StartRequest::default();
     let start = StartOf { registry, task: archive::NAME, input: Value::Null, options, schedule: None };
-    let facts = Facts { paused, ..Facts::default() };
-    let own = start.rows(&facts, DAY, "2026-12-29T08:00:00Z".parse().unwrap()).unwrap().remove(0);
+    let tasks = Wanted::of(&start.route().unwrap(), false).unwrap().tasks;
+    let mut held: HashMap<&'static str, Vec<ActivePause>> = HashMap::new();
+    for (pause, until) in pauses {
+        for (task, mut by) in held_by(std::slice::from_ref(pause), &tasks) {
+            by[0].pause.until = until.map(|until| until.parse().unwrap());
+            held.entry(task).or_default().append(&mut by);
+        }
+    }
+    let rows = start.rows(&Facts { paused: held, ..Facts::default() }, DAY, due.parse().unwrap()).unwrap();
+    (rows, zone)
+}
+
+/// The pause of everything is over once the first run goes on, and the task's own is not.
+#[tokio::test]
+async fn a_task_paused_itself_is_held_after_a_pause_of_everything() {
+    let both = Case { pauses: vec![Pause::All, task("load")], ..Case::new(held) };
+    let (own, after) = both.says().await;
+    assert!(own.unwrap().starts_with("Everything is paused by ops "));
+    let own_pause = "load may be held: it is paused by ops until resumed (disk full); its run expires if held for 6h.";
+    assert_eq!(after[..2], [own_pause, "cache may run: follows load."]);
+
+    // Of two that hold one run, the one that lasts longer is named.
+    let until = Some("2026-12-29T14:00:00Z");
+    let (rows, zone) = rows_until(held, &[(Pause::All, until), (task("archive"), None)], "2026-12-29T12:00:00Z");
+    let held = "Would be held: it is paused by ops until resumed (disk full); its run expires if held for 1d.";
+    assert_eq!(own_run_depends_on(&rows[0], DAY, &zone).as_deref(), Some(held));
+}
+
+#[test]
+fn a_pause_is_over_once_one_that_lasts_longer_has_held_a_run_before() {
+    let load_after = |archive_until: Option<&str>, load_until: Option<&str>| {
+        let pauses = [(task("archive"), archive_until), (task("load"), load_until)];
+        let (rows, zone) = rows_until(held, &pauses, "2026-12-29T12:00:00Z");
+        would_follow(&rows[1..], DAY, &zone).remove(0)
+    };
+    let (two, four) = (Some("2026-12-29T14:00:00Z"), Some("2026-12-29T16:00:00Z"));
+    assert_eq!(load_after(four, two), "load may run: follows archive.");
+    for (archive_until, load_until) in [(two, four), (None, two), (two, None), (None, None)] {
+        let said = load_after(archive_until, load_until);
+        assert!(said.starts_with("load may be held: it is paused by ops until "), "{said}");
+    }
+}
+
+/// The end of a pause and a deadline beside it are in one time zone.
+#[test]
+fn the_times_of_a_held_run_are_in_the_product_s_zone() {
+    let definition = || {
+        Definition::new("Asia/Kolkata").pipeline("zone", |p| {
+            p.task(minutes);
+            p.task(archive).start_by(tonight);
+            p.task(other).after(archive).waits_for(minutes.done_on_same_date()).start_by(tonight);
+            p.task(series).after(archive).needs(minutes.done_on_same_date());
+        })
+    };
+    let until = Some("2026-12-29T16:00:00Z");
+    let due = "2026-12-29T08:00:00Z";
+    let (rows, zone) = rows_until(definition, &[(task("archive"), until)], due);
     let held = "Would be held: it is paused by ops until 2026-12-29 21:30 (disk full); its run expires if held until \
                 2026-12-29 20:00 (tonight).";
-    assert_eq!(own_run_depends_on(&own, DAY, &zone).as_deref(), Some(held));
+    assert_eq!(own_run_depends_on(&rows[0], DAY, &zone).as_deref(), Some(held));
+
+    let (rows, _) = rows_until(definition, &[(task("other"), until), (task("series"), until)], due);
+    let ends = "Not while it is paused by ops until 2026-12-29 21:30 (disk full)";
+    for row in &rows[1..] {
+        let (panel, why) = (held_up(row, DAY, &zone).unwrap().why, start_why(row, DAY, &zone).unwrap());
+        assert!(panel.starts_with(ends) && why.starts_with(ends), "{panel}\n{why}");
+    }
 }
 
 #[test]
 fn a_pause_that_is_over_when_the_start_is_due_holds_nothing() {
-    let registry = Arc::new(Registry::build(held()).unwrap());
-    let zone = registry.zone.clone();
-    let start =
-        StartOf { registry, task: archive::NAME, input: Value::Null, options: StartRequest::default(), schedule: None };
-    let mut paused = held_by(&Pause::All, &[(archive::NAME, Queue::DEFAULT)]);
-    let until: Timestamp = "2026-12-29T14:00:00Z".parse().unwrap();
-    for by in paused.values_mut() {
-        by.pause.until = Some(until);
-    }
-    let facts = Facts { paused, ..Facts::default() };
-    let own = |due: &str| start.rows(&facts, DAY, due.parse().unwrap()).unwrap().remove(0);
-    assert_eq!(own("2026-12-29T14:00:00Z").verdict, Verdict::Runs);
+    let until = Some("2026-12-29T14:00:00Z");
+    let own = |due: &str| {
+        let (rows, zone) = rows_until(held, &[(Pause::All, until)], due);
+        (rows[0].verdict.clone(), own_run_depends_on(&rows[0], DAY, &zone))
+    };
+    assert_eq!(own("2026-12-29T14:00:00Z"), (Verdict::Runs, None));
     let held = "Would be held: everything is paused by ops until 2026-12-29 14:00 (disk full); its run expires if \
                 held for 1d.";
-    assert_eq!(own_run_depends_on(&own("2026-12-29T13:59:00Z"), DAY, &zone).as_deref(), Some(held));
+    assert_eq!(own("2026-12-29T13:59:00Z").1.as_deref(), Some(held));
 }

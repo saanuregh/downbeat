@@ -10,7 +10,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::facts::{Facts, Wanted};
-use super::{DependsOn, Member, NotAnswered, OnDate, Route, Verdict, off_thread};
+use super::{DependsOn, Member, NotAnswered, OnDate, Over, Route, Verdict, off_thread};
 use crate::dates::LatestStart;
 use crate::registry::Registry;
 use crate::rpc::types::StartRequest;
@@ -63,7 +63,7 @@ impl StartOf {
     /// The rows for `date`, the started task's first, for a run due at `due`.
     fn rows(&self, facts: &Facts, date: Date, due: Timestamp) -> Result<Vec<StartRow>, String> {
         let route = self.route()?;
-        let mut on_date = OnDate::new(&self.registry, &route, facts, date, due);
+        let mut on_date = OnDate::new(&self.registry, &route, facts, date, due).with_pauses(Over::default());
         let mut rows = Vec::new();
         for (index, member) in route.members.iter().enumerate() {
             let Some(verdict) = on_date.verdict(index)? else { continue };

@@ -20,10 +20,12 @@ use crate::rpc::types::{ActivePause, StartRequest};
 pub(crate) mod facts;
 mod off_thread;
 mod on_date;
+mod pauses;
 pub(crate) mod start;
 
 pub(crate) use off_thread::{NotAnswered, off_thread};
 pub(crate) use on_date::OnDate;
+pub(crate) use pauses::Over;
 
 /// What becomes of one task on one date.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,8 +103,10 @@ pub(crate) enum DependsOn {
     /// A task it needs done within this long: it is now, and may not be by then.
     Lately(&'static str, Duration),
     /// This pause, of the task, its queue or everything, which holds its run before anything is asked of it. A
-    /// run held for the task's `start_within`, `within`, expires. `made` unless a task before it may not run.
-    Paused { pause: ActivePause, within: Duration, made: bool },
+    /// run held for the task's `start_within`, `within`, expires. Not `surely` when a task before it may not run,
+    /// or when what held a run before it may have outlasted the pause. How long the runs before it take is not
+    /// counted.
+    Paused { pause: ActivePause, within: Duration, surely: bool },
     /// The task before it, which may run or not.
     Parent(&'static str),
 }

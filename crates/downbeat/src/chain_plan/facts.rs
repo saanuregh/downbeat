@@ -32,8 +32,8 @@ pub(crate) struct Facts {
     /// The backfill's tasks that need no run for a date, for a backfill of what is missing: their latest run
     /// for it does not leave it not done. Whether one succeeded, or they only had nothing to do.
     pub(crate) settled: HashMap<(&'static str, Date), Settled>,
-    /// The tasks whose runs a pause holds now, for a preview.
-    pub(crate) paused: HashMap<&'static str, ActivePause>,
+    /// The tasks whose runs a pause holds now, each with every pause that does, for a preview.
+    pub(crate) paused: HashMap<&'static str, Vec<ActivePause>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,27 +198,28 @@ fn add<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
-/// Of these tasks, those this pause of the simulator holds, as [`views::paused_tasks`] finds them.
+/// Of these tasks, those that these pauses of the simulator hold, as [`views::paused_tasks`] finds them.
 #[cfg(all(test, feature = "testing"))]
 pub(crate) fn held_by(
-    pause: &crate::testing::Pause,
+    pauses: &[crate::testing::Pause],
     tasks: &[(&'static str, Queue)],
-) -> HashMap<&'static str, ActivePause> {
+) -> HashMap<&'static str, Vec<ActivePause>> {
     use crate::rpc::types::{PauseKind, PauseView};
     use crate::testing::Pause;
 
-    let (kind, name) = match pause {
-        Pause::Task(name) => (PauseKind::Task, name.as_str()),
-        Pause::Queue(name) => (PauseKind::Queue, name.as_str()),
-        Pause::All => (PauseKind::All, PauseKind::EVERYTHING),
-        Pause::Schedule(_) => return HashMap::new(),
+    let by_ops = |kind: PauseKind, name: &str| {
+        let pause = PauseView { paused_by: "ops".to_owned(), note: "disk full".to_owned(), ..PauseView::default() };
+        ActivePause { kind, name: name.to_owned(), pause }
     };
-    let holds = |task: &str, queue: Queue| match kind {
-        PauseKind::Task => task == name,
-        PauseKind::Queue => queue.name() == name,
-        _ => true,
+    let of = |(task, queue): &(&'static str, Queue)| {
+        let asked = [
+            (Pause::All, by_ops(PauseKind::All, PauseKind::EVERYTHING)),
+            (Pause::Task((*task).to_owned()), by_ops(PauseKind::Task, task)),
+            (Pause::Queue(queue.name().to_owned()), by_ops(PauseKind::Queue, queue.name())),
+        ];
+        let held: Vec<ActivePause> =
+            asked.into_iter().filter(|(pause, _)| pauses.contains(pause)).map(|(_, held)| held).collect();
+        (!held.is_empty()).then_some((*task, held))
     };
-    let pause = PauseView { paused_by: "ops".to_owned(), note: "disk full".to_owned(), ..PauseView::default() };
-    let held = tasks.iter().filter(|(task, queue)| holds(task, *queue));
-    held.map(|(task, _)| (*task, ActivePause { kind, name: name.to_owned(), pause: pause.clone() })).collect()
+    tasks.iter().filter_map(of).collect()
 }

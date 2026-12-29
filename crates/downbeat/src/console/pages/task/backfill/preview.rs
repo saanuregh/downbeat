@@ -19,6 +19,7 @@ use crate::pipeline::FactTest;
 use crate::reasons::{self, task_names};
 use crate::registry::RegisteredTask;
 use crate::rpc::types::BackfillRequest;
+use crate::zone::IanaZone;
 
 pub(super) struct Preview<'a> {
     pub(super) page: &'a Page,
@@ -163,7 +164,7 @@ impl Preview<'_> {
                             (reasons::would_become(row, verdict, *count, self.plan.looked_at))
                         }
                         p {
-                            @if let Some(why) = reasons::why(verdict) { (why) "." }
+                            @if let Some(why) = reasons::why(verdict, self.page.zone()) { (why) "." }
                             @if !verdict.missing().is_empty() && let Some(forgotten) = reasons::may_be_forgotten(self.plan) {
                                 " " (whole_dates(&forgotten))
                             }
@@ -234,7 +235,7 @@ impl Preview<'_> {
                         tr.continued[nth > 0] data-test="plan-row" {
                             td.name { @if nth == 0 { (step(row.task, row.depth)) } }
                             td.nowrap { (verdict_badge(verdict, *count)) }
-                            td.text.muted { (table_why(row, verdict)) }
+                            td.text.muted { (table_why(row, verdict, self.page.zone())) }
                             @if chooses {
                                 td.do {
                                     @match control {
@@ -319,13 +320,13 @@ fn answered(task: &str, lacks: &[String], answer: Option<Answer>) -> String {
 }
 
 /// Why, for the table: a blocked task's question says the rest.
-fn table_why(row: &PlanRow, verdict: &Verdict) -> Html {
+fn table_why(row: &PlanRow, verdict: &Verdict, zone: &IanaZone) -> Html {
     html! {
         @match verdict {
             Verdict::Blocked(missing) | Verdict::MayBeBlocked(_, missing) => (reasons::lacks(missing)),
             Verdict::Runs if row.ignores_conditions => "Checks none of its conditions",
             Verdict::Runs if row.runs_first => "First on each date it is missing",
-            _ => @if let Some(why) = reasons::why(verdict) { (whole_dates(&why)) },
+            _ => @if let Some(why) = reasons::why(verdict, zone) { (whole_dates(&why)) },
         }
     }
 }
@@ -334,7 +335,7 @@ fn table_why(row: &PlanRow, verdict: &Verdict) -> Html {
 fn verdict_badge(verdict: &Verdict, count: usize) -> Html {
     let (tone, word) = match verdict {
         Verdict::Runs => ("ok", "run"),
-        Verdict::May(DependsOn::Paused { made: true, .. }) => ("wait", "held"),
+        Verdict::May(DependsOn::Paused { surely: true, .. }) => ("wait", "held"),
         Verdict::May(DependsOn::Paused { .. }) => ("wait", "may be held"),
         Verdict::May(_) => ("wait", "may run"),
         Verdict::Skipped(_) => ("skip", "skipped"),
