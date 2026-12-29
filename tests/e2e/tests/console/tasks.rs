@@ -218,7 +218,7 @@ async fn a_person_starts_a_task_from_its_input_form_and_the_run_names_them() {
 
     let preview = console.preview("/tasks/echo/start", &[("input.text", "hello")]).await;
     assert_eq!(preview.status, 200, "{}", preview.html.html());
-    assert!(effects(&preview).contains("Would create a run of echo on queue default."), "{}", effects(&preview));
+    assert!(preview.text("plan-row").unwrap().contains("A new run on queue default"), "{}", preview.html.html());
     assert!(runs_of(&database.pool, "echo").await.is_empty(), "a preview starts nothing");
 
     let run = console.act("/tasks/echo/start", &[("input.text", "hello")]).await;
@@ -253,7 +253,7 @@ async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error()
     let latest = form.text("latest").expect("the latest date is named");
     assert!(latest.ends_with("missing") && latest.contains("20"), "with how it stands: {latest}");
     let preview = console.preview("/tasks/dated/start", &[("date_choice", "latest"), ("for_date", "2020-01-06")]).await;
-    assert!(!effects(&preview).contains("2020-01-06"), "a date left in the hidden field is not used");
+    assert!(!preview.text("subtitle").unwrap().contains("2020-01-06"), "a date left in the hidden field is not used");
     let empty = console.preview("/tasks/dated/start", &[("date_choice", "another"), ("for_date", "")]).await;
     assert_eq!((empty.status, empty.text("field-error").as_deref()), (422, Some("A date as YYYY-MM-DD.")));
 
@@ -265,7 +265,7 @@ async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error()
 
     let day = a_recent_weekday().to_string();
     let preview = console.preview("/tasks/dated/start", &[("for_date", &day)]).await;
-    assert!(effects(&preview).contains(&format!("Would run dated for {day}.")), "{}", effects(&preview));
+    assert!(preview.text("subtitle").unwrap().starts_with(&format!("for {day} ·")), "{:?}", preview.text("subtitle"));
     assert!(runs_of(&database.pool, "dated").await.is_empty(), "a preview starts nothing");
 }
 
@@ -280,7 +280,9 @@ async fn a_schedule_runs_now_from_the_tasks_page() {
 
     let preview = console.preview(&path, &[]).await;
     assert_eq!(preview.status, 200, "{}", preview.html.html());
-    assert!(effects(&preview).contains("Would create a run of report"), "{}", effects(&preview));
+    assert!(preview.text("plan-row").unwrap().contains("A new run on queue"), "{}", preview.html.html());
+    let notes = preview.text("notes").expect("what the schedule brings");
+    assert!(notes.contains(&format!("from schedule {schedule}")), "{notes}");
     assert!(runs_of(&database.pool, "report").await.is_empty(), "a preview starts nothing");
 
     console.act(&path, &[]).await;

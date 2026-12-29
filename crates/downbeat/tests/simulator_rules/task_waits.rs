@@ -119,6 +119,34 @@ async fn a_run_waits_for_two_tasks_and_names_the_unmet_one() {
 }
 
 #[tokio::test]
+async fn a_waiting_run_says_when_it_expires_whatever_ends_it_first() {
+    let definition = || {
+        Definition::new("UTC").pipeline("quotes", |p| {
+            p.task(insert_north);
+            p.task(clear_quotes)
+                .waits_for(insert_north.done_on_same_date())
+                .start_by(end_of_day)
+                .start_within(2.hours())
+                .schedule(daily_at(time!("19:00")).start_within(30.minutes()));
+        })
+    };
+    let waits = "Waiting for insert_north to succeed for 2026-12-17; it starts when it has";
+    let mut sim = Simulator::stubbed(definition(), at(time!("19:10"))).unwrap();
+    let run = start_clear_quotes(&mut sim, DAY).await;
+    let within = "expires at 21:10 (start_within: 2h)";
+    assert_eq!(sim.run(run).unwrap().reason, format!("{waits}, and {within}."));
+    sim.advance_to(at(time!("21:11"))).await;
+    let expired = sim.run(run).unwrap();
+    assert_eq!(expired.status, RunStatus::Expired);
+    assert_eq!(expired.reason, format!("Expired: due at 19:10, not started by 21:10 ({waits})."), "the time only once");
+
+    // The schedule's own window ends its run sooner than the task's `start_within`.
+    let mut sim = Simulator::stubbed(definition(), at(time!("18:59"))).unwrap();
+    sim.advance_to(at(time!("19:01"))).await;
+    assert_eq!(sim.runs_of(clear_quotes)[0].reason, format!("{waits}, and expires at 19:30."));
+}
+
+#[tokio::test]
 async fn a_wait_never_met_expires_at_its_latest_start() {
     let mut sim = Simulator::stubbed(both_inserts(), at(time!("23:00"))).unwrap();
     let run = start_clear_quotes(&mut sim, DAY).await;

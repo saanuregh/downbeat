@@ -87,6 +87,20 @@ a browser already signed in to the provider is not signed in to the console with
 To keep console secrets out of task code, run `server` and `worker` as separate processes and pass
 console variables only to `server`.
 
+## Starting a task by hand
+
+Start a task from its page in the console, with `tasks.start`, or with `<binary> start <task>`; `--help`
+lists its options.
+
+- **Preview it first.** The preview says what would become of the task and of every task that follows
+  it: run, wait for a task that has not succeeded and until when, be skipped, or expire.
+- **A follower that waits goes on by itself** once what it waits for succeeds for the date, whoever
+  started that. The run's page shows what follows it, and leads to starting what is missing.
+- **`ignore_conditions`** lifts every condition of the task itself. Of the tasks that follow it lifts
+  only the rules about dates and times (`dates`, `not_before`, `start_by`, `finish_by`, `ready_by`):
+  what they need or wait for still counts.
+- To run what a follower lacks first, or to leave a follower out, backfill the one date instead.
+
 ## Backfills
 
 A backfill runs a task, and what follows it, for each of the task's dates in a range: one date at a

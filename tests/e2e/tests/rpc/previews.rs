@@ -12,7 +12,7 @@ use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::*;
 use serde_json::json;
 use support::rpc::{Rpc, fresh_keyed_rpc, fresh_local_rpc, input, refusal};
-use support::{SOON, eventually, finished, snapshot, sql};
+use support::{SOON, date, eventually, finished, snapshot, sql};
 
 type Refusal = (Code, Option<ErrorCode>);
 
@@ -56,6 +56,36 @@ async fn a_mark_as_succeeded_preview_refuses_an_output_that_does_not_fit() {
         request: MarkSucceededRequest::new("fixed by hand").output(json!({ "text": 5 })),
     };
     assert_eq!(both_refusals(&rpc, mark).await, (BAD_INPUT, BAD_INPUT), "(preview, real request)");
+}
+
+#[tokio::test]
+async fn a_start_preview_says_what_becomes_of_every_task_that_follows() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let day = date("2026-01-05");
+    let start = || rpc.start("starts_two_waiters", &()).for_date(day);
+    let effects = start().preview().await.unwrap().effects;
+    let waits = "first_chained_waiter would wait for awaited_by_a_waiter. awaited_by_a_waiter has no success on record \
+                 for 2026-01-05, and nothing is running it. Once it succeeds, first_chained_waiter goes on by itself. \
+                 Otherwise it expires after 1d, with an alert.";
+    assert!(effects.contains(&waits.to_owned()), "{effects:?}");
+    assert_eq!(start().ignore_conditions().preview().await.unwrap().effects.last(), effects.last(), "it still waits");
+
+    let awaited = rpc.start_task_with("awaited_by_a_waiter", input(()).for_date(day)).await.run_id();
+    assert_eq!(finished(&database.pool, awaited, SOON).await.status, "succeeded");
+    let ready = start().preview().await.unwrap().effects;
+    assert_eq!(ready.last().unwrap(), "When it succeeds, first_chained_waiter and second_chained_waiter would run.");
+
+    let needs = async || rpc.start("needs_same_date", &()).for_date(day).preview().await.unwrap().effects;
+    assert!(needs().await.contains(&"Would be skipped: needs dated_parent.".to_owned()));
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    let queued = input(json!({ "text": "a" })).for_date(day).wait_until(later);
+    rpc.start_task_with("dated_parent", queued).await;
+    assert!(needs().await.contains(&"May be skipped: needs dated_parent.".to_owned()), "a run of it is under way");
+
+    let late = rpc.start("leads_to_a_deadline", &()).for_date(day).preview().await.unwrap().effects;
+    let expires = "follows_with_a_deadline would expire: its latest start was 2026-01-05 00:00 (by_its_midnight); it \
+                   alerts.";
+    assert_eq!(late.last().unwrap(), expires);
 }
 
 #[tokio::test]

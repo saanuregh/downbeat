@@ -25,6 +25,7 @@ pub(crate) mod report;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod start;
+pub(crate) mod start_preview;
 pub(crate) mod tasks;
 
 use std::sync::Arc;

@@ -1,9 +1,11 @@
-//! One run: the reason first, then its facts, what it was given and returned, its calls, and
-//! what can be done to it.
+//! One run: the reason first, then what follows it in its chain ([`follows`]), its facts, what it was
+//! given and returned, its calls, and what can be done to it.
 
 pub(super) mod actions;
+pub(super) mod follows;
 mod mark_succeeded;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -20,9 +22,10 @@ use crate::console::components::{
 };
 use crate::console::session::Session;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
+use crate::operations::chains::{self, Awaited};
 use crate::operations::runs;
 use crate::reasons;
-use crate::rpc::types::{QueuedBecause, RunStatus, RunView, StartedBy};
+use crate::rpc::types::{ChainView, QueuedBecause, RunStatus, RunView, StartedBy};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = router.route("/runs/{id}", get(run));
@@ -40,11 +43,13 @@ async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     }
     let id: Uuid = page.parse_path(&raw)?;
     let view = runs::run(page.ops(), id).await.map_err(|error| page.err(error))?;
+    let chain = chains::chain(page.ops(), view.chain_id).await.map_err(|error| page.err(error))?;
+    let awaited = chains::awaited(page.ops(), &chain).await.map_err(|error| page.err(error))?;
     let title = title(&view);
     let page = page.titled(title.as_str());
     page.ok(html! {
         (heading(page.clock(), &title, view.pipeline.as_deref()))
-        (live(page.address(), "run", run_body(&page, &view)))
+        (live(page.address(), "run", run_body(&page, &view, &chain, &awaited)))
     })
 }
 
@@ -53,10 +58,10 @@ pub(super) fn title(view: &RunView) -> String {
     format!("{} · run {} · for {}", view.task, reasons::short(view.run_id), view.for_date)
 }
 
-/// The status card (the status, the reason, the progress and the buttons), then the detail beside
-/// the facts, which a narrow screen moves up under the card. The reason already says why the run
-/// waits, was skipped or failed, so the card adds only what it does not say.
-fn run_body(page: &Page, view: &RunView) -> Html {
+/// The status card (the status, the reason, the progress and the buttons), then what follows the run,
+/// then the detail beside the facts, which a narrow screen moves above the detail. The reason already
+/// says why the run waits, was skipped or failed, so the card adds only what it does not say.
+fn run_body(page: &Page, view: &RunView, chain: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
     let tags: Vec<String> = [
         (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
         view.slow.then(|| "slow".to_owned()),
@@ -69,6 +74,7 @@ fn run_body(page: &Page, view: &RunView) -> Html {
     let facts = facts(view, page.clock());
     let chain_href = format!("/chains/{}", view.chain_id);
     let chain_label = reasons::short(view.chain_id);
+    let waits_for = awaited.get(&view.run_id).map_or(&[][..], Vec::as_slice);
     let pipeline = view.pipeline.clone().map(|name| (format!("/pipelines/{}", path_segment(&name)), name));
     let task_href = format!("/tasks/{}", path_segment(&view.task));
     html! {
@@ -79,12 +85,16 @@ fn run_body(page: &Page, view: &RunView) -> Html {
                     @if !tags.is_empty() { " " span.muted { (tags) } }
                 }
                 p data-test="reason" { (view.reason.as_str()) }
+                @for missing in waits_for.iter().filter(|awaited| awaited.under_way.is_none()) {
+                    p.muted data-test="nothing-running" { (missing.task) " has no run under way for that date." }
+                }
                 @if let Some(progress) = &view.progress {
                     p.muted { "Progress: " span data-test="progress" { (progress.as_str()) } }
                 }
             }
-            (run_actions(page.session(), view))
+            (run_actions(page.session(), view, waits_for))
         }
+        (follows::what_follows(view, chain, awaited))
         div.detail.side-first {
             div.detail-main { (run_detail(page.clock(), view)) }
             aside.detail-side {
@@ -93,6 +103,10 @@ fn run_body(page: &Page, view: &RunView) -> Html {
                     div.fact {
                         div.k { "Chain" }
                         div.v.mono { a href=(chain_href) id="chain-link" data-test="chain-link" { (chain_label) } }
+                    }
+                    div.fact {
+                        div.k { "Follows" }
+                        div.v { (parents(view, chain)) }
                     }
                     @if let Some(backfill) = view.detail.as_ref().and_then(|detail| detail.backfill_id) {
                         div.fact {
@@ -227,28 +241,23 @@ fn run_detail(clock: Clock<'_>, view: &RunView) -> Html {
                 }
             }
         }))
-        @if !detail.parents.is_empty() || !detail.children.is_empty() {
-            h2 { "Parents and children" }
-            p {
-                span.muted { "Parents " }
-                (run_links(&detail.parents, "none: this run began its chain", "parents"))
-                span.muted { " · Children " }
-                (run_links(&detail.children, "none yet", "children"))
-            }
-        }
     }
 }
 
-/// Runs as links on one line, separated by commas, or `empty`.
-fn run_links(links: &[Uuid], empty: &str, test: &str) -> Html {
+/// The tasks whose runs started this one, each a link to its run.
+fn parents(view: &RunView, chain: &ChainView) -> Html {
+    let parents = view.detail.as_ref().map_or(&[][..], |detail| &detail.parents);
+    let task_of = |run_id: Uuid| {
+        chain.nodes.iter().find(|node| node.runs.iter().any(|run| run.run_id == run_id)).map(|node| node.task.as_str())
+    };
     html! {
-        span data-test=(test) {
-            @if links.is_empty() {
-                span.muted { (empty) }
-            }
-            @for (index, linked) in links.iter().enumerate() {
+        span data-test="parents" {
+            @if parents.is_empty() { span.muted { "Began its chain" } }
+            @for (index, parent) in parents.iter().enumerate() {
                 @if index > 0 { ", " }
-                a.mono href=(format!("/runs/{linked}")) id=(format!("{test}-{linked}")) { (reasons::short(*linked)) }
+                a href=(format!("/runs/{parent}")) id=(format!("parents-{parent}")) {
+                    (task_of(*parent).map_or_else(|| reasons::short(*parent), str::to_owned))
+                }
             }
         }
     }
@@ -265,7 +274,7 @@ fn json_box(value: Option<&str>, test: &str) -> Html {
 }
 
 /// The buttons of what can be done to the run now; each posts to its action's preview.
-fn run_actions(session: &Session, view: &RunView) -> Html {
+fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
     let base = format!("/runs/{}", view.run_id);
     let unfinished = view.status.is_unfinished();
     let failed = view.status == RunStatus::Failed;
@@ -287,6 +296,7 @@ fn run_actions(session: &Session, view: &RunView) -> Html {
     html! {
         @if !buttons.is_empty() || failed {
             div.actions {
+                @for awaited in awaited { (follows::way_out(view.run_id, awaited, true)) }
                 @for (href, label, class, action) in buttons {
                     form.inline method="post" action=(href) {
                         (csrf_field(session))

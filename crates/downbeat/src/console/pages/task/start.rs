@@ -8,6 +8,8 @@
 //! `POST /tasks/{name}/schedules/{schedule}/run-now` previews and, confirmed, starts the
 //! schedule's task with the input the schedule gives a run now.
 
+mod preview;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -21,16 +23,20 @@ use jiff::civil::Date;
 use maud::{Html, html};
 use serde::Deserialize;
 
+use self::preview::Preview;
 use super::task_path;
 use crate::console::components::{csrf_field, error_id, field_error, heading, with_query};
-use crate::console::forms::action::{Action, Note, Tone, act, act_or_form, refusal};
+use crate::console::forms::action::{
+    Action, Note, Tone, act, confirmed, goes_back, list_preview, refusal, refused, refused_page,
+};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::start::{Idempotency, start as start_task, start_schedule};
-use crate::operations::{Error, runs, schedules, tasks};
+use crate::operations::start::{Idempotency, plan_start, plan_start_schedule, start as start_task, start_schedule};
+use crate::operations::start_preview::StartPreview;
+use crate::operations::{Acted, Error, Mode, runs, schedules, tasks};
 use crate::rpc::types::{DateState, ScheduleView, StartRequest, TaskView};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -106,6 +112,13 @@ impl Options {
 struct StartQuery {
     /// Fill the input from this schedule's input now.
     schedule: Option<String>,
+    /// Choose this date, where a run that waits for the task leads here.
+    for_date: Option<String>,
+}
+
+/// The start form of `task` with `date` chosen.
+pub(in crate::console::pages) fn start_path_for(task: &str, date: Date) -> String {
+    with_query(&format!("{}/start", task_path(task)), FOR_DATE, Some(&date.to_string()))
 }
 
 /// The start form's heading.
@@ -122,7 +135,7 @@ async fn start_form(
     let ops = page.ops();
     let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
         .map_err(|error| page.err(error))?;
-    let from_schedule = page.query(query)?.schedule;
+    let StartQuery { schedule: from_schedule, for_date } = page.query(query)?;
     let (earlier, filled_from) = match &from_schedule {
         Some(chosen) => match schedules
             .iter()
@@ -143,7 +156,8 @@ async fn start_form(
     };
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), earlier.as_ref());
-    let options = Options::default();
+    let another_date = for_date.filter(|date| parse_date(date).is_some());
+    let options = Options { another_date, ..Options::default() };
     let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &random_token() };
     page.ok(start_page(&page, &task, &schedules, &shown, filled_from.as_deref(), None))
 }
@@ -178,20 +192,28 @@ async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageRe
         let shown = Shown { form: &form, errors: &FieldErrors::default(), options: &options, key: &key };
         start_again(page_ref, &name, &shown, status, refused.as_deref()).await
     };
-    Ok(act_or_form(
-        &page,
-        &action,
-        &fields,
-        move |mode| async move {
-            start_task(ops, &actor, mode, &task, &request, idempotency).await.map_err(|error| match error {
-                Error::KeyUsed => Error::Conflict(FORM_USED.to_owned()),
-                error => error,
-            })
-        },
-        |started| format!("/runs/{}", started.run_id()),
-        refill,
-    )
-    .await)
+    let shown = if goes_back(&fields) {
+        return Ok(refill(StatusCode::OK, None).await);
+    } else if confirmed(&fields) {
+        match start_task(ops, &actor, Mode::Apply, &task, &request, idempotency).await {
+            Ok(Acted::Done(started)) => return Ok(Page::see_other(&format!("/runs/{}", started.run_id()))),
+            Ok(Acted::Previewed(preview)) => Ok(StartPreview::Repeated(preview.effects)),
+            Err(error) => Err(error),
+        }
+    } else {
+        plan_start(ops, &actor, &task, &request, idempotency).await
+    };
+    Ok(match shown {
+        Ok(StartPreview::Plan(plan)) => {
+            Preview { page: &page, action: &action, back: None, plan: &plan, has_input: true }.render(&fields)
+        }
+        Ok(repeated) => list_preview(&page, &action, None, &fields, repeated.into()),
+        Err(error) => {
+            let error = if matches!(error, Error::KeyUsed) { Error::Conflict(FORM_USED.to_owned()) } else { error };
+            let (status, message) = refused(&error);
+            refill(status, Some(message)).await
+        }
+    })
 }
 
 /// The start form again, with what was posted, its fields' errors, and why the start was
@@ -226,7 +248,7 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     }
     let actor = page.session().actor();
     let title = format!("Run {schedule} now?");
-    let subtitle = format!("Starts {name} now, with the input this schedule gives a run now");
+    let subtitle = format!("starts {name} with the input this schedule gives a run now");
     let back = task_path(&name);
     let action = Action {
         title: &title,
@@ -240,15 +262,20 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     // random tokens inside the task page's live section.
     let fields = fields.with_default(START_KEY, random_token);
     let idempotency = fields.get(START_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
-    act(
-        &page,
-        &action,
-        &back,
-        &fields,
-        move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, idempotency).await },
-        |started| format!("/runs/{}", started.run_id()),
-    )
-    .await
+    if confirmed(&fields) {
+        let start =
+            move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, idempotency).await };
+        return act(&page, &action, &back, &fields, start, |started| format!("/runs/{}", started.run_id())).await;
+    }
+    match plan_start_schedule(ops, &actor, &schedule, &request, idempotency).await {
+        Ok(StartPreview::Plan(plan)) => {
+            // The posted fields hold no input: the schedule gives it.
+            let has_input = !ops.registry().task(&name).is_some_and(|found| found.spec.takes_input);
+            Preview { page: &page, action: &action, back: Some(&back), plan: &plan, has_input }.render(&fields)
+        }
+        Ok(repeated) => list_preview(&page, &action, Some(&back), &fields, repeated.into()),
+        Err(error) => refused_page(&page, &action, &back, &fields, &error),
+    }
 }
 
 /// The task's latest date and how it stands, "Wed 2026-12-23 · today · succeeded", as its page lists
@@ -313,6 +340,8 @@ fn start_page(
             .collect()
     };
     let takes_input = !form.is_empty();
+    let start = with_query(&format!("{path}/start"), FOR_DATE, options.another_date.as_deref());
+    let fills_from = |schedule: &str| with_query(&start, "schedule", Some(schedule));
     html! {
         (heading(page.clock(), &title(&task.name), task.description.as_deref().and_then(|text| text.split("\n\n").next())))
         (refusal(refused))
@@ -326,7 +355,7 @@ fn start_page(
                     p.hint {
                         "Fill in from a schedule: "
                         @for schedule in &fills {
-                            a href=(with_query(&format!("{path}/start"), "schedule", Some(schedule))) { (schedule) }
+                            a href=(fills_from(schedule)) { (schedule) }
                             " "
                         }
                     }
@@ -361,7 +390,8 @@ fn start_page(
                 IGNORE_CONDITIONS,
                 options.ignore_conditions,
                 "Ignore conditions",
-                "Run even when its accepts or dates rule or a need would skip it.",
+                "Run even when its accepts or dates rule, a need or a wait would stop it. Of the tasks that follow, \
+                 it lifts only the rules about dates and times, not what they need or wait for.",
             ))
             div.actions {
                 button.primary data-test="preview" { "Preview" }

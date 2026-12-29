@@ -45,8 +45,8 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
         .route("/tasks/{name}/backfills/{id}/cancel", post(cancel))
 }
 
-const FROM: &str = "from";
-const TO: &str = "to";
+pub(super) const FROM: &str = "from";
+pub(super) const TO: &str = "to";
 const CONTINUE_ON_FAILURE: &str = "continue_on_failure";
 /// The task the chain of each date starts with: the page's own, or one it follows.
 const START_WITH: &str = "start_with";

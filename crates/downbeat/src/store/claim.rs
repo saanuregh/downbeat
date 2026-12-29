@@ -16,8 +16,8 @@ use super::pauses::pause_active;
 use super::runs::{Call, RunRow};
 
 /// A claimed run, with whether its chain's first run was started with `ignore_conditions`, whether a
-/// backfill made the chain, and the database's clock at claim time, read in the claim's statement so
-/// preparing the run needs no other read.
+/// backfill made the chain, when the run expires, and the database's clock at claim time, read in the
+/// claim's statement so preparing the run needs no other read.
 #[derive(Debug, FromRow)]
 pub(crate) struct Claimed {
     #[sqlx(flatten)]
@@ -25,6 +25,9 @@ pub(crate) struct Claimed {
     pub(crate) chain_ignores_conditions: bool,
     /// Whether a backfill made its chain.
     pub(crate) in_backfill: bool,
+    /// When it expires if it has not started; `None` for a row made without a time.
+    #[sqlx(try_from = "super::pg_time::OptTimestamp")]
+    pub(crate) expires: Option<Timestamp>,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) db_now: Timestamp,
 }
@@ -80,7 +83,8 @@ pub(crate) async fn claim(
         RETURNING r.*, (SELECT ch.ignore_conditions FROM downbeat.chain ch WHERE ch.chain_id = r.chain_id)
                        AS chain_ignores_conditions,
                        (SELECT ch.backfill_id IS NOT NULL FROM downbeat.chain ch WHERE ch.chain_id = r.chain_id)
-                       AS in_backfill, now() AS db_now"
+                       AS in_backfill,
+                       CASE WHEN isfinite(r.expires_at) THEN r.expires_at END AS expires, now() AS db_now"
     ))
     .bind(queue)
     .bind(worker)

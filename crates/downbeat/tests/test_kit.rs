@@ -437,7 +437,8 @@ async fn simulator_shows_what_a_run_waits_for() {
     sim.set_server_online(false);
     let waits = sim.start(after_four, ()).for_date(monday()).await.unwrap().run_id();
     sim.run_until_idle().await;
-    let reason = "Waiting for upstream to succeed for 2026-11-23; it starts when it has.";
+    let reason = "Waiting for upstream to succeed for 2026-11-23; it starts when it has, and expires at 2026-11-24 09:00 \
+                  (start_within: 1d).";
     let view = sim.run(waits).unwrap();
     assert_eq!((view.status, view.queued_because), (RunStatus::Queued, Some(QueuedBecause::WaitingForTask)));
     assert_eq!(view.reason, reason);

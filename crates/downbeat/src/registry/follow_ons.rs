@@ -22,8 +22,19 @@ impl Registry {
     /// and before that task's other followers, as an indented list reads. One that is off is left out, with
     /// what only it leads to.
     pub(crate) fn follow_ons(&self, task: &'static str) -> Vec<FollowOn<'_>> {
-        fn walk<'a>(registry: &'a Registry, parent: &'static str, depth: usize, found: &mut Vec<FollowOn<'a>>) {
-            for child in registry.children_created(parent, false) {
+        self.follow_ons_of_a_run(task, false)
+    }
+
+    /// The same for a run that may be a dry run, which leaves out the tasks that take none.
+    pub(crate) fn follow_ons_of_a_run(&self, task: &'static str, dry_run: bool) -> Vec<FollowOn<'_>> {
+        fn walk<'a>(
+            registry: &'a Registry,
+            parent: &'static str,
+            dry_run: bool,
+            depth: usize,
+            found: &mut Vec<FollowOn<'a>>,
+        ) {
+            for child in registry.children_created(parent, dry_run) {
                 let task = child.spec.name;
                 if found.iter().any(|follow_on| follow_on.task == task) {
                     continue;
@@ -31,51 +42,25 @@ impl Registry {
                 // A task is a parent in at most one of a task's links.
                 if let Some(link) = child.links.iter().find(|link| link.parents.contains(&parent)) {
                     found.push(FollowOn { task, depth, parent, link });
-                    walk(registry, task, depth + 1, found);
+                    walk(registry, task, dry_run, depth + 1, found);
                 }
             }
         }
         let mut found = Vec::new();
-        walk(self, task, 1, &mut found);
+        walk(self, task, dry_run, 1, &mut found);
         found
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use serde_json::Value;
-
     use super::*;
     use crate::Definition;
-    use crate::pipeline::{Parents, one_parent_ignored};
-    use crate::state::LazyState;
-    use crate::task::{RunsWith, Task, TaskSpec};
 
-    macro_rules! tasks {
-        ($($task:ident)+) => {$(
-            #[allow(non_camel_case_types)]
-            #[derive(Clone, Copy)]
-            struct $task;
-            impl Task for $task {
-                type Input = ();
-                type Output = ();
-                const NAME: &'static str = stringify!($task);
-            }
-            impl RunsWith<()> for $task {
-                fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
-                    TaskSpec::function::<Self>(None, Arc::new(|_, _| Box::pin(async { Ok(Value::Null) })))
-                }
-            }
-            impl Parents<()> for $task {
-                fn into_link(self) -> LinkSpec {
-                    one_parent_ignored(Self::NAME)
-                }
-            }
-        )+};
+    stub_tasks! {
+        first: () => (), left: () => (), right: () => (), both: () => (), last: () => (), off: () => (),
+        after_off: () => (),
     }
-    tasks! { first left right both last off after_off }
 
     #[test]
     fn follow_ons_are_listed_depth_first_and_once() {

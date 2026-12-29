@@ -23,16 +23,19 @@ async fn a_waiting_run_starts_within_a_second_of_the_awaited_success() {
     let (database, client, _app) = started_app().await;
     let waiter = client.start(waits_for_awaited, ()).await.unwrap().run_id();
     until_run(&database.pool, waiter, "queued_because = 'waiting_for_task' AND calls = 0").await;
-    let (reason, look_in): (String, f64) =
-        sqlx::query_as("SELECT reason, extract(epoch FROM run_at - now())::float8 FROM downbeat.run WHERE run_id = $1")
-            .bind(waiter)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
+    let (reason, look_in, expires): (String, f64, String) = sqlx::query_as(
+        "SELECT reason, extract(epoch FROM run_at - now())::float8,
+                to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')
+           FROM downbeat.run WHERE run_id = $1",
+    )
+    .bind(waiter)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    let ends = format!("; it starts when it has, and expires at {expires} (start_within: 1d).");
     assert!(
-        reason.starts_with("Waiting for awaited_by_a_waiter to succeed for ")
-            && reason.ends_with("; it starts when it has."),
-        "{reason}"
+        reason.starts_with("Waiting for awaited_by_a_waiter to succeed for ") && reason.ends_with(&ends),
+        "{reason}, by {expires}"
     );
     assert!((240.0..=300.0).contains(&look_in), "looked at again in five minutes, not {look_in}s");
 
@@ -324,11 +327,12 @@ async fn a_start_preview_says_what_it_would_wait_for() {
     let today = utc_today();
 
     let preview = rpc.start("waits_for_awaited", &()).for_date(today).preview().await.unwrap();
-    let waits = format!("Would wait for awaited_by_a_waiter to succeed for {today}.");
-    assert!(preview.effects.contains(&waits), "{:?}", preview.effects);
+    let waits = format!("Would wait for awaited_by_a_waiter to succeed for {today}; it expires at ");
+    let says = |effects: &[String]| effects.iter().any(|effect| effect.starts_with(&waits));
+    assert!(says(&preview.effects), "{:?}", preview.effects);
 
     let forced = rpc.start("waits_for_awaited", &()).for_date(today).ignore_conditions().preview().await.unwrap();
-    assert!(!forced.effects.contains(&waits), "{:?}", forced.effects);
+    assert!(!says(&forced.effects), "{:?}", forced.effects);
     assert_eq!(forced.false_conditions, ["waits for awaited_by_a_waiter"]);
 }
 
@@ -434,12 +438,17 @@ async fn a_backfill_stops_at_a_date_a_wait_leaves_not_done() {
     let left = format!("first_chained_waiter skipped: {}", sentence.trim_start_matches("Skipped: "));
     assert_eq!(told_ended(pool, id).await, ("failed".to_owned(), format!("Stopped at {second}: {left}")));
 
+    // A dry run of the awaited task ends no wait, so the backfill does not wait for it, however long it takes.
+    database.hold("awaited_by_a_waiter").await;
+    let dry_run = rpc.start_task_with("awaited_by_a_waiter", input(()).for_date(second)).await.run_id();
+    sqlx::query("UPDATE downbeat.run SET dry_run = true WHERE run_id = $1").bind(dry_run).execute(pool).await.unwrap();
     let request = BackfillRequest::new("starts_two_waiters", first, second).continue_on_failure();
     let started: Done = rpc.call(methods::BackfillsStart { request }).await;
     let id = started.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state = 'failed' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
     let reason = format!("1 of 2 dates is not done. It is {second}: {left}");
     assert_eq!(told_ended(pool, id).await, ("failed".to_owned(), reason));
+    database.release().await;
 }
 
 /// The state and reason the engine's one event about the backfill's end told, which are those stored.

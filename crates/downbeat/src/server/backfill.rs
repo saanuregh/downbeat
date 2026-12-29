@@ -15,9 +15,10 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::backfill::asked::{Asked, NotAnswered};
+use crate::backfill::asked::Asked;
 use crate::backfill::choices::first_input;
 use crate::backfill::input_of;
+use crate::chain_plan::NotAnswered;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::audit::{self, StoredEvent};
@@ -313,7 +314,7 @@ async fn skip_stuck_waiters(pool: &PgPool, registry: &Registry, backfill_id: i64
     for (date, tasks) in task_waits::awaited_by(registry, &waiters) {
         let with_a_run = history::unfinished_on_date(pool, &tasks, date, &waiting_ids).await?;
         still_to_run.extend(
-            tasks.into_iter().filter(|task| with_a_run.iter().any(|name| name == task)).map(|task| (task, date)),
+            tasks.into_iter().filter(|task| with_a_run.iter().any(|(name, _)| name == task)).map(|task| (task, date)),
         );
     }
     let Some(stuck) = task_waits::stuck_in_backfill(registry, &waiters, &still_to_run, &StoreHistory(pool)).await?

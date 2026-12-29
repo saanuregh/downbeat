@@ -1,4 +1,4 @@
-//! What a plan of a backfill reads from the history: which facts it needs ([`Wanted`]), and reading them
+//! What a plan reads from the history: which facts it needs ([`Wanted`]), and reading them
 //! from the database, a statement each however many dates.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::plan::Route;
+use super::Route;
 use crate::conditions::SameInput;
 use crate::pipeline::FactTest;
 use crate::registry::RegisteredTask;
@@ -108,14 +108,24 @@ impl Wanted {
             }
             for fact in task.needs.iter().chain(&task.waits) {
                 match fact.test {
-                    FactTest::DoneWithin(within) => add(&mut wanted.within, (fact.task, within)),
+                    FactTest::DoneWithin(within) => {
+                        add(&mut wanted.within, (fact.task, within));
+                        // A run under way may meet it by then, though a backfill's never does.
+                        if route.is_start() {
+                            add(&mut wanted.on_dates, fact.task);
+                        }
+                    }
                     FactTest::DoneOnSameDate => add(&mut wanted.on_dates, fact.task),
                 }
             }
             if task.spec.latest_date_only
                 && let Some(input) = member.input()
             {
-                add(&mut wanted.newest, (task.spec.name, InputKey::of(task, input)?));
+                match InputKey::of(task, input) {
+                    // The plan asks the key again, and says of the task that it fails.
+                    Err(_) if route.is_start() && member.link.is_some() => {}
+                    key => add(&mut wanted.newest, (task.spec.name, key?)),
+                }
             }
         }
         if only_missing {

@@ -26,6 +26,9 @@ async fn a_preview_lists_false_conditions_only_with_ignore_conditions() {
         "plain preview should say the run would be skipped: {:?}",
         plain.effects
     );
+    let fails: Preview = rpc.start("panics_when_tested", &json!({ "text": "panic" })).preview().await.unwrap();
+    let says = |start: &str| fails.effects.iter().any(|effect| effect.starts_with(start));
+    assert!(says("Would fail: a rule failed: ") && !says("Would be skipped"), "{:?}", fails.effects);
     let ignoring: Preview = rpc.start("guarded", &json!({ "n": 0 })).ignore_conditions().preview().await.unwrap();
     assert!(
         ignoring.false_conditions.len() == 1 && ignoring.false_conditions[0].contains("positive"),

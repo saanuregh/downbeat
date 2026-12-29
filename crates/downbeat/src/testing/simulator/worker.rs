@@ -314,6 +314,8 @@ impl Simulator {
             chain_ignores_conditions: chain_ignores,
             in_backfill_since: self.in_backfill(&self.runs[idx]).then_some(self.runs[idx].created_at),
             timeout: self.runs[idx].timeout_override,
+            due_at: self.runs[idx].due_at,
+            expires_at: Some(self.runs[idx].expires_at),
             turn_key: &turn,
         };
         let asks = linked && !task.waits.is_empty();

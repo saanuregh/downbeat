@@ -10,7 +10,6 @@
 
 pub(crate) mod asked;
 pub(crate) mod choices;
-pub(crate) mod facts;
 pub(crate) mod plan;
 
 use serde_json::Value;

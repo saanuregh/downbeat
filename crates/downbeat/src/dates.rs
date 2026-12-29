@@ -96,6 +96,20 @@ impl Window {
         [start_by, finishing, start_within].into_iter().flatten().min_by_key(|latest| latest.at)
     }
 
+    /// The latest start that ends a run which waits for `not_before`, when it comes first. On a tie a
+    /// `start_within` ends the run, because it is claimed only before it expires; the other two let it go.
+    pub(crate) fn expires_before(&self, not_before: Bound, longest_call: Option<Duration>) -> Option<LatestStart> {
+        let latest = self.latest_start(longest_call).filter(|latest| match latest.set_by {
+            SetBy::StartWithin(_) => not_before.at >= latest.at,
+            SetBy::StartBy(_) | SetBy::FinishBy { .. } => not_before.at > latest.at,
+        });
+        latest.or_else(|| {
+            let start_within = self.start_within?;
+            let at = crate::time::plus(start_within.from, start_within.within);
+            (not_before.at >= at).then_some(LatestStart { at, set_by: SetBy::StartWithin(start_within) })
+        })
+    }
+
     /// What the window allows a call of a run at `now`, in the order a run acts on it: a
     /// latest start that has passed, then a `not_before` still to come. `longest_call` is as
     /// [`Window::latest_start`] takes it.

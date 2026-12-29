@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use super::backfill_results::state_of;
 use super::{Error, Operations};
-use crate::backfill::asked::{Asked, NotAnswered};
+use crate::backfill::asked::Asked;
 use crate::backfill::choices::Choices;
 use crate::backfill::input_of;
+use crate::chain_plan::NotAnswered;
 use crate::rpc::types::{BackfillDateState, BackfillState, BackfillView};
 use crate::store::backfill_results;
 

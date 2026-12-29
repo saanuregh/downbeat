@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunSummary};
+use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunStatus, RunSummary};
+#[cfg(feature = "console")]
+use jiff::civil::Date;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -13,9 +15,13 @@ use crate::registry::RegisteredTask;
 use crate::store::chains::RunBeside;
 use crate::store::chains::{self, ChainAndLeftOut, ChainRow, RunInChain};
 use crate::store::ending::lock_chain;
+#[cfg(feature = "console")]
+use crate::store::history;
 use crate::store::runs;
 use crate::store::{audit, cancel};
 use crate::views;
+#[cfg(feature = "console")]
+use crate::{task_waits, worker::StoreHistory};
 
 /// The most runs of one task a chain's view lists, newest first.
 const RUNS_PER_TASK: i64 = 20;
@@ -29,8 +35,8 @@ pub(crate) async fn runs_beside(ops: &Operations, run_ids: &[Uuid]) -> Result<Ve
     Ok(chains::runs_beside(&ops.pool, run_ids).await?)
 }
 
-/// The chain, with a node for every task it could reach, in order from its first task, and the
-/// newest [`RUNS_PER_TASK`] runs of each.
+/// The chain, with a node for every task it could reach, in order from its first task, then for any other
+/// it has a run of, and the newest [`RUNS_PER_TASK`] runs of each.
 pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error> {
     let chain = chains::get(&ops.pool, id).await?;
     let ChainAndLeftOut { chain, leave_out } = chain.ok_or_else(|| no_chain(id))?;
@@ -55,23 +61,123 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
     let no_dry_run = left_out(ops, &order, &first_task, &|task| dry_run && !task.can_run(true));
     let by_backfill = |task: &RegisteredTask| leave_out.iter().any(|name| name == task.spec.name);
     let by_backfill = left_out(ops, &order, &first_task, &by_backfill);
-    let mut nodes = Vec::new();
-    for task in &order {
-        let runs: Vec<RunSummary> =
-            unfinished.iter().chain(&ended).filter(|run| &run.task_name == task).map(summary).collect();
-        let found = ops.registry.task(task);
-        let parents = found.map_or_default(|found| parents_in_chain(found, &order));
-        let reason = runs.is_empty().then(|| {
-            let left_out_for = no_dry_run
-                .get(task.as_str())
-                .map(|out| NotInChain::NoDryRun(out))
-                .or_else(|| by_backfill.get(task.as_str()).map(|out| NotInChain::LeftOut(out)));
-            let off = found.and_then(RegisteredTask::off).map(|reason| (task.as_str(), reason));
-            why_not(&parents, &ended, &unfinished, cancelled_at.is_some(), left_out_for, off)
-        });
-        nodes.push(ChainNode { task: task.clone(), parents, runs, reason });
+    let parents: Vec<Vec<String>> = order
+        .iter()
+        .map(|task| ops.registry.task(task).map_or_default(|found| parents_in_chain(found, &order)))
+        .collect();
+    let runs_of = |task: &str| -> Vec<&RunInChain> {
+        unfinished.iter().chain(&ended).filter(|run| run.task_name == task).collect()
+    };
+    let without: Vec<WithoutRun<'_>> = order
+        .iter()
+        .zip(&parents)
+        .filter(|(task, _)| runs_of(task).is_empty())
+        .map(|(task, parents)| {
+            let off = ops.registry.task(task).and_then(RegisteredTask::off).map(|reason| NotInChain::Off(task, reason));
+            let cancelled = cancelled_at.is_some().then_some(NotInChain::ChainCancelled);
+            let no_dry_run = no_dry_run.get(task.as_str()).map(|out| NotInChain::NoDryRun(out));
+            let by_backfill = by_backfill.get(task.as_str()).map(|out| NotInChain::LeftOut(out));
+            WithoutRun { task, parents, left_out: cancelled.or(off).or(no_dry_run).or(by_backfill) }
+        })
+        .collect();
+    let why = why_without_run(&without, |parent| match runs_of(parent).first() {
+        // One the chain cannot reach never runs in it.
+        None if order.iter().any(|task| task == parent) => ParentRun::NotRun,
+        None => ParentRun::WillNotRun,
+        Some(run) if run.without_children && (run.unfinished || run.status == RunStatus::Succeeded) => {
+            ParentRun::WithoutChildren
+        }
+        Some(run) if run.unfinished => ParentRun::Unfinished,
+        Some(run) => ParentRun::Ended(run.status),
+    });
+    let reason = |task: &str| why.get(task).copied().map(reasons::not_in_chain);
+    let reached = order.iter().zip(&parents).map(|(task, parents)| (task.as_str(), parents.clone()));
+    // Tasks no link of this build leads to any more, in the order their runs were made.
+    let mut unlinked: Vec<&str> = Vec::new();
+    for run in ended.iter().rev().chain(unfinished.iter().rev()) {
+        if !order.contains(&run.task_name) && !unlinked.contains(&run.task_name.as_str()) {
+            unlinked.push(&run.task_name);
+        }
     }
+    let nodes = reached.chain(unlinked.into_iter().map(|task| (task, Vec::new()))).map(|(task, parents)| ChainNode {
+        task: task.to_owned(),
+        parents,
+        runs: runs_of(task).into_iter().map(summary).collect(),
+        reason: reason(task),
+    });
+    let nodes = nodes.collect();
     Ok(ChainView { chain_id: id, pipeline, first_task, started_at, cancelled_at, cancelled_by, nodes })
+}
+
+/// A task a chain could reach that has no run in it.
+struct WithoutRun<'a> {
+    task: &'a str,
+    parents: &'a [String],
+    /// Why it has none, when that is not for its parents.
+    left_out: Option<NotInChain<'a>>,
+}
+
+/// Why each of these tasks has no run. `run_of` says where the run of a task stands; whether one with no
+/// run may still get one is worked out here, since the tasks are in no order that puts every parent first.
+fn why_without_run<'a>(
+    tasks: &[WithoutRun<'a>],
+    run_of: impl Fn(&str) -> ParentRun,
+) -> HashMap<&'a str, NotInChain<'a>> {
+    let mut never: Vec<&str> = Vec::new();
+    loop {
+        let why: HashMap<&str, NotInChain<'_>> = tasks
+            .iter()
+            .map(|WithoutRun { task, parents, left_out }| {
+                let from_parents = || {
+                    reasons::parent_holding_back(parents.iter().map(String::as_str), |parent| {
+                        if never.contains(&parent) { ParentRun::WillNotRun } else { run_of(parent) }
+                    })
+                };
+                (*task, left_out.unwrap_or_else(from_parents))
+            })
+            .collect();
+        let known = never.len();
+        never = tasks.iter().map(|at| at.task).filter(|task| !why[task].may_still_run()).collect();
+        if never.len() == known {
+            return why;
+        }
+    }
+}
+
+/// A task a waiting run still waits for.
+#[cfg(feature = "console")]
+#[derive(Debug)]
+pub(crate) struct Awaited {
+    pub(crate) task: &'static str,
+    /// The date it has to succeed for.
+    pub(crate) date: Date,
+    /// Its newest unfinished run for the date; without one nothing ends the wait but its expiry.
+    pub(crate) under_way: Option<Uuid>,
+}
+
+/// What each run of the chain that waits for a task still waits for, by run. Nothing is read when none is
+/// queued.
+#[cfg(feature = "console")]
+pub(crate) async fn awaited(ops: &Operations, chain: &ChainView) -> Result<HashMap<Uuid, Vec<Awaited>>, Error> {
+    let runs = chain.nodes.iter().flat_map(|node| &node.runs);
+    let queued: Vec<Uuid> = runs.filter(|run| run.status == RunStatus::Queued).map(|run| run.run_id).collect();
+    let mut found = HashMap::new();
+    if queued.is_empty() {
+        return Ok(found);
+    }
+    for (run_id, task, date) in chains::waiting_for_a_task(&ops.pool, &queued).await? {
+        let Some(task) = ops.registry.task(&task) else { continue };
+        let unmet = task_waits::unmet(&ops.registry, task, date, &StoreHistory(&ops.pool)).await?;
+        // A rule that fails fails the run at its next look, which says so.
+        let Ok(unmet) = unmet else { continue };
+        let under_way = history::unfinished_on_date(&ops.pool, &unmet, date, &[]).await?;
+        let awaited = unmet.into_iter().map(|task| {
+            let run = under_way.iter().find(|(name, _)| name == task).map(|(_, run_id)| *run_id);
+            Awaited { task, date, under_way: run }
+        });
+        found.insert(run_id, awaited.collect());
+    }
+    Ok(found)
 }
 
 /// The parents of the link through which the chain reaches the task: the link with a parent among
@@ -129,37 +235,6 @@ fn left_out_for<'a>(
     left_out
 }
 
-/// Why a task the chain could reach has no run in it. `left_out` says what it is left out for, if it
-/// is.
-fn why_not(
-    parents: &[String],
-    ended: &[RunInChain],
-    unfinished: &[RunInChain],
-    cancelled: bool,
-    left_out: Option<NotInChain<'_>>,
-    off: Option<(&str, &str)>,
-) -> String {
-    if cancelled {
-        return reasons::not_in_chain(NotInChain::ChainCancelled);
-    }
-    if let Some((task, reason)) = off {
-        return reasons::not_in_chain(NotInChain::Off(task, reason));
-    }
-    if let Some(left_out) = left_out {
-        return reasons::not_in_chain(left_out);
-    }
-    reasons::not_in_chain(reasons::parent_holding_back(parents.iter().map(String::as_str), |parent| {
-        if unfinished.iter().any(|run| run.task_name == parent) {
-            ParentRun::Unfinished
-        } else {
-            ended
-                .iter()
-                .find(|row| row.task_name == parent)
-                .map_or(ParentRun::NotRun, |row| ParentRun::Ended(row.status))
-        }
-    }))
-}
-
 /// A run of the chain as its node lists it. Only a finished run can need attention.
 fn summary(run: &RunInChain) -> RunSummary {
     let facts = views::Finished {
@@ -207,4 +282,52 @@ pub(crate) async fn cancel_chain(ops: &Operations, actor: &Actor, mode: Mode, id
 
 fn no_chain(id: Uuid) -> Error {
     Error::NotFound(format!("there is no chain {id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Why each task has no run, for tasks given as `task` after `parents`, listed breadth-first.
+    fn reasons_of(tasks: &[(&str, &[&str])], run_of: impl Fn(&str) -> ParentRun) -> Vec<String> {
+        let parents: Vec<Vec<String>> =
+            tasks.iter().map(|(_, parents)| parents.iter().map(|&parent| parent.to_owned()).collect()).collect();
+        let without: Vec<WithoutRun<'_>> = tasks
+            .iter()
+            .zip(&parents)
+            .map(|((task, _), parents)| WithoutRun { task, parents, left_out: None })
+            .collect();
+        let why = why_without_run(&without, run_of);
+        tasks.iter().map(|(task, _)| reasons::not_in_chain(why[task])).collect()
+    }
+
+    #[test]
+    fn a_task_waits_only_while_every_parent_may_still_succeed() {
+        // `joined` is listed before `last`, which it also follows.
+        let tasks: [(&str, &[&str]); 3] =
+            [("joined", &["first", "last"]), ("last", &["failed"]), ("below", &["joined"])];
+        let run_of = |first: ParentRun| {
+            move |task: &str| match task {
+                "first" => first,
+                "failed" => ParentRun::Ended(RunStatus::Failed),
+                _ => ParentRun::NotRun,
+            }
+        };
+        let never = [
+            "Did not run: last did not run in this chain.",
+            "Did not run: failed failed in this chain.",
+            "Did not run: joined did not run in this chain.",
+        ];
+        assert_eq!(reasons_of(&tasks, run_of(ParentRun::Unfinished)), never, "an unfinished parent does not hide it");
+        assert_eq!(reasons_of(&tasks, run_of(ParentRun::Ended(RunStatus::Succeeded))), never);
+
+        let under_way: [(&str, &[&str]); 2] = [("next", &["first"]), ("after", &["next"])];
+        let waiting = ["Waiting: first has not finished in this chain.", "Waiting: next has not run in this chain."];
+        assert_eq!(reasons_of(&under_way, run_of(ParentRun::Unfinished)), waiting);
+        let alone = [
+            "Did not run: first was started without the tasks that follow it.",
+            "Did not run: next did not run in this chain.",
+        ];
+        assert_eq!(reasons_of(&under_way, run_of(ParentRun::WithoutChildren)), alone);
+    }
 }
