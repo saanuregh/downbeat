@@ -88,6 +88,8 @@ pub(crate) enum DependsOn {
     Time(&'static str),
     /// A task it needs or waits for that may succeed by then.
     Other(&'static str),
+    /// A task it needs done within this long: it is now, and may not be by then.
+    Lately(&'static str, Duration),
     /// The task before it, which may run or not.
     Parent(&'static str),
 }

@@ -117,6 +117,12 @@ pub async fn yesterday_at_most(_run: Run, date: ForDate) -> TaskResult<Date> {
     Ok(*date)
 }
 
+/// Needs `dated_parent`, and waits for `dated_target`, for the same date.
+#[task]
+pub async fn needs_one_and_waits_for_another(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
 /// The root of a chain whose followers name the same `dates` rule: only odd dates are its.
 #[task]
 pub async fn odd_root(_run: Run, date: ForDate) -> TaskResult<()> {
@@ -416,6 +422,10 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(dated_after_middle).after(undated_middle);
     pipeline.task(dated_target);
     pipeline.task(needs_same_date).needs(dated_parent.done_on_same_date());
+    pipeline
+        .task(needs_one_and_waits_for_another)
+        .needs(dated_parent.done_on_same_date())
+        .waits_for(dated_target.done_on_same_date());
     pipeline.task(latest_only).latest_date_only();
     pipeline.task(latest_of_each).latest_date_only();
     pipeline.task(latest_of_each_lane).latest_date_only().one_at_a_time_per("lane");

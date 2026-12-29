@@ -2,7 +2,7 @@
 
 use jiff::civil::Date;
 
-use super::{first_line, latest_start_basis, latest_start_time, task_names, time_and_basis};
+use super::{first_line, latest_start_basis, latest_start_time, local_time, task_names, time_and_basis};
 use crate::chain_plan::start::{Expiry, StartRow};
 use crate::chain_plan::{Because, DependsOn, Missing, Verdict};
 use crate::units::format_duration;
@@ -50,8 +50,16 @@ fn only(depends_on: &DependsOn) -> String {
         DependsOn::LatestDate => "Only when no later date has run with the same input".to_owned(),
         DependsOn::Time(function) => format!("Not before its time ({function})"),
         DependsOn::Other(task) => format!("Only once {task} has succeeded"),
+        DependsOn::Lately(task, within) => {
+            format!("Only if {task} has succeeded within {} when it starts", format_duration(*within))
+        }
         DependsOn::Parent(parent) => format!("Only where {parent} succeeds"),
     }
+}
+
+/// What a started task's run depends on, as a sentence.
+pub(crate) fn may_run(depends_on: &DependsOn) -> String {
+    format!("May run: {}.", uncapitalised(&only(depends_on)))
 }
 
 /// What a rule of a started task that fails does to its run, as a sentence.
@@ -212,7 +220,7 @@ pub(crate) fn start_why(row: &StartRow, date: Date, zone: &IanaZone) -> Option<S
         return Some(format!("{}; then it {}", only(depends_on), uncapitalised(&lacks(missing))));
     }
     let Some(expiry) = &row.expiry else { return why(&row.verdict) };
-    let Expiry { latest, within, past, alerts, .. } = expiry;
+    let Expiry { latest, within, past, unless_made_after, alerts, .. } = expiry;
     if let Verdict::Waits(depends_on, missing) = &row.verdict {
         let names = task_names(&missing.iter().map(Missing::task).collect::<Vec<_>>());
         let until = match latest {
@@ -226,10 +234,10 @@ pub(crate) fn start_why(row: &StartRow, date: Date, zone: &IanaZone) -> Option<S
     }
     let (was, alerts) = (if *past { "was" } else { "is" }, if *alerts { "it alerts" } else { "it does not alert" });
     let Some(latest) = latest else {
-        return Some(format!(
-            "Its time comes after its start_within of {} has passed; {alerts}",
-            format_duration(*within)
-        ));
+        let unless = unless_made_after
+            .map_or_default(|at| format!(", unless the tasks before it end after {}", local_time(at, zone)));
+        let within = format_duration(*within);
+        return Some(format!("Its time comes after its start_within of {within} has passed{unless}; {alerts}"));
     };
     let (at, basis) = (latest_start_time(latest, zone), latest_start_basis(latest, zone));
     Some(format!("Its latest start {was} {at} ({basis}); {alerts}"))
