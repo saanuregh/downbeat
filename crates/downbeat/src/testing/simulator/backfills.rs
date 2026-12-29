@@ -13,9 +13,10 @@ use uuid::Uuid;
 use super::Simulator;
 use super::types::{SimError, SimEvent, SimRun};
 use crate::backfill::choices::{Choices, first_input};
-use crate::backfill::facts::{Facts, Settled, Wanted};
-use crate::backfill::plan::{Route, dates_missing_something};
+use crate::backfill::plan::dates_missing_something;
 use crate::backfill::{Tally, leaves_not_done};
+use crate::chain_plan::Route;
+use crate::chain_plan::facts::{Facts, Settled, Wanted};
 use crate::conditions::History as _;
 use crate::events::Event;
 use crate::operations::backfills;
@@ -369,7 +370,7 @@ impl Simulator {
     async fn misses_something(&self, index: usize, date: Date) -> Result<bool, String> {
         let backfill = &self.backfills[index];
         let task = &self.registry.tasks[backfill.task];
-        let route = Route::of(&self.registry, task, backfill.work.input.clone(), &backfill.choices);
+        let route = Route::of_backfill(&self.registry, task, backfill.work.input.clone(), &backfill.choices);
         let facts = self.facts(&Wanted::of(&route, true)?, date).await;
         Ok(!dates_missing_something(&self.registry, &route, &[date], &facts, self.now)?.is_empty())
     }

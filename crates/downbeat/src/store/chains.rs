@@ -4,6 +4,8 @@
 
 use crate::rpc::types::RunStatus;
 use jiff::Timestamp;
+#[cfg(feature = "console")]
+use jiff::civil::Date;
 use uuid::Uuid;
 
 /// A chain, as stored.
@@ -128,8 +130,25 @@ pub(crate) async fn runs_beside(executor: impl sqlx::PgExecutor<'_>, run_ids: &[
     .await
 }
 
+/// Of these runs, those that wait for a task, each with its own task and date.
+#[cfg(feature = "console")]
+pub(crate) async fn waiting_for_a_task(
+    executor: impl sqlx::PgExecutor<'_>,
+    run_ids: &[Uuid],
+) -> sqlx::Result<Vec<(Uuid, String, Date)>> {
+    let rows: Vec<(Uuid, String, jiff_sqlx::Date)> = sqlx::query_as(
+        "SELECT run_id, task_name, for_date FROM downbeat.run
+          WHERE run_id = ANY($1) AND status = 'queued' AND queued_because = 'waiting_for_task'",
+    )
+    .bind(run_ids)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(run_id, task, date)| (run_id, task, date.to_jiff())).collect())
+}
+
 /// A run in a chain, as the chain's view shows it.
 #[derive(sqlx::FromRow)]
+#[expect(clippy::struct_excessive_bools, reason = "one per column")]
 pub(crate) struct RunInChain {
     pub(crate) run_id: Uuid,
     pub(crate) task_name: String,
@@ -144,6 +163,7 @@ pub(crate) struct RunInChain {
     #[sqlx(try_from = "super::pg_time::OptTimestamp")]
     pub(crate) started_at: Option<Timestamp>,
     pub(crate) dry_run: bool,
+    pub(crate) without_children: bool,
     pub(crate) warnings: Option<Vec<String>>,
     pub(crate) marked_by: Option<String>,
     pub(crate) expired_quietly: bool,
@@ -156,12 +176,12 @@ pub(crate) async fn runs_in(
     per_task: i64,
 ) -> sqlx::Result<Vec<RunInChain>> {
     sqlx::query_as(
-        "SELECT run_id, task_name, status, unfinished, reason, at, started_at, dry_run, warnings, marked_by,
-                expired_quietly
+        "SELECT run_id, task_name, status, unfinished, reason, at, started_at, dry_run, without_children, warnings,
+                marked_by, expired_quietly
            FROM (SELECT runs.*, row_number() OVER (PARTITION BY task_name ORDER BY unfinished DESC, at DESC) AS nth
                    FROM (SELECT run_id, task_name, status, finished_at IS NULL AS unfinished,
                                 COALESCE(reason, '') AS reason, COALESCE(finished_at, created_at) AS at, started_at,
-                                dry_run, warnings, marked_by, expired_quietly
+                                dry_run, without_children, warnings, marked_by, expired_quietly
                            FROM downbeat.run WHERE chain_id = $1) runs) numbered
           WHERE nth <= $2
           ORDER BY unfinished DESC, at DESC, run_id DESC",

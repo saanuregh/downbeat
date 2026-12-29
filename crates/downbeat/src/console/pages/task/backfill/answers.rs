@@ -224,39 +224,14 @@ pub(super) fn lacks_field(task: &str, lacks: &[String]) -> Html {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use serde_json::Value;
-
     use super::*;
     use crate::Definition;
-    use crate::pipeline::{LinkSpec, Parents, TaskFacts as _, one_parent_ignored};
-    use crate::state::LazyState;
-    use crate::task::{RunsWith, Task, TaskSpec};
+    use crate::pipeline::TaskFacts as _;
 
-    macro_rules! tasks {
-        ($($task:ident)+) => {$(
-            #[allow(non_camel_case_types)]
-            #[derive(Clone, Copy)]
-            struct $task;
-            impl Task for $task {
-                type Input = ();
-                type Output = ();
-                const NAME: &'static str = stringify!($task);
-            }
-            impl RunsWith<()> for $task {
-                fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
-                    TaskSpec::function::<Self>(None, Arc::new(|_, _| Box::pin(async { Ok(Value::Null) })))
-                }
-            }
-            impl Parents<()> for $task {
-                fn into_link(self) -> LinkSpec {
-                    one_parent_ignored(Self::NAME)
-                }
-            }
-        )+};
+    stub_tasks! {
+        archive: () => (), load: () => (), chart: () => (), report: () => (), minutes: () => (), feed: () => (),
+        cache: () => (),
     }
-    tasks! { archive load chart report minutes feed cache }
 
     /// The choices these fields give a backfill of `archive`: `load` waits for `minutes`, which waits for
     /// `feed`, and `chart` waits for `feed` too. `report` waits for `load`.

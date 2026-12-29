@@ -1,47 +1,22 @@
 //! Each case reads as its preview does, and, for what the plan is sure of, the same backfill in
 //! [`Simulator`] comes out as planned.
 
-use std::sync::Arc;
-
 use jiff::civil::{self, date};
 use serde_json::Value;
 
 use super::*;
 use crate::Definition;
-use crate::backfill::facts::Wanted;
-use crate::pipeline::{
-    HandsOver as _, MapExt as _, Parents, TaskFacts as _, WhenExt as _, one_parent, one_parent_ignored,
-};
+use crate::backfill::choices::Choices;
+use crate::chain_plan::facts::Wanted;
+use crate::chain_plan::{Because, Verdict};
+use crate::pipeline::{HandsOver as _, LinkSpec, MapExt as _, Parents, TaskFacts as _, WhenExt as _, one_parent};
 use crate::reasons::would_backfill;
 use crate::rpc::types::{BackfillState, RunStatus, SkippedBecause};
-use crate::state::LazyState;
-use crate::task::{RunsWith, Task, TaskSpec};
+use crate::task::Task as _;
 use crate::testing::Simulator;
 use crate::units::DurationExt as _;
 
-macro_rules! tasks {
-    ($($task:ident: $input:ty => $output:ty),+ $(,)?) => {$(
-        #[allow(non_camel_case_types)]
-        #[derive(Clone, Copy)]
-        struct $task;
-        impl Task for $task {
-            type Input = $input;
-            type Output = $output;
-            const NAME: &'static str = stringify!($task);
-        }
-        impl RunsWith<()> for $task {
-            fn spec(_: &Arc<LazyState<()>>) -> TaskSpec {
-                TaskSpec::function::<Self>(None, Arc::new(|_, _| Box::pin(async { Ok(Value::Null) })))
-            }
-        }
-        impl Parents<()> for $task {
-            fn into_link(self) -> LinkSpec {
-                one_parent_ignored(Self::NAME)
-            }
-        }
-    )+};
-}
-tasks! {
+stub_tasks! {
     minutes: () => (), archive: () => u32, load: () => (), series: () => (), cache: () => (),
     report: u32 => (), newest: () => (), other: () => (),
 }
@@ -121,7 +96,7 @@ impl Case {
 
         let task = registry.task("archive").unwrap();
         self.choices.refuse(&registry, task).unwrap();
-        let route = Route::of(&registry, task, Value::Null, &self.choices);
+        let route = Route::of_backfill(&registry, task, Value::Null, &self.choices);
         let wanted = Wanted::of(&route, false).unwrap();
         let mut facts = Facts::default();
         facts.done.extend(self.done.iter().filter(|(task, _)| wanted.on_dates.contains(task)));
@@ -164,6 +139,7 @@ impl Case {
                 }),
                 Verdict::Expires(_) => ended == Some((RunStatus::Expired, None)),
                 Verdict::Blocked(_) => ended == Some((RunStatus::Skipped, Some(SkippedBecause::NeedNotMet))),
+                Verdict::Waits(..) | Verdict::Fails(_) => false,
                 Verdict::MayBeBlocked(..) => ended.is_none_or(|(status, _)| status == RunStatus::Skipped),
             };
             assert!(agrees, "{task} for {date}: planned {verdict:?}, ended {ended:?}");
@@ -372,6 +348,21 @@ async fn a_task_can_lack_more_than_one_thing() {
     );
 }
 
+/// A backfill redoes past dates, so its own successes do not count as lately done.
+#[tokio::test]
+async fn a_need_for_recent_work_is_not_met_by_the_backfill_itself() {
+    let definition = || {
+        Definition::new("UTC").pipeline("recent", |p| {
+            p.task(archive);
+            p.task(load).after(archive).needs(archive.done_within(1.hours()));
+        })
+    };
+    assert_eq!(
+        Case::new(definition).says().await[0],
+        "load would be blocked on all 4 dates: it needs archive done within 1h, which it is not now."
+    );
+}
+
 /// The ways out of `load` being blocked on `minutes`, which another chain makes.
 #[tokio::test]
 async fn a_blocked_task_can_have_its_need_run_first_go_without_it_or_be_left_out() {
@@ -454,7 +445,7 @@ fn a_choice_the_backfill_cannot_follow_is_refused() {
 fn a_long_range_is_looked_at_in_part_and_says_what_may_be_forgotten() {
     let registry = Registry::build(files()).unwrap();
     let choices = Choices::default();
-    let route = Route::of(&registry, registry.task("archive").unwrap(), Value::Null, &choices);
+    let route = Route::of_backfill(&registry, registry.task("archive").unwrap(), Value::Null, &choices);
     let (from, now) = (date(2025, 1, 1), "2026-12-04T12:00:00Z".parse().unwrap());
     let say = |to| {
         let dates: Vec<Date> = crate::dates::days_through(from, to).collect();

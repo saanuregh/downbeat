@@ -14,8 +14,11 @@ use crate::units::format_duration;
 use crate::zone::IanaZone;
 
 mod backfills;
+mod chain_plans;
 mod task_waits;
 pub(crate) use backfills::*;
+pub(crate) use chain_plans::*;
+use task_waits::waited_for_tasks;
 pub(crate) use task_waits::*;
 
 /// The last eight hex digits of an id, as people read them. Ids are time-ordered (UUIDv7), so
@@ -391,33 +394,56 @@ pub(crate) enum NotInChain<'a> {
     LeftOut(&'a str),
     ParentUnfinished(&'a str),
     ParentNotRun(&'a str),
+    /// A parent has not run and nothing will run it.
+    ParentNeverRan(&'a str),
+    /// A parent was started without the tasks that follow it.
+    WithoutChildren(&'a str),
     /// A parent ended in a way the link does not accept: its name and status.
     ParentEnded(&'a str, RunStatus),
     Otherwise,
 }
 
 /// Where a parent's run stands in a chain, for [`parent_holding_back`].
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum ParentRun {
     NotRun,
+    /// It has not run, and nothing will run it.
+    WillNotRun,
+    /// It was started without the tasks that follow it, and has not failed.
+    WithoutChildren,
     Unfinished,
     Ended(RunStatus),
 }
 
-/// Why a task has no run in a chain, from its parents in its link's order: the first parent that
-/// has not run, has not finished, or ended other than succeeded; `Otherwise` when none did.
+/// Why a task has no run in a chain, from its parents in its link's order: the first that keeps it from
+/// ever running, else the first that has not run or not finished; `Otherwise` when all succeeded.
 pub(crate) fn parent_holding_back<'a>(
     parents: impl IntoIterator<Item = &'a str>,
     run_of: impl Fn(&str) -> ParentRun,
 ) -> NotInChain<'a> {
+    let mut waits_for = None;
     for parent in parents {
-        match run_of(parent) {
-            ParentRun::NotRun => return NotInChain::ParentNotRun(parent),
-            ParentRun::Unfinished => return NotInChain::ParentUnfinished(parent),
-            ParentRun::Ended(RunStatus::Succeeded) => {}
-            ParentRun::Ended(status) => return NotInChain::ParentEnded(parent, status),
+        let why = match run_of(parent) {
+            ParentRun::NotRun => NotInChain::ParentNotRun(parent),
+            ParentRun::WillNotRun => NotInChain::ParentNeverRan(parent),
+            ParentRun::WithoutChildren => NotInChain::WithoutChildren(parent),
+            ParentRun::Unfinished => NotInChain::ParentUnfinished(parent),
+            ParentRun::Ended(RunStatus::Succeeded) => continue,
+            ParentRun::Ended(status) => NotInChain::ParentEnded(parent, status),
+        };
+        if !why.may_still_run() {
+            return why;
         }
+        waits_for = waits_for.or(Some(why));
     }
-    NotInChain::Otherwise
+    waits_for.unwrap_or(NotInChain::Otherwise)
+}
+
+impl NotInChain<'_> {
+    /// Whether the task may still run in the chain without a person doing anything.
+    pub(crate) fn may_still_run(self) -> bool {
+        matches!(self, NotInChain::ParentUnfinished(_) | NotInChain::ParentNotRun(_))
+    }
 }
 
 pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
@@ -428,6 +454,10 @@ pub(crate) fn not_in_chain(why: NotInChain<'_>) -> String {
         NotInChain::LeftOut(task) => format!("Left out: this backfill does not run {task}."),
         NotInChain::ParentUnfinished(parent) => format!("Waiting: {parent} has not finished in this chain."),
         NotInChain::ParentNotRun(parent) => format!("Waiting: {parent} has not run in this chain."),
+        NotInChain::ParentNeverRan(parent) => format!("Did not run: {parent} did not run in this chain."),
+        NotInChain::WithoutChildren(parent) => {
+            format!("Did not run: {parent} was started without the tasks that follow it.")
+        }
         NotInChain::ParentEnded(parent, status) => format!("Did not run: {parent} {status} in this chain."),
         NotInChain::Otherwise => "Did not run.".to_owned(),
     }
@@ -462,15 +492,10 @@ pub(crate) fn expired(
     let why = match (queued_because, last_reason) {
         (Some(QueuedBecause::Paused), _) => "it was paused",
         (Some(QueuedBecause::WaitingTurn), _) => "it was waiting its turn",
-        (
-            Some(
-                QueuedBecause::BackingOff
-                | QueuedBecause::NotReady
-                | QueuedBecause::ScheduledLater
-                | QueuedBecause::WaitingForTask,
-            ),
-            Some(reason),
-        ) => reason.trim_end_matches('.'),
+        (Some(QueuedBecause::BackingOff | QueuedBecause::NotReady | QueuedBecause::ScheduledLater), Some(reason)) => {
+            reason.trim_end_matches('.')
+        }
+        (Some(QueuedBecause::WaitingForTask), Some(reason)) => waited_for_tasks(reason).trim_end_matches('.'),
         (Some(QueuedBecause::BackingOff), None) => "it was waiting to try again",
         (Some(QueuedBecause::NotReady), None) => "it was not ready",
         (Some(QueuedBecause::WaitingForTask), None) => "it was waiting for another task",

@@ -1,6 +1,7 @@
 //! One chain: the runs one start set off, task by task, each task's runs with their reasons or why it
 //! has none, how long each and the whole chain took, and cancelling the chain.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -10,11 +11,12 @@ use jiff::{SignedDuration, Timestamp};
 use maud::{Html, html};
 use uuid::Uuid;
 
+use super::run::follows::ways_out;
 use crate::console::components::{csrf_field, data_table, duration, heading, live, path_segment, status_badge, took};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::chains;
+use crate::operations::chains::{self, Awaited};
 use crate::reasons;
 use crate::rpc::types::{ChainView, RunStatus, RunSummary};
 
@@ -26,13 +28,14 @@ async fn chain(ctx: PageCtx, Path(raw_id): Path<String>) -> PageResult {
     let page = ctx.section(Section::Runs);
     let chain_id: Uuid = page.parse_path(&raw_id)?;
     let view = chains::chain(page.ops(), chain_id).await.map_err(|e| page.err(e))?;
+    let awaited = chains::awaited(page.ops(), &view).await.map_err(|e| page.err(e))?;
     let clock = page.clock();
     let title = format!("Chain {}", reasons::short(view.chain_id));
     let subtitle =
         format!("pipeline {}, began with {} at {}", view.pipeline, view.first_task, clock.full(view.started_at));
     page.titled(title.as_str()).ok(html! {
         (heading(clock, &title, Some(subtitle.as_str())))
-        (live(page.address(), "chain", chain_body(&page, &view)))
+        (live(page.address(), "chain", chain_body(&page, &view, &awaited)))
     })
 }
 
@@ -114,7 +117,7 @@ fn steps(view: &ChainView) -> Vec<Step<'_>> {
     steps
 }
 
-fn chain_body(page: &Page, view: &ChainView) -> Html {
+fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
     let clock = page.clock();
     let now = Timestamp::now();
     let cancelled = view.cancelled_at.map(|at| {
@@ -170,7 +173,10 @@ fn chain_body(page: &Page, view: &ChainView) -> Html {
                                 td {}
                             }
                         }
-                        td { (step.reason) }
+                        td {
+                            (step.reason)
+                            @if let Some(run) = step.run { (ways_out(run.run_id, awaited)) }
+                        }
                         td {
                             @if let Some(retry) = step.retry {
                                 form.inline method="post" action=(retry) {

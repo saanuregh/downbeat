@@ -31,7 +31,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use crate::conditions::{Fate, HandOverStream, History, RunFacts, compared_hand_over, fact_holds, per_value};
-use crate::dates::LatestStart;
+use crate::dates::{LatestStart, SetBy, StartWithin};
 use crate::evaluate::Evaluated;
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
@@ -87,8 +87,35 @@ pub(crate) async fn look<H: History>(
     if unmet.is_empty() {
         return Ok(None);
     }
-    let reason = reasons::waiting_for_tasks(&unmet, date, latest_start, &registry.zone);
+    let ends = WaitEnds::of(run, latest_start, task.spec.limits.start_within);
+    let reason = reasons::waiting_for_tasks(&unmet, date, ends.as_ref(), &registry.zone);
     Ok(Some(waits(reason)))
+}
+
+/// What ends a run's wait when what it waits for never succeeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitEnds {
+    LatestStart(LatestStart),
+    /// The run expires then, by its schedule's own window.
+    Expires(Timestamp),
+}
+
+impl WaitEnds {
+    /// The date's latest start, unless the run expires before it: `within` its task's `start_within`, or
+    /// sooner by its schedule's window. A `start_within` counts from when the run became due or was made, so
+    /// one that would count from before it was due did not set the expiry.
+    fn of(run: &RunFacts<'_>, latest_start: Option<&LatestStart>, within: Duration) -> Option<WaitEnds> {
+        let Some(expires_at) = run.expires_at else { return latest_start.copied().map(WaitEnds::LatestStart) };
+        if let Some(latest) = latest_start.filter(|latest| latest.at <= expires_at) {
+            return Some(WaitEnds::LatestStart(*latest));
+        }
+        let from = crate::time::minus(expires_at, within);
+        if from < run.due_at {
+            return Some(WaitEnds::Expires(expires_at));
+        }
+        let set_by = SetBy::StartWithin(StartWithin { from, within });
+        Some(WaitEnds::LatestStart(LatestStart { at: expires_at, set_by }))
+    }
 }
 
 /// The tasks `task` waits for whose wait does not hold for `date`, in the order written; one
@@ -172,7 +199,6 @@ fn look_again_at(latest_start: Option<&LatestStart>, now: Timestamp) -> Timestam
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dates::SetBy;
 
     fn at(seconds: i64) -> Timestamp {
         Timestamp::from_second(seconds).unwrap()

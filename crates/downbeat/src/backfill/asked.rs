@@ -9,8 +9,9 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::choices::Choices;
-use super::facts::Wanted;
-use super::plan::{DATES_LOOKED_AT, Plan, Route, dates_missing_something, plan};
+use super::plan::{DATES_LOOKED_AT, Plan, dates_missing_something, plan};
+use crate::chain_plan::facts::Wanted;
+use crate::chain_plan::{NotAnswered, Route, off_thread};
 use crate::registry::{RegisteredTask, Registry};
 
 /// The task, the input its runs take and what was chosen for the tasks.
@@ -24,25 +25,13 @@ struct Inner {
     choices: Choices,
 }
 
-/// Why a question has no answer.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum NotAnswered {
-    /// A rule of the product failed, or the task is not in this build.
-    #[error("{0}")]
-    Rule(String),
-    #[error("the database failed")]
-    Database(#[from] sqlx::Error),
-    #[error("the server is stopping")]
-    Stopping,
-}
-
 impl Inner {
     fn task(&self) -> Result<&RegisteredTask, String> {
         self.registry.task(&self.task).ok_or_else(|| format!("task {} is not in this build", self.task))
     }
 
     fn route(&self) -> Result<Route<'_>, String> {
-        Ok(Route::of(&self.registry, self.task()?, self.input.clone(), &self.choices))
+        Ok(Route::of_backfill(&self.registry, self.task()?, self.input.clone(), &self.choices))
     }
 }
 
@@ -56,11 +45,7 @@ impl Asked {
         question: impl FnOnce(&Inner) -> Result<T, String> + Send + 'static,
     ) -> Result<T, NotAnswered> {
         let inner = Arc::clone(&self.0);
-        match tokio::task::spawn_blocking(move || question(&inner)).await {
-            Ok(answer) => answer.map_err(NotAnswered::Rule),
-            Err(join) if join.is_cancelled() => Err(NotAnswered::Stopping),
-            Err(join) => Err(NotAnswered::Rule(join.to_string())),
-        }
+        off_thread(move || question(&inner)).await
     }
 
     /// The dates of the range its task's `dates` rule has.

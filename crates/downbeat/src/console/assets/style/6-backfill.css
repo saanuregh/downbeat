@@ -1,4 +1,4 @@
-/* Backfills: the preview's plan, and a backfill's page. */
+/* A chain's tasks: the previews of a start and of a backfill, what follows a run, and a backfill's page. */
 
 /* The first and last date side by side. */
 .range {
@@ -35,6 +35,35 @@
 
 .decide > fieldset.choices {
   margin-top: var(--space-3);
+}
+
+/* A task held up leads with a waiting status's ring. */
+.decide > p.waits {
+  position: relative;
+  padding-left: var(--space-4);
+}
+
+.decide > p.waits::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--wait);
+}
+
+/* What a start's table does not say. */
+.notes {
+  color: var(--text-2);
+  max-width: 80ch;
+  margin: 0 0 var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+ul.notes {
+  padding-left: var(--space-4);
 }
 
 /* A choice with a line under it that says what it does. */
@@ -82,6 +111,53 @@ tr:has(+ .continued) > td {
 .step.depth-3 { padding-left: 60px; }
 .step.depth-4 { padding-left: 80px; }
 .step.depth-5 { padding-left: 100px; }
+
+/* The way to what a waiting run waits for, under its reason. */
+.ways-out {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-1);
+}
+
+/* What follows a run, between its status and its detail. */
+.status-card + h2 {
+  margin-top: 0;
+}
+
+.table-wrap:has(+ .detail) {
+  margin-bottom: var(--space-6);
+}
+
+/* The names keep their room beside long reasons, and break only when they are very long. */
+@media (min-width: 641px) {
+  td.name:has(.step) { min-width: 26ch; }
+}
+
+/* On a narrow screen a row's reason goes under its task, so that nothing to read or press is off the side. */
+@media (max-width: 640px) {
+  table:has(.step) thead { display: none; }
+
+  table:has(.step) tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-bottom: 1px solid var(--line);
+  }
+
+  table:has(.step) tr:last-child,
+  table:has(.step) tr:has(+ .continued) { border-bottom: 0; }
+
+  table:has(.step) td { border: 0; max-width: none; }
+
+  table:has(.step) :is(td.text, td.do) {
+    grid-column: 1 / -1;
+    width: auto;
+    padding-top: 0;
+  }
+
+  table:has(.step) :is(td.text, td.do):empty { display: none; }
+}
 
 /* A backfill's dates, a mark each as in the report, on as many lines as they need. */
 .strip {

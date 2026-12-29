@@ -85,11 +85,13 @@ async fn the_start_preview_of_a_dry_run_lists_only_children_that_take_dry_run() 
     let start = || rpc.start("rehearsal_parent", &json!({ "text": "rehearsal" }));
 
     let dry = start().dry_run().preview().await.unwrap();
-    assert!(dry.effects.contains(&"When it ends, it can start: rehearsed_child.".to_owned()), "{:?}", dry.effects);
+    assert!(dry.effects.contains(&"When it succeeds, rehearsed_child would run.".to_owned()), "{:?}", dry.effects);
 
     let real = start().preview().await.unwrap();
     assert!(
-        real.effects.contains(&"When it ends, it can start: not_rehearsed_child, rehearsed_child.".to_owned()),
+        real.effects.contains(
+            &"When it succeeds, not_rehearsed_child, below_not_rehearsed and rehearsed_child would run.".to_owned()
+        ),
         "{:?}",
         real.effects
     );

@@ -132,6 +132,9 @@ pub(crate) struct RunFacts<'a> {
     pub(crate) in_backfill_since: Option<Timestamp>,
     /// The timeout a person gave the run, if any.
     pub(crate) timeout: Option<Timeout>,
+    /// When it became due, and when it expires if it has not started.
+    pub(crate) due_at: Timestamp,
+    pub(crate) expires_at: Option<Timestamp>,
     /// The turn the run takes, from its prepared input.
     pub(crate) turn_key: &'a str,
 }

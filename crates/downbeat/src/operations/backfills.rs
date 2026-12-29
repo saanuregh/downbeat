@@ -9,10 +9,11 @@ use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, 
 use serde_json::{Value, json};
 
 use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, page_of, page_size, task};
-use crate::backfill::asked::{Asked, NotAnswered};
+use crate::backfill::asked::Asked;
 use crate::backfill::choices::Choices;
 use crate::backfill::input_of;
 use crate::backfill::plan::Plan;
+use crate::chain_plan::NotAnswered;
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::store::backfills::{self, BackfillRow, NewBackfill};

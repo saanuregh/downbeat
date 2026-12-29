@@ -145,7 +145,8 @@ pub struct ChainView {
     pub cancelled_at: Option<Timestamp>,
     /// Who cancelled it.
     pub cancelled_by: Option<String>,
-    /// Every task the chain could reach, from its first task.
+    /// Every task the chain could reach, from its first task, then any other it has a run of, such as one
+    /// whose link was removed since.
     pub nodes: Vec<ChainNode>,
 }
 
@@ -155,7 +156,7 @@ pub struct ChainNode {
     /// The task's name.
     pub task: String,
     /// The parents of the link through which this chain reaches the task, in the order written;
-    /// for the chain's first task, every task it follows.
+    /// for the chain's first task, every task it follows. Empty for a task no link leads to any more.
     pub parents: Vec<String>,
     /// Its newest 20 runs in this chain, unfinished first, then newest first (more than one after a
     /// retry).

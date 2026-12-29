@@ -3,7 +3,7 @@
 //! resume the task or a schedule ([`super::pause`]), and backfill ([`backfill`]).
 
 mod backfill;
-mod start;
+pub(super) mod start;
 
 use std::sync::Arc;
 
@@ -23,7 +23,8 @@ use super::queues::{everything_paused, pause_of_everything};
 use super::runs::run_table;
 use super::says_more;
 use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, whole_dates, with_query,
+    Clock, breakable, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, whole_dates,
+    with_query,
 };
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
@@ -46,6 +47,18 @@ const BACKFILLS_SHOWN: u32 = 10;
 /// The task's page.
 pub(super) fn task_path(name: &str) -> String {
     format!("/tasks/{}", path_segment(name))
+}
+
+/// The deepest a task is indented under the ones it follows; the stylesheet has a step for each.
+const DEEPEST_INDENT: usize = 5;
+
+/// A task in a table of a chain's tasks, under the one it follows: `depth` links lead to it.
+pub(super) fn step(task: &str, depth: usize) -> Html {
+    html! {
+        div class=(format!("step depth-{}", depth.min(DEEPEST_INDENT))) {
+            a href=(task_path(task)) { (breakable(task)) }
+        }
+    }
 }
 
 #[derive(Deserialize)]

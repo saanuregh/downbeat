@@ -15,8 +15,8 @@
 //!
 //! An action posted from a form a person types into uses [`act_or_form`], where a refusal and Back
 //! both show that form again with what was typed. One whose preview is more than a list, such as a
-//! backfill's, does those steps itself with [`confirmed`], [`goes_back`], [`refused`] and the pieces of
-//! the confirm form: [`carried`], [`confirm_button`] and [`back_button`].
+//! start's or a backfill's, does those steps itself with [`confirmed`], [`goes_back`], [`refused`] and
+//! the pieces of the confirm form: [`carried`], [`confirm_button`] and [`back_button`].
 
 use std::future::Future;
 
@@ -29,6 +29,7 @@ use crate::console::Page;
 use crate::console::components::{csrf_field, failure, heading};
 use crate::console::session::CSRF_FIELD;
 use crate::operations::{Acted, Error, Mode};
+use crate::rpc::types::Preview;
 
 /// The field that says the person confirmed what the preview showed.
 pub(crate) const CONFIRM_FIELD: &str = "confirm";
@@ -215,6 +216,23 @@ where
         Shown::Preview { effects: vec![effect], false_conditions: Vec::new() }
     };
     render_action(page, action, Some(back), fields, shown)
+}
+
+/// The page of an action whose own preview a caller draws, for a preview that is only a list after all.
+pub(crate) fn list_preview(
+    page: &Page,
+    action: &Action<'_>,
+    back: Option<&str>,
+    fields: &Fields,
+    preview: Preview,
+) -> Response {
+    let Preview { effects, false_conditions } = preview;
+    render_action(page, action, back, fields, Shown::Preview { effects, false_conditions })
+}
+
+/// The page of an action that was refused, with a link back to `back`, for the same callers.
+pub(crate) fn refused_page(page: &Page, action: &Action<'_>, back: &str, fields: &Fields, error: &Error) -> Response {
+    render_action(page, action, Some(back), fields, Shown::refused(error))
 }
 
 /// The action's page: what it would do with the confirm form, or why it was refused. Back leads to

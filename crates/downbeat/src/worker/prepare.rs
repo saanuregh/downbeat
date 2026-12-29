@@ -140,6 +140,7 @@ fn decide_conditions(
 ) -> impl FnOnce() -> sqlx::Result<(Value, Fate)> + Send + 'static {
     let (registry, pool, run) = (Arc::clone(&ctx.worker.registry), ctx.worker.pool.clone(), ctx.run.clone());
     let (chain_ignores_conditions, in_backfill, now) = (ctx.chain_ignores_conditions, ctx.in_backfill, ctx.now());
+    let expires_at = ctx.expires_at;
     let runtime = tokio::runtime::Handle::current();
     move || {
         let task = registry.task(&run.task_name).expect("the task this run was prepared for");
@@ -153,6 +154,8 @@ fn decide_conditions(
             chain_ignores_conditions,
             in_backfill_since: in_backfill.then_some(run.created_at),
             timeout: run.timeout_override(),
+            due_at: run.due_at,
+            expires_at,
             turn_key: &turn,
         };
         let history = StoreHistory(&pool);

@@ -5,13 +5,14 @@
 
 use maud::{Html, html};
 
-use super::super::task_path;
+use super::super::step;
 use super::answers::{Answer, Answers, choice_field, lacks_field, previewed};
 use super::explained;
 use crate::backfill::choices::{Choices, can_run_first};
-use crate::backfill::plan::{Missing, Plan, PlanRow, Verdict};
+use crate::backfill::plan::{Plan, PlanRow};
+use crate::chain_plan::Verdict;
 use crate::console::Page;
-use crate::console::components::{breakable, data_table, heading, whole_dates};
+use crate::console::components::{data_table, heading, whole_dates};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Tone, back_button, carried, confirm_button};
 use crate::pipeline::FactTest;
@@ -231,13 +232,7 @@ impl Preview<'_> {
                 @for (row, control) in plan.rows.iter().zip(controls) {
                     @for (nth, (verdict, count)) in row.verdicts.iter().enumerate() {
                         tr.continued[nth > 0] data-test="plan-row" {
-                            td.name {
-                                @if nth == 0 {
-                                    div class=(format!("step depth-{}", row.depth.min(DEEPEST_INDENT))) {
-                                        a href=(task_path(row.task)) { (breakable(row.task)) }
-                                    }
-                                }
-                            }
+                            td.name { @if nth == 0 { (step(row.task, row.depth)) } }
                             td.nowrap { (verdict_badge(verdict, *count)) }
                             td.text.muted { (table_why(row, verdict)) }
                             @if chooses {
@@ -300,9 +295,9 @@ fn lacks(blocked: &[(&Verdict, usize)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (verdict, _) in blocked {
         for missing in verdict.missing() {
-            let (Missing::Needs(task) | Missing::WaitsFor(task) | Missing::NeedsWithin(task, _)) = missing;
+            let task = missing.task();
             if !names.iter().any(|name| name == task) {
-                names.push((*task).to_owned());
+                names.push(task.to_owned());
             }
         }
     }
@@ -322,9 +317,6 @@ fn answered(task: &str, lacks: &[String], answer: Option<Answer>) -> String {
         None => format!("{task} is no longer blocked"),
     }
 }
-
-/// The deepest a task is indented under the ones it follows; the stylesheet has a step for each.
-const DEEPEST_INDENT: usize = 5;
 
 /// Why, for the table: a blocked task's question says the rest.
 fn table_why(row: &PlanRow, verdict: &Verdict) -> Html {
@@ -347,6 +339,8 @@ fn verdict_badge(verdict: &Verdict, count: usize) -> Html {
         Verdict::Expires(_) => ("bad", "expired"),
         Verdict::Blocked(_) => ("bad", "blocked"),
         Verdict::MayBeBlocked(..) => ("wait", "may be blocked"),
+        Verdict::Waits(..) => ("wait", "wait"),
+        Verdict::Fails(_) => ("bad", "fail"),
         Verdict::NotReached(_) => ("skip", "not reached"),
         Verdict::LeftOut => ("neutral", "left out"),
     };

@@ -236,7 +236,8 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         // its chain was started with `ignore_conditions` or its backfill lifts them for the task.
         let now = crate::store::database_now(&ops.pool).await?;
         let (input, ignore) = (row.input.as_ref(), chain.ignores_conditions);
-        let mut effects = super::start::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
+        let mut effects =
+            super::start_preview::date_effects(&ops.registry, found, input, row.for_date, ignore, None, now)?;
         let again = format!("Would run {} again with the same input in the same chain", row.task_name);
         if row.without_children {
             effects.splice(

@@ -163,18 +163,21 @@ pub(crate) async fn succeeded_on_date(pool: &PgPool, task: &str, for_date: Date)
     .await
 }
 
-/// Of `tasks`, those with an unfinished run for `for_date` other than the runs `excluding`, for a
-/// backfill's waiting runs ([`crate::task_waits::stuck_in_backfill`]). It reads only unfinished
-/// runs of these tasks and that date.
+/// Of `tasks`, those with an unfinished run for `for_date` other than the runs `excluding` and dry runs,
+/// whose success ends no wait, each with its newest: for a backfill's waiting runs
+/// ([`crate::task_waits::stuck_in_backfill`]), and for what a waiting run waits for. It reads only
+/// unfinished runs of these tasks and that date.
 pub(crate) async fn unfinished_on_date(
     pool: &PgPool,
     tasks: &[&str],
     for_date: Date,
     excluding: &[Uuid],
-) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT task_name FROM downbeat.run
-          WHERE task_name = ANY($1) AND for_date = $2 AND finished_at IS NULL AND run_id <> ALL($3)",
+) -> sqlx::Result<Vec<(String, Uuid)>> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (task_name) task_name, run_id FROM downbeat.run
+          WHERE task_name = ANY($1) AND for_date = $2 AND finished_at IS NULL AND NOT dry_run
+            AND run_id <> ALL($3)
+          ORDER BY task_name, run_id DESC",
     )
     .bind(tasks)
     .bind(for_date.to_sqlx())
