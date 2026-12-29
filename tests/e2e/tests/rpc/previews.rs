@@ -4,14 +4,15 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    BackfillRequest, ErrorCode, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, Preview, StartRequest,
+    BackfillRequest, Done, ErrorCode, MarkSucceededRequest, OverrideRequest, PauseKind, PauseRequest, Preview,
+    StartRequest,
 };
 use std::fmt::Debug;
 
 use downbeat::rpc::{Code, Previewable, methods};
 use downbeat_e2e::*;
 use serde_json::json;
-use support::rpc::{Rpc, fresh_keyed_rpc, fresh_local_rpc, input, refusal};
+use support::rpc::{Rpc, fresh_keyed_rpc, fresh_local_rpc, input, pause, refusal, resume};
 use support::{SOON, date, eventually, finished, snapshot, sql};
 
 type Refusal = (Code, Option<ErrorCode>);
@@ -97,6 +98,27 @@ async fn a_start_preview_says_what_becomes_of_every_task_that_follows() {
         recent.contains(&"May run: only if rehearsed_need has succeeded within 1m when it starts.".to_owned()),
         "{recent:?}"
     );
+
+    database.hold("starts_two_waiters").await;
+    let paused = start().preview().await.unwrap().effects;
+    let held = "Would be held: it is paused by test until resumed (held); its run expires if held for 1d.";
+    assert!(paused.contains(&held.to_owned()), "{paused:?}");
+    let follow = ["first_chained_waiter", "second_chained_waiter"];
+    assert_eq!(paused[paused.len() - 2..], follow.map(|task| format!("{task} may run: follows starts_two_waiters.")));
+    assert!(start().ignore_conditions().preview().await.unwrap().effects.contains(&held.to_owned()), "not a condition");
+    database.release().await;
+    // A task's own pause is not hidden by one of everything, which is over by the time its run is made.
+    database.hold("second_chained_waiter").await;
+    let _: Done = rpc.call(pause(PauseKind::All, None, PauseRequest::new("all stop").until_resumed())).await;
+    let effects = start().preview().await.unwrap().effects;
+    let everything =
+        "Would be held: everything is paused by local until resumed (all stop); its run expires if held for 1d.";
+    assert!(effects.contains(&everything.to_owned()), "{effects:?}");
+    let own =
+        "second_chained_waiter may be held: it is paused by test until resumed (held); its run expires if held for 1d.";
+    assert_eq!(effects[effects.len() - 2..], ["first_chained_waiter may run: follows starts_two_waiters.", own]);
+    let _: Done = rpc.call(resume(PauseKind::All, None)).await;
+    database.release().await;
 
     let late = rpc.start("leads_to_a_deadline", &()).for_date(day).preview().await.unwrap().effects;
     let expires = "follows_with_a_deadline would expire: its latest start was 2026-01-05 00:00 (by_its_midnight); it \

@@ -90,7 +90,7 @@ impl Asked {
     /// What the backfill would do on these dates.
     pub(crate) async fn plan(&self, pool: &PgPool, dates: Vec<Date>) -> Result<Plan, NotAnswered> {
         let wanted = self.ask(|asked| Wanted::of(&asked.route()?, false)).await?;
-        let facts = wanted.read(pool, &dates[..dates.len().min(DATES_LOOKED_AT)]).await?;
+        let facts = wanted.read_for_preview(pool, &dates[..dates.len().min(DATES_LOOKED_AT)]).await?;
         let now = crate::store::database_now(pool).await?;
         self.ask(move |asked| plan(&asked.registry, &asked.route()?, &dates, &facts, now)).await
     }

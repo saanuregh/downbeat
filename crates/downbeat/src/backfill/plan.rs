@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use crate::chain_plan::facts::{Facts, Settled};
-use crate::chain_plan::{Member, Missing, OnDate, Route, Verdict};
+use crate::chain_plan::{Member, Missing, OnDate, Over, Route, Verdict};
 use crate::registry::Registry;
 
 /// The most dates a plan looks at, the first ones: each asks the product's rules of every task.
@@ -78,8 +78,10 @@ pub(crate) fn plan(
     };
     // The tasks something lacks, each with the first date it does.
     let mut lacked: Vec<(&'static str, Date)> = Vec::new();
+    // The next date is started only once every run of this one has gone on.
+    let mut over = Over::default();
     for &date in &dates[..looked_at] {
-        let mut on_date = OnDate::new(registry, route, facts, date, now);
+        let mut on_date = OnDate::new(registry, route, facts, date, now).with_pauses(over);
         let mut done = true;
         for (index, row) in plan.rows.iter_mut().enumerate() {
             let Some(verdict) = on_date.verdict(index)? else { continue };
@@ -94,6 +96,7 @@ pub(crate) fn plan(
                 None => row.verdicts.push((verdict, 1)),
             }
         }
+        over = on_date.over_after()?;
         if !done {
             plan.not_done += 1;
             plan.first_not_done.get_or_insert(date);

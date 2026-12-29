@@ -6,8 +6,11 @@ use super::{Error, Operations, bad_cursor, page_of, page_size};
 use crate::reasons;
 use crate::rpc::types::{
     BackfillDate, BackfillDateState, BackfillOutcome, BackfillResults, BackfillTaskResults, Page, PageRequest,
+    RunStatus,
 };
 use crate::store::backfill_results::{self, DateRow};
+use crate::views;
+use uuid::Uuid;
 
 /// One backfill, with how its dates came out so far.
 pub(crate) async fn results(ops: &Operations, id: i64) -> Result<BackfillResults, Error> {
@@ -44,16 +47,24 @@ pub(crate) async fn dates(
     let before = page.cursor.as_deref().map(|cursor| cursor.parse().map_err(|_| bad_cursor())).transpose()?;
     stored(ops, None, id).await?;
     let rows = backfill_results::dates(&ops.pool, id, only_not_done, before, size + 1).await?;
-    Ok(page_of(rows.iter().map(date_view).collect(), size, |date: &BackfillDate| date.date.to_string()))
+    let queued = rows.iter().filter(|row| row.unfinished && row.status == Some(RunStatus::Queued));
+    let queued: Vec<Uuid> = queued.filter_map(|row| row.run_id).collect();
+    let why_queued = views::why_queued(&ops.pool, &ops.registry, &queued).await?;
+    let dates = rows.iter().map(|row| date_view(row, row.run_id.and_then(|run_id| why_queued.get(&run_id))));
+    Ok(page_of(dates.collect(), size, |date: &BackfillDate| date.date.to_string()))
 }
 
-fn date_view(row: &DateRow) -> BackfillDate {
+/// `why_queued` is what the view of its run says, when that is still queued.
+fn date_view(row: &DateRow, why_queued: Option<&String>) -> BackfillDate {
     let state = state_of(row.unfinished, row.bad);
     let reason = match (state, &row.task_name, row.status) {
         (BackfillDateState::NotDone, Some(task), _) => {
             reasons::left_not_done(task, row.reason.as_deref().unwrap_or_default())
         }
-        (BackfillDateState::Unfinished, Some(task), Some(status)) => format!("{task} is {status}"),
+        (BackfillDateState::Unfinished, Some(task), Some(status)) => match why_queued {
+            Some(why) => reasons::still_queued(task, why),
+            None => format!("{task} is {status}"),
+        },
         (BackfillDateState::Unfinished, ..) => format!("{} so far", reasons::date_done(row.succeeded, row.skipped)),
         _ => reasons::date_done(row.succeeded, row.skipped),
     };

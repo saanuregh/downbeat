@@ -15,15 +15,17 @@ use serde_json::Value;
 use crate::backfill::choices::{Choices, first_input};
 use crate::pipeline::{LinkInput, LinkSpec};
 use crate::registry::{RegisteredTask, Registry};
-use crate::rpc::types::StartRequest;
+use crate::rpc::types::{ActivePause, StartRequest};
 
 pub(crate) mod facts;
 mod off_thread;
 mod on_date;
+mod pauses;
 pub(crate) mod start;
 
 pub(crate) use off_thread::{NotAnswered, off_thread};
 pub(crate) use on_date::OnDate;
+pub(crate) use pauses::Over;
 
 /// What becomes of one task on one date.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,16 @@ impl Verdict {
         matches!(self, Verdict::Expires(_) | Verdict::Blocked(_) | Verdict::Fails(_))
     }
 
+    /// What decides whether it runs, if anything is left to.
+    pub(crate) fn depends_on(&self) -> Option<&DependsOn> {
+        match self {
+            Verdict::May(depends_on) | Verdict::Waits(Some(depends_on), _) | Verdict::MayBeBlocked(depends_on, _) => {
+                Some(depends_on)
+            }
+            _ => None,
+        }
+    }
+
     /// What it lacks, if that holds it up or may.
     pub(crate) fn missing(&self) -> &[Missing] {
         match self {
@@ -90,6 +102,11 @@ pub(crate) enum DependsOn {
     Other(&'static str),
     /// A task it needs done within this long: it is now, and may not be by then.
     Lately(&'static str, Duration),
+    /// This pause, of the task, its queue or everything, which holds its run before anything is asked of it. A
+    /// run held for the task's `start_within`, `within`, expires. Not `surely` when a task before it may not run,
+    /// or when what held a run before it may have outlasted the pause. How long the runs before it take is not
+    /// counted.
+    Paused { pause: ActivePause, within: Duration, surely: bool },
     /// The task before it, which may run or not.
     Parent(&'static str),
 }

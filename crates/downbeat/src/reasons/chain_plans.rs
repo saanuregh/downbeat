@@ -1,20 +1,29 @@
 //! What a preview says of a task its chain can reach, and why ([`crate::chain_plan`]).
 
+use std::time::Duration;
+
 use jiff::civil::Date;
 
-use super::{first_line, latest_start_basis, latest_start_time, local_time, task_names, time_and_basis};
+use super::{
+    first_line, latest_start_basis, latest_start_time, local_time, pause_until, paused_by, task_names, time_and_basis,
+};
 use crate::chain_plan::start::{Expiry, StartRow};
 use crate::chain_plan::{Because, DependsOn, Missing, Verdict};
+use crate::dates::SetBy;
+use crate::rpc::types::{ActivePause, PauseKind};
 use crate::units::format_duration;
 use crate::zone::IanaZone;
 
 /// Why a task would do what `verdict` says, as a sentence without its full stop; `None` when there is
 /// nothing to add. It begins with a word of its own, not a name, so [`uncapitalised`] fits it.
-pub(crate) fn why(verdict: &Verdict) -> Option<String> {
+pub(crate) fn why(verdict: &Verdict, zone: &IanaZone) -> Option<String> {
     Some(match verdict {
         Verdict::Runs | Verdict::LeftOut => return None,
         Verdict::May(DependsOn::Parent(parent)) | Verdict::NotReached(parent) => format!("Follows {parent}"),
-        Verdict::May(depends_on) => only(depends_on),
+        Verdict::May(DependsOn::Paused { pause, within, .. }) => {
+            capitalised(&held(pause, zone, &format!("for {}", format_duration(*within))))
+        }
+        Verdict::May(depends_on) => only(depends_on, zone),
         Verdict::Skipped(Because::Done) => "It has succeeded already".to_owned(),
         Verdict::Skipped(Because::DateOff(rule)) => format!("Not one of {rule}"),
         Verdict::Skipped(Because::TooLate(function)) => {
@@ -26,19 +35,19 @@ pub(crate) fn why(verdict: &Verdict) -> Option<String> {
         Verdict::Skipped(Because::NotAccepted(rule)) => format!("Its input is not one {rule} accepts"),
         Verdict::Skipped(Because::NeedNotMet(missing)) | Verdict::Waits(None, missing) => lacks(missing),
         Verdict::Waits(Some(depends_on), missing) => {
-            format!("{}; then it {}", only(depends_on), uncapitalised(&lacks(missing)))
+            format!("{}; then it {}", only(depends_on, zone), uncapitalised(&lacks(missing)))
         }
         Verdict::Expires(function) => format!("Its latest start has passed ({function})"),
         Verdict::Fails(error) => format!("A rule failed: {}", first_line(error)),
         Verdict::Blocked(missing) => blocked(missing),
         Verdict::MayBeBlocked(depends_on, missing) => {
-            format!("{}; then {}", only(depends_on), uncapitalised(&blocked(missing)))
+            format!("{}; then {}", only(depends_on, zone), uncapitalised(&blocked(missing)))
         }
     })
 }
 
 /// When a task that may run does.
-fn only(depends_on: &DependsOn) -> String {
+fn only(depends_on: &DependsOn, zone: &IanaZone) -> String {
     match depends_on {
         DependsOn::When { rule, after } => {
             format!("Only when {rule} is true of what {} hands over", task_names(after))
@@ -53,13 +62,48 @@ fn only(depends_on: &DependsOn) -> String {
         DependsOn::Lately(task, within) => {
             format!("Only if {task} has succeeded within {} when it starts", format_duration(*within))
         }
+        DependsOn::Paused { pause, .. } => format!("Not while {}", what_is_paused(pause, zone)),
         DependsOn::Parent(parent) => format!("Only where {parent} succeeds"),
     }
 }
 
-/// What a started task's run depends on, as a sentence.
-pub(crate) fn may_run(depends_on: &DependsOn) -> String {
-    format!("May run: {}.", uncapitalised(&only(depends_on)))
+/// "it is paused by ops until resumed (disk full)", for a sentence about a task whose run that holds.
+fn what_is_paused(ActivePause { kind, name, pause }: &ActivePause, zone: &IanaZone) -> String {
+    let what = match kind {
+        PauseKind::Queue => format!("queue {name} is"),
+        PauseKind::All => "everything is".to_owned(),
+        PauseKind::Task | PauseKind::Schedule | PauseKind::Unknown => "it is".to_owned(),
+    };
+    let until = pause.until.map(|until| format!("until {}", local_time(until, zone)));
+    let until = until.unwrap_or_else(|| pause_until(None));
+    format!("{what} {}", paused_by(&pause.paused_by, &until, &pause.note))
+}
+
+/// What a task's run that `pause` holds comes to when it is held `too_long`.
+fn held(pause: &ActivePause, zone: &IanaZone, too_long: &str) -> String {
+    format!("{}; its run expires if held {too_long}", what_is_paused(pause, zone))
+}
+
+/// The same for a task of a started chain, whose deadline may come before `within` is over.
+fn held_in_a_start(pause: &ActivePause, within: Duration, row: &StartRow, date: Date, zone: &IanaZone) -> String {
+    let latest = row.expiry.as_ref().and_then(|expiry| expiry.latest);
+    let latest = latest.filter(|latest| !matches!(latest.set_by, SetBy::StartWithin(_)));
+    let too_long = latest.map_or_else(
+        || format!("for {}", format_duration(within)),
+        |latest| format!("until {}", time_and_basis(&latest, date, zone)),
+    );
+    held(pause, zone, &too_long)
+}
+
+/// What the started task's run depends on, as a sentence, where no other sentence of its preview says it.
+pub(crate) fn own_run_depends_on(own: &StartRow, date: Date, zone: &IanaZone) -> Option<String> {
+    match own.verdict.depends_on()? {
+        depends_on @ DependsOn::Lately(..) => Some(format!("May run: {}.", uncapitalised(&only(depends_on, zone)))),
+        DependsOn::Paused { pause, within, .. } => {
+            Some(format!("Would be held: {}.", held_in_a_start(pause, *within, own, date, zone)))
+        }
+        _ => None,
+    }
 }
 
 /// What a rule of a started task that fails does to its run, as a sentence.
@@ -70,9 +114,7 @@ pub(crate) fn would_fail(error: &str) -> String {
 /// What a blocked task lacks, in a few words: "Needs a and waits for b".
 pub(crate) fn lacks(missing: &[Missing]) -> String {
     let Lacked { off_record, within, .. } = lacked(missing);
-    let all = off_record.into_iter().chain(within).collect::<Vec<_>>().join(" and ");
-    let mut chars = all.chars();
-    chars.next().map_or_default(|first| first.to_uppercase().chain(chars).collect())
+    capitalised(&off_record.into_iter().chain(within).collect::<Vec<_>>().join(" and "))
 }
 
 fn blocked(missing: &[Missing]) -> String {
@@ -114,6 +156,11 @@ fn lacked(missing: &[Missing]) -> Lacked {
     Lacked { off_record: (!said.is_empty()).then(|| said.join(" and ")), one, within }
 }
 
+fn capitalised(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    chars.next().map_or_default(|first| first.to_uppercase().chain(chars).collect())
+}
+
 /// `sentence` with its first letter in lower case, to follow other words. A name keeps its own.
 pub(super) fn uncapitalised(sentence: &str) -> String {
     let mut chars = sentence.chars();
@@ -134,6 +181,8 @@ pub(crate) fn would_follow(after: &[StartRow], date: Date, zone: &IanaZone) -> V
             Verdict::Skipped(_) => "would be skipped",
             Verdict::Fails(_) => "would fail",
             Verdict::NotReached(_) => "would not be reached",
+            Verdict::May(DependsOn::Paused { surely: true, .. }) => "would be held",
+            Verdict::May(DependsOn::Paused { .. }) => "may be held",
             _ => "may run",
         };
         let why = start_why(row, date, zone).map_or_default(|why| format!(": {}", uncapitalised(&why)));
@@ -169,7 +218,7 @@ pub(crate) fn held_up(row: &StartRow, date: Date, zone: &IanaZone) -> Option<Hel
     if let Verdict::MayBeBlocked(depends_on, _) = &row.verdict {
         return Some(HeldUp {
             lead: format!("{task} may be skipped, as it needs {names}"),
-            why: format!("{}. {lack}. {task} is skipped unless {have} one by then.", only(depends_on)),
+            why: format!("{}. {lack}. {task} is skipped unless {have} one by then.", only(depends_on, zone)),
         });
     }
     let Verdict::Waits(depends_on, _) = &row.verdict else {
@@ -179,7 +228,7 @@ pub(crate) fn held_up(row: &StartRow, date: Date, zone: &IanaZone) -> Option<Hel
         });
     };
     let would = if depends_on.is_some() { "may" } else { "would" };
-    let only = depends_on.as_ref().map_or_default(|depends_on| format!("{}. ", only(depends_on)));
+    let only = depends_on.as_ref().map_or_default(|depends_on| format!("{}. ", only(depends_on, zone)));
     let (it, they) = if one { ("it", "it succeeds") } else { ("them", "they succeed") };
     let (no_help, success) = if row.expiry.as_ref().is_some_and(|expiry| expiry.dry_run) {
         (format!("a dry run does not give {it} one"), format!("{they} in a real run"))
@@ -216,10 +265,13 @@ fn no_success(missing: &[Missing], date: Date) -> String {
 
 /// Why a task of a started chain would do what its row says, as [`why`] words it, with when it expires.
 pub(crate) fn start_why(row: &StartRow, date: Date, zone: &IanaZone) -> Option<String> {
-    if let Verdict::MayBeBlocked(depends_on, missing) = &row.verdict {
-        return Some(format!("{}; then it {}", only(depends_on), uncapitalised(&lacks(missing))));
+    if let Verdict::May(DependsOn::Paused { pause, within, .. }) = &row.verdict {
+        return Some(capitalised(&held_in_a_start(pause, *within, row, date, zone)));
     }
-    let Some(expiry) = &row.expiry else { return why(&row.verdict) };
+    if let Verdict::MayBeBlocked(depends_on, missing) = &row.verdict {
+        return Some(format!("{}; then it {}", only(depends_on, zone), uncapitalised(&lacks(missing))));
+    }
+    let Some(expiry) = &row.expiry else { return why(&row.verdict, zone) };
     let Expiry { latest, within, past, unless_made_after, alerts, .. } = expiry;
     if let Verdict::Waits(depends_on, missing) = &row.verdict {
         let names = task_names(&missing.iter().map(Missing::task).collect::<Vec<_>>());
@@ -228,7 +280,7 @@ pub(crate) fn start_why(row: &StartRow, date: Date, zone: &IanaZone) -> Option<S
             None => format!("for up to {}", format_duration(*within)),
         };
         return Some(match depends_on {
-            Some(depends_on) => format!("{}; then for {names}, {until}", only(depends_on)),
+            Some(depends_on) => format!("{}; then for {names}, {until}", only(depends_on, zone)),
             None => format!("For {names}, {until}"),
         });
     }

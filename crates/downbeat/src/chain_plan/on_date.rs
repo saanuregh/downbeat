@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use super::facts::{Facts, InputKey};
-use super::{Because, DependsOn, Kind, Member, Missing, Route, Verdict};
+use super::{Because, DependsOn, Kind, Member, Missing, Over, Route, Verdict};
 use crate::dates::{CallAt, LatestStart, SetBy, Window};
 use crate::evaluate::{self, NotEvaluated};
 use crate::pipeline::{FactSpec, FactTest};
@@ -29,8 +29,18 @@ pub(crate) struct OnDate<'a> {
     facts: &'a Facts,
     date: Date,
     now: Timestamp,
+    /// None to plan the date as if nothing were paused.
+    paused: Option<Paused<'a>>,
     /// By the member's position.
     found: Vec<Found>,
+}
+
+/// What [`Facts::paused`] does on the date.
+struct Paused<'a> {
+    /// The pauses that are over before it.
+    over: Over,
+    /// The date as if nothing were paused, which is how it comes out once what a pause holds has gone on.
+    resumed: Box<OnDate<'a>>,
 }
 
 /// How a need or a wait stands.
@@ -42,6 +52,7 @@ enum Stands {
 }
 
 impl<'a> OnDate<'a> {
+    /// The date as if nothing were paused.
     pub(crate) fn new(
         registry: &'a Registry,
         route: &'a Route<'a>,
@@ -49,7 +60,21 @@ impl<'a> OnDate<'a> {
         date: Date,
         now: Timestamp,
     ) -> OnDate<'a> {
-        OnDate { registry, route, facts, date, now, found: vec![Found::NotYet; route.members.len()] }
+        OnDate { registry, route, facts, date, now, paused: None, found: vec![Found::NotYet; route.members.len()] }
+    }
+
+    /// The date with what is paused, but for the pauses that are `over` before it.
+    pub(crate) fn with_pauses(self, over: Over) -> OnDate<'a> {
+        if self.facts.paused.is_empty() {
+            return self;
+        }
+        let resumed = OnDate::new(self.registry, self.route, self.facts, self.date, self.now);
+        OnDate { paused: Some(Paused { over, resumed: Box::new(resumed) }), ..self }
+    }
+
+    /// The pauses that are over once every run of the date has gone on.
+    pub(crate) fn over_after(mut self) -> Result<Over, String> {
+        Ok(self.over_before_chain(self.route.members.len())?.unwrap_or_default())
     }
 
     /// `None` when it is being worked out.
@@ -99,6 +124,7 @@ impl<'a> OnDate<'a> {
         let made_now = parent_may.is_none();
         let own =
             if route.ignores_conditions_of(member) { Verdict::Runs } else { self.own_conditions(member, made_now)? };
+        let own = self.once_resumed(member, own, made_now)?;
         Ok(match (own, parent_may) {
             (Verdict::Runs, Some(parent)) => Verdict::May(parent),
             (Verdict::Blocked(missing) | Verdict::Skipped(Because::NeedNotMet(missing)), Some(parent)) => {
@@ -107,6 +133,73 @@ impl<'a> OnDate<'a> {
             (Verdict::Waits(None, missing), Some(parent)) => Verdict::Waits(Some(parent), missing),
             (own, _) => own,
         })
+    }
+
+    /// What becomes of a run with this verdict, `made` for certain or not, when a pause holds it. What it lacks
+    /// now may be there once it is resumed. In a backfill what nothing there makes stays blocked, as a person
+    /// chooses what to do about it.
+    fn once_resumed(&mut self, member: &Member<'_>, own: Verdict, made: bool) -> Result<Verdict, String> {
+        let spec = &member.task.spec;
+        let Some(pauses) = self.facts.paused.get(spec.name) else { return Ok(own) };
+        let Some(over) = self.over_before(member)? else { return Ok(own) };
+        let Some((pause, surely)) = over.holding(pauses, self.now) else { return Ok(own) };
+        let held = DependsOn::Paused { pause: pause.clone(), within: spec.limits.start_within, surely: surely && made };
+        Ok(match own {
+            Verdict::Runs | Verdict::May(_) => Verdict::May(held),
+            Verdict::Waits(_, missing) => Verdict::Waits(Some(held), missing),
+            Verdict::Skipped(Because::NeedNotMet(missing)) => Verdict::MayBeBlocked(held, missing),
+            Verdict::MayBeBlocked(_, missing) if self.route.is_start() => Verdict::MayBeBlocked(held, missing),
+            own => own,
+        })
+    }
+
+    /// The pauses that are over by the time the run of `member` is made, if it is; `None` when nothing is paused.
+    fn over_before(&mut self, member: &Member<'_>) -> Result<Option<Over>, String> {
+        let Some(mut over) = self.over_before_chain(member.begins_at)? else { return Ok(None) };
+        let name = member.task.spec.name;
+        // Those before it in its own chain have succeeded by then, however sure they were.
+        for before in self.route.members.iter().filter(|before| before.begins_at == member.begins_at) {
+            let task = before.task.spec.name;
+            if task != name
+                && let Some(pauses) = self.facts.paused.get(task)
+                && self.registry.reachable_from(task).contains(&name)
+            {
+                over.add(pauses, true);
+            }
+        }
+        Ok(Some(over))
+    }
+
+    /// The same before the chain that begins at `begins_at`.
+    fn over_before_chain(&mut self, begins_at: usize) -> Result<Option<Over>, String> {
+        let (route, facts) = (self.route, self.facts);
+        let Some(Paused { over, resumed }) = &mut self.paused else { return Ok(None) };
+        let mut over = over.clone();
+        for (at, before) in route.members.iter().enumerate().filter(|(_, before)| before.begins_at < begins_at) {
+            if let Some(pauses) = facts.paused.get(before.task.spec.name)
+                && let Some(surely) = resumed.is_made(at)?
+            {
+                over.add(pauses, surely);
+            }
+        }
+        Ok(Some(over))
+    }
+
+    /// Whether the run of the member at `index` is surely made; `None` when it never is.
+    fn is_made(&mut self, index: usize) -> Result<Option<bool>, String> {
+        let (route, member) = (self.route, &self.route.members[index]);
+        match self.verdict(index)? {
+            None | Some(Verdict::NotReached(_) | Verdict::LeftOut) => return Ok(None),
+            Some(Verdict::Skipped(Because::Done | Because::DateOff(_))) if member.runs_first(route) => return Ok(None),
+            Some(_) => {}
+        }
+        for &parent in member.link.map_or(&[][..], |link| &link.parents) {
+            let Some(parent) = route.in_chain(member.begins_at, parent) else { return Ok(None) };
+            if self.verdict(parent)? != Some(Verdict::Runs) {
+                return Ok(Some(false));
+            }
+        }
+        Ok(Some(true))
     }
 
     /// Whether a run with this verdict may succeed, but not surely.

@@ -5,8 +5,9 @@ use jiff::civil::Date;
 
 use super::chain_plans::{uncapitalised, why};
 use crate::backfill::plan::{Plan, PlanRow};
-use crate::chain_plan::Verdict;
+use crate::chain_plan::{DependsOn, Verdict};
 use crate::units::format_duration;
+use crate::zone::IanaZone;
 
 /// A preview's sentences: how many dates the backfill has, what each task would do on them, where it
 /// would stop or how many dates it would leave not done, and whether a success may be off the record.
@@ -15,6 +16,7 @@ pub(crate) fn would_backfill(
     (from, to): (Date, Date),
     plan: &Plan,
     continue_on_failure: bool,
+    zone: &IanaZone,
 ) -> Vec<String> {
     let all = plan.dates + plan.passed_over;
     let dates = match (plan.dates, plan.passed_over) {
@@ -39,7 +41,7 @@ pub(crate) fn would_backfill(
             if own && *verdict == Verdict::Runs && *count == plan.looked_at {
                 continue;
             }
-            let why = why(verdict).map_or_default(|why| format!(": {}", uncapitalised(&why)));
+            let why = why(verdict, zone).map_or_default(|why| format!(": {}", uncapitalised(&why)));
             let sentence = format!("{}{why}.", would_become(row, verdict, *count, plan.looked_at));
             // A task that two of the chains lead to may fare the same in both.
             if !said.contains(&sentence) {
@@ -58,6 +60,8 @@ pub(crate) fn would_become(row: &PlanRow, verdict: &Verdict, count: usize, all: 
     let would = match verdict {
         Verdict::Runs if row.runs_first => "would run first",
         Verdict::Runs => "would run",
+        Verdict::May(DependsOn::Paused { surely: true, .. }) => "would be held",
+        Verdict::May(DependsOn::Paused { .. }) => "may be held",
         Verdict::May(_) => "may run",
         Verdict::Skipped(_) => "would be skipped",
         Verdict::Expires(_) => "would expire",
@@ -100,6 +104,15 @@ pub(crate) fn may_be_forgotten(plan: &Plan) -> Option<String> {
     plan.forgotten.map(|(kept, before)| {
         format!("Runs are kept for {}, so a success before {before} may no longer be on record.", format_duration(kept))
     })
+}
+
+/// Why `task`'s run of a backfill's date is still queued, from the run's own `reason`, without a full stop.
+pub(crate) fn still_queued(task: &str, reason: &str) -> String {
+    let said = match reason.strip_prefix("Queued") {
+        Some(rest) => format!("{task} is queued{rest}"),
+        None => format!("{task} is queued. {reason}"),
+    };
+    said.trim_end_matches('.').to_owned()
 }
 
 /// What left a backfill's date not done: the task's run and how it ended, from the run's own

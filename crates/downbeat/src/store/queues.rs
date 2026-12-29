@@ -53,6 +53,20 @@ pub(crate) async fn longest_waiting(
     .await
 }
 
+/// Of these runs, those still queued.
+pub(crate) async fn queued_among(
+    executor: impl sqlx::PgExecutor<'_>,
+    run_ids: &[Uuid],
+) -> sqlx::Result<Vec<QueuedSummaryRow>> {
+    sqlx::query_as(
+        "SELECT run_id, task_name, queue, status, turn_key, input_hash, run_at, queued_because, reason
+           FROM downbeat.run WHERE run_id = ANY($1) AND status = 'queued'",
+    )
+    .bind(run_ids)
+    .fetch_all(executor)
+    .await
+}
+
 /// How many runs are running on each of these queues that has any.
 pub(crate) async fn running_counts(
     executor: impl sqlx::PgExecutor<'_>,

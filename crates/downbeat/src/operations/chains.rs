@@ -44,6 +44,10 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
     let (unfinished, ended): (Vec<RunInChain>, Vec<RunInChain>) =
         chains::runs_in(&ops.pool, id, RUNS_PER_TASK).await?.into_iter().partition(|run| run.unfinished);
 
+    let queued: Vec<Uuid> =
+        unfinished.iter().filter(|run| run.status == RunStatus::Queued).map(|run| run.run_id).collect();
+    let why_queued = views::why_queued(&ops.pool, &ops.registry, &queued).await?;
+
     // Every task the chain could reach, in order from its first task.
     let mut order = Vec::new();
     let mut queue = VecDeque::from([first_task.clone()]);
@@ -102,7 +106,7 @@ pub(crate) async fn chain(ops: &Operations, id: Uuid) -> Result<ChainView, Error
     let nodes = reached.chain(unlinked.into_iter().map(|task| (task, Vec::new()))).map(|(task, parents)| ChainNode {
         task: task.to_owned(),
         parents,
-        runs: runs_of(task).into_iter().map(summary).collect(),
+        runs: runs_of(task).into_iter().map(|run| summary(run, why_queued.get(&run.run_id))).collect(),
         reason: reason(task),
     });
     let nodes = nodes.collect();
@@ -235,8 +239,9 @@ fn left_out_for<'a>(
     left_out
 }
 
-/// A run of the chain as its node lists it. Only a finished run can need attention.
-fn summary(run: &RunInChain) -> RunSummary {
+/// A run of the chain as its node lists it, with `why_queued`, what its own view says, while it is queued.
+/// Only a finished run can need attention.
+fn summary(run: &RunInChain, why_queued: Option<&String>) -> RunSummary {
     let facts = views::Finished {
         status: run.status,
         warnings: run.warnings.as_ref(),
@@ -247,7 +252,7 @@ fn summary(run: &RunInChain) -> RunSummary {
     RunSummary {
         run_id: run.run_id,
         status: run.status,
-        reason: run.reason.clone(),
+        reason: why_queued.unwrap_or(&run.reason).clone(),
         at: run.at,
         started_at: run.started_at,
         needs_attention: !run.unfinished && facts.needs_attention(),

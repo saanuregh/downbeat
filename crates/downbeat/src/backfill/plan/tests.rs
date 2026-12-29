@@ -7,13 +7,13 @@ use serde_json::Value;
 use super::*;
 use crate::Definition;
 use crate::backfill::choices::Choices;
-use crate::chain_plan::facts::Wanted;
-use crate::chain_plan::{Because, Verdict};
+use crate::chain_plan::facts::{Wanted, held_by};
+use crate::chain_plan::{Because, DependsOn, Verdict};
 use crate::pipeline::{HandsOver as _, LinkSpec, MapExt as _, Parents, TaskFacts as _, WhenExt as _, one_parent};
 use crate::reasons::would_backfill;
 use crate::rpc::types::{BackfillState, RunStatus, SkippedBecause};
-use crate::task::Task as _;
-use crate::testing::Simulator;
+use crate::task::{Queue, Task as _};
+use crate::testing::{Pause, Simulator};
 use crate::units::DurationExt as _;
 
 stub_tasks! {
@@ -55,13 +55,21 @@ fn no_rows(rows: &u32) -> bool {
 struct Case {
     definition: fn() -> Definition,
     done: Vec<(&'static str, Date)>,
+    /// Paused when the backfill starts, and then resumed one by one, a minute apart.
+    pauses: Vec<Pause>,
     continue_on_failure: bool,
     choices: Choices,
 }
 
 impl Case {
     fn new(definition: fn() -> Definition) -> Case {
-        Case { definition, done: Vec::new(), continue_on_failure: false, choices: Choices::default() }
+        Case {
+            definition,
+            done: Vec::new(),
+            pauses: Vec::new(),
+            continue_on_failure: false,
+            choices: Choices::default(),
+        }
     }
 
     fn done(mut self, task: &'static str, dates: impl IntoIterator<Item = Date>) -> Case {
@@ -98,7 +106,7 @@ impl Case {
         self.choices.refuse(&registry, task).unwrap();
         let route = Route::of_backfill(&registry, task, Value::Null, &self.choices);
         let wanted = Wanted::of(&route, false).unwrap();
-        let mut facts = Facts::default();
+        let mut facts = Facts { paused: held_by(&self.pauses, &wanted.tasks), ..Facts::default() };
         facts.done.extend(self.done.iter().filter(|(task, _)| wanted.on_dates.contains(task)));
         for (task, same) in wanted.newest {
             if let Some(date) = self.done.iter().filter(|(done, _)| *done == task).map(|(_, date)| *date).max() {
@@ -107,6 +115,7 @@ impl Case {
         }
         let dates: Vec<Date> = crate::dates::days_through(FIRST, LAST).collect();
         let plan = plan(&registry, &route, &dates, &facts, sim.now()).unwrap();
+        let paused = std::mem::take(&mut facts.paused);
         let mut one_by_one = Vec::new();
         for &date in &dates {
             let day = super::plan(&registry, &route, &[date], &facts, sim.now()).unwrap();
@@ -114,6 +123,9 @@ impl Case {
         }
 
         let before = sim.runs().len();
+        for pause in &self.pauses {
+            sim.pause(pause.clone()).unwrap();
+        }
         let mut backfill = sim.backfill(archive, FIRST..=LAST).continue_on_failure();
         for task in &self.choices.run_first {
             backfill = backfill.run_first(task.as_str());
@@ -125,6 +137,33 @@ impl Case {
             backfill = backfill.leave_out(task.as_str());
         }
         let backfill = backfill.await.unwrap();
+        let mut held: Vec<(String, Date)> = Vec::new();
+        for pause in &self.pauses {
+            sim.advance_by(1.minutes()).await;
+            let queued = sim.runs().split_off(before).into_iter().filter(|run| run.status == RunStatus::Queued);
+            for run in queued.map(|run| (run.task, run.for_date)) {
+                if !held.contains(&run) {
+                    held.push(run);
+                }
+            }
+            sim.resume(pause.clone()).unwrap();
+        }
+        // They then come out as they do without a pause. One that is blocked is skipped only then.
+        for row in &plan.rows {
+            let on = |of: fn(&Verdict) -> bool| -> usize {
+                row.verdicts.iter().filter(|(verdict, _)| of(verdict)).map(|(_, dates)| dates).sum()
+            };
+            let surely = on(|verdict| matches!(verdict, Verdict::May(DependsOn::Paused { surely: true, .. })));
+            let perhaps = on(|verdict| matches!(verdict, Verdict::May(DependsOn::Paused { .. })));
+            let blocked = paused.contains_key(row.task) && on(|verdict| matches!(verdict, Verdict::Blocked(_))) > 0;
+            let was = held.iter().filter(|(task, _)| task == row.task).count();
+            assert!(
+                (surely..=perhaps + usize::from(blocked)).contains(&was),
+                "{}: planned {:?}, held {held:?}",
+                row.task,
+                row.verdicts
+            );
+        }
         sim.advance_until(|sim| sim.backfill_state(backfill) != BackfillState::Running, 4.days()).await;
         let runs = sim.runs().split_off(before);
         for (date, task, verdict) in one_by_one {
@@ -145,7 +184,7 @@ impl Case {
             assert!(agrees, "{task} for {date}: planned {verdict:?}, ended {ended:?}");
         }
 
-        let mut said = would_backfill("archive", (FIRST, LAST), &plan, self.continue_on_failure);
+        let mut said = would_backfill("archive", (FIRST, LAST), &plan, self.continue_on_failure, &registry.zone);
         let first = said.remove(0);
         let range = "from 2026-12-01 to 2026-12-04, one date at a time, oldest first.";
         assert_eq!(first, format!("Would run archive for each of its 4 dates {range}"));
@@ -363,6 +402,72 @@ async fn a_need_for_recent_work_is_not_met_by_the_backfill_itself() {
     );
 }
 
+#[tokio::test]
+async fn a_pause_holds_a_task_on_the_first_date_it_comes_to() {
+    let definition = || {
+        Definition::new("UTC").pipeline("held", |p| {
+            p.task(minutes);
+            p.task(archive);
+            p.task(load).after(archive).start_within(6.hours());
+            p.task(cache).after(load);
+        })
+    };
+    let case = Case { pauses: vec![Pause::Task("load".to_owned())], ..Case::new(definition) };
+    let held = "load would be held on 1 of 4 dates: it is paused by ops until resumed (disk full); its run expires if \
+                held for 6h.";
+    let rest = [
+        "load would run on 3 of 4 dates.",
+        "cache may run on 1 of 4 dates: follows load.",
+        "cache would run on 3 of 4 dates.",
+    ];
+    let said = case.says().await;
+    assert_eq!((said[0].as_str(), &said[1..]), (held, &rest.map(str::to_owned)[..]));
+    // A task that is blocked is asked about, paused or not.
+    let blocked = Case { pauses: vec![Pause::Task("load".to_owned())], ..Case::new(files) }.says().await;
+    assert!(blocked[0].starts_with("load would be blocked on all 4 dates: "), "{blocked:?}");
+
+    // What is paused holds the first run of all, so no other.
+    let everything = Case { pauses: vec![Pause::All], ..Case::new(files).run_first("minutes") }.says().await;
+    let held = "minutes would be held on 1 of 4 dates: everything is paused by ops until resumed (disk full); its run \
+                expires if held for 1d.";
+    assert_eq!(everything[0], held);
+    assert!(everything[1..].iter().all(|line| !line.contains("held")), "{everything:?}");
+}
+
+/// Each pause holds one date's run, whatever else held one before it.
+#[tokio::test]
+async fn two_pauses_of_a_chain_each_hold_one_date() {
+    const SLOW: Queue = Queue::named("slow");
+    let task = |name: &str| Pause::Task(name.to_owned());
+    let definition = || {
+        Definition::new("UTC").pipeline("held", |p| {
+            p.task(minutes);
+            p.task(archive).queue(SLOW);
+            p.task(load).after(archive).waits_for(minutes.done_on_same_date());
+            p.task(cache).after(load);
+        })
+    };
+    let of_cache =
+        |said: Vec<String>| -> Vec<String> { said.into_iter().filter(|line| line.starts_with("cache ")).collect() };
+    let once = [
+        "cache may be held on 1 of 4 dates: it is paused by ops until resumed (disk full); its run expires if held \
+         for 1d.",
+        "cache would run on 3 of 4 dates.",
+    ];
+    let by_its_queue = Case::new(definition).done("minutes", all_dates());
+    let by_its_queue = Case { pauses: vec![Pause::Queue("slow".to_owned()), task("cache")], ..by_its_queue };
+    assert_eq!(of_cache(by_its_queue.says().await), once);
+    let by_everything = Case::new(definition).run_first("minutes");
+    let by_everything = Case { pauses: vec![Pause::All, task("cache")], ..by_everything };
+    assert_eq!(of_cache(by_everything.says().await), once);
+
+    // On the first date `load` may have nothing to do, so its pause may still hold the next one.
+    let unsure = Case::new(files).done("minutes", all_dates()).done("load", [FIRST]);
+    let said = of_cache(Case { pauses: vec![task("cache")], ..unsure }.says().await);
+    assert!(said[0].starts_with("cache may be held on 2 of 4 dates: "), "{said:?}");
+    assert_eq!(said[1..], ["cache would run on 2 of 4 dates."]);
+}
+
 /// The ways out of `load` being blocked on `minutes`, which another chain makes.
 #[tokio::test]
 async fn a_blocked_task_can_have_its_need_run_first_go_without_it_or_be_left_out() {
@@ -449,7 +554,13 @@ fn a_long_range_is_looked_at_in_part_and_says_what_may_be_forgotten() {
     let (from, now) = (date(2025, 1, 1), "2026-12-04T12:00:00Z".parse().unwrap());
     let say = |to| {
         let dates: Vec<Date> = crate::dates::days_through(from, to).collect();
-        would_backfill("archive", (from, to), &plan(&registry, &route, &dates, &Facts::default(), now).unwrap(), false)
+        would_backfill(
+            "archive",
+            (from, to),
+            &plan(&registry, &route, &dates, &Facts::default(), now).unwrap(),
+            false,
+            &registry.zone,
+        )
     };
     let said = say(date(2026, 6, 30));
     assert_eq!(said[1], "What follows is for the first 366 dates.");

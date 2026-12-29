@@ -4,13 +4,16 @@ use jiff::civil::{self, date};
 
 use super::*;
 use crate::Definition;
+use crate::chain_plan::facts::held_by;
 use crate::chain_plan::{Because, DependsOn};
 use crate::pipeline::{HandsOver as _, LinkSpec, MapExt as _, Parents, TaskFacts as _, WhenExt as _, one_parent};
 use crate::reasons::{start_why, would_follow};
 use crate::rpc::types::{RunStatus, RunView, SkippedBecause};
 use crate::task::Task as _;
-use crate::testing::Simulator;
+use crate::testing::{Pause, Simulator};
 use crate::units::DurationExt as _;
+
+mod pauses;
 
 stub_tasks! {
     minutes: () => (), archive: () => u32, load: () => (), series: () => (), cache: () => (), other: () => (),
@@ -62,12 +65,14 @@ fn many_rows(rows: &u32) -> bool {
 struct Case {
     definition: fn() -> Definition,
     done: Vec<&'static str>,
+    /// Which nobody lifts.
+    pauses: Vec<Pause>,
     options: StartRequest,
 }
 
 impl Case {
     fn new(definition: fn() -> Definition) -> Case {
-        Case { definition, done: Vec::new(), options: StartRequest::default() }
+        Case { definition, done: Vec::new(), pauses: Vec::new(), options: StartRequest::default() }
     }
 
     fn done(mut self, task: &'static str) -> Case {
@@ -104,6 +109,10 @@ impl Case {
         let mut facts = Facts::default();
         facts.done.extend(self.done.iter().filter(|task| wanted.on_dates.contains(task)).map(|task| (*task, DAY)));
         facts.within.extend(wanted.within.iter().filter(|(task, _)| self.done.contains(task)));
+        facts.paused = held_by(&self.pauses, &wanted.tasks);
+        for pause in &self.pauses {
+            sim.pause(pause.clone()).unwrap();
+        }
         let due = self.options.wait_until.map_or(sim.now(), |at| at.max(sim.now()));
         let rows = start.rows(&facts, DAY, due).unwrap();
 
@@ -129,9 +138,20 @@ impl Case {
             let (soon, later) = (of(&soon), of(&later));
             let quietly = row.expiry.as_ref().is_some_and(|expiry| !expiry.alerts) && !self.options.dry_run;
             let expired = Some((RunStatus::Expired, None, quietly));
+            // What a pause holds stays queued until it expires; so does a run that waits.
+            let queued = soon.is_some_and(|(status, ..)| status == RunStatus::Queued);
+            if !self.pauses.is_empty() {
+                let as_planned = match row.verdict.depends_on() {
+                    Some(DependsOn::Paused { surely: true, .. }) => queued && later == expired,
+                    Some(DependsOn::Paused { surely: false, .. }) => !queued || later == expired,
+                    _ => !queued || matches!(row.verdict, Verdict::Waits(..)),
+                };
+                assert!(as_planned, "{}: planned {row:?}, was {soon:?}, then {later:?}", row.task);
+            }
             let agrees = match &row.verdict {
                 Verdict::Runs => later == Some((RunStatus::Succeeded, None, false)),
-                Verdict::May(_) => true,
+                // The pause is checked above.
+                Verdict::May(_) | Verdict::MayBeBlocked(DependsOn::Paused { .. }, _) => true,
                 Verdict::Waits(None, _) => soon == Some((RunStatus::Queued, None, false)) && later == expired,
                 Verdict::Waits(Some(_), _) => soon.is_none_or(|(status, ..)| status != RunStatus::Succeeded),
                 Verdict::Expires(_) => later.is_none() || later == expired,

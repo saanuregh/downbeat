@@ -112,3 +112,48 @@ async fn a_task_after_the_run_is_listed_when_nothing_can_run_it_or_no_link_leads
     let rows = page.texts("follows-row");
     assert!(rows.iter().any(|row| row.starts_with("dropped_sincesucceeded")), "{rows:?}");
 }
+
+/// A pause of a task that follows shows before the start, and afterwards wherever its run is listed.
+#[tokio::test]
+async fn a_paused_task_is_said_to_be_held_before_and_after_a_start_and_a_backfill() {
+    let (database, _app, console) = fresh_local_console().await;
+    let pool = &database.pool;
+    console.act("/tasks/awaited_by_a_waiter/start", &[FOR_DATE]).await;
+    eventually(pool, "SELECT count(*) = 1 FROM downbeat.run WHERE status = 'succeeded'", SOON).await;
+    database.hold("first_chained_waiter").await;
+
+    let start = "/tasks/starts_two_waiters/start";
+    let preview = console.preview(start, &[FOR_DATE]).await;
+    assert_eq!(preview.texts("verdict"), ["runs", "held", "runs"], "{}", preview.html.html());
+    let held = "It is paused by test until resumed (held); its run expires if held for 1d";
+    assert!(preview.texts("plan-row")[1].ends_with(held), "{:?}", preview.texts("plan-row"));
+    assert!(preview.text("confirm").is_some(), "a pause does not stop a start");
+
+    console.act(start, &[FOR_DATE]).await;
+    eventually(pool, "SELECT count(*) = 3 FROM downbeat.run WHERE status = 'succeeded'", SOON).await;
+    let (root, chain): (Uuid, Uuid) =
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run WHERE task_name = 'starts_two_waiters'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let reason = "Held: paused by test until resumed (held).";
+    let follows = console.page(&format!("/runs/{root}")).await.texts("follows-row");
+    assert!(follows[0].ends_with(reason), "as the run's own page says: {follows:?}");
+    let steps = console.page(&format!("/chains/{chain}")).await.texts("step");
+    assert!(steps.iter().any(|step| step.contains(reason)), "{steps:?}");
+
+    let backfill = "/tasks/starts_two_waiters/backfill";
+    let range = [("from", "2026-01-05"), ("to", "2026-01-05")];
+    let preview = console.preview(backfill, &range).await;
+    assert_eq!(preview.texts("verdict"), ["1 run", "1 held", "1 run"], "{}", preview.html.html());
+    console.act(backfill, &range).await;
+    let waits = "SELECT count(*) = 1 FROM downbeat.run r JOIN downbeat.chain c USING (chain_id)
+                  WHERE c.backfill_id = 1 AND r.task_name = 'first_chained_waiter' AND r.status = 'queued'";
+    eventually(pool, waits, SOON).await;
+    eventually(pool, "SELECT count(*) = 5 FROM downbeat.run WHERE status = 'succeeded'", SOON).await;
+    let on = "On 2026-01-05, date 1 of 1: first_chained_waiter is queued. Held: paused by test until resumed (held).";
+    assert_eq!(console.page("/backfills/1").await.text("reason").as_deref(), Some(on));
+
+    database.release().await;
+    eventually(pool, "SELECT state = 'done' FROM downbeat.backfill", SOON).await;
+}

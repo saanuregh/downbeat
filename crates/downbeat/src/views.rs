@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use crate::rpc::types::{CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView};
+use crate::rpc::types::{
+    ActivePause, CallView, PauseKind, PauseView, QueuedBecause, RunDetail, RunStatus, RunSummary, RunView,
+};
 use jiff::Timestamp;
 use sqlx::PgPool;
 
@@ -12,7 +14,8 @@ use crate::store::pauses::PauseRow;
 use crate::store::queues::QueuedSummaryRow;
 use crate::store::run_lists::ListedRunRow;
 use crate::store::runs::{self, RunRow, RunSummaryRow};
-use crate::store::{chains, pauses, workers};
+use crate::store::{chains, pauses, queues, workers};
+use crate::task::Queue;
 use crate::time::elapsed;
 use uuid::Uuid;
 
@@ -168,19 +171,12 @@ pub(crate) async fn queued_reasons(
         return Ok(reasons);
     }
 
-    let mut asked = vec![(PauseKind::All, PauseKind::EVERYTHING.to_owned())];
-    for row in rows.iter().filter(|row| waiting(row)) {
-        asked.push((PauseKind::Task, row.task_name.to_owned()));
-        asked.push((PauseKind::Queue, row.queue.to_owned()));
-    }
+    let asked = may_hold(rows.iter().filter(|row| waiting(row)).map(|row| (row.task_name, row.queue)));
     let pauses = active_pauses(pool, &asked).await?;
-    let pause_of = |kind: PauseKind, name: &str| pauses.get(&(kind, name.to_owned()));
     for (row, reason) in rows.iter().zip(&mut reasons).filter(|(row, _)| waiting(row)) {
-        let pause = pause_of(PauseKind::All, PauseKind::EVERYTHING)
-            .or(pause_of(PauseKind::Task, row.task_name))
-            .or(pause_of(PauseKind::Queue, row.queue));
-        *reason = pause
-            .map(|pause| (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note)));
+        *reason = holding(&pauses, row.task_name, row.queue).next().map(|(_, pause)| {
+            (QueuedBecause::Paused, reasons::held_by_pause(&pause.paused_by, pause.until, &pause.note))
+        });
     }
 
     // The turn rule's two cases: another run holds the turn key, or has a try of the same task and input
@@ -255,6 +251,58 @@ fn stored_or_no_free_worker(row: &QueuedInfo<'_>, serving: i64, now: Timestamp) 
 /// A stored pause, as the API shows it.
 pub(crate) fn pause(row: PauseRow) -> PauseView {
     PauseView { paused_by: row.paused_by, note: row.note, until: row.until, paused_at: row.created_at }
+}
+
+/// Why each of these runs that is still queued is, by run: what its own view says. Nothing is read for none.
+pub(crate) async fn why_queued(
+    pool: &PgPool,
+    registry: &Registry,
+    run_ids: &[Uuid],
+) -> sqlx::Result<HashMap<Uuid, String>> {
+    if run_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = queues::queued_among(pool, run_ids).await?;
+    let info: Vec<QueuedInfo<'_>> = rows.iter().map(QueuedInfo::from).collect();
+    let reasons = queued_reasons(pool, registry, &info, None).await?;
+    Ok(rows.iter().zip(reasons).filter_map(|(row, reason)| Some((row.run_id, reason?.1))).collect())
+}
+
+/// The pauses that hold a run of `task` on `queue`, among those in force: of everything, of its task, then of
+/// its queue. Its view names the first.
+fn holding<'a>(
+    pauses: &'a HashMap<(PauseKind, String), PauseView>,
+    task: &'a str,
+    queue: &'a str,
+) -> impl Iterator<Item = (&'a (PauseKind, String), &'a PauseView)> {
+    [(PauseKind::All, PauseKind::EVERYTHING), (PauseKind::Task, task), (PauseKind::Queue, queue)]
+        .into_iter()
+        .filter_map(|(kind, name)| pauses.get_key_value(&(kind, name.to_owned())))
+}
+
+/// What a pause of any run of `tasks`, each with its queue, would be under, for [`active_pauses`].
+fn may_hold<'a>(tasks: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(PauseKind, String)> {
+    let mut asked = vec![(PauseKind::All, PauseKind::EVERYTHING.to_owned())];
+    for (task, queue) in tasks {
+        asked.push((PauseKind::Task, task.to_owned()));
+        asked.push((PauseKind::Queue, queue.to_owned()));
+    }
+    asked
+}
+
+/// Of these tasks, each with its queue, those whose runs a pause holds now, with every one that does; one query.
+pub(crate) async fn paused_tasks(
+    pool: &PgPool,
+    tasks: &[(&'static str, Queue)],
+) -> sqlx::Result<HashMap<&'static str, Vec<ActivePause>>> {
+    let pauses = active_pauses(pool, &may_hold(tasks.iter().map(|(task, queue)| (*task, queue.name())))).await?;
+    let held = tasks.iter().filter_map(|(task, queue)| {
+        let held: Vec<ActivePause> = holding(&pauses, task, queue.name())
+            .map(|((kind, name), pause)| ActivePause { kind: *kind, name: name.clone(), pause: pause.clone() })
+            .collect();
+        (!held.is_empty()).then_some((*task, held))
+    });
+    Ok(held.collect())
 }
 
 /// The pauses in force among these kinds and names, in one query.

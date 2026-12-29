@@ -93,7 +93,8 @@ Start a task from its page in the console, with `tasks.start`, or with `<binary>
 lists its options.
 
 - **Preview it first.** The preview says what would become of the task and of every task that follows
-  it: run, wait for a task that has not succeeded and until when, be skipped, or expire.
+  it: run, be held by a pause, wait for a task that has not succeeded and until when, be skipped, or
+  expire.
 - **A follower that waits goes on by itself** once what it waits for succeeds for the date, whoever
   started that. The run's page shows what follows it, and leads to starting what is missing.
 - **`ignore_conditions`** lifts every condition of the task itself. Of the tasks that follow it lifts
@@ -109,9 +110,9 @@ time, oldest first. Start one from the task's page in the console, with `backfil
 task that follows others is missing, start with the first task of its chain: the console offers it.
 
 - **Preview it first.** The preview says what every task of the chain would do on each date, by the
-  rules its runs go by: run, be skipped, or be blocked by a task that has no success on record and
-  that the backfill would not run. What only a run's output can settle, it says "may". It looks at
-  the first 366 dates.
+  rules its runs go by: run, be held by a pause, be skipped, or be blocked by a task that has no
+  success on record and that the backfill would not run. What only a run's output can settle, it says
+  "may". It looks at the first 366 dates.
 - **Choose what a blocked task does**, for each task: run what it lacks first on each date it is
   missing (`run_first`), run it without its conditions (`ignore_conditions_of`), or leave it out with
   what follows it (`leave_out`). The console asks before it offers to start.
