@@ -18,7 +18,8 @@ use crate::console::components::{
     breakable, csrf_field, data_table, duration, heading, live, pager, took, whole_dates, with_query,
 };
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::backfill_results::{Mark, dates, marks, results};
+use crate::operations::backfill_marks::{Mark, marks};
+use crate::operations::backfill_results::{dates, results};
 use crate::rpc::types::{
     BackfillDate, BackfillDateState, BackfillOutcome, BackfillResults, BackfillState, BackfillTaskResults,
     BackfillView, PageRequest, RunStatus,

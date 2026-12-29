@@ -20,6 +20,9 @@ use crate::rpc::types::BackfillRequest;
 
 pub(super) struct Preview<'a> {
     pub(super) page: &'a Page,
+    /// The task whose page asked.
+    pub(super) name: &'a str,
+    /// The task the backfill starts with.
     pub(super) task: &'a RegisteredTask,
     pub(super) request: &'a BackfillRequest,
     pub(super) plan: &'a Plan,
@@ -55,12 +58,13 @@ impl Preview<'_> {
         } else {
             dates
         };
+        let starts_with = if self.name == task { String::new() } else { format!(" · starts with {task}") };
         let questions = self.questions();
         let answered = questions.iter().all(Question::is_answered);
         let table = self.table(&questions);
         let asks = !questions.is_empty() || table.asks;
         html! {
-            (heading(page.clock(), &format!("Backfill {task}?"), Some(&format!("{from} to {to} · {dates}"))))
+            (heading(page.clock(), &format!("Backfill {}?", self.name), Some(&format!("{from} to {to} · {dates}{starts_with}"))))
             form method="post" action=(page.address()) data-test="confirm-form" {
                 (carried(page, fields, Answers::is_field))
                 (self.answers.previewed())

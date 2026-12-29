@@ -35,7 +35,7 @@ use crate::console::forms::{Fields, parse_date};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, plan_backfill, start_backfill};
 use crate::operations::{Acted, Mode, schedules};
-use crate::registry::RegisteredTask;
+use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::{BackfillRequest, BackfillView};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -47,6 +47,8 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 const FROM: &str = "from";
 const TO: &str = "to";
 const CONTINUE_ON_FAILURE: &str = "continue_on_failure";
+/// The task the chain of each date starts with: the page's own, or one it follows.
+const START_WITH: &str = "start_with";
 /// Which dates run: [`MISSING`], which the empty form chooses, or [`EVERY`].
 const DATES: &str = "dates";
 const MISSING: &str = "missing";
@@ -57,13 +59,22 @@ const EVERY: &str = "every";
 struct Range {
     from: String,
     to: String,
+    /// The task named to start with, if the form asks.
+    start_with: Option<String>,
     only_missing: bool,
     continue_on_failure: bool,
 }
 
 impl Range {
-    fn empty() -> Range {
-        Range { from: String::new(), to: String::new(), only_missing: true, continue_on_failure: false }
+    /// The empty form's, which starts with the first of `starts`.
+    fn empty(starts: &[&RegisteredTask]) -> Range {
+        Range {
+            from: String::new(),
+            to: String::new(),
+            start_with: starts.first().map(|first| first.spec.name.to_owned()),
+            only_missing: true,
+            continue_on_failure: false,
+        }
     }
 
     /// What `backfill` left, to run again.
@@ -71,6 +82,7 @@ impl Range {
         Range {
             from: backfill.from.to_string(),
             to: backfill.to.to_string(),
+            start_with: Some(backfill.task.clone()),
             only_missing: true,
             continue_on_failure: backfill.continue_on_failure,
         }
@@ -80,13 +92,15 @@ impl Range {
         Range {
             from: fields.get(FROM).unwrap_or_default().trim().to_owned(),
             to: fields.get(TO).unwrap_or_default().trim().to_owned(),
+            start_with: fields.get(START_WITH).map(str::to_owned),
             only_missing: fields.get(DATES) == Some(MISSING),
             continue_on_failure: fields.get(CONTINUE_ON_FAILURE) == Some("true"),
         }
     }
 
-    /// The backfill of `task` this range and `input` ask for.
-    fn request(&self, task: &str, input: Value) -> Result<BackfillRequest, FieldErrors> {
+    /// The backfill that starts with `task` this range and `input` ask for; without an input, the task
+    /// takes its first schedule's.
+    fn request(&self, task: &RegisteredTask, input: Value) -> Result<BackfillRequest, FieldErrors> {
         let date = |name: &str, text: &str| match parse_date(text) {
             Some(date) => Ok(date),
             None if text.is_empty() => Err((name.to_owned(), FieldError::Required)),
@@ -97,9 +111,13 @@ impl Range {
             (Ok(from), Ok(to)) => (from, to),
             (from, to) => return Err(FieldErrors([from.err(), to.err()].into_iter().flatten().collect())),
         };
-        let mut request = BackfillRequest::new(task, from, to);
+        let mut request = BackfillRequest::new(task.spec.name, from, to);
         if !input.is_null() {
             request = request.input(input);
+        } else if task.spec.takes_input
+            && let Some(schedule) = task.schedules.first()
+        {
+            request = request.schedule(schedule);
         }
         if self.only_missing {
             request = request.only_missing();
@@ -114,6 +132,21 @@ impl Range {
 /// The backfill form's heading.
 fn title(name: &str) -> String {
     format!("Backfill {name}")
+}
+
+/// The tasks a backfill of `task` can start with: the first tasks of the chains that lead to it, then
+/// itself. One that takes an input is started with its first schedule's, so without a schedule it is not
+/// offered here.
+fn starts<'a>(registry: &'a Registry, task: &'a RegisteredTask) -> Vec<&'a RegisteredTask> {
+    let leads_to_it = |first: &&RegisteredTask| {
+        first.links.is_empty()
+            && first.spec.name != task.spec.name
+            && first.off().is_none()
+            && !first.spec.latest_date_only
+            && (!first.spec.takes_input || !first.schedules.is_empty())
+            && registry.follow_ons(first.spec.name).iter().any(|after| after.task == task.spec.name)
+    };
+    registry.tasks_as_written().filter(leads_to_it).chain([task]).collect()
 }
 
 #[derive(Deserialize)]
@@ -156,7 +189,7 @@ async fn backfill_form(
         FormPage {
             form: shape(first.as_ref().map(|(_, input)| input)),
             errors: FieldErrors::default(),
-            range: Range::empty(),
+            range: Range::empty(&starts(registry, found)),
             filled_from: first
                 .map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now.")),
             again: None,
@@ -173,11 +206,15 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let range = Range::posted(&fields);
-    let input = form.read(&fields, zone);
+    // Another task's input is its schedule's, so the form's own is not read then.
+    let start =
+        starts(ops.registry(), found).into_iter().find(|start| range.start_with.as_deref() == Some(start.spec.name));
+    let start = start.unwrap_or(found);
+    let input = if start.spec.name == found.spec.name { form.read(&fields, zone) } else { Ok(Value::Null) };
     let answers = Answers::posted(&fields);
-    let request = match range.request(&name, input.clone().unwrap_or_default()) {
+    let request = match range.request(start, input.clone().unwrap_or_default()) {
         Ok(request) if input.is_ok() => {
-            let Choices { run_first, ignore_conditions_of, leave_out } = answers.choices(ops.registry(), found);
+            let Choices { run_first, ignore_conditions_of, leave_out } = answers.choices(ops.registry(), start);
             BackfillRequest { run_first, ignore_conditions_of, leave_out, ..request }
         }
         read => {
@@ -200,7 +237,8 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
         }
     } else {
         plan_backfill(ops, &actor, &request).await.map(|plan| {
-            let preview = Preview { page: &page, task: found, request: &request, plan: &plan, answers: &answers };
+            let preview =
+                Preview { page: &page, name: &name, task: start, request: &request, plan: &plan, answers: &answers };
             Some(preview.render(&fields, changed))
         })
     };
@@ -324,8 +362,28 @@ impl FormPage {
                 ))
                 (explained(DATES, EVERY, !range.only_missing, "Every date, again", "To redo work, such as after a fix."))
             }
+                @let starts = starts(page.ops().registry(), task);
+                @if starts.len() > 1 {
+                    fieldset.choices {
+                        legend { "Start with" }
+                        @for start in &starts {
+                            @let own = start.spec.name == name;
+                            (explained(
+                                START_WITH,
+                                start.spec.name,
+                                range.start_with.as_deref().map_or(own, |with| with == start.spec.name),
+                                &if own { format!("{name} itself") } else { start.spec.name.to_owned() },
+                                &if own {
+                                    "Uses what the tasks before it have done already.".to_owned()
+                                } else {
+                                    format!("{name} follows it, so both run.")
+                                },
+                            ))
+                        }
+                    }
+                }
                 @if takes_input {
-                    h2 { "Input, the same for every date" }
+                    h2 { (if starts.len() > 1 { format!("Input, when it starts with {name} itself") } else { "Input, the same for every date".to_owned() }) }
                     @if let Some(filled_from) = filled_from {
                         p.muted data-test="filled-from" { (filled_from) }
                     }

@@ -1,7 +1,10 @@
 //! The product binary's command line: start roles, check the definition, preview its schedules,
 //! list the tasks and show how to run one or what it does on a date, print a date's timeline, run
-//! one task, start one through a server, health, and a new RPC key.
+//! one task, start or backfill one through a server, health, and a new RPC key.
 
+mod backfill;
+#[cfg(feature = "client")]
+mod client;
 mod start;
 
 use crate::process_error::ProcessError;
@@ -19,6 +22,7 @@ use crate::env;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store;
 use crate::worker::Shutdown;
+use backfill::BackfillArgs;
 use start::StartArgs;
 
 /// The after-help of every command that reads settings.
@@ -96,6 +100,10 @@ enum Command {
     /// console's Start… does. The server is `DOWNBEAT_SERVER_URL` and the API key `DOWNBEAT_API_KEY`.
     #[command(after_help = SETTINGS)]
     Start(StartArgs),
+    /// Run a task, and what follows it, for each of its dates in a range, through a running server's
+    /// RPC, as the console's Backfill… does. The server and the API key are as for `start`.
+    #[command(after_help = SETTINGS)]
+    Backfill(Box<BackfillArgs>),
     /// Bring the `downbeat` schema up to date and exit, for a definition that leaves migrating to
     /// a separate deploy step. Safe to run several at once, and again.
     #[command(after_help = SETTINGS)]
@@ -333,6 +341,7 @@ async fn dispatch_async<S>(
             Ok(ExitCode::SUCCESS)
         }
         Command::Start(args) => start::run(args, definition(), binary).await,
+        Command::Backfill(args) => backfill::run(*args, definition(), binary).await,
         Command::Health => health(crate::postgres::from_environment()?, definition()).await,
         Command::Check
         | Command::Schedules { .. }
@@ -352,6 +361,14 @@ pub(crate) fn read_input(task: &RegisteredTask, text: &str) -> Result<serde_json
     let input = serde_json::from_str(text).map_err(|source| ProcessError::NotJson { what: "--input", source })?;
     Ok((task.spec.input_ops.normalize)(input, true)
         .map_err(|error| crate::Error::input(format!("the input does not fit {}: {error}", task.spec.name)))?)
+}
+
+/// Why `command` cannot call a server in this binary.
+#[cfg(not(feature = "client"))]
+fn needs_client(command: &str) -> ProcessError {
+    ProcessError::Refused(format!(
+        "{command} needs downbeat's `client` Cargo feature, which this binary was built without"
+    ))
 }
 
 /// The task `name` names, or the refusal, printed once without a log line because it is a usage

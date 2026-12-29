@@ -9,6 +9,8 @@
 //! looking up a task or schedule by name.
 
 pub(crate) mod audit;
+#[cfg(feature = "console")]
+pub(crate) mod backfill_marks;
 pub(crate) mod backfill_results;
 pub(crate) mod backfills;
 pub(crate) mod calendar;

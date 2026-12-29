@@ -89,3 +89,27 @@ async fn a_backfills_page_leads_from_a_date_that_is_not_done_to_mending_it() {
     assert_eq!(console.get("/backfills/2").await.status, 404);
     assert_eq!(console.get("/tasks/dated/backfill?again=1").await.status, 404, "another task's backfill");
 }
+
+#[tokio::test]
+async fn a_linked_tasks_backfill_starts_with_the_task_that_leads_to_it() {
+    let (database, _app, console) = fresh_local_console().await;
+    let backfill = "/tasks/first_chained_waiter/backfill";
+    let form = console.page(backfill).await;
+    let start_with = |value: &str| format!("[name=start_with][value={value}]");
+    assert!(form.attribute(&format!("{}[checked]", start_with("starts_two_waiters")), "value").is_some());
+    assert!(form.attribute(&start_with("first_chained_waiter"), "value").is_some(), "or with itself");
+    let first = console.page(BACKFILL).await;
+    assert!(first.attribute("[name=start_with]", "value").is_none(), "nothing leads to it, so nothing to choose");
+
+    let asked = [&RANGE[..], &[("start_with", "starts_two_waiters")]].concat();
+    let preview = console.preview(backfill, &asked).await;
+    assert_eq!(preview.text("heading").as_deref(), Some("Backfill first_chained_waiter?"));
+    assert!(preview.text("subtitle").unwrap().contains("starts with starts_two_waiters"));
+    console.act(backfill, &[&asked[..], &ANSWERS].concat()).await;
+    let started: String =
+        sqlx::query_scalar("SELECT task_name FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(started, "starts_two_waiters");
+
+    let itself = [&RANGE[..], &[("start_with", "first_chained_waiter")]].concat();
+    assert_eq!(console.preview(backfill, &itself).await.texts("verdict"), ["2 blocked"], "without its parent");
+}
