@@ -36,8 +36,8 @@ pub(crate) struct OnDate<'a> {
 /// How a need or a wait stands.
 enum Stands {
     Holds,
-    /// It may hold by then: this task may have succeeded.
-    May(&'static str),
+    /// It may hold by then, if this does.
+    May(DependsOn),
     Missing(Missing),
 }
 
@@ -187,8 +187,11 @@ impl<'a> OnDate<'a> {
         for (fact, waits) in needs.chain(task.waits.iter().map(|wait| (wait, true))) {
             match self.stands(member, fact, waits)? {
                 Stands::Holds => {}
-                Stands::May(other) => {
-                    may = Some(DependsOn::Other(other));
+                Stands::May(depends_on) => {
+                    // One that may lapse is not hidden by one that may yet be met.
+                    if !matches!(may, Some(DependsOn::Lately(..))) {
+                        may = Some(depends_on);
+                    }
                     if !waits {
                         before_waits.clone_from(&may);
                     }
@@ -238,7 +241,8 @@ impl<'a> OnDate<'a> {
         let other = fact.task;
         if let FactTest::DoneWithin(within) = fact.test {
             if self.facts.within.contains(&(other, within)) {
-                return Ok(Stands::Holds);
+                let lapses = self.route.waits_until(self.now);
+                return Ok(if lapses { Stands::May(DependsOn::Lately(other, within)) } else { Stands::Holds });
             }
             // Only a success that is neither a backfill's nor a dry run's counts as lately done.
             // One that follows this task has not succeeded by then, and its verdict needs this one.
@@ -249,7 +253,14 @@ impl<'a> OnDate<'a> {
             };
             let may = in_chain.is_some_and(|verdict| verdict == Verdict::Runs || self.may_succeed(&verdict))
                 || (self.route.is_start() && self.facts.under_way.contains(&(other, self.date)));
-            return Ok(if may { Stands::May(other) } else { Stands::Missing(Missing::NeedsWithin(other, within)) });
+            return Ok(if may {
+                Stands::May(DependsOn::Other(other))
+            } else {
+                Stands::Missing(Missing::NeedsWithin(other, within))
+            });
+        }
+        if self.route.is_start() && self.asked_before(member, other) {
+            return Ok(Stands::Holds);
         }
         if self.registry.needed_date_off(other, self.date)? || self.facts.done.contains(&(other, self.date)) {
             return Ok(Stands::Holds);
@@ -276,9 +287,26 @@ impl<'a> OnDate<'a> {
             }
         }
         if may {
-            return Ok(Stands::May(other));
+            return Ok(Stands::May(DependsOn::Other(other)));
         }
         Ok(Stands::Missing(if waits { Missing::WaitsFor(other) } else { Missing::Needs(other) }))
+    }
+
+    /// Whether a task before `member` in a start's one chain needs or waits for `other` on the date too:
+    /// `member` is made only once that one has succeeded, and so `other` has.
+    fn asked_before(&self, member: &Member<'_>, other: &str) -> bool {
+        let name = member.task.spec.name;
+        self.route.members.iter().any(|before| {
+            let task = before.task;
+            task.spec.name != name
+                && !self.route.ignores_conditions_of(before)
+                && task
+                    .needs
+                    .iter()
+                    .chain(&task.waits)
+                    .any(|fact| fact.task == other && matches!(fact.test, FactTest::DoneOnSameDate))
+                && self.registry.reachable_from(task.spec.name).contains(&name)
+        })
     }
 }
 

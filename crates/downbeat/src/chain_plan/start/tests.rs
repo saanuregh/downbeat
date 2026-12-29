@@ -103,6 +103,7 @@ impl Case {
         let wanted = Wanted::of(&start.route().unwrap(), false).unwrap();
         let mut facts = Facts::default();
         facts.done.extend(self.done.iter().filter(|task| wanted.on_dates.contains(task)).map(|task| (*task, DAY)));
+        facts.within.extend(wanted.within.iter().filter(|(task, _)| self.done.contains(task)));
         let due = self.options.wait_until.map_or(sim.now(), |at| at.max(sim.now()));
         let rows = start.rows(&facts, DAY, due).unwrap();
 
@@ -140,7 +141,7 @@ impl Case {
                 Verdict::Skipped(_) => later.is_some_and(|(status, ..)| status == RunStatus::Skipped),
                 Verdict::NotReached(_) => later.is_none(),
                 Verdict::Fails(_) => later.is_some_and(|(status, ..)| status == RunStatus::Failed),
-                Verdict::MayBeBlocked(..) => later.is_none_or(|(status, ..)| status != RunStatus::Failed),
+                Verdict::MayBeBlocked(..) => later.is_none_or(|(status, ..)| status == RunStatus::Skipped),
                 Verdict::Blocked(_) | Verdict::LeftOut => false,
             };
             assert!(agrees, "{}: planned {row:?}, was {soon:?}, then {later:?}", row.task);
@@ -317,7 +318,8 @@ async fn a_follower_whose_time_comes_after_its_start_within_expires() {
             p.task(cache).after(series).not_before(two_days_from_now).start_within(47.hours());
         })
     };
-    let late = "load would expire: its time comes after its start_within of 1d has passed; it alerts.";
+    let late = "load would expire: its time comes after its start_within of 1d has passed, unless the tasks before it end \
+                after 2026-12-30 12:00; it alerts.";
     let tonight = "series may run: not before its time (tonight).";
     let unsure = "cache may run: not before its time (two_days_from_now).";
     assert_eq!(Case::new(definition).says_after().await, [late, tonight, unsure]);
@@ -402,6 +404,43 @@ async fn a_need_that_is_asked_later_may_be_met_by_then() {
     assert!(said[0].starts_with("load would be skipped") && said[1].starts_with("series would wait"), "{said:?}");
 }
 
+/// `load` is made only once `archive`, which waits for `minutes` too, has succeeded.
+#[tokio::test]
+async fn what_a_task_before_it_waits_for_is_not_said_again_of_the_next() {
+    let definition = || {
+        Definition::new("UTC").pipeline("same", |p| {
+            p.task(minutes);
+            p.task(archive).waits_for(minutes.done_on_same_date());
+            p.task(load).after(archive).waits_for(minutes.done_on_same_date());
+            p.task(cache).after(load).needs(minutes.done_on_same_date());
+        })
+    };
+    let (own, after) = Case::new(definition).says().await;
+    assert_eq!(own.as_deref(), Some("For minutes, until 2026-12-30 12:00 (start_within: 1d)"));
+    assert_eq!(after, ["load may run: follows archive.", "cache may run: follows load."]);
+
+    // One that ignores its conditions says nothing of what comes after it.
+    let ignoring = Case::new(definition).with(|options| options.ignore_conditions = true).says_after().await;
+    assert!(ignoring[0].starts_with("load would wait for minutes. "), "{ignoring:?}");
+    assert_eq!(ignoring[1], "cache may run: follows load.");
+}
+
+#[tokio::test]
+async fn recent_work_may_be_too_old_by_the_time_a_start_waits_until() {
+    let definition = || {
+        Definition::new("UTC").pipeline("lapses", |p| {
+            p.task(other);
+            p.task(archive);
+            p.task(load).after(archive).needs(other.done_within(1.hours()));
+        })
+    };
+    let case = || Case::new(definition).done("other");
+    assert_eq!(case().says_after().await, ["When it succeeds, load would run."]);
+    let later = Some("2026-12-29T18:00:00Z".parse().unwrap());
+    let said = case().with(|options| options.wait_until = later).says_after().await;
+    assert_eq!(said, ["load may run: only if other has succeeded within 1h when it starts."]);
+}
+
 #[tokio::test]
 async fn needs_of_two_kinds_are_each_said_as_they_are() {
     let definition = || {
@@ -424,6 +463,25 @@ async fn needs_of_two_kinds_are_each_said_as_they_are() {
     let twice = "series would be skipped, as it needs other and minutes. other and minutes have no success on record \
                  for 2026-12-09, and other has no success within 1h. series does not go on by itself once they have one.";
     assert!(said.iter().any(|line| line == twice), "{said:?}");
+}
+
+/// What may be met by the time a start waits until does not hide what may have lapsed by then.
+#[test]
+fn recent_work_that_may_lapse_is_said_before_a_task_under_way() {
+    let definition = Definition::new("UTC").pipeline("lapses", |p| {
+        p.task(other);
+        p.task(minutes);
+        p.task(archive).needs(other.done_within(1.hours())).waits_for(minutes.done_on_same_date());
+    });
+    let registry = Arc::new(Registry::build(definition).unwrap());
+    let later: Timestamp = "2026-12-29T18:00:00Z".parse().unwrap();
+    let options = StartRequest { wait_until: Some(later), ..StartRequest::default() };
+    let start = StartOf { registry, task: archive::NAME, input: Value::Null, options, schedule: None };
+    let mut facts = Facts::default();
+    facts.within.insert(("other", 1.hours()));
+    facts.under_way.insert(("minutes", DAY));
+    let rows = start.rows(&facts, DAY, later).unwrap();
+    assert_eq!(rows[0].verdict, Verdict::May(DependsOn::Lately("other", 1.hours())));
 }
 
 /// `archive` needs a recent `load`, which follows it, and `cache` a recent `series`, beside it.

@@ -81,6 +81,22 @@ async fn a_start_preview_says_what_becomes_of_every_task_that_follows() {
     let queued = input(json!({ "text": "a" })).for_date(day).wait_until(later);
     rpc.start_task_with("dated_parent", queued).await;
     assert!(needs().await.contains(&"May be skipped: needs dated_parent.".to_owned()), "a run of it is under way");
+    let need_and_wait =
+        rpc.start("needs_one_and_waits_for_another", &()).for_date(day).preview().await.unwrap().effects;
+    assert!(need_and_wait.contains(&"May be skipped: needs dated_parent.".to_owned()), "{need_and_wait:?}");
+    assert!(need_and_wait.iter().any(|effect| effect.starts_with("Would wait for dated_target ")), "{need_and_wait:?}");
+
+    let done = rpc.start_task_with("rehearsed_need", input(())).await.run_id();
+    assert_eq!(finished(&database.pool, done, SOON).await.status, "succeeded");
+    let request = input(()).wait_until(later);
+    let recent: Preview = rpc
+        .preview(methods::TasksStart { name: "needs_a_rehearsed_task".into(), request, idempotency_key: None })
+        .await;
+    let recent = recent.effects;
+    assert!(
+        recent.contains(&"May run: only if rehearsed_need has succeeded within 1m when it starts.".to_owned()),
+        "{recent:?}"
+    );
 
     let late = rpc.start("leads_to_a_deadline", &()).for_date(day).preview().await.unwrap().effects;
     let expires = "follows_with_a_deadline would expire: its latest start was 2026-01-05 00:00 (by_its_midnight); it \

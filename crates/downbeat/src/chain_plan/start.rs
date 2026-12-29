@@ -46,6 +46,9 @@ pub(crate) struct Expiry {
     pub(crate) within: Duration,
     /// Whether `latest` has passed by when the start is due.
     pub(crate) past: bool,
+    /// For a task that follows and would expire because its `within` is over before its `not_before`: it
+    /// starts if it is made after this.
+    pub(crate) unless_made_after: Option<Timestamp>,
     pub(crate) alerts: bool,
     /// Whether it is a dry run, in whose chain no success ends a wait.
     pub(crate) dry_run: bool,
@@ -75,18 +78,23 @@ impl StartOf {
 
     fn expiry(&self, on_date: &OnDate<'_>, member: &Member<'_>, due: Timestamp) -> Result<Expiry, String> {
         let within = member.task.spec.limits.start_within;
-        let latest = if self.options.ignore_conditions {
-            None
-        } else {
+        let (mut latest, mut unless_made_after) = (None, None);
+        if !self.options.ignore_conditions {
             let (window, longest_call) = on_date.window(member)?;
-            window.latest_start(longest_call).filter(|latest| latest.at <= crate::time::plus(due, within))
-        };
+            latest = window.latest_start(longest_call).filter(|latest| latest.at <= crate::time::plus(due, within));
+            if latest.is_none()
+                && let Some(not_before) = window.not_before
+                && window.expires_before(not_before, longest_call).is_none()
+            {
+                unless_made_after = Some(crate::time::minus(not_before.at, within));
+            }
+        }
         // Only the started task's run is of the schedule.
         let schedule = self.schedule.as_deref().filter(|_| member.link.is_none());
         let quietly = self.registry.expires_quietly(member.task.spec.name, schedule);
         let past = latest.is_some_and(|latest| latest.at < due);
         let dry_run = self.options.dry_run;
-        Ok(Expiry { latest, within, past, alerts: !quietly && !dry_run, dry_run })
+        Ok(Expiry { latest, within, past, unless_made_after, alerts: !quietly && !dry_run, dry_run })
     }
 
     /// What the start would lead to, for `date` and a run due at `due`: the started task's row, then one for
