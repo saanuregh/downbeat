@@ -1,8 +1,9 @@
 //! Driving backfills: a task run for each of its dates in a range, one date at a time, in order. On
 //! each date the tasks chosen to run first ([`crate::backfill::choices`]) go before it, one after
 //! another, where they have not succeeded for the date. Each task it starts begins a chain of its own.
-//! A chain whose runs all wait for a task nothing left will run is skipped, so it does not hold the
-//! backfill until it expires ([`crate::task_waits`]). A date that is not done stops the backfill,
+//! While a person retries a run of an earlier date, the backfill waits for it. A chain whose runs all
+//! wait for a task nothing left will run is skipped, so it does not hold the backfill until it expires
+//! ([`crate::task_waits`]). A date that is not done stops the backfill,
 //! unless it continues on failure ([`crate::backfill`]).
 
 use std::collections::HashSet;
@@ -17,7 +18,6 @@ use uuid::Uuid;
 use crate::backfill::asked::{Asked, NotAnswered};
 use crate::backfill::choices::first_input;
 use crate::backfill::input_of;
-use crate::dates::days_through;
 use crate::reasons;
 use crate::registry::Registry;
 use crate::store::audit::{self, StoredEvent};
@@ -96,51 +96,66 @@ async fn tell_ended(
     audit::event(connection, &event, Some(&backfill.task_name), None, None, registry.on_event.is_some()).await
 }
 
-/// Ends a backfill that has gone through every date: `done` when every one is.
+/// Ends a backfill that has gone through every date: `done` when every one is. A retry that began since
+/// its runs were looked at leaves a date's outcome unknown, so then it waits for the next poll.
 async fn finish_after_last(
     connection: &mut sqlx::PgConnection,
     registry: &Registry,
     backfill: &BackfillRow,
 ) -> sqlx::Result<()> {
-    let (state, reason) = backfill_results::tally(&mut *connection, backfill.backfill_id, true).await?.ending();
+    let tally = backfill_results::tally(&mut *connection, backfill.backfill_id, true).await?;
+    if tally.unfinished > 0 {
+        return Ok(());
+    }
+    let (state, reason) = tally.ending();
     finish(connection, registry, backfill, state, &reason).await
 }
 
-/// Moves the backfill on when its current date's chain has finished. When the chain is unfinished
-/// and its waiting runs are all stuck, it skips them and then moves on.
+/// Moves the backfill on when none of its runs is unfinished. When some are and they are all stuck
+/// waiting, it skips them and then moves on.
 async fn drive_one(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> sqlx::Result<()> {
-    if let Some(chain) = move_on(pool, registry, backfill_id).await?
-        && skip_stuck_waiters(pool, registry, backfill_id, chain).await?
+    if move_on(pool, registry, backfill_id).await? == Moved::HasUnfinishedRuns
+        && skip_stuck_waiters(pool, registry, backfill_id).await?
     {
         move_on(pool, registry, backfill_id).await?;
     }
     Ok(())
 }
 
-/// Outcome of inspecting a backfill's current chain inside its `FOR UPDATE` transaction.
+/// What one step of a backfill found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moved {
+    /// It has runs to wait for, unless they are stuck.
+    HasUnfinishedRuns,
+    /// It moved on or ended, or another server or a later poll sees to it.
+    OnOrLater,
+}
+
+/// Outcome of inspecting a backfill's runs inside its `FOR UPDATE` transaction.
 enum ChainCheck {
     /// No current chain, or the current chain finished and does not stop the backfill: the task it began
     /// with and its date.
     Ready(Option<(String, Date)>),
-    /// The current chain still has unfinished runs; wait for it before starting another.
-    Unfinished(Uuid),
+    /// It still has unfinished runs; wait for them before starting another date.
+    Unfinished,
     /// The backfill was marked `Failed` or `Done` in this transaction and needs commit + return.
     Finished,
 }
 
-/// Checks whether `backfill.current_chain_id` is still running, or left its date not done
-/// ([`crate::backfill`]) in a backfill that stops there.
+/// Checks whether a run of the backfill is unfinished, or its current chain left its date not done
+/// ([`crate::backfill`]) in a backfill that stops there. A run of an earlier date that a person retried
+/// counts too, because dates run one at a time and the backfill's end counts how each came out.
 async fn check_current_chain(
     connection: &mut sqlx::PgConnection,
     registry: &Registry,
     backfill: &BackfillRow,
 ) -> sqlx::Result<ChainCheck> {
+    if backfills::has_unfinished_run(&mut *connection, backfill.backfill_id).await? {
+        return Ok(ChainCheck::Unfinished);
+    }
     let Some(chain) = backfill.current_chain_id else {
         return Ok(ChainCheck::Ready(None));
     };
-    if runs::chain_unfinished(&mut *connection, chain).await? {
-        return Ok(ChainCheck::Unfinished(chain));
-    }
     let begun = backfills::chain_begun(connection, chain).await?;
     if !backfill.continue_on_failure
         && let Some((_, date)) = begun
@@ -153,24 +168,24 @@ async fn check_current_chain(
     Ok(ChainCheck::Ready(begun))
 }
 
-/// One step of the backfill; returns the current chain when it is still unfinished.
+/// One step of the backfill.
 ///
 /// When one of its tasks has a `dates` rule (product code that may scan up to 3,660 dates), or it runs
-/// only what is missing, the
-/// transaction is released before evaluating [`next_step`] on a blocking thread, then re-acquired and
-/// checked optimistically against `(reached, current_chain_id)` and [`check_current_chain`] so no
-/// `FOR UPDATE` lock or async worker thread is held across user code, while concurrent retries or
-/// manual completions on the current chain still preserve one-date-at-a-time ordering.
-async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> sqlx::Result<Option<Uuid>> {
+/// only what is missing, the transaction is released before evaluating [`next_step`] on a blocking
+/// thread, then re-acquired and checked optimistically against `(reached, current_chain_id)` and
+/// [`check_current_chain`] so no `FOR UPDATE` lock or async worker thread is held across user code,
+/// while concurrent retries or manual completions on the current chain still preserve
+/// one-date-at-a-time ordering.
+async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> sqlx::Result<Moved> {
     let mut transaction = pool.begin().await?;
     let Some(backfill) = backfills::lock_one(&mut transaction, backfill_id).await? else {
-        return Ok(None);
+        return Ok(Moved::OnOrLater);
     };
     let begun = match check_current_chain(&mut transaction, registry, &backfill).await? {
-        ChainCheck::Unfinished(chain) => return Ok(Some(chain)),
+        ChainCheck::Unfinished => return Ok(Moved::HasUnfinishedRuns),
         ChainCheck::Finished => {
             transaction.commit().await?;
-            return Ok(None);
+            return Ok(Moved::OnOrLater);
         }
         ChainCheck::Ready(begun) => begun,
     };
@@ -182,7 +197,7 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
         let next = next_step(registry, &backfill, begun.as_ref());
         apply_next_step(&mut transaction, registry, &backfill, next).await?;
         transaction.commit().await?;
-        return Ok(None);
+        return Ok(Moved::OnOrLater);
     }
 
     // Release the DB lock before evaluating user `dates` rules on the blocking pool.
@@ -198,12 +213,13 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
                 return apply_unless_moved(pool, registry, backfill_id, expected, Err(error)).await;
             }
             Err(NotAnswered::Database(error)) => return Err(error),
+            Err(NotAnswered::Stopping) => return Ok(Moved::OnOrLater),
         }
     }
     let reg = Arc::clone(registry);
     let next = match tokio::task::spawn_blocking(move || next_step(&reg, &row, begun.as_ref())).await {
         Ok(result) => result,
-        Err(join) if join.is_cancelled() => return Ok(None),
+        Err(join) if join.is_cancelled() => return Ok(Moved::OnOrLater),
         Err(join) => Err(join.to_string()),
     };
 
@@ -222,32 +238,32 @@ async fn first_missing(
 }
 
 /// Applies `next`, worked out while the backfill was not locked, unless it has moved from `expected`
-/// since. Returns the current chain when it is unfinished again.
+/// since.
 async fn apply_unless_moved(
     pool: &PgPool,
     registry: &Registry,
     backfill_id: i64,
     expected: (Date, Option<Uuid>),
     next: Result<Option<NextStep>, String>,
-) -> sqlx::Result<Option<Uuid>> {
+) -> sqlx::Result<Moved> {
     let mut transaction = pool.begin().await?;
     let Some(fresh) = backfills::lock_one(&mut transaction, backfill_id).await? else {
-        return Ok(None);
+        return Ok(Moved::OnOrLater);
     };
     if (fresh.reached, fresh.current_chain_id) != expected {
-        return Ok(None);
+        return Ok(Moved::OnOrLater);
     }
     match check_current_chain(&mut transaction, registry, &fresh).await? {
-        ChainCheck::Unfinished(chain) => return Ok(Some(chain)),
+        ChainCheck::Unfinished => return Ok(Moved::HasUnfinishedRuns),
         ChainCheck::Finished => {
             transaction.commit().await?;
-            return Ok(None);
+            return Ok(Moved::OnOrLater);
         }
         ChainCheck::Ready(_) => {}
     }
     apply_next_step(&mut transaction, registry, &fresh, next).await?;
     transaction.commit().await?;
-    Ok(None)
+    Ok(Moved::OnOrLater)
 }
 
 /// Applies the result of [`next_step`] inside the caller's locked backfill transaction.
@@ -282,11 +298,11 @@ async fn apply_next_step(
     backfills::started_date(connection, backfill.backfill_id, chain, date.tomorrow().unwrap_or(date)).await
 }
 
-/// The rule for a chain this backfill made whose unfinished runs all wait for a task
-/// ([`task_waits::stuck_in_backfill`]): when nothing left can run what any of them waits for, it
-/// ends them all as `need_not_met`.
-async fn skip_stuck_waiters(pool: &PgPool, registry: &Registry, backfill_id: i64, chain: Uuid) -> sqlx::Result<bool> {
-    let unfinished = backfills::unfinished_in_own_chain(pool, backfill_id, chain).await?;
+/// The rule for a backfill whose unfinished runs all wait for a task ([`task_waits::stuck_in_backfill`]):
+/// when nothing left can run what any of them waits for, it ends them all as `need_not_met`. They are
+/// judged together, whatever their chains, because one may wait for another.
+async fn skip_stuck_waiters(pool: &PgPool, registry: &Registry, backfill_id: i64) -> sqlx::Result<bool> {
+    let unfinished = backfills::unfinished_runs(pool, backfill_id).await?;
     if unfinished.is_empty() || !unfinished.iter().all(|run| run.waits_for_a_task) {
         return Ok(false);
     }
@@ -308,7 +324,7 @@ async fn skip_stuck_waiters(pool: &PgPool, registry: &Registry, backfill_id: i64
     for (run, awaited) in unfinished.iter().zip(stuck) {
         let reason = reasons::skipped_wait_in_backfill(awaited, run.for_date);
         let ending = Ending::skipped(SkippedBecause::NeedNotMet, reason);
-        let ended = ending::end(pool, registry, &run.task_name, run.run_id, chain, run.fence, ending).await?;
+        let ended = ending::end(pool, registry, &run.task_name, run.run_id, run.chain_id, run.fence, ending).await?;
         ended_all &= ended.is_some();
     }
     Ok(ended_all)
@@ -350,14 +366,8 @@ fn next_step(
         }
         // A date the task's `dates` rule turns off is passed over; dated overrides of its schedules do
         // not apply to the past.
-        let mut dates = days_through(backfill.reached, backfill.to_date);
-        let next = loop {
-            match dates.next() {
-                Some(date) if task.has_date(date, Some(&input))? => break date,
-                Some(_) => {}
-                None => return Ok(None),
-            }
-        };
+        let next = task.dates_in(backfill.reached, backfill.to_date, Some(&input)).next().transpose()?;
+        let Some(next) = next else { return Ok(None) };
         (next, &run_first[..])
     };
     let mut first = Vec::new();

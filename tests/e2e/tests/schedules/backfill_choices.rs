@@ -6,12 +6,12 @@ use crate::support;
 
 use downbeat::rpc::methods;
 use downbeat::rpc::types::{BackfillRequest, BackfillState, ChainView, Done, ErrorCode, Page, PageRequest};
-use downbeat::rpc::types::{BackfillView, RunView};
+use downbeat::rpc::types::{BackfillView, MarkSucceededRequest, RunView};
 use downbeat::rpc::{Code, Previewable as _};
 use jiff::civil::Date;
 use sqlx::PgPool;
 use support::rpc::{Rpc, fresh_local_rpc, input, refusal};
-use support::{SOON, date, eventually, finished};
+use support::{SOON, date, eventually, finished, utc_today};
 use uuid::Uuid;
 
 /// Runs the backfill to its end.
@@ -100,6 +100,30 @@ async fn a_task_can_go_without_its_conditions_or_be_left_out() {
     // A retry goes by the same choice, or it would wait for a task nothing runs.
     let retried: Done = rpc.call(methods::RunsRetry { id: *waiter_run }).await;
     assert_eq!(finished(pool, retried.run_id.unwrap(), SOON).await.status, "succeeded");
+}
+
+#[tokio::test]
+async fn acting_on_a_backfills_run_is_previewed_by_its_choices() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let pool = &database.pool;
+    let yesterday = utc_today().yesterday().unwrap();
+    let request = BackfillRequest::new("leads_to_a_deadline", yesterday, yesterday);
+    let ended = backfilled(&rpc, pool, request.ignore_conditions_of("follows_with_a_deadline")).await;
+    let ran = runs(pool, ended.backfill_id).await;
+    let (.., follower) = ran.iter().find(|(task, ..)| task == "follows_with_a_deadline").unwrap();
+    let preview = rpc.retry_preview(*follower).await.unwrap().effects.join(" ");
+    assert!(preview.contains("it would run anyway") && !preview.contains("expired"), "{preview}");
+
+    let day = date("2026-01-05");
+    let request = BackfillRequest::new("starts_two_waiters", day, day);
+    let request = request.leave_out("first_chained_waiter").leave_out("second_chained_waiter");
+    let ended = backfilled(&rpc, pool, request).await;
+    let (.., own) = runs(pool, ended.backfill_id).await[0];
+    sqlx::query("UPDATE downbeat.run SET status = 'failed' WHERE run_id = $1").bind(own).execute(pool).await.unwrap();
+    let mark = methods::RunsMarkSucceeded { id: own, request: MarkSucceededRequest::new("done by hand") };
+    assert_eq!(rpc.preview(mark.clone()).await.effects[1], "Nothing would follow it.");
+    let marked: Done = rpc.call(mark).await;
+    assert_eq!(marked.message, "Marked as succeeded; nothing follows it.");
 }
 
 #[tokio::test]

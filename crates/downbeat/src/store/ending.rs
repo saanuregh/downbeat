@@ -365,10 +365,10 @@ pub(crate) async fn woken_runs(
 
 /// Creates each child one of whose links now has all its parents succeeded in this chain, unless
 /// the chain was cancelled; a dry run creates only children that take `DryRun`, and a backfill's chain
-/// none that the backfill leaves out. The caller holds
-/// the chain's lock. A chain holds one run of a child at most: `check` lets no task lead to the
-/// parents of two links of one child, so at most one of its links can be satisfied in a chain, and
-/// once per chain per child is once per chain per link. Returns how many it created.
+/// none that the backfill leaves out. The caller holds the chain's lock. A chain holds one run of a
+/// child at most: `check` lets no task lead to the parents of two links of one child, so at most one
+/// of its links can be satisfied in a chain, and once per chain per child is once per chain per link.
+/// Returns how many it created.
 pub(crate) async fn create_children(
     connection: &mut PgConnection,
     registry: &Registry,

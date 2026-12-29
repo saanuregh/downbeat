@@ -101,45 +101,54 @@ async fn backfill(ctx: PageCtx, Path(raw_id): Path<String>, query: Result<Query<
 }
 
 /// Where the backfill is, or how it ended, and what to do about it.
-fn status(page: &Page, found: &BackfillResults, to_come: usize, on: Option<&BackfillDate>, now: Timestamp) -> Html {
+fn status(
+    page: &Page,
+    found: &BackfillResults,
+    to_come: Option<usize>,
+    on: Option<&BackfillDate>,
+    now: Timestamp,
+) -> Html {
     let BackfillResults { backfill, done, not_done, .. } = found;
     let started = found.done + found.not_done + found.unfinished;
-    let total = started + i64::try_from(to_come).unwrap_or(i64::MAX);
-    // Retries can mend every date after the backfill has ended.
-    let mended = backfill.state == BackfillState::Failed && to_come == 0 && started > 0 && *done == started;
+    // Retries can mend every date after the backfill has ended. Its oldest runs may be deleted by then.
+    let mended = backfill.state == BackfillState::Failed && to_come == Some(0) && started > 0 && *done == started;
+    let total = to_come.filter(|_| !backfill.only_missing).and_then(|to_come| i64::try_from(to_come).ok());
+    let retried = if found.unfinished > 1 { " It waits for a run of an earlier date, started again." } else { "" };
     let says = match (on, &backfill.reason) {
-        (_, Some(reason)) if mended => format!("Every date is done now. When it ended: {reason}"),
+        (_, Some(reason)) if mended => {
+            format!("Every date still on record is done now. When the backfill ended: {reason}")
+        }
         (_, Some(reason)) => reason.clone(),
-        (Some(BackfillDate { date, reason, .. }), None) if backfill.only_missing => format!("On {date}: {reason}."),
-        (Some(BackfillDate { date, reason, .. }), None) => format!("On {date}, date {started} of {total}: {reason}."),
+        (Some(BackfillDate { date, reason, .. }), None) => match total {
+            Some(to_come) => format!("On {date}, date {started} of {}: {reason}.{retried}", started + to_come),
+            None => format!("On {date}: {reason}.{retried}"),
+        },
         (None, None) => "Under way.".to_owned(),
     };
     let mut counts = vec![format!("{done} done")];
     if *not_done > 0 {
         counts.push(format!("{not_done} not done"));
     }
-    if to_come > 0 {
-        let up_to = if backfill.only_missing { "up to " } else { "" };
-        let to_come_is = if backfill.state == BackfillState::Running { "to come" } else { "not started" };
-        counts.push(format!("{up_to}{to_come} {to_come_is}"));
+    if let Some(to_come) = to_come.filter(|to_come| *to_come > 0) {
+        counts.push(match (backfill.state, backfill.only_missing) {
+            (BackfillState::Running, true) => format!("up to {to_come} to come"),
+            (BackfillState::Running, false) => format!("{to_come} to come"),
+            _ => format!("{to_come} not started"),
+        });
     }
     if backfill.state == BackfillState::Running {
         counts.push(format!("{} so far", duration((now - backfill.created_at).as_secs())));
     }
     let left = (backfill.state != BackfillState::Running).then(|| match (*not_done, to_come) {
-        (0, 0) => None,
-        (1, 0) => Some("Run it again…".to_owned()),
-        (not_done, 0) => Some(format!("Run the {not_done} again…")),
+        (0, Some(0)) => None,
+        (1, Some(0)) => Some("Run it again…".to_owned()),
+        (not_done, Some(0)) => Some(format!("Run the {not_done} again…")),
         (_, _) => Some("Run the rest…".to_owned()),
     });
     html! {
         div.status-card {
             div.reason {
-                @if mended {
-                    span.badge.ok data-test="state" { "done since" }
-                } @else {
-                    span data-test="state" { (state_badge(backfill.state)) }
-                }
+                span data-test="state" { (state_badge(backfill.state)) }
                 p data-test="reason" { (whole_dates(&says)) }
                 p.muted data-test="counts" { (counts.join(" · ")) }
             }

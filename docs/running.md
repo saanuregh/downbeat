@@ -96,24 +96,27 @@ task that follows others is missing, start with the first task of its chain: the
 
 - **Preview it first.** The preview says what every task of the chain would do on each date, by the
   rules its runs go by: run, be skipped, or be blocked by a task that has no success on record and
-  that the backfill would not run. What only a run's output can settle it says "may". It looks at
+  that the backfill would not run. What only a run's output can settle, it says "may". It looks at
   the first 366 dates.
 - **Choose what a blocked task does**, for each task: run what it lacks first on each date it is
   missing (`run_first`), run it without its conditions (`ignore_conditions_of`), or leave it out with
-  what follows it (`leave_out`). The console asks before it offers to start. Start a backfill that
-  uses these once every server and worker runs a version that knows them.
+  what follows it (`leave_out`). The console asks before it offers to start.
 - A date is **done** unless one of its runs failed, expired, was cancelled, or was skipped because
   something it needs or waits for is missing (`need_not_met`). Any other skip means there was nothing
   to do.
 - **Run what is missing.** With `only_missing`, which the console chooses, a backfill passes over each
-  date on which every task it would run has succeeded or had nothing to do. "Run the rest…" on an ended
-  backfill's page starts a new one that way.
+  date on which the latest run of every task it would run succeeded or had nothing to do. "Run the
+  rest…" on an ended backfill's page starts a new one that way.
 - Its page in the console, `backfills.get` and `backfills.dates` say what happened on each date and how
   each task fared, a run retried since included. They read the runs, so they show what has not been
   deleted yet.
 - A date that is not done stops the backfill, unless it continues on failure. The backfill ends `done`
-  only when every date is done; otherwise it ends `failed`, and its reason says why.
+  only when every date is done; otherwise it ends `failed`, and its reason says why. A run of an earlier
+  date that someone retries meanwhile is waited for before the next date starts.
 - A follower whose `start_by` or `finish_by` had passed for an old date is skipped (`too_late`).
+- **After an upgrade from 0.8 or older**, start a backfill once every server and worker runs the new
+  version. An older one ignores `only_missing`, which the console chooses, and what was chosen for a
+  task, so it would run every date and every task.
 - `on_event` gets one `Event::BackfillEnded`, which needs attention when the backfill `failed`.
 
 ## Health, shutdown, and migrations

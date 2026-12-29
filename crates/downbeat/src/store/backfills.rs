@@ -49,10 +49,9 @@ pub(crate) struct NewBackfill<'a> {
 }
 
 /// The ids of running backfills whose tasks (and schedule, when named) this build knows and that
-/// are ready for attention: either no chain has started yet, their current chain has finished, or
-/// every unfinished run in their current chain is queued as `waiting_for_task` (and may be stuck).
-/// Active backfills whose chain is still running normal work are skipped in Postgres, avoiding N+1
-/// per-backfill polling every tick.
+/// are ready for attention: every unfinished run in their chains, if there is one, is queued as
+/// `waiting_for_task` (and may be stuck). Active backfills whose chains are still running normal work
+/// are skipped in Postgres, avoiding N+1 per-backfill polling every tick.
 pub(crate) async fn running_ready(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[&str],
@@ -64,14 +63,11 @@ pub(crate) async fn running_ready(
             AND b.task_name = ANY($1)
             AND (b.schedule IS NULL OR b.schedule = ANY($2))
             AND b.run_first <@ $1
-            AND (
-                b.current_chain_id IS NULL
-                OR NOT EXISTS (
-                    SELECT 1 FROM downbeat.run r
-                     WHERE r.chain_id = b.current_chain_id
-                       AND r.finished_at IS NULL
-                       AND (r.status = 'queued' AND r.queued_because = 'waiting_for_task') IS NOT TRUE
-                )
+            AND NOT EXISTS (
+                SELECT 1 FROM downbeat.chain c JOIN downbeat.run r ON r.chain_id = c.chain_id
+                 WHERE c.backfill_id = b.backfill_id
+                   AND r.finished_at IS NULL
+                   AND (r.status = 'queued' AND r.queued_because = 'waiting_for_task') IS NOT TRUE
             )
           ORDER BY b.backfill_id",
     )
@@ -127,10 +123,11 @@ pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) ->
     .await
 }
 
-/// An unfinished run of a backfill's chain, as its driver reads it.
+/// An unfinished run of a backfill, as its driver reads it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct UnfinishedRun {
     pub(crate) run_id: Uuid,
+    pub(crate) chain_id: Uuid,
     pub(crate) task_name: String,
     #[sqlx(try_from = "jiff_sqlx::Date")]
     pub(crate) for_date: Date,
@@ -139,20 +136,29 @@ pub(crate) struct UnfinishedRun {
     pub(crate) waits_for_a_task: bool,
 }
 
-/// The unfinished runs of the chain, when this backfill made it; none when the backfill's run
-/// joined a chain it did not make. One chain's runs, through `run_chain`.
-pub(crate) async fn unfinished_in_own_chain(
+/// Whether any run of the backfill is unfinished: one of the current date, or of an earlier date that a
+/// person retried.
+pub(crate) async fn has_unfinished_run(executor: impl sqlx::PgExecutor<'_>, backfill_id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downbeat.chain c JOIN downbeat.run r ON r.chain_id = c.chain_id
+                         WHERE c.backfill_id = $1 AND r.finished_at IS NULL)",
+    )
+    .bind(backfill_id)
+    .fetch_one(executor)
+    .await
+}
+
+/// The backfill's unfinished runs, in all its chains.
+pub(crate) async fn unfinished_runs(
     executor: impl sqlx::PgExecutor<'_>,
     backfill_id: i64,
-    chain_id: Uuid,
 ) -> sqlx::Result<Vec<UnfinishedRun>> {
     sqlx::query_as(
-        "SELECT r.run_id, r.task_name, r.for_date, r.fence,
+        "SELECT r.run_id, r.chain_id, r.task_name, r.for_date, r.fence,
                 (r.status = 'queued' AND r.queued_because = 'waiting_for_task') IS TRUE AS waits_for_a_task
-           FROM downbeat.run r JOIN downbeat.chain c ON c.chain_id = r.chain_id
-          WHERE r.chain_id = $1 AND c.backfill_id = $2 AND r.finished_at IS NULL",
+           FROM downbeat.chain c JOIN downbeat.run r ON r.chain_id = c.chain_id
+          WHERE c.backfill_id = $1 AND r.finished_at IS NULL",
     )
-    .bind(chain_id)
     .bind(backfill_id)
     .fetch_all(executor)
     .await

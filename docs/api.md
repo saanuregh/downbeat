@@ -42,8 +42,7 @@ curl -sS https://downbeat.internal/rpc \
   not the message string.
 
 Operators can also start a task from the CLI with `<binary> start`, or backfill one with
-`<binary> backfill`, using `DOWNBEAT_SERVER_URL` and
-`DOWNBEAT_API_KEY`.
+`<binary> backfill`, using `DOWNBEAT_SERVER_URL` and `DOWNBEAT_API_KEY`.
 
 ## Rust client (`downbeat-client`)
 

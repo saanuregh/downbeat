@@ -98,13 +98,12 @@ fn every_method_writes_the_wire_of_0_3_1() {
     let pause = PauseRequest::new("maintenance");
     let holiday = OverrideRequest::new(["nightly"], date, "holiday");
     let backfill = BackfillRequest::new("report", jiff::civil::date(2026, 12, 1), date);
-    let key = Some("k1".to_owned());
     #[rustfmt::skip]
     let written = [
         call(TasksList {}, r#"{"method":"tasks.list","params":{}}"#),
         call(TasksGet { name: "report".into() }, r#"{"method":"tasks.get","params":{"name":"report"}}"#),
         previewed(
-            TasksStart { name: "report".into(), request: start, idempotency_key: key },
+            TasksStart { name: "report".into(), request: start, idempotency_key: Some("k1".to_owned()) },
             r#"{"method":"tasks.start","params":{"name":"report","request":{"input":{"day":"2026-12-18"},"priority":5},"idempotency_key":"k1"}}"#,
             r#"{"method":"tasks.start","params":{"name":"report","request":{"input":{"day":"2026-12-18"},"priority":5},"idempotency_key":"k1","preview":true}}"#,
         ),
@@ -161,6 +160,8 @@ fn every_method_writes_the_wire_of_0_3_1() {
         ),
         call(OverridesRemove { id: 7 }, r#"{"method":"overrides.remove","params":{"id":7}}"#),
         call(BackfillsList { task: None, page: PageRequest::new().cursor("12") }, r#"{"method":"backfills.list","params":{"cursor":"12"}}"#),
+        call(BackfillsGet { id: 8 }, r#"{"method":"backfills.get","params":{"id":8}}"#),
+        call(BackfillsDates { id: 8, not_done: true, page: PageRequest::new().limit(5) }, r#"{"method":"backfills.dates","params":{"id":8,"not_done":true,"limit":5}}"#),
         previewed(
             BackfillsStart { request: backfill },
             r#"{"method":"backfills.start","params":{"request":{"task":"report","from":"2026-12-01","to":"2026-12-18"}}}"#,

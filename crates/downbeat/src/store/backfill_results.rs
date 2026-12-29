@@ -26,6 +26,7 @@ macro_rules! not_done {
         )
     };
 }
+pub(super) use not_done;
 
 /// What leaves a finished chain's date not done, by [`leaves_not_done`]: the first of its tasks to
 /// end so, and how, in [`reasons::left_not_done`]'s words; `None` when none does. Of a task's runs in the
@@ -66,24 +67,30 @@ macro_rules! with_latest {
     };
 }
 
-/// Whether a date, in a query grouped by it, is unfinished: one of its runs is, or the backfill has not
-/// moved on from it, as between the chains of a date with a task that runs first.
-macro_rules! date_unfinished {
+/// Whether a date is the one the backfill is on: it has not moved on from it, though its runs may all
+/// have ended, as between the chains of a date with a task that runs first.
+macro_rules! is_on_date {
     () => {
-        "(bool_or(unfinished)
-          OR for_date IS NOT DISTINCT FROM (SELECT reached - 1 FROM downbeat.backfill
-                                             WHERE backfill_id = $1 AND state = 'running' AND reached > from_date))"
+        "for_date IS NOT DISTINCT FROM (SELECT reached - 1 FROM downbeat.backfill
+                                         WHERE backfill_id = $1 AND state = 'running' AND reached > from_date)"
     };
 }
 
-/// How the dates the backfill started came out so far; `ending` when it is about to end, so that its last
-/// date is finished too.
+/// Whether a date, in a query grouped by it, is unfinished: one of its runs is, or the backfill is on it.
+macro_rules! date_unfinished {
+    () => {
+        concat!("(bool_or(unfinished) OR ", is_on_date!(), ")")
+    };
+}
+
+/// How the dates the backfill started came out so far; `ending` when it has moved on from its last date, so
+/// that only a run being retried leaves a date unfinished.
 pub(crate) async fn tally(executor: impl sqlx::PgExecutor<'_>, backfill_id: i64, ending: bool) -> sqlx::Result<Tally> {
     let row: (i64, i64, i64, Option<jiff_sqlx::Date>, Option<String>, Option<String>) = sqlx::query_as(concat!(
         with_latest!(),
-        ", dates AS (SELECT for_date, NOT $2 AND ",
-        date_unfinished!(),
-        " AS unfinished, bool_or(bad) AS bad FROM latest GROUP BY for_date)
+        ", dates AS (SELECT for_date, bool_or(unfinished) OR (NOT $2 AND ",
+        is_on_date!(),
+        ") AS unfinished, bool_or(bad) AS bad FROM latest GROUP BY for_date)
          SELECT (SELECT count(*) FROM dates), (SELECT count(*) FROM dates WHERE bad AND NOT unfinished),
                 (SELECT count(*) FROM dates WHERE unfinished), first.for_date, first.task_name, first.reason
            FROM (SELECT 1) one

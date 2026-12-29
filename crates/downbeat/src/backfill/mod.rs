@@ -54,7 +54,7 @@ pub(crate) struct Tally {
     pub(crate) not_done: i64,
     /// How many of them have a run that has not ended.
     pub(crate) unfinished: i64,
-    /// The first of those, and what left it so: `<date>: ` and [`reasons::left_not_done`].
+    /// The first date that is not done, and what left it so: `<date>: ` and [`reasons::left_not_done`].
     pub(crate) first: Option<String>,
 }
 

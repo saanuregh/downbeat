@@ -40,11 +40,17 @@ pub(crate) async fn backfills(
 /// One backfill of `task`, by id.
 #[cfg(feature = "console")]
 pub(crate) async fn backfill(ops: &Operations, task: &str, id: i64) -> Result<BackfillView, Error> {
-    // The newest one of the task at or before `id`.
-    let row = backfills::page(&ops.pool, Some(task), Some(id.saturating_add(1)), 1).await?.pop();
-    row.filter(|row| row.backfill_id == id)
-        .map(backfill_view)
-        .ok_or_else(|| Error::NotFound(format!("there is no backfill {id} of {task}")))
+    stored(ops, Some(task), id).await.map(backfill_view)
+}
+
+/// One backfill, by id; with `task`, only one of that task.
+pub(super) async fn stored(ops: &Operations, task: Option<&str>, id: i64) -> Result<BackfillRow, Error> {
+    // The newest one at or before `id`.
+    let row = backfills::page(&ops.pool, task, Some(id.saturating_add(1)), 1).await?.pop();
+    row.filter(|row| row.backfill_id == id).ok_or_else(|| {
+        let of_task = task.map_or_default(|task| format!(" of {task}"));
+        Error::NotFound(format!("there is no backfill {id}{of_task}"))
+    })
 }
 
 pub(super) fn backfill_view(row: BackfillRow) -> BackfillView {
@@ -166,6 +172,7 @@ impl From<NotAnswered> for Error {
         match error {
             NotAnswered::Rule(error) => Error::RuleFailed(error),
             NotAnswered::Database(error) => error.into(),
+            NotAnswered::Stopping => Error::Database(sqlx::Error::PoolClosed),
         }
     }
 }

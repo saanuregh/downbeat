@@ -1,9 +1,10 @@
 //! Backfilling a dated task: `GET /tasks/{name}/backfill` asks for the first and last date, whether
 //! every date runs or only those with something missing, the input every date's run takes (filled from
 //! the first schedule's input now), and whether to go on past a date that is not done; with
-//! `?again=<id>` it is filled in as that backfill was. It posts to `POST /tasks/{name}/backfill`, which shows the form again
-//! with each field's error or why the backfill was refused, or the preview ([`preview`]), then starts
-//! the backfill on confirm and goes to its page ([`super::super::backfill`]).
+//! `?again=<id>` it is filled in as that backfill was. It posts to `POST /tasks/{name}/backfill`, which
+//! shows the form again with each field's error or why the backfill was refused, or the preview
+//! ([`preview`]), then starts the backfill on confirm and goes to its page
+//! ([`super::super::backfill`]).
 //! `POST /tasks/{name}/backfills/{id}/cancel` previews and, confirmed, cancels a running one.
 
 mod answers;
@@ -20,7 +21,7 @@ use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::Value;
 
-use self::answers::Answers;
+use self::answers::{Answers, are_previewed};
 use self::preview::Preview;
 use super::super::backfill::backfill_path;
 use super::start::check;
@@ -98,9 +99,27 @@ impl Range {
         }
     }
 
-    /// The backfill that starts with `task` this range and `input` ask for; without an input, the task
-    /// takes its first schedule's.
-    fn request(&self, task: &RegisteredTask, input: Value) -> Result<BackfillRequest, FieldErrors> {
+    /// The choice of the task the chains start with, on the page of the task `name`.
+    fn starting(&self, starts: &[&RegisteredTask], name: &str) -> Html {
+        let chosen = self.start_with.as_deref().unwrap_or(name);
+        html! {
+            fieldset.choices {
+                legend { "Start with" }
+                @for start in starts.iter().map(|start| start.spec.name) {
+                    @let (label, hint) = if start == name {
+                        (format!("{name} itself"), "Uses what the tasks before it have done already.".to_owned())
+                    } else {
+                        (start.to_owned(), format!("{name} follows it, so both run."))
+                    };
+                    (explained(START_WITH, start, start == chosen, false, &label, &hint))
+                }
+            }
+        }
+    }
+
+    /// The backfill that starts with `task` this range asks for. `input` is the form's, or `None` when it
+    /// starts with another task than the page's, which takes its first schedule's.
+    fn request(&self, task: &RegisteredTask, input: Option<Value>) -> Result<BackfillRequest, FieldErrors> {
         let date = |name: &str, text: &str| match parse_date(text) {
             Some(date) => Ok(date),
             None if text.is_empty() => Err((name.to_owned(), FieldError::Required)),
@@ -112,12 +131,14 @@ impl Range {
             (from, to) => return Err(FieldErrors([from.err(), to.err()].into_iter().flatten().collect())),
         };
         let mut request = BackfillRequest::new(task.spec.name, from, to);
-        if !input.is_null() {
-            request = request.input(input);
-        } else if task.spec.takes_input
-            && let Some(schedule) = task.schedules.first()
-        {
-            request = request.schedule(schedule);
+        match input {
+            Some(input) if !input.is_null() => request = request.input(input),
+            Some(_) => {}
+            None => {
+                if let Some(schedule) = task.schedules.first().filter(|_| task.spec.takes_input) {
+                    request = request.schedule(schedule);
+                }
+            }
         }
         if self.only_missing {
             request = request.only_missing();
@@ -210,11 +231,13 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
     let start =
         starts(ops.registry(), found).into_iter().find(|start| range.start_with.as_deref() == Some(start.spec.name));
     let start = start.unwrap_or(found);
-    let input = if start.spec.name == found.spec.name { form.read(&fields, zone) } else { Ok(Value::Null) };
+    let input = if start.spec.name == found.spec.name { form.read(&fields, zone).map(Some) } else { Ok(None) };
     let answers = Answers::posted(&fields);
+    let choices = answers.choices(ops.registry(), start);
+    let changed = confirmed(&fields) && !are_previewed(&choices, &fields);
     let request = match range.request(start, input.clone().unwrap_or_default()) {
         Ok(request) if input.is_ok() => {
-            let Choices { run_first, ignore_conditions_of, leave_out } = answers.choices(ops.registry(), start);
+            let Choices { run_first, ignore_conditions_of, leave_out } = choices;
             BackfillRequest { run_first, ignore_conditions_of, leave_out, ..request }
         }
         read => {
@@ -224,7 +247,6 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
         }
     };
     let actor = page.session().actor();
-    let changed = confirmed(&fields) && !answers.are_previewed(&fields);
     let shown = if goes_back(&fields) {
         Ok(None)
     } else if confirmed(&fields) && !changed {
@@ -321,67 +343,50 @@ impl FormPage {
                         " was, for the dates it left with something missing."
                     }
                 }
-            div.range {
-                div {
-                    label for="from" { "First date" }
-                    input
-                        id="from"
-                        type="date"
-                        name=(FROM)
-                        value=(range.from.as_str())
-                        data-test="from"
-                        aria-invalid=[from_error.is_some().then_some("true")]
-                        aria-describedby=[from_error.is_some().then(|| error_id("from"))];
-                    (field_error("from", from_error))
-                }
-                div {
-                    label for="to" { "Last date" }
-                    input
-                        id="to"
-                        type="date"
-                        name=(TO)
-                        value=(range.to.as_str())
-                        data-test="to"
-                        aria-invalid=[to_error.is_some().then_some("true")]
-                        aria-describedby=[to_error.is_some().then(|| error_id("to"))];
-                    (field_error("to", to_error))
-                }
-            }
-            p.hint {
-                "One date at a time, oldest first."
-                @if let Some(own) = own_dates { (own) }
-            }
-            fieldset.choices {
-                legend { "Which dates" }
-                (explained(
-                    DATES,
-                    MISSING,
-                    range.only_missing,
-                    "Dates with something missing",
-                    "A date is passed over when every task this would run has succeeded for it, or had nothing to do.",
-                ))
-                (explained(DATES, EVERY, !range.only_missing, "Every date, again", "To redo work, such as after a fix."))
-            }
-                @let starts = starts(page.ops().registry(), task);
-                @if starts.len() > 1 {
-                    fieldset.choices {
-                        legend { "Start with" }
-                        @for start in &starts {
-                            @let own = start.spec.name == name;
-                            (explained(
-                                START_WITH,
-                                start.spec.name,
-                                range.start_with.as_deref().map_or(own, |with| with == start.spec.name),
-                                &if own { format!("{name} itself") } else { start.spec.name.to_owned() },
-                                &if own {
-                                    "Uses what the tasks before it have done already.".to_owned()
-                                } else {
-                                    format!("{name} follows it, so both run.")
-                                },
-                            ))
-                        }
+                div.range {
+                    div {
+                        label for="from" { "First date" }
+                        input
+                            id="from"
+                            type="date"
+                            name=(FROM)
+                            value=(range.from.as_str())
+                            data-test="from"
+                            aria-invalid=[from_error.is_some().then_some("true")]
+                            aria-describedby=[from_error.is_some().then(|| error_id("from"))];
+                        (field_error("from", from_error))
+                    }
+                    div {
+                        label for="to" { "Last date" }
+                        input
+                            id="to"
+                            type="date"
+                            name=(TO)
+                            value=(range.to.as_str())
+                            data-test="to"
+                            aria-invalid=[to_error.is_some().then_some("true")]
+                            aria-describedby=[to_error.is_some().then(|| error_id("to"))];
+                        (field_error("to", to_error))
                     }
                 }
+                p.hint {
+                    "One date at a time, oldest first."
+                    @if let Some(own) = own_dates { (own) }
+                }
+                fieldset.choices {
+                    legend { "Which dates" }
+                    (explained(
+                        DATES,
+                        MISSING,
+                        range.only_missing,
+                        false,
+                        "Dates with something missing",
+                        "A date is passed over when the latest run of every task this would run succeeded, or had nothing to do.",
+                    ))
+                    (explained(DATES, EVERY, !range.only_missing, false, "Every date, again", "To redo work, such as after a fix."))
+                }
+                @let starts = starts(page.ops().registry(), task);
+                @if starts.len() > 1 { (range.starting(&starts, name)) }
                 @if takes_input {
                     h2 { (if starts.len() > 1 { format!("Input, when it starts with {name} itself") } else { "Input, the same for every date".to_owned() }) }
                     @if let Some(filled_from) = filled_from {
@@ -405,10 +410,10 @@ impl FormPage {
 }
 
 /// One of a group of choices, with a line under it that says what it does.
-fn explained(name: &str, value: &str, chosen: bool, label: &str, hint: &str) -> Html {
+fn explained(name: &str, value: &str, chosen: bool, required: bool, label: &str, hint: &str) -> Html {
     html! {
         label.choice.explained {
-            input type="radio" name=(name) value=(value) checked[chosen] data-test=(value);
+            input type="radio" name=(name) value=(value) required[required] checked[chosen] data-test=(value);
             span { (label) span.hint { (hint) } }
         }
     }

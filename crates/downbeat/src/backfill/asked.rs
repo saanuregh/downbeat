@@ -11,7 +11,6 @@ use sqlx::PgPool;
 use super::choices::Choices;
 use super::facts::Wanted;
 use super::plan::{DATES_LOOKED_AT, Plan, Route, dates_missing_something, plan};
-use crate::dates::days_through;
 use crate::registry::{RegisteredTask, Registry};
 
 /// The task, the input its runs take and what was chosen for the tasks.
@@ -33,6 +32,8 @@ pub(crate) enum NotAnswered {
     Rule(String),
     #[error("the database failed")]
     Database(#[from] sqlx::Error),
+    #[error("the server is stopping")]
+    Stopping,
 }
 
 impl Inner {
@@ -57,23 +58,14 @@ impl Asked {
         let inner = Arc::clone(&self.0);
         match tokio::task::spawn_blocking(move || question(&inner)).await {
             Ok(answer) => answer.map_err(NotAnswered::Rule),
+            Err(join) if join.is_cancelled() => Err(NotAnswered::Stopping),
             Err(join) => Err(NotAnswered::Rule(join.to_string())),
         }
     }
 
     /// The dates of the range its task's `dates` rule has.
     pub(crate) async fn dates(&self, from: Date, to: Date) -> Result<Vec<Date>, NotAnswered> {
-        self.ask(move |asked| {
-            let task = asked.task()?;
-            let mut dates = Vec::new();
-            for date in days_through(from, to) {
-                if task.has_date(date, Some(&asked.input))? {
-                    dates.push(date);
-                }
-            }
-            Ok(dates)
-        })
-        .await
+        self.ask(move |asked| asked.task()?.dates_in(from, to, Some(&asked.input)).collect()).await
     }
 
     /// Of these dates, those on which something the backfill would run is missing.

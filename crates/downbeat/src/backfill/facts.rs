@@ -12,6 +12,7 @@ use super::plan::Route;
 use crate::conditions::SameInput;
 use crate::pipeline::FactTest;
 use crate::registry::RegisteredTask;
+use crate::rpc::types::SkippedBecause;
 use crate::starting::turn_key;
 use crate::store::history;
 use crate::task::Turn;
@@ -27,15 +28,29 @@ pub(crate) struct Facts {
     pub(crate) within: HashSet<(&'static str, Duration)>,
     /// The newest date each `latest_date_only` task has succeeded for, by what it tells inputs apart by.
     pub(crate) newest: HashMap<(&'static str, InputKey), Date>,
-    /// The backfill's tasks that need no run for a date, for a backfill of what is missing: whether they
-    /// succeeded for it, or their latest run had nothing to do.
+    /// The backfill's tasks that need no run for a date, for a backfill of what is missing: their latest run
+    /// for it does not leave it not done. Whether one succeeded, or they only had nothing to do.
     pub(crate) settled: HashMap<(&'static str, Date), Settled>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Settled {
     Succeeded,
+    /// A condition of the task left it nothing to do.
     NothingToDo,
+    /// Its own function said there was nothing to do.
+    SkippedItself,
+}
+
+impl Settled {
+    /// `because` is why the latest run was skipped, when it was.
+    pub(crate) fn new(succeeded: bool, because: Option<SkippedBecause>) -> Settled {
+        match because {
+            _ if succeeded => Settled::Succeeded,
+            Some(SkippedBecause::TaskSkipped) => Settled::SkippedItself,
+            _ => Settled::NothingToDo,
+        }
+    }
 }
 
 /// What `latest_date_only` tells a task's inputs apart by.
@@ -134,10 +149,11 @@ impl Wanted {
         }
         if !self.settled.is_empty() {
             let own_input = self.own_input.as_ref().map(|(task, hash)| (*task, hash.as_str()));
-            for (name, date, succeeded) in history::settled_on_dates(pool, &self.settled, dates, own_input).await? {
+            for (name, date, succeeded, because) in
+                history::settled_on_dates(pool, &self.settled, dates, own_input).await?
+            {
                 let Some(task) = known(&self.settled, &name) else { continue };
-                let settled = if succeeded { Settled::Succeeded } else { Settled::NothingToDo };
-                facts.settled.insert((task, date), settled);
+                facts.settled.insert((task, date), Settled::new(succeeded, because));
             }
         }
         for &(task, within) in &self.within {

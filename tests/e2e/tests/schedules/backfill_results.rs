@@ -5,14 +5,14 @@ use crate::support;
 
 use downbeat::rpc::methods;
 use downbeat::rpc::types::{
-    BackfillDate, BackfillDateState, BackfillRequest, BackfillResults, BackfillState, Done, Page, PageRequest,
-    RunStatus, SkippedBecause,
+    BackfillDate, BackfillDateState, BackfillRequest, BackfillResults, BackfillState, Done, MarkSucceededRequest, Page,
+    PageRequest, RunStatus, SkippedBecause,
 };
 use jiff::civil::Date;
 use serde_json::json;
 use sqlx::PgPool;
 use support::rpc::{Rpc, fresh_local_rpc, input};
-use support::{SOON, date, eventually, finished};
+use support::{ALL_DELIVERED, SOON, date, eventually, finished};
 
 async fn backfilled(rpc: &Rpc, pool: &PgPool, request: BackfillRequest) -> BackfillResults {
     let started: Done = rpc.call(methods::BackfillsStart { request }).await;
@@ -104,6 +104,59 @@ async fn a_date_is_unfinished_until_the_backfill_has_moved_on_from_it() {
     assert_eq!((on.date, on.state, on.finished_at), (first, BackfillDateState::Unfinished, None));
 }
 
+/// A person retries a date while the backfill is on a later one, so its end counts how the retry came
+/// out. Nothing makes what the retried run waits for, so it is skipped again and does not hold the
+/// backfill until its expiry.
+#[tokio::test]
+async fn a_backfill_ends_only_once_a_date_being_retried_has() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let pool = &database.pool;
+    let (request, [first, second, _]) = three_dates();
+    let request = BackfillRequest { to: second, ..request }.leave_out("second_chained_waiter");
+    // The second date waits for a run that is to come; the first for one nobody started.
+    database.hold("awaited_by_a_waiter").await;
+    rpc.start_task_with("awaited_by_a_waiter", input(()).for_date(second)).await;
+    let started: Done = rpc.call(methods::BackfillsStart { request }).await;
+    let id = started.id.unwrap();
+    let waits = "SELECT count(*) = 2 FROM downbeat.run WHERE task_name = 'first_chained_waiter'";
+    eventually(pool, waits, SOON).await;
+    let blocked = dates(&rpc, id, true, PageRequest::new()).await.items.remove(0);
+    assert_eq!(blocked.date, first);
+    let retried: Done = rpc.call(methods::RunsRetry { id: blocked.run_id.unwrap() }).await;
+    assert_eq!(results(&rpc, id).await.unfinished, 2);
+
+    database.release().await;
+    assert_eq!(finished(pool, retried.run_id.unwrap(), SOON).await.status, "skipped");
+    eventually(pool, "SELECT state <> 'running' FROM downbeat.backfill", SOON).await;
+    let ended = results(&rpc, id).await;
+    assert_eq!((ended.backfill.state, ended.done, ended.not_done), (BackfillState::Failed, 1, 1), "{ended:?}");
+}
+
+/// The newest chain's run waits for one a person set going again in an older chain, which waits for a task
+/// nothing runs: neither can go, though the newest alone looks as if it still could.
+#[tokio::test]
+async fn runs_that_wait_for_each_other_across_a_backfills_chains_do_not_hold_it() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let pool = &database.pool;
+    let day = date("2026-01-05");
+    let request = BackfillRequest::new("waits_for_a_waiter", day, day).run_first("waits_for_awaited");
+    backfilled(&rpc, pool, request.continue_on_failure()).await;
+    eventually(pool, ALL_DELIVERED, SOON).await;
+    sqlx::query(
+        "WITH again AS (
+            UPDATE downbeat.run SET status = 'queued', queued_because = 'waiting_for_task', skipped_because = NULL,
+                                    finished_at = NULL, run_at = now() + interval '1 hour',
+                                    expires_at = now() + interval '1 day')
+         UPDATE downbeat.backfill SET state = 'running', reason = NULL",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    eventually(pool, "SELECT state = 'failed' FROM downbeat.backfill", SOON).await;
+    let skipped = "SELECT count(*) FROM downbeat.run WHERE skipped_because = 'need_not_met'";
+    assert_eq!(sqlx::query_scalar::<_, i64>(skipped).fetch_one(pool).await.unwrap(), 2);
+}
+
 #[tokio::test]
 async fn a_backfill_of_what_is_missing_passes_over_the_dates_that_are_done() {
     let (database, rpc) = fresh_local_rpc().await;
@@ -137,6 +190,32 @@ async fn a_backfill_of_what_is_missing_passes_over_the_dates_that_are_done() {
             "Would run nothing: nothing is missing on any of starts_two_waiters's 3 dates from {first} to {third}."
         )]
     );
+}
+
+#[tokio::test]
+async fn what_is_missing_goes_by_a_dates_latest_run_or_a_marking_since() {
+    let (database, rpc) = fresh_local_rpc().await;
+    let pool = &database.pool;
+    let day = date("2026-01-05");
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let run = rpc.start_task_with("keeps_three", input(()).for_date(day)).await.run_id();
+        assert_eq!(finished(pool, run, SOON).await.status, "succeeded");
+        runs.push(run);
+    }
+    let nothing_missing = async || {
+        let request = BackfillRequest::new("keeps_three", day, day).only_missing();
+        rpc.preview(methods::BackfillsStart { request }).await.effects[0].starts_with("Would run nothing")
+    };
+    assert!(nothing_missing().await);
+    for run in [runs[1], runs[0]] {
+        let failed = "UPDATE downbeat.run SET status = 'failed' WHERE run_id = $1";
+        sqlx::query(failed).bind(run).execute(pool).await.unwrap();
+        assert!(!nothing_missing().await, "the latest failed, whatever came before it");
+    }
+    let request = MarkSucceededRequest::new("done by hand");
+    let _: Done = rpc.call(methods::RunsMarkSucceeded { id: runs[0], request }).await;
+    assert!(nothing_missing().await, "the earlier one was marked after the later one ended");
 }
 
 #[tokio::test]

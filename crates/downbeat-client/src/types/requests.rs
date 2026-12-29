@@ -156,8 +156,8 @@ pub struct BackfillRequest {
     /// Default `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_failure: bool,
-    /// Pass over each date on which nothing is missing: every task the backfill would run has succeeded
-    /// for it, or had nothing to do. Default `false`: every date runs, again if need be.
+    /// Pass over each date on which nothing is missing: the latest run of every task the backfill would
+    /// run succeeded, or had nothing to do. Default `false`: every date runs, again if need be.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_missing: bool,
     /// The task's input, the same for every date. Leave it out when the task takes none, or when

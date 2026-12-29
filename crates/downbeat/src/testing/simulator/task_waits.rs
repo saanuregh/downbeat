@@ -2,12 +2,11 @@
 //! statement that records it does in `store::ending`. A look here takes no time, so no run is ever
 //! being looked at when a success lands, and the wake has only queued runs to rewrite. The
 //! simulation's runs also answer the question about newer hand-overs, and its backfill driver
-//! skips a chain's stuck waiting runs as `server/backfill.rs` does.
+//! skips stuck waiting runs as `server/backfill.rs` does.
 
 use std::collections::HashSet;
 
 use jiff::civil::Date;
-use uuid::Uuid;
 
 use super::Simulator;
 use crate::reasons;
@@ -66,16 +65,10 @@ impl Simulator {
         linked.map(hand_over).collect()
     }
 
-    /// The backfill's rule for its unfinished chain `chain_id` ([`task_waits::stuck_in_backfill`]):
-    /// when the backfill made the chain, every unfinished run of it waits for a task, and nothing
-    /// left can run what any of them waits for, it skips them all. Whether it did.
-    pub(super) async fn skip_stuck_backfill_waiters(&mut self, backfill_id: i64, chain_id: Uuid) -> bool {
-        if self.chains.get(&chain_id).and_then(|chain| chain.backfill_id) != Some(backfill_id) {
-            return false;
-        }
-        let chain_runs = self.runs_by_chain.get(&chain_id).map_or(&[][..], Vec::as_slice);
-        let unfinished: Vec<usize> =
-            chain_runs.iter().copied().filter(|&idx| self.runs[idx].status.is_unfinished()).collect();
+    /// The backfill's rule for its `unfinished` runs ([`task_waits::stuck_in_backfill`]): when every one
+    /// waits for a task, and nothing left can run what any of them waits for, it skips them all. Whether
+    /// it did.
+    pub(super) async fn skip_stuck_backfill_waiters(&mut self, unfinished: Vec<usize>) -> bool {
         let waits = |idx: &usize| {
             let run = &self.runs[*idx];
             run.status == RunStatus::Queued && run.queued_because == Some(QueuedBecause::WaitingForTask)

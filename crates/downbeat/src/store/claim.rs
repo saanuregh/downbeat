@@ -16,8 +16,8 @@ use super::pauses::pause_active;
 use super::runs::{Call, RunRow};
 
 /// A claimed run, with whether its chain's first run was started with `ignore_conditions`, whether a
-/// backfill made the chain, and the database's clock at claim time, read in the claim's statement so preparing the run needs no
-/// other read.
+/// backfill made the chain, and the database's clock at claim time, read in the claim's statement so
+/// preparing the run needs no other read.
 #[derive(Debug, FromRow)]
 pub(crate) struct Claimed {
     #[sqlx(flatten)]

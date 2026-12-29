@@ -18,11 +18,11 @@
 //! waiting, since that one's `.when` or `accepts` rule may still skip it. A link without
 //! `.when_changed()` hands over a piece of work with each success, so every child runs.
 //!
-//! In a backfill, a date's chain must finish before the next date starts, and a run that waits for
-//! a task nothing will run would hold it until its expiry. So the backfill's driver asks
-//! [`stuck_in_backfill`] about a chain it made whose unfinished runs all wait for a task, and skips
-//! them all once every one is stuck; the date is then not done ([`crate::backfill`]). The decision
-//! itself knows nothing of backfills.
+//! In a backfill, every run must finish before the next date starts, and a run that waits for a task
+//! nothing will run would hold it until its expiry. So once the backfill's unfinished runs all wait
+//! for a task, its driver asks [`stuck_in_backfill`] about them, and skips them all when every one is
+//! stuck; the date is then not done ([`crate::backfill`]). The decision itself knows nothing of
+//! backfills.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -110,7 +110,7 @@ pub(crate) async fn unmet<H: History>(
     Ok(Ok(unmet))
 }
 
-/// A run of a backfill's chain queued as `waiting_for_task`: its task and date.
+/// A run of a backfill queued as `waiting_for_task`: its task and date.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BackfillWaiter<'a> {
     pub(crate) task: &'a str,
@@ -133,13 +133,13 @@ pub(crate) fn awaited_by(registry: &Registry, waiters: &[BackfillWaiter<'_>]) ->
     awaited
 }
 
-/// The backfill's rule, for a chain it made whose unfinished runs are all `waiters`: for each
-/// waiter, in order, the awaited task it is stuck on, when every one is stuck; `None` when one can
-/// still go. A run is stuck when one of its waits is unmet and that task has no unfinished run for
-/// the date outside `waiters`; `still_to_run` holds the (task, date) pairs that have one. The
-/// caller reads `still_to_run` before this asks the waits again, so a success committed between
-/// the two reads shows as a met wait. A run whose task this build lacks, or whose awaited task's
-/// `dates` rule fails, is not stuck: its own look decides it.
+/// The backfill's rule, for one whose unfinished runs are all `waiters`: for each waiter, in order, the
+/// awaited task it is stuck on, when every one is stuck; `None` when one can still go. A run is stuck
+/// when one of its waits is unmet and that task has no unfinished run for the date outside `waiters`;
+/// `still_to_run` holds the (task, date) pairs that have one. The caller reads `still_to_run` before this
+/// asks the waits again, so a success committed between the two reads shows as a met wait. A run whose
+/// task this build lacks, or whose awaited task's `dates` rule fails, is not stuck: its own look decides
+/// it.
 pub(crate) async fn stuck_in_backfill<H: History>(
     registry: &Registry,
     waiters: &[BackfillWaiter<'_>],

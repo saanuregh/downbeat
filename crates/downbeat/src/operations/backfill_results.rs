@@ -1,24 +1,17 @@
 //! What became of a backfill: how many of its dates are done, how each of its tasks fared, and each
 //! date with what happened on it.
 
-use super::backfills::backfill_view;
+use super::backfills::{backfill_view, stored};
 use super::{Error, Operations, bad_cursor, page_of, page_size};
 use crate::reasons;
 use crate::rpc::types::{
     BackfillDate, BackfillDateState, BackfillOutcome, BackfillResults, BackfillTaskResults, Page, PageRequest,
 };
 use crate::store::backfill_results::{self, DateRow};
-use crate::store::backfills::{self, BackfillRow};
-
-async fn found(ops: &Operations, id: i64) -> Result<BackfillRow, Error> {
-    // The newest one at or before `id`.
-    let row = backfills::page(&ops.pool, None, Some(id.saturating_add(1)), 1).await?.pop();
-    row.filter(|row| row.backfill_id == id).ok_or_else(|| Error::NotFound(format!("there is no backfill {id}")))
-}
 
 /// One backfill, with how its dates came out so far.
 pub(crate) async fn results(ops: &Operations, id: i64) -> Result<BackfillResults, Error> {
-    let row = found(ops, id).await?;
+    let row = stored(ops, None, id).await?;
     let (tally, outcomes) =
         tokio::try_join!(backfill_results::tally(&ops.pool, id, false), backfill_results::outcomes(&ops.pool, id))?;
     let mut tasks: Vec<BackfillTaskResults> = Vec::new();
@@ -49,7 +42,7 @@ pub(crate) async fn dates(
 ) -> Result<Page<BackfillDate>, Error> {
     let size = page_size(page);
     let before = page.cursor.as_deref().map(|cursor| cursor.parse().map_err(|_| bad_cursor())).transpose()?;
-    found(ops, id).await?;
+    stored(ops, None, id).await?;
     let rows = backfill_results::dates(&ops.pool, id, only_not_done, before, size + 1).await?;
     Ok(page_of(rows.iter().map(date_view).collect(), size, |date: &BackfillDate| date.date.to_string()))
 }

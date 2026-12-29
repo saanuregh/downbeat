@@ -71,6 +71,11 @@ fn many_rows(rows: &u32) -> bool {
     *rows > 0
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "a rule takes what it tests by reference")]
+fn no_rows(rows: &u32) -> bool {
+    *rows == 0
+}
+
 /// One backfill of `archive` over [`FIRST`] to [`LAST`], at noon on `LAST`.
 struct Case {
     definition: fn() -> Definition,
@@ -159,6 +164,7 @@ impl Case {
                 }),
                 Verdict::Expires(_) => ended == Some((RunStatus::Expired, None)),
                 Verdict::Blocked(_) => ended == Some((RunStatus::Skipped, Some(SkippedBecause::NeedNotMet))),
+                Verdict::MayBeBlocked(..) => ended.is_none_or(|(status, _)| status == RunStatus::Skipped),
             };
             assert!(agrees, "{task} for {date}: planned {verdict:?}, ended {ended:?}");
         }
@@ -238,6 +244,39 @@ async fn what_an_output_decides_is_not_promised() {
             "load may run on all 4 dates: only when many_rows is true of what archive hands over.",
             "report may run on all 4 dates: only for an input many_rows accepts.",
             "cache may run on all 4 dates: follows report.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_task_an_output_may_stop_before_its_wait_is_not_surely_blocked() {
+    let definition = || {
+        Definition::new("UTC").pipeline("rows", |p| {
+            p.task(minutes);
+            p.task(archive);
+            p.task(load).after(archive.when(many_rows).with_input(())).waits_for(minutes.done_on_same_date());
+            p.task(series).after(archive.when(no_rows).with_input(())).waits_for(minutes.done_on_same_date());
+            p.task(report).after(archive.when(many_rows));
+            p.task(cache).after(report).needs(minutes.done_on_same_date());
+        })
+    };
+    let lacks = "waits for minutes, which has no success on record, and this backfill would not run it.";
+    assert_eq!(
+        Case::new(definition).says().await,
+        [
+            format!(
+                "load may be blocked on all 4 dates: only when many_rows is true of what archive hands over; then it \
+                 {lacks}"
+            ),
+            "report may run on all 4 dates: only when many_rows is true of what archive hands over.".to_owned(),
+            format!(
+                "cache may be blocked on all 4 dates: only where report succeeds; then it {}",
+                lacks.replace("waits for", "needs")
+            ),
+            format!(
+                "series may be blocked on all 4 dates: only when no_rows is true of what archive hands over; then it \
+                 {lacks}"
+            ),
         ]
     );
 }

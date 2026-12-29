@@ -21,7 +21,8 @@ pub(super) struct BackfillArgs {
     /// The last date (YYYY-MM-DD).
     #[arg(long)]
     to: Date,
-    /// Pass over each date on which every task this would run has succeeded or had nothing to do.
+    /// Pass over each date on which the latest run of every task this would run succeeded, or had
+    /// nothing to do.
     #[arg(long)]
     only_missing: bool,
     /// Run this other task first on each date it has not succeeded for. Give it again for more, in order.

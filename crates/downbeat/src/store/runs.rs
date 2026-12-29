@@ -568,14 +568,6 @@ pub(crate) async fn tasks_unfinished_in_chain(
         .await
 }
 
-/// Whether a chain has an unfinished run.
-pub(crate) async fn chain_unfinished(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downbeat.run WHERE chain_id = $1 AND finished_at IS NULL)")
-        .bind(chain_id)
-        .fetch_one(executor)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

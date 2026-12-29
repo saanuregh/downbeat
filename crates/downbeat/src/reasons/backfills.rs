@@ -61,6 +61,7 @@ pub(crate) fn would_become(row: &PlanRow, verdict: &Verdict, count: usize, all: 
         Verdict::Skipped(_) => "would be skipped",
         Verdict::Expires(_) => "would expire",
         Verdict::Blocked(_) => "would be blocked",
+        Verdict::MayBeBlocked(..) => "may be blocked",
         Verdict::NotReached(_) => "would not be reached",
         Verdict::LeftOut => "would be left out",
     };
@@ -102,17 +103,8 @@ pub(crate) fn may_be_forgotten(plan: &Plan) -> Option<String> {
 pub(crate) fn why(verdict: &Verdict) -> Option<String> {
     Some(match verdict {
         Verdict::Runs | Verdict::LeftOut => return None,
-        Verdict::May(DependsOn::When { rule, after }) => {
-            format!("Only when {rule} is true of what {} hands over", task_names(after))
-        }
-        Verdict::May(DependsOn::Changed { after }) => {
-            format!("Only where {} hands over something new, as it has succeeded before", task_names(after))
-        }
-        Verdict::May(DependsOn::Accepts(rule)) => format!("Only for an input {rule} accepts"),
-        Verdict::May(DependsOn::LatestDate) => "Only when no later date has run with the same input".to_owned(),
-        Verdict::May(DependsOn::Time(function)) => format!("Not before its time ({function})"),
-        Verdict::May(DependsOn::Other(task)) => format!("Only once {task} has succeeded"),
         Verdict::May(DependsOn::Parent(parent)) | Verdict::NotReached(parent) => format!("Follows {parent}"),
+        Verdict::May(depends_on) => only(depends_on),
         Verdict::Skipped(Because::Done) => "It has succeeded already".to_owned(),
         Verdict::Skipped(Because::DateOff(rule)) => format!("Not one of {rule}"),
         Verdict::Skipped(Because::TooLate(function)) => {
@@ -124,34 +116,61 @@ pub(crate) fn why(verdict: &Verdict) -> Option<String> {
         Verdict::Skipped(Because::NotAccepted(rule)) => format!("Its input is not one {rule} accepts"),
         Verdict::Expires(function) => format!("Its latest start has passed ({function})"),
         Verdict::Blocked(missing) => blocked(missing),
+        Verdict::MayBeBlocked(depends_on, missing) => {
+            format!("{}; then {}", only(depends_on), uncapitalised(&blocked(missing)))
+        }
     })
+}
+
+/// When a task that may run does.
+fn only(depends_on: &DependsOn) -> String {
+    match depends_on {
+        DependsOn::When { rule, after } => {
+            format!("Only when {rule} is true of what {} hands over", task_names(after))
+        }
+        DependsOn::Changed { after } => {
+            format!("Only where {} hands over something new, as it has succeeded before", task_names(after))
+        }
+        DependsOn::Accepts(rule) => format!("Only for an input {rule} accepts"),
+        DependsOn::LatestDate => "Only when no later date has run with the same input".to_owned(),
+        DependsOn::Time(function) => format!("Not before its time ({function})"),
+        DependsOn::Other(task) => format!("Only once {task} has succeeded"),
+        DependsOn::Parent(parent) => format!("Only where {parent} succeeds"),
+    }
 }
 
 /// What a blocked task lacks, in a few words: "Needs a and waits for b".
 #[cfg(feature = "console")]
 pub(crate) fn lacks(missing: &[Missing]) -> String {
-    let (off_record, within) = lacked(missing);
-    let all =
-        [off_record.0].into_iter().filter(|said| !said.is_empty()).chain(within).collect::<Vec<_>>().join(" and ");
+    let Lacked { off_record, within, .. } = lacked(missing);
+    let all = off_record.into_iter().chain(within).collect::<Vec<_>>().join(" and ");
     let mut chars = all.chars();
     chars.next().map_or_default(|first| first.to_uppercase().chain(chars).collect())
 }
 
 fn blocked(missing: &[Missing]) -> String {
-    let ((off_record, tasks), within) = lacked(missing);
-    let why = match tasks {
-        0 => None,
-        1 => Some("which has no success on record, and this backfill would not run it"),
-        _ => Some("which have no success on record, and this backfill would not run them"),
+    let Lacked { off_record, one, within } = lacked(missing);
+    let why = if one {
+        "which has no success on record, and this backfill would not run it"
+    } else {
+        "which have no success on record, and this backfill would not run them"
     };
-    let off_record = why.map(|why| format!("{off_record}, {why}"));
+    let off_record = off_record.into_iter().map(|verbs| format!("{verbs}, {why}"));
     let within = within.into_iter().map(|within| format!("{within}, which it is not now"));
-    format!("It {}", off_record.into_iter().chain(within).collect::<Vec<_>>().join("; it "))
+    format!("It {}", off_record.chain(within).collect::<Vec<_>>().join("; it "))
 }
 
-/// The tasks with no success for the date, said as "needs a and waits for b" with how many they are, and
-/// each need that is a matter of how long ago.
-fn lacked(missing: &[Missing]) -> ((String, usize), Vec<String>) {
+/// What a blocked task lacks, in verbs that follow "it".
+struct Lacked {
+    /// The tasks with no success for the date, as "needs a and waits for b".
+    off_record: Option<String>,
+    /// Whether that is one task.
+    one: bool,
+    /// Each need that is a matter of how long ago.
+    within: Vec<String>,
+}
+
+fn lacked(missing: &[Missing]) -> Lacked {
     let (mut needs, mut waits, mut within) = (Vec::new(), Vec::new(), Vec::new());
     for missing in missing {
         match *missing {
@@ -162,10 +181,10 @@ fn lacked(missing: &[Missing]) -> ((String, usize), Vec<String>) {
             }
         }
     }
-    let count = needs.len() + waits.len();
+    let one = needs.len() + waits.len() == 1;
     let said = [("needs", needs), ("waits for", waits)].into_iter().filter(|(_, tasks)| !tasks.is_empty());
     let said: Vec<String> = said.map(|(verb, tasks)| format!("{verb} {}", task_names(&tasks))).collect();
-    ((said.join(" and "), count), within)
+    Lacked { off_record: (!said.is_empty()).then(|| said.join(" and ")), one, within }
 }
 
 /// `sentence` with its first letter in lower case, to follow other words. A name keeps its own.

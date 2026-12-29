@@ -63,9 +63,7 @@ impl Choices {
         }
         Ok(())
     }
-}
 
-impl Choices {
     /// Every task a backfill of `task` with these choices would start or lead to.
     fn reached(&self, registry: &Registry, task: &RegisteredTask) -> Vec<&'static str> {
         let begins = self.run_first.iter().filter_map(|name| registry.task(name)).chain([task]);
@@ -74,13 +72,27 @@ impl Choices {
         names.iter().copied().chain(after).collect()
     }
 
-    /// Drops what was chosen for a task a backfill of `task` no longer reaches.
+    /// Whether a backfill of `task` with these choices would start `name` or lead to it.
+    #[cfg(feature = "console")]
+    pub(crate) fn reaches(&self, registry: &Registry, task: &RegisteredTask, name: &str) -> bool {
+        self.reached(registry, task).contains(&name)
+    }
+
+    /// Drops what was chosen for a task a backfill of `task` no longer reaches, and what it now starts
+    /// itself from those left out.
     #[cfg(feature = "console")]
     pub(crate) fn keep_reached(&mut self, registry: &Registry, task: &RegisteredTask) {
         let reached = self.reached(registry, task);
+        let starts = |name: &String| name == task.spec.name || self.run_first.contains(name);
         self.ignore_conditions_of.retain(|name| reached.contains(&name.as_str()));
-        self.leave_out.retain(|name| reached.contains(&name.as_str()));
+        self.leave_out.retain(|name| reached.contains(&name.as_str()) && !starts(name));
     }
+}
+
+/// Whether the task `first` names can run before `task` on each date of a backfill.
+#[cfg(feature = "console")]
+pub(crate) fn can_run_first(registry: &Registry, task: &RegisteredTask, first: &str) -> bool {
+    registry.task(first).is_some_and(|first| refuse_first(registry, task, first).is_ok())
 }
 
 /// Why `first` cannot run before `task` on each date of a backfill.

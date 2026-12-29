@@ -6,8 +6,9 @@
 use maud::{Html, html};
 
 use super::super::task_path;
-use super::answers::{Answer, Answers, choice_field, lacks_field};
-use crate::backfill::choices::refuse_first;
+use super::answers::{Answer, Answers, choice_field, lacks_field, previewed};
+use super::explained;
+use crate::backfill::choices::{Choices, can_run_first};
 use crate::backfill::plan::{Missing, Plan, PlanRow, Verdict};
 use crate::console::Page;
 use crate::console::components::{breakable, data_table, heading, whole_dates};
@@ -32,7 +33,7 @@ pub(super) struct Preview<'a> {
 /// A task that would leave dates not done, or did before it was answered.
 struct Question<'a> {
     row: &'a PlanRow,
-    /// Its verdicts that leave dates not done, each with how many; none once an answer mended them.
+    /// Its verdicts that leave dates not done, or may, each with how many; none once an answer mended them.
     blocked: Vec<(&'a Verdict, usize)>,
     lacks: Vec<String>,
     offered: Vec<Answer>,
@@ -42,7 +43,7 @@ struct Question<'a> {
 impl Question<'_> {
     /// Whether the backfill may start as far as this task goes.
     fn is_answered(&self) -> bool {
-        self.blocked.is_empty() || self.answer == Some(Answer::AsIs)
+        self.answer == Some(Answer::AsIs) || !self.blocked.iter().any(|(verdict, _)| verdict.leaves_not_done())
     }
 }
 
@@ -61,14 +62,19 @@ impl Preview<'_> {
         let starts_with = if self.name == task { String::new() } else { format!(" · starts with {task}") };
         let questions = self.questions();
         let answered = questions.iter().all(Question::is_answered);
-        let table = self.table(&questions);
-        let asks = !questions.is_empty() || table.asks;
+        let controls: Vec<Control> = (0..plan.rows.len()).map(|at| self.control(at, &questions)).collect();
+        let chooses = controls.contains(&Control::Choose);
+        let asks = !questions.is_empty() || chooses;
+        let asked = |task: &str| {
+            questions.iter().any(|question| question.row.task == task)
+                || plan.rows.iter().zip(&controls).any(|(row, control)| row.task == task && *control == Control::Choose)
+        };
         html! {
             (heading(page.clock(), &format!("Backfill {}?", self.name), Some(&format!("{from} to {to} · {dates}{starts_with}"))))
             form method="post" action=(page.address()) data-test="confirm-form" {
                 (carried(page, fields, Answers::is_field))
-                (self.answers.previewed())
                 @if plan.dates == 0 {
+                    (Answers::carried(fields))
                     p.empty data-test="nothing-to-run" {
                         @if plan.passed_over == 0 {
                             (task) " has no date in this range, so nothing would run."
@@ -78,6 +84,8 @@ impl Preview<'_> {
                         }
                     }
                 } @else {
+                    (previewed(&Choices::of(self.request)))
+                    (self.answers.not_asked(asked))
                     @if changed {
                         p.message.paused data-test="changed" { "You changed what runs, so nothing has started. This is the new plan." }
                     }
@@ -86,7 +94,7 @@ impl Preview<'_> {
                         p.message.bad data-test="stops" { (whole_dates(&not_finished)) }
                     }
                     h2 { "What would run" span.aside { " · on each date, if every run succeeds" } }
-                    (table.html)
+                    (self.table(&controls, chooses))
                 }
                 div.actions {
                     @if plan.dates > 0 && answered {
@@ -104,15 +112,17 @@ impl Preview<'_> {
     fn questions(&self) -> Vec<Question<'_>> {
         let mut questions: Vec<Question<'_>> = Vec::new();
         for row in &self.plan.rows {
-            let blocked = row.verdicts.iter().filter(|(verdict, _)| verdict.leaves_not_done());
+            let blocked = row.verdicts.iter();
+            let blocked = blocked.filter(|(verdict, _)| verdict.leaves_not_done() || !verdict.missing().is_empty());
             let blocked: Vec<_> = blocked.map(|(verdict, count)| (verdict, *count)).collect();
-            let lacked = self.answers.lacked(row.task);
-            if (blocked.is_empty() && lacked.is_none()) || questions.iter().any(|asked| asked.row.task == row.task) {
+            let was_asked = self.answers.lacked(row.task).is_some();
+            if (blocked.is_empty() && !was_asked) || questions.iter().any(|asked| asked.row.task == row.task) {
                 continue;
             }
-            let lacks = if blocked.is_empty() { lacked.unwrap_or_default().to_vec() } else { lacks(&blocked) };
+            let can_run_first = |other: &str| self.can_run_first(row.task, other);
+            let lacks = self.answers.lacks(row.task, lacks(&blocked), can_run_first);
             let mut offered = Vec::new();
-            if !lacks.is_empty() && lacks.iter().all(|other| self.can_run_first(row.task, other)) {
+            if !lacks.is_empty() && lacks.iter().all(|other| can_run_first(other)) {
                 offered.push(Answer::RunFirst);
             }
             offered.push(Answer::IgnoreConditions);
@@ -135,7 +145,7 @@ impl Preview<'_> {
             let mut facts = task.needs.iter().chain(&task.waits);
             facts.all(|fact| fact.task != other || fact.test == FactTest::DoneOnSameDate)
         });
-        on_same_date && registry.task(other).is_some_and(|other| refuse_first(registry, self.task, other).is_ok())
+        on_same_date && can_run_first(registry, self.task, other)
     }
 
     fn ask(&self, question: &Question<'_>) -> Html {
@@ -146,14 +156,14 @@ impl Preview<'_> {
         html! {
             div.panel.decide.failed[open] data-test="question" {
                 (lacks_field(task, lacks))
-                @if open {
+                @if !blocked.is_empty() && *answer != Some(Answer::AsIs) {
                     @for (nth, (verdict, count)) in blocked.iter().enumerate() {
                         p.lead id=[(nth == 0).then_some(&lead)] {
                             (reasons::would_become(row, verdict, *count, self.plan.looked_at))
                         }
                         p {
                             @if let Some(why) = reasons::why(verdict) { (why) "." }
-                            @if let Verdict::Blocked(_) = verdict && let Some(forgotten) = reasons::may_be_forgotten(self.plan) {
+                            @if !verdict.missing().is_empty() && let Some(forgotten) = reasons::may_be_forgotten(self.plan) {
                                 " " (whole_dates(&forgotten))
                             }
                         }
@@ -164,16 +174,7 @@ impl Preview<'_> {
                 fieldset.choices aria-labelledby=(lead) {
                     @for offered in offered {
                         @let (label, hint) = self.option(question, *offered);
-                        label.choice.explained {
-                            input
-                                type="radio"
-                                name=(choice_field(task))
-                                value=(offered.value())
-                                required
-                                checked[*answer == Some(*offered)]
-                                data-test=(offered.value());
-                            span { (label) span.hint { (hint) } }
-                        }
+                        (explained(&choice_field(task), offered.value(), *answer == Some(*offered), open, &label, &hint))
                     }
                 }
             }
@@ -216,17 +217,16 @@ impl Preview<'_> {
         }
     }
 
-    fn table(&self, questions: &[Question<'_>]) -> Table {
+    /// `chooses` when a row has something to choose.
+    fn table(&self, controls: &[Control], chooses: bool) -> Html {
         let plan = self.plan;
         let dates = match (plan.looked_at, plan.dates) {
             (1, 1) => "On the one date".to_owned(),
             (looked_at, dates) if looked_at < dates => format!("On the first {looked_at} dates"),
             (_, dates) => format!("On the {dates} dates"),
         };
-        let controls: Vec<Control> = (0..plan.rows.len()).map(|at| self.control(at, questions)).collect();
-        let asks = controls.contains(&Control::Choose);
         let content = html! {
-            thead { tr { th { "Task" } th.on { (dates) } th { "Why" } @if asks { th.do { "Do" } } } }
+            thead { tr { th { "Task" } th.on { (dates) } th { "Why" } @if chooses { th.do { "Do" } } } }
             tbody {
                 @for (row, control) in plan.rows.iter().zip(controls) {
                     @for (nth, (verdict, count)) in row.verdicts.iter().enumerate() {
@@ -240,7 +240,7 @@ impl Preview<'_> {
                             }
                             td.nowrap { (verdict_badge(verdict, *count)) }
                             td.text.muted { (table_why(row, verdict)) }
-                            @if asks {
+                            @if chooses {
                                 td.do {
                                     @match control {
                                         Control::Choose if nth == 0 => (self.select(row)),
@@ -254,7 +254,7 @@ impl Preview<'_> {
                 }
             }
         };
-        Table { asks, html: data_table("plan", plan.rows.len(), "", html! { (content) }) }
+        data_table("plan", plan.rows.len(), "", content)
     }
 
     fn control(&self, at: usize, questions: &[Question<'_>]) -> Control {
@@ -286,12 +286,6 @@ impl Preview<'_> {
     }
 }
 
-struct Table {
-    /// Whether it asks what to do with any task.
-    asks: bool,
-    html: Html,
-}
-
 /// What a row of the table offers to do with its task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
@@ -305,8 +299,7 @@ enum Control {
 fn lacks(blocked: &[(&Verdict, usize)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (verdict, _) in blocked {
-        let Verdict::Blocked(missing) = verdict else { continue };
-        for missing in missing {
+        for missing in verdict.missing() {
             let (Missing::Needs(task) | Missing::WaitsFor(task) | Missing::NeedsWithin(task, _)) = missing;
             if !names.iter().any(|name| name == task) {
                 names.push((*task).to_owned());
@@ -337,7 +330,7 @@ const DEEPEST_INDENT: usize = 5;
 fn table_why(row: &PlanRow, verdict: &Verdict) -> Html {
     html! {
         @match verdict {
-            Verdict::Blocked(missing) => (reasons::lacks(missing)),
+            Verdict::Blocked(missing) | Verdict::MayBeBlocked(_, missing) => (reasons::lacks(missing)),
             Verdict::Runs if row.ignores_conditions => "Checks none of its conditions",
             Verdict::Runs if row.runs_first => "First on each date it is missing",
             _ => @if let Some(why) = reasons::why(verdict) { (whole_dates(&why)) },
@@ -353,6 +346,7 @@ fn verdict_badge(verdict: &Verdict, count: usize) -> Html {
         Verdict::Skipped(_) => ("skip", "skipped"),
         Verdict::Expires(_) => ("bad", "expired"),
         Verdict::Blocked(_) => ("bad", "blocked"),
+        Verdict::MayBeBlocked(..) => ("wait", "may be blocked"),
         Verdict::NotReached(_) => ("skip", "not reached"),
         Verdict::LeftOut => ("neutral", "left out"),
     };

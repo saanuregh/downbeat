@@ -105,7 +105,8 @@ async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
          DROP INDEX IF EXISTS downbeat.chain_started_at;
          DROP INDEX IF EXISTS downbeat.run_failed;
          DROP INDEX IF EXISTS downbeat.chain_backfill;
-         ALTER TABLE downbeat.backfill DROP COLUMN run_first, DROP COLUMN ignore_conditions_of, DROP COLUMN leave_out;
+         ALTER TABLE downbeat.backfill DROP COLUMN run_first, DROP COLUMN ignore_conditions_of,
+             DROP COLUMN leave_out, DROP COLUMN only_missing;
          INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by)
          VALUES ('dated', '2026-01-05', '2026-01-05', '2026-01-05', 'before');
          ALTER TABLE downbeat.run RESET (fillfactor);
@@ -136,6 +137,7 @@ async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
 
     let chosen: i32 = sqlx::query_scalar(
         "SELECT cardinality(run_first) + cardinality(ignore_conditions_of) + cardinality(leave_out)
+                + only_missing::int
            FROM downbeat.backfill",
     )
     .fetch_one(&database.pool)

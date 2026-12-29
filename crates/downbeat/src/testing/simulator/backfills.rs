@@ -101,8 +101,8 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
         self
     }
 
-    /// Passes over each date on which nothing is missing: every task the backfill would run has
-    /// succeeded for it, or had nothing to do.
+    /// Passes over each date on which nothing is missing: the latest run of every task the backfill
+    /// would run succeeded, or had nothing to do.
     pub fn only_missing(mut self) -> Self {
         self.only_missing = true;
         self
@@ -142,13 +142,8 @@ impl<'a, T: TaskRef> SimBackfill<'a, T> {
             None => schedule.map_or(Value::Null, |schedule| schedule.input.clone()),
         };
         let work = task.spec.keyed(raw_input, true).map_err(SimError::BadInput)?;
-        let mut dates = Vec::new();
-        for date in crate::dates::days_through(from, to) {
-            if !task.has_date(date, Some(&work.input)).map_err(SimError::RuleFailed)? {
-                continue;
-            }
-            dates.push(date);
-        }
+        let dates: Vec<Date> =
+            task.dates_in(from, to, Some(&work.input)).collect::<Result<_, _>>().map_err(SimError::RuleFailed)?;
         if dates.is_empty() {
             return Err(SimError::EmptyBackfill);
         }
@@ -225,41 +220,47 @@ impl Simulator {
     }
 
     pub(super) fn backfill_ready(&self, backfill: &ActiveBackfill) -> bool {
-        match backfill.current_chain_id {
-            None => true,
-            Some(chain_id) => !self.chain_unfinished(chain_id),
-        }
+        self.unfinished_runs(backfill.id).is_empty()
     }
 
-    /// Moves each running backfill one step on once its current chain has finished, as
+    /// The backfill's unfinished runs, in all its chains, as `store::backfills` reads them.
+    fn unfinished_runs(&self, backfill_id: i64) -> Vec<usize> {
+        let made = |chain| self.chains.get(chain).is_some_and(|made| made.backfill_id == Some(backfill_id));
+        self.active_run_indices.iter().copied().filter(|&idx| made(&self.runs[idx].chain_id)).collect()
+    }
+
+    /// Moves each running backfill one step on once none of its runs is unfinished, as
     /// `server/backfill.rs` does: one date at a time, in order, on each the tasks chosen to run first and
-    /// then its own, stopping at a date that is not done
-    /// ([`crate::backfill`]) unless it continues on failure. A chain whose waiting runs are all stuck
-    /// is first skipped ([`Simulator::skip_stuck_backfill_waiters`]).
+    /// then its own, stopping at a date that is not done ([`crate::backfill`]) unless it continues on
+    /// failure. Unfinished runs that are all stuck waiting are first skipped
+    /// ([`Simulator::skip_stuck_backfill_waiters`]).
     pub(super) async fn drive_backfills(&mut self) -> bool {
         let mut acted = false;
         for index in 0..self.backfills.len() {
             if self.backfills[index].state != BackfillState::Running {
                 continue;
             }
-            let mut begun = None;
-            if let Some(chain_id) = self.backfills[index].current_chain_id {
-                if self.chain_unfinished(chain_id)
-                    && !self.skip_stuck_backfill_waiters(self.backfills[index].id, chain_id).await
-                {
+            let unfinished = self.unfinished_runs(self.backfills[index].id);
+            if !unfinished.is_empty() {
+                if !self.skip_stuck_backfill_waiters(unfinished).await {
                     continue;
                 }
-                begun = self.runs_of_chain(chain_id).next().map(|run| (run.task.clone(), run.for_date));
-                self.backfills[index].current_chain_id = None;
-                if !self.backfills[index].continue_on_failure
-                    && let Some((date, left)) = self.left_not_done(chain_id)
-                {
-                    self.end_backfill(index, BackfillState::Failed, reasons::backfill_stopped_at(date, &left));
-                    acted = true;
+                acted = true;
+                if !self.backfill_ready(&self.backfills[index]) {
                     continue;
                 }
             }
             acted = true;
+            let mut begun = None;
+            if let Some(chain_id) = self.backfills[index].current_chain_id.take() {
+                begun = self.runs_of_chain(chain_id).next().map(|run| (run.task.clone(), run.for_date));
+                if !self.backfills[index].continue_on_failure
+                    && let Some((date, left)) = self.left_not_done(chain_id)
+                {
+                    self.end_backfill(index, BackfillState::Failed, reasons::backfill_stopped_at(date, &left));
+                    continue;
+                }
+            }
             let new = match self.next_backfill_run(index, begun).await {
                 Ok(Some(new)) => new,
                 Ok(None) => {
@@ -334,10 +335,6 @@ impl Simulator {
         self.events.push(SimEvent { at: self.now, event });
     }
 
-    fn chain_unfinished(&self, chain_id: Uuid) -> bool {
-        self.runs_of_chain(chain_id).any(|run| run.status.is_unfinished())
-    }
-
     fn runs_of_chain(&self, chain_id: Uuid) -> impl Iterator<Item = &SimRun> {
         self.runs_by_chain.get(&chain_id).into_iter().flatten().map(|&idx| &self.runs[idx])
     }
@@ -410,14 +407,13 @@ impl Simulator {
             None => true,
         };
         for &task in &wanted.settled {
-            let ended = runs(task).filter(|run| run.finished_at.is_some() && follows_own_input(run));
-            let best = ended.max_by_key(|run| (run.status == RunStatus::Succeeded, run.finished_at));
-            let settled = best.and_then(|run| match run.status {
-                RunStatus::Succeeded => Some(Settled::Succeeded),
-                RunStatus::Skipped if !leaves_not_done(run.status, run.skipped_because) => Some(Settled::NothingToDo),
-                _ => None,
-            });
-            facts.settled.extend(settled.map(|settled| ((task, date), settled)));
+            let ended: Vec<_> = runs(task).filter(|run| run.finished_at.is_some() && follows_own_input(run)).collect();
+            let latest = ended.iter().max_by_key(|run| run.finished_at.max(run.marked_at));
+            if latest.is_some_and(|run| !leaves_not_done(run.status, run.skipped_because)) {
+                let succeeded = ended.iter().any(|run| run.status == RunStatus::Succeeded);
+                let because = latest.and_then(|run| run.skipped_because);
+                facts.settled.insert((task, date), Settled::new(succeeded, because));
+            }
         }
         facts
     }

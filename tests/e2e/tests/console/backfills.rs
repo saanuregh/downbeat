@@ -1,7 +1,9 @@
 //! The console's backfills: the preview asks about each task that would leave dates not done, and
 //! starts only as it was previewed.
 
-use crate::support::{SOON, eventually, fresh_local_console};
+use crate::support::console::local_console_in;
+use crate::support::{Database, SOON, eventually, fresh_local_console};
+use downbeat_e2e::ScheduleGroup;
 
 const BACKFILL: &str = "/tasks/starts_two_waiters/backfill";
 const RANGE: [(&str, &str); 2] = [("from", "2026-01-05"), ("to", "2026-01-06")];
@@ -88,6 +90,96 @@ async fn a_backfills_page_leads_from_a_date_that_is_not_done_to_mending_it() {
     assert_eq!(form.attribute("[name='choice.second_chained_waiter']", "value").as_deref(), Some("leave_out"));
     assert_eq!(console.get("/backfills/2").await.status, 404);
     assert_eq!(console.get("/tasks/dated/backfill?again=1").await.status, 404, "another task's backfill");
+}
+
+#[tokio::test]
+async fn a_backfill_run_again_keeps_every_choice_of_the_first() {
+    let (database, _app, console) = fresh_local_console().await;
+    // As the API may start one: a task that runs first though nothing waits for it, and one that goes
+    // without conditions it does not have. One that ran first is gone since.
+    let first: i64 = sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, state, reason, created_by,
+                                        run_first, ignore_conditions_of, leave_out)
+         VALUES ('starts_two_waiters', '2026-01-05', '2026-01-06', '2026-01-07', 'failed', 'Stopped.', 'test',
+                 '{gone_since,tells_today,awaited_by_a_waiter}', '{starts_two_waiters}', '{second_chained_waiter}')
+         RETURNING backfill_id",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    let form = console.page(&format!("{BACKFILL}?again={first}")).await;
+    assert_eq!(form.text("cannot-run-first").as_deref(), Some("No longer able to run first: gone_since."));
+    let filled = form.fields("[data-test=backfill-form] input:not([type=radio]:not([checked]))");
+    let filled: Vec<(&str, &str)> = filled.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+    console.act(BACKFILL, &filled).await;
+    let choices = "SELECT run_first, ignore_conditions_of, leave_out, only_missing FROM downbeat.backfill
+                    ORDER BY backfill_id DESC LIMIT 1";
+    let again: (Vec<String>, Vec<String>, Vec<String>, bool) =
+        sqlx::query_as(choices).fetch_one(&database.pool).await.unwrap();
+    let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let expected = (
+        named(&["tells_today", "awaited_by_a_waiter"]),
+        named(&["starts_two_waiters"]),
+        named(&["second_chained_waiter"]),
+        true,
+    );
+    assert_eq!(again, expected);
+
+    eventually(&database.pool, "SELECT NOT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'running')", SOON)
+        .await;
+    let nothing = console.preview(BACKFILL, &filled).await;
+    assert!(nothing.text("nothing-to-run").is_some(), "{}", nothing.html.html());
+    let back = console.back(&nothing).await;
+    let kept = back.fields("[name^='choice.'], [name^='lacks.'], [name=also_first]");
+    assert_eq!(kept.len(), 5, "to choose every date with the same answers: {kept:?}");
+}
+
+#[tokio::test]
+async fn an_ended_backfills_page_says_what_is_left_of_it() {
+    let (database, _app, console) = fresh_local_console().await;
+    let pool = &database.pool;
+    let ended = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'running')";
+    // Every date of the week is done by the first backfill, and the second has only Monday's.
+    for to in ["2026-01-09", "2026-01-05"] {
+        console.act("/tasks/dated/backfill", &[("from", "2026-01-05"), ("to", to)]).await;
+        eventually(pool, ended, SOON).await;
+    }
+    let as_if = async |set: &str| {
+        let update = format!(
+            "UPDATE downbeat.backfill SET state = 'failed', reason = 'Stopped at 2026-01-05: it broke.', {set}
+              WHERE backfill_id = 2"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(update)).execute(pool).await.unwrap();
+        let page = console.page("/backfills/2").await;
+        (page.text("reason").unwrap(), page.text("counts").unwrap(), page.text("run-again"))
+    };
+    let stopped = "Stopped at 2026-01-05: it broke.";
+    let rest = Some("Run the rest…".to_owned());
+    assert_eq!(
+        as_if("to_date = '2026-01-09'").await,
+        (stopped.to_owned(), "1 done · 4 not started".to_owned(), rest.clone())
+    );
+    assert_eq!(
+        as_if("only_missing = true").await,
+        (
+            format!("Every date still on record is done now. When the backfill ended: {stopped}"),
+            "1 done".to_owned(),
+            None
+        ),
+        "the other dates have nothing missing"
+    );
+    // A rule that fails, or a schedule that is gone, leaves unknown what is to come.
+    assert_eq!(as_if("schedule = 'gone'").await, (stopped.to_owned(), "1 done".to_owned(), rest));
+}
+
+#[tokio::test]
+async fn an_emptied_input_is_asked_for_again_and_not_taken_from_a_schedule() {
+    let database = Database::fresh().await;
+    let (_app, console) = local_console_in(&database, ScheduleGroup::Rules).await;
+    let path = "/tasks/takes_a_day/backfill";
+    assert_eq!(console.page(path).await.texts("filled-from").len(), 1, "a schedule fills it in at first");
+    let emptied = console.preview(path, &[&RANGE[..], &[("input_json", "")]].concat()).await;
+    assert!(emptied.text("refused").is_some_and(|why| why.contains("takes an input")), "{}", emptied.html.html());
 }
 
 #[tokio::test]

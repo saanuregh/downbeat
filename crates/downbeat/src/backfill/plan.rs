@@ -34,6 +34,9 @@ pub(crate) enum Verdict {
     Expires(&'static str),
     /// It needs or waits for these, which are missing, and nothing in the backfill makes them.
     Blocked(Vec<Missing>),
+    /// It is blocked by these if this, which is not known yet, lets it get that far; else it has nothing to
+    /// do, which leaves the date done.
+    MayBeBlocked(DependsOn, Vec<Missing>),
     /// It is never made, because this task before it does not succeed.
     NotReached(&'static str),
     /// It is never made, because the backfill leaves it out.
@@ -44,6 +47,14 @@ impl Verdict {
     /// Whether it leaves the date not done, as the run it foretells would ([`crate::backfill`]).
     pub(crate) fn leaves_not_done(&self) -> bool {
         matches!(self, Verdict::Expires(_) | Verdict::Blocked(_))
+    }
+
+    /// What it lacks, if that blocks it or may.
+    pub(crate) fn missing(&self) -> &[Missing] {
+        match self {
+            Verdict::Blocked(missing) | Verdict::MayBeBlocked(_, missing) => missing,
+            _ => &[],
+        }
     }
 }
 
@@ -245,16 +256,14 @@ pub(crate) fn plan(
     // The tasks something lacks, each with the first date it does.
     let mut lacked: Vec<(&'static str, Date)> = Vec::new();
     for &date in &dates[..looked_at] {
-        let mut on_date = OnDate { registry, route, facts, date, now, found: vec![Found::NotYet; route.members.len()] };
+        let mut on_date = OnDate::new(registry, route, facts, date, now);
         let mut done = true;
         for (index, row) in plan.rows.iter_mut().enumerate() {
             let Some(verdict) = on_date.verdict(index)? else { continue };
             done &= !verdict.leaves_not_done();
-            if let Verdict::Blocked(missing) = &verdict {
-                for other in missing.iter().filter_map(Missing::on_date) {
-                    if !lacked.iter().any(|(known, _)| *known == other) {
-                        lacked.push((other, date));
-                    }
+            for other in verdict.missing().iter().filter_map(Missing::on_date) {
+                if !lacked.iter().any(|(known, _)| *known == other) {
+                    lacked.push((other, date));
                 }
             }
             match row.verdicts.iter_mut().find(|(known, _)| *known == verdict) {
@@ -276,9 +285,10 @@ pub(crate) fn plan(
     Ok(plan)
 }
 
-/// Of `dates`, those a backfill of what is missing runs: something it would run has neither succeeded
-/// for the date nor ended with nothing to do. What follows a task that had nothing to do is not
-/// missing, because nothing would start it.
+/// Of `dates`, those a backfill of what is missing runs: something it would run is not settled for the
+/// date ([`Facts::settled`]). A task whose conditions left it nothing to do is not settled when it is to
+/// run without them now. What follows a task that had nothing to do is not missing, because nothing would start
+/// it.
 pub(crate) fn dates_missing_something(
     registry: &Registry,
     route: &Route<'_>,
@@ -288,8 +298,11 @@ pub(crate) fn dates_missing_something(
 ) -> Result<Vec<Date>, String> {
     let mut missing = Vec::new();
     for &date in dates {
-        let mut on_date = OnDate { registry, route, facts, date, now, found: vec![Found::NotYet; route.members.len()] };
-        let settled = |task: &'static str| facts.settled.get(&(task, date));
+        let mut on_date = OnDate::new(registry, route, facts, date, now);
+        let settled = |task: &'static str| {
+            let settled = facts.settled.get(&(task, date));
+            settled.filter(|how| **how != Settled::NothingToDo || !route.choices.ignores_conditions_of(task))
+        };
         for (index, member) in route.members.iter().enumerate() {
             // A task of a chain that runs first is there only for the backfill's own, which is then missing.
             if index < route.own || settled(member.task.spec.name).is_some() {
@@ -299,9 +312,8 @@ pub(crate) fn dates_missing_something(
             if !parents.iter().all(|parent| settled(parent) == Some(&Settled::Succeeded)) {
                 continue;
             }
-            if let Some(Verdict::Runs | Verdict::May(_) | Verdict::Expires(_) | Verdict::Blocked(_)) =
-                on_date.verdict(index)?
-            {
+            let verdict = on_date.verdict(index)?;
+            if !matches!(verdict, None | Some(Verdict::Skipped(_) | Verdict::NotReached(_) | Verdict::LeftOut)) {
                 missing.push(date);
                 break;
             }
@@ -360,7 +372,11 @@ enum Stands {
     Missing(Missing),
 }
 
-impl OnDate<'_> {
+impl<'a> OnDate<'a> {
+    fn new(registry: &'a Registry, route: &'a Route<'a>, facts: &'a Facts, date: Date, now: Timestamp) -> OnDate<'a> {
+        OnDate { registry, route, facts, date, now, found: vec![Found::NotYet; route.members.len()] }
+    }
+
     /// `None` when it is being worked out.
     fn verdict(&mut self, index: usize) -> Result<Option<Verdict>, String> {
         match &self.found[index] {
@@ -404,6 +420,7 @@ impl OnDate<'_> {
         let own = if route.choices.ignores_conditions_of(name) { Verdict::Runs } else { self.own_conditions(member)? };
         Ok(match (own, parent_may) {
             (Verdict::Runs, Some(parent)) => Verdict::May(parent),
+            (Verdict::Blocked(missing), Some(parent)) => Verdict::MayBeBlocked(parent, missing),
             (own, _) => own,
         })
     }
@@ -414,6 +431,11 @@ impl OnDate<'_> {
         let (task, link, input) = (member.task, member.link, member.input());
         let name = task.spec.name;
         let mut may = None;
+        // What is asked before the needs and waits, and not known: it may never come to those.
+        let mut before = link.and_then(|link| {
+            let rule = link.when.as_ref()?.name;
+            Some(DependsOn::When { rule, after: link.parents.clone() })
+        });
         if let Some(rule) = task.date_off_by(self.date, input)? {
             return Ok(Verdict::Skipped(Because::DateOff(rule)));
         }
@@ -431,7 +453,7 @@ impl OnDate<'_> {
                 Some(Ok(false)) => return Ok(Verdict::Skipped(Because::NotAccepted(rule.name))),
                 // A rule that fails fails the run, which says so then.
                 Some(Ok(true) | Err(_)) => {}
-                None => may = Some(DependsOn::Accepts(rule.name)),
+                None => before = before.or(Some(DependsOn::Accepts(rule.name))),
             }
         }
         if task.spec.latest_date_only {
@@ -442,7 +464,7 @@ impl OnDate<'_> {
                     }
                     _ => {}
                 },
-                None => may = Some(DependsOn::LatestDate),
+                None => before = before.or(Some(DependsOn::LatestDate)),
             }
         }
         let mut missing = Vec::new();
@@ -455,16 +477,18 @@ impl OnDate<'_> {
             }
         }
         if !missing.is_empty() {
-            return Ok(Verdict::Blocked(missing));
+            return Ok(match before {
+                Some(before) => Verdict::MayBeBlocked(before, missing),
+                None => Verdict::Blocked(missing),
+            });
         }
-        if let Some(link) = link {
-            if let Some(when) = &link.when {
-                may = Some(DependsOn::When { rule: when.name, after: link.parents.clone() });
-            } else if link.when_changed.is_some() && self.facts.done.contains(&(name, self.date)) {
-                may = Some(DependsOn::Changed { after: link.parents.clone() });
-            }
+        if let Some(link) = link
+            && link.when_changed.is_some()
+            && self.facts.done.contains(&(name, self.date))
+        {
+            may = Some(DependsOn::Changed { after: link.parents.clone() });
         }
-        Ok(may.map_or(Verdict::Runs, Verdict::May))
+        Ok(before.or(may).map_or(Verdict::Runs, Verdict::May))
     }
 
     /// How a need, or a wait when `waits`, of `member` stands.

@@ -39,20 +39,24 @@ pub(crate) async fn get(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> 
     .await
 }
 
-/// Whether a chain was cancelled, and whether its first run was started with `ignore_conditions`.
+/// Whether a chain was cancelled, and whether a task's runs in it ignore conditions: its first run was
+/// started so, or the backfill that made it says so of the task.
 #[derive(sqlx::FromRow)]
 pub(crate) struct ChainFlags {
     pub(crate) cancelled: bool,
     pub(crate) ignores_conditions: bool,
 }
 
-/// A chain's [`ChainFlags`].
-pub(crate) async fn flags(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid) -> sqlx::Result<ChainFlags> {
+/// A chain's [`ChainFlags`] for `task`.
+pub(crate) async fn flags(executor: impl sqlx::PgExecutor<'_>, chain_id: Uuid, task: &str) -> sqlx::Result<ChainFlags> {
     sqlx::query_as(
-        "SELECT cancelled_at IS NOT NULL AS cancelled, ignore_conditions AS ignores_conditions
-           FROM downbeat.chain WHERE chain_id = $1",
+        "SELECT c.cancelled_at IS NOT NULL AS cancelled,
+                c.ignore_conditions OR COALESCE($2 = ANY(b.ignore_conditions_of), false) AS ignores_conditions
+           FROM downbeat.chain c LEFT JOIN downbeat.backfill b ON b.backfill_id = c.backfill_id
+          WHERE c.chain_id = $1",
     )
     .bind(chain_id)
+    .bind(task)
     .fetch_one(executor)
     .await
 }
