@@ -193,6 +193,9 @@ async fn a_linked_tasks_backfill_starts_with_the_task_that_leads_to_it() {
     let first = console.page(BACKFILL).await;
     assert!(first.attribute("[name=start_with]", "value").is_none(), "nothing leads to it, so nothing to choose");
 
+    let itself = [&RANGE[..], &[("start_with", "first_chained_waiter")]].concat();
+    assert_eq!(console.preview(backfill, &itself).await.texts("verdict"), ["2 blocked"], "without its parent");
+
     let asked = [&RANGE[..], &[("start_with", "starts_two_waiters")]].concat();
     let preview = console.preview(backfill, &asked).await;
     assert_eq!(preview.text("heading").as_deref(), Some("Backfill first_chained_waiter?"));
@@ -201,7 +204,4 @@ async fn a_linked_tasks_backfill_starts_with_the_task_that_leads_to_it() {
     let started: String =
         sqlx::query_scalar("SELECT task_name FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();
     assert_eq!(started, "starts_two_waiters");
-
-    let itself = [&RANGE[..], &[("start_with", "first_chained_waiter")]].concat();
-    assert_eq!(console.preview(backfill, &itself).await.texts("verdict"), ["2 blocked"], "without its parent");
 }
