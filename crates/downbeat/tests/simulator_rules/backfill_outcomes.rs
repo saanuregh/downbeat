@@ -1,0 +1,99 @@
+//! How a backfill ends: `done` only when every date it went through is done, and one event says how
+//! it came out. A follower whose latest start had passed for the date is skipped as `too_late`,
+//! which leaves the date done; a run that failed and was retried to success does too.
+
+use downbeat::date;
+use downbeat::prelude::*;
+use downbeat::rpc::types::{BackfillState, RunStatus, SkippedBecause};
+use downbeat::testing::{Simulator, TaskRef};
+
+#[task]
+async fn archive(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn load(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+/// Worth writing until the next morning.
+#[task]
+async fn summarise(_run: Run, _date: ForDate) -> TaskResult<()> {
+    Ok(())
+}
+
+fn next_morning(date: Date) -> civil::DateTime {
+    date.tomorrow().expect("a valid date").to_datetime(time!("06:00"))
+}
+
+fn definition() -> Definition {
+    Definition::new("UTC").pipeline("files", |p| {
+        p.task(archive);
+        p.task(load).after(archive);
+        p.task(summarise).after(load).start_by(next_morning);
+    })
+}
+
+const FIRST: Date = date!("2026-12-14");
+const LAST: Date = date!("2026-12-18");
+
+/// On the last date's evening, so only its `summarise` can still start.
+fn simulator() -> Simulator {
+    Simulator::stubbed(definition(), LAST.to_datetime(time!("20:00"))).unwrap()
+}
+
+async fn until_ended(sim: &mut Simulator, backfill: i64) -> (BackfillState, String) {
+    sim.advance_until(|sim| sim.backfill_state(backfill) != BackfillState::Running, 6.hours()).await;
+    (sim.backfill_state(backfill), sim.backfill_reason(backfill).unwrap_or_default().to_owned())
+}
+
+fn statuses(sim: &Simulator, task: impl TaskRef) -> Vec<(RunStatus, Option<SkippedBecause>)> {
+    sim.runs_of(task).iter().map(|run| (run.status, run.skipped_because)).collect()
+}
+
+#[tokio::test]
+async fn a_follower_too_late_for_an_old_date_is_skipped_without_an_alert() {
+    let mut sim = simulator();
+    let backfill = sim.backfill(archive, FIRST..=LAST).await.unwrap();
+    assert_eq!(until_ended(&mut sim, backfill).await, (BackfillState::Done, "Every date is done.".to_owned()));
+    let too_late = (RunStatus::Skipped, Some(SkippedBecause::TooLate));
+    assert_eq!(statuses(&sim, summarise), [too_late, too_late, too_late, too_late, (RunStatus::Succeeded, None)]);
+    let first = &sim.runs_of(summarise)[0];
+    assert_eq!(
+        first.reason,
+        "Skipped: too late for 2026-12-14 when this backfill reached it; its latest start was 2026-12-15 06:00 \
+         (next_morning)."
+    );
+    assert!(!sim.events().iter().any(|event| event.event.needs_attention()), "{:?}", sim.events());
+
+    // Outside a backfill, a follower that comes too late missed its time, which someone should know.
+    sim.start(archive, ()).for_date(FIRST).await.unwrap();
+    sim.run_until_idle().await;
+    let last = sim.runs_of(summarise).pop().unwrap();
+    assert!(last.status == RunStatus::Expired && last.needs_attention(), "{last:?}");
+}
+
+#[tokio::test]
+async fn a_backfill_that_continues_on_failure_says_how_many_dates_are_not_done() {
+    let mut sim = simulator();
+    let bad = [date!("2026-12-15"), date!("2026-12-17")];
+    sim.stub(load, move |run| if bad.contains(&run.for_date) { fail_without_retry("no rows") } else { Ok(()) });
+    let backfill = sim.backfill(archive, FIRST..=LAST).continue_on_failure().await.unwrap();
+    let reason = "2 of 5 dates are not done. The first is 2026-12-15: load failed: no rows.";
+    assert_eq!(until_ended(&mut sim, backfill).await, (BackfillState::Failed, reason.to_owned()));
+    let told: Vec<&Event> = sim
+        .events()
+        .iter()
+        .map(|event| &event.event)
+        .filter(|event| matches!(event, Event::BackfillEnded { .. }))
+        .collect();
+    let [ended] = told.as_slice() else { panic!("one event for its end: {told:?}") };
+    assert!(ended.needs_attention());
+    assert_eq!(ended.summary(), format!("Backfill {backfill} of archive, 2026-12-14 to 2026-12-18: {reason}"));
+
+    // Only the first date's failure is left when it stops there.
+    let stopping = sim.backfill(archive, FIRST..=LAST).await.unwrap();
+    let reason = "Stopped at 2026-12-15: load failed: no rows.";
+    assert_eq!(until_ended(&mut sim, stopping).await, (BackfillState::Failed, reason.to_owned()));
+}

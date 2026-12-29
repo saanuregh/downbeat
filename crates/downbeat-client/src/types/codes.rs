@@ -282,6 +282,10 @@ words! {
         /// A run that waited for another task, which a newer hand-over through the same link's
         /// `.when_changed()` replaced. A version before 0.4.0 reads it as `Unknown`.
         Replaced => "replaced",
+        /// In a backfill, a linked run for a date whose latest start (its task's `start_by`, or its
+        /// `finish_by` less one call) had passed before the backfill reached the date. An older
+        /// version reads it as `Unknown`.
+        TooLate => "too_late",
     }
 }
 
@@ -375,9 +379,11 @@ words! {
     BackfillState {
         /// It is working through its dates.
         Running => "running",
-        /// Every date has run.
+        /// Every date is done: no task's latest run in it failed, expired, was cancelled, or was
+        /// skipped for something it needs or waits for (`need_not_met`).
         Done => "done",
-        /// A date's run failed and it stops at a failure, or a date's run could not be started.
+        /// It stopped at a date that is not done, went through every date with some not done, or
+        /// could not start a date. `reason` says which.
         Failed => "failed",
         /// Someone cancelled it.
         Cancelled => "cancelled",

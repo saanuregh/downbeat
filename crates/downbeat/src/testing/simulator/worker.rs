@@ -312,6 +312,7 @@ impl Simulator {
             has_actor: self.runs[idx].actor.is_some(),
             ignore_conditions: self.runs[idx].ignore_conditions,
             chain_ignores_conditions: chain_ignores,
+            in_backfill_since: self.in_backfill(&self.runs[idx]).then_some(self.runs[idx].created_at),
             timeout: self.runs[idx].timeout_override,
             turn_key: &turn,
         };

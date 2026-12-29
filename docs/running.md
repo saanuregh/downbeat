@@ -87,6 +87,19 @@ a browser already signed in to the provider is not signed in to the console with
 To keep console secrets out of task code, run `server` and `worker` as separate processes and pass
 console variables only to `server`.
 
+## Backfills
+
+A backfill runs a task, and what follows it, for each of the task's dates in a range: one date at a
+time, oldest first. Start one from the task's page in the console or with `backfills.start`.
+
+- A date is **done** unless one of its runs failed, expired, was cancelled, or was skipped because
+  something it needs or waits for is missing (`need_not_met`). Any other skip means there was nothing
+  to do.
+- A date that is not done stops the backfill, unless it continues on failure. The backfill ends `done`
+  only when every date is done; otherwise it ends `failed`, and its reason says why.
+- A follower whose `start_by` or `finish_by` had passed for an old date is skipped (`too_late`).
+- `on_event` gets one `Event::BackfillEnded`, which needs attention when the backfill `failed`.
+
 ## Health, shutdown, and migrations
 
 - **Health checks**: `server` exposes `GET /healthz` and `GET /readyz` on `DOWNBEAT_LISTEN`.

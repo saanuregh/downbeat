@@ -119,6 +119,15 @@ pub(crate) fn past_latest_start(date: Date, latest: &LatestStart, zone: &IanaZon
     )
 }
 
+/// A run a link made in a backfill for a date whose latest start had passed by then.
+pub(crate) fn too_late_in_backfill(date: Date, latest: &LatestStart, zone: &IanaZone) -> String {
+    format!(
+        "Skipped: too late for {date} when this backfill reached it; its latest start was {} ({}).",
+        latest_start_time(latest, zone),
+        latest_start_basis(latest, zone)
+    )
+}
+
 /// A latest start as a local time: to the minute when a `start_by` sets it, and to the second
 /// otherwise, since it is then a time plus or less a duration.
 pub(crate) fn latest_start_time(latest: &LatestStart, zone: &IanaZone) -> String {
@@ -502,12 +511,30 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text).trim_end_matches('.')
 }
 
-pub(crate) fn backfill_stopped_at(date: Date, failed: &str) -> String {
-    format!("Stopped at {date}: {failed}.")
+/// What left a backfill's date not done: the task's run and how it ended, from the run's own
+/// `reason`, a sentence that begins with its status.
+pub(crate) fn left_not_done(task: &str, reason: &str) -> String {
+    let mut chars = reason.trim_end_matches('.').chars();
+    let ended: String = chars.next().map_or_default(|first| first.to_lowercase().chain(chars).collect());
+    format!("{task} {ended}")
 }
 
-pub(crate) fn backfill_done() -> String {
-    "Every date has run.".to_owned()
+/// `left` is [`left_not_done`].
+pub(crate) fn backfill_stopped_at(date: Date, left: &str) -> String {
+    format!("Stopped at {date}: {left}.")
+}
+
+/// A backfill that went through its `dates` dates, all of them done.
+pub(crate) fn backfill_done(dates: i64) -> String {
+    if dates == 0 { "No date in the range had to run.".to_owned() } else { "Every date is done.".to_owned() }
+}
+
+/// A backfill that went through its `dates` dates, `not_done` of them not done; `first` is what the
+/// first of those stopped at, by [`backfill_stopped_at`]'s words.
+pub(crate) fn backfill_not_done(not_done: i64, dates: i64, first: &str) -> String {
+    let (are, the_first) = if not_done == 1 { ("is", "It") } else { ("are", "The first") };
+    let of = if dates == 1 { "date" } else { "dates" };
+    format!("{not_done} of {dates} {of} {are} not done. {the_first} is {first}.")
 }
 
 pub(crate) fn backfill_failed(error: &dyn std::fmt::Display) -> String {

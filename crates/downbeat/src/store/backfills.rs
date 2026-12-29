@@ -1,5 +1,9 @@
 //! Backfills: every statement that reads or writes `backfill`, for the driver and the API.
 
+use crate::backfill::Tally;
+#[cfg(doc)]
+use crate::backfill::leaves_not_done;
+use crate::reasons;
 use crate::rpc::types::BackfillState;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -82,14 +86,14 @@ pub(crate) const UNKNOWN_GIVEN_UP_AFTER: std::time::Duration = std::time::Durati
 /// Fails, with `reason`, each running backfill whose task (or schedule, when named) is not among
 /// these, created over [`UNKNOWN_GIVEN_UP_AFTER`] ago, whose current date's chain has no queued or
 /// running run and no run that ended within that time: nothing could have moved it since. One
-/// another server holds is passed over.
+/// another server holds is passed over. Returns those it failed.
 pub(crate) async fn fail_unknown_and_stalled(
     executor: impl sqlx::PgExecutor<'_>,
     tasks: &[&str],
     schedules: &[&str],
     reason: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<Vec<BackfillRow>> {
+    sqlx::query_as(
         "UPDATE downbeat.backfill SET state = 'failed', reason = $3, current_chain_id = NULL
           WHERE backfill_id IN (
               SELECT b.backfill_id FROM downbeat.backfill b
@@ -99,15 +103,15 @@ pub(crate) async fn fail_unknown_and_stalled(
                  AND NOT EXISTS (SELECT 1 FROM downbeat.run r
                                   WHERE r.chain_id = b.current_chain_id
                                     AND (r.finished_at IS NULL OR r.finished_at > now() - $4))
-               FOR UPDATE SKIP LOCKED)",
+               FOR UPDATE SKIP LOCKED)
+         RETURNING *",
     )
     .bind(tasks)
     .bind(schedules)
     .bind(reason)
     .bind(super::interval(UNKNOWN_GIVEN_UP_AFTER))
-    .execute(executor)
-    .await?;
-    Ok(())
+    .fetch_all(executor)
+    .await
 }
 
 /// Locks one running backfill, returning `None` if it is no longer running or another server holds it.
@@ -120,18 +124,74 @@ pub(crate) async fn lock_one(connection: &mut PgConnection, backfill_id: i64) ->
     .await
 }
 
-/// How a finished chain's date failed, as `<task> <status>`, if the latest run of any of its tasks
-/// failed, expired or was cancelled. A run marked as succeeded counts from the marking.
-pub(crate) async fn failure_in_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT task_name || ' ' || status FROM (
-                SELECT DISTINCT ON (task_name) task_name, status FROM downbeat.run WHERE chain_id = $1
-                 ORDER BY task_name, GREATEST(finished_at, marked_at) DESC) latest
-          WHERE status IN ('failed', 'expired', 'cancelled') LIMIT 1",
-    )
+/// Whether a task's latest run, of the alias, leaves its date not done: [`leaves_not_done`]
+/// in SQL; change them together.
+macro_rules! not_done {
+    ($run:literal) => {
+        concat!(
+            "(",
+            $run,
+            ".status IN ('failed', 'expired', 'cancelled') OR ",
+            $run,
+            ".skipped_because IS NOT DISTINCT FROM 'need_not_met')"
+        )
+    };
+}
+
+/// Each task's latest run in the chain `$chain`, an unfinished one first. A run marked as succeeded
+/// counts from the marking.
+macro_rules! latest_in_chain {
+    ($chain:literal) => {
+        concat!(
+            "SELECT DISTINCT ON (task_name) run_id, task_name, for_date, status, skipped_because, reason,
+                    GREATEST(finished_at, marked_at) AS ended_at
+               FROM downbeat.run WHERE chain_id = ",
+            $chain,
+            " ORDER BY task_name, GREATEST(finished_at, marked_at) DESC NULLS FIRST"
+        )
+    };
+}
+
+/// What leaves a finished chain's date not done, by [`leaves_not_done`]: the first of its tasks to
+/// end so, and how, in [`reasons::left_not_done`]'s words; `None` when the date is done.
+pub(crate) async fn left_not_done(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<String>> {
+    let first: Option<(String, String)> = sqlx::query_as(concat!(
+        "SELECT l.task_name, l.reason FROM (",
+        latest_in_chain!("$1"),
+        ") l WHERE ",
+        not_done!("l"),
+        " ORDER BY l.ended_at, l.task_name LIMIT 1"
+    ))
     .bind(chain_id)
     .fetch_optional(connection)
-    .await
+    .await?;
+    Ok(first.map(|(task, reason)| reasons::left_not_done(&task, &reason)))
+}
+
+/// How the dates the backfill started came out so far. Reads its chains through `chain_backfill`
+/// and each one's runs through `run_chain`: a few runs for each of at most ten years of dates.
+pub(crate) async fn tally(connection: &mut PgConnection, backfill_id: i64) -> sqlx::Result<Tally> {
+    let (dates, not_done, date, task, reason): (i64, i64, Option<jiff_sqlx::Date>, Option<String>, Option<String>) =
+        sqlx::query_as(concat!(
+            "WITH latest AS MATERIALIZED (
+                SELECT l.* FROM downbeat.chain c CROSS JOIN LATERAL (",
+            latest_in_chain!("c.chain_id"),
+            ") l WHERE c.backfill_id = $1),
+             bad AS (SELECT * FROM latest l WHERE ",
+            not_done!("l"),
+            ")
+             SELECT (SELECT count(DISTINCT for_date) FROM latest), (SELECT count(DISTINCT for_date) FROM bad),
+                    first.for_date, first.task_name, first.reason
+               FROM (SELECT 1) one LEFT JOIN (SELECT * FROM bad ORDER BY for_date, ended_at, task_name LIMIT 1) first ON true"
+        ))
+        .bind(backfill_id)
+        .fetch_one(connection)
+        .await?;
+    let first = date
+        .zip(task)
+        .zip(reason)
+        .map(|((date, task), reason)| format!("{}: {}", date.to_jiff(), reasons::left_not_done(&task, &reason)));
+    Ok(Tally { dates, not_done, first })
 }
 
 /// An unfinished run of a backfill's chain, as its driver reads it.

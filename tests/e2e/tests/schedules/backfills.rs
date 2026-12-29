@@ -352,5 +352,5 @@ async fn a_backfill_goes_on_after_a_date_s_failed_step_was_retried_to_success() 
 
     let id = backfill.id.expect("a backfill's id");
     eventually(pool, &format!("SELECT state <> 'running' FROM downbeat.backfill WHERE backfill_id = {id}"), SOON).await;
-    assert_eq!(backfill_state(pool, id).await, ("done".to_owned(), Some("Every date has run.".to_owned())));
+    assert_eq!(backfill_state(pool, id).await, ("done".to_owned(), Some("Every date is done.".to_owned())));
 }

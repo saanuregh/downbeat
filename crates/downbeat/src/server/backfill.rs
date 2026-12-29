@@ -1,6 +1,7 @@
 //! Driving backfills: a task run for each of its dates in a range, one date at a time, in order,
 //! each date its own chain. A date's chain whose runs all wait for a task nothing left will run is
-//! skipped, so the backfill moves on ([`crate::task_waits`]).
+//! skipped, so it does not hold the backfill until it expires ([`crate::task_waits`]). A date that is
+//! not done stops the backfill, unless it continues on failure ([`crate::backfill`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use uuid::Uuid;
 
 use crate::reasons;
 use crate::registry::Registry;
+use crate::store::audit::{self, StoredEvent};
 use crate::store::backfills::{self, BackfillRow};
 use crate::store::ending::{self, Ending};
 use crate::store::history;
@@ -29,7 +31,7 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Arc<Registry>, stop: &Cancel
     let tasks: Vec<&str> = registry.tasks.keys().copied().collect();
     let schedules: Vec<&str> = registry.schedules.keys().map(String::as_str).collect();
     let reason = reasons::backfill_not_in_any_build(backfills::UNKNOWN_GIVEN_UP_AFTER);
-    if let Err(error) = backfills::fail_unknown_and_stalled(pool, &tasks, &schedules, &reason).await {
+    if let Err(error) = fail_unknown_and_stalled(pool, registry, &tasks, &schedules, &reason).await {
         tracing::warn!(%error, "looking for backfills no build can drive failed; trying again at the next poll");
     }
     let ids = backfills::running_ready(pool, &tasks, &schedules).await?;
@@ -42,6 +44,61 @@ pub(crate) async fn drive(pool: &PgPool, registry: &Arc<Registry>, stop: &Cancel
         }
     }
     Ok(())
+}
+
+/// Fails the running backfills no running build can drive, and tells of each.
+async fn fail_unknown_and_stalled(
+    pool: &PgPool,
+    registry: &Registry,
+    tasks: &[&str],
+    schedules: &[&str],
+    reason: &str,
+) -> sqlx::Result<()> {
+    let mut transaction = pool.begin().await?;
+    for backfill in backfills::fail_unknown_and_stalled(&mut *transaction, tasks, schedules, reason).await? {
+        tell_ended(&mut transaction, registry, &backfill, BackfillState::Failed, reason).await?;
+    }
+    transaction.commit().await
+}
+
+/// Ends the backfill in this state, saying why, and tells the product (`Event::BackfillEnded`).
+async fn finish(
+    connection: &mut sqlx::PgConnection,
+    registry: &Registry,
+    backfill: &BackfillRow,
+    state: BackfillState,
+    reason: &str,
+) -> sqlx::Result<()> {
+    backfills::finish(connection, backfill.backfill_id, state, reason).await?;
+    tell_ended(connection, registry, backfill, state, reason).await
+}
+
+async fn tell_ended(
+    connection: &mut sqlx::PgConnection,
+    registry: &Registry,
+    backfill: &BackfillRow,
+    state: BackfillState,
+    reason: &str,
+) -> sqlx::Result<()> {
+    let event = StoredEvent::BackfillEnded {
+        backfill_id: backfill.backfill_id,
+        task: backfill.task_name.clone(),
+        from: backfill.from_date,
+        to: backfill.to_date,
+        state,
+        reason: reason.to_owned(),
+    };
+    audit::event(connection, &event, Some(&backfill.task_name), None, None, registry.on_event.is_some()).await
+}
+
+/// Ends a backfill that has gone through every date: `done` when every one is.
+async fn finish_after_last(
+    connection: &mut sqlx::PgConnection,
+    registry: &Registry,
+    backfill: &BackfillRow,
+) -> sqlx::Result<()> {
+    let (state, reason) = backfills::tally(&mut *connection, backfill.backfill_id).await?.ending();
+    finish(connection, registry, backfill, state, &reason).await
 }
 
 /// Moves the backfill on when its current date's chain has finished. When the chain is unfinished
@@ -57,7 +114,7 @@ async fn drive_one(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) ->
 
 /// Outcome of inspecting a backfill's current chain inside its `FOR UPDATE` transaction.
 enum ChainCheck {
-    /// No current chain, or the current chain finished without stopping the backfill.
+    /// No current chain, or the current chain finished and does not stop the backfill.
     Ready,
     /// The current chain still has unfinished runs; wait for it before starting another date.
     Unfinished(Uuid),
@@ -65,9 +122,13 @@ enum ChainCheck {
     Finished,
 }
 
-/// Checks whether `backfill.current_chain_id` is still running, failed a stop-on-failure backfill,
-/// or completed `Date::MAX`.
-async fn check_current_chain(connection: &mut sqlx::PgConnection, backfill: &BackfillRow) -> sqlx::Result<ChainCheck> {
+/// Checks whether `backfill.current_chain_id` is still running, left its date not done
+/// ([`crate::backfill`]) in a backfill that stops there, or completed `Date::MAX`.
+async fn check_current_chain(
+    connection: &mut sqlx::PgConnection,
+    registry: &Registry,
+    backfill: &BackfillRow,
+) -> sqlx::Result<ChainCheck> {
     let Some(chain) = backfill.current_chain_id else {
         return Ok(ChainCheck::Ready);
     };
@@ -85,16 +146,15 @@ async fn check_current_chain(connection: &mut sqlx::PgConnection, backfill: &Bac
     } else {
         (backfill.reached.yesterday().unwrap_or(backfill.reached), false)
     };
-    let failed = backfills::failure_in_chain(connection, chain).await?;
-    if let Some(failed) = failed
-        && !backfill.continue_on_failure
+    if !backfill.continue_on_failure
+        && let Some(left) = backfills::left_not_done(connection, chain).await?
     {
-        let reason = reasons::backfill_stopped_at(last_date, &failed);
-        backfills::finish(connection, backfill.backfill_id, BackfillState::Failed, &reason).await?;
+        let reason = reasons::backfill_stopped_at(last_date, &left);
+        finish(connection, registry, backfill, BackfillState::Failed, &reason).await?;
         return Ok(ChainCheck::Finished);
     }
     if finished_date_max {
-        backfills::finish(connection, backfill.backfill_id, BackfillState::Done, &reasons::backfill_done()).await?;
+        finish_after_last(connection, registry, backfill).await?;
         return Ok(ChainCheck::Finished);
     }
     Ok(ChainCheck::Ready)
@@ -112,7 +172,7 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
     let Some(backfill) = backfills::lock_one(&mut transaction, backfill_id).await? else {
         return Ok(None);
     };
-    match check_current_chain(&mut transaction, &backfill).await? {
+    match check_current_chain(&mut transaction, registry, &backfill).await? {
         ChainCheck::Unfinished(chain) => return Ok(Some(chain)),
         ChainCheck::Finished => {
             transaction.commit().await?;
@@ -146,7 +206,7 @@ async fn move_on(pool: &PgPool, registry: &Arc<Registry>, backfill_id: i64) -> s
     if (fresh.reached, fresh.current_chain_id) != expected {
         return Ok(None);
     }
-    match check_current_chain(&mut transaction, &fresh).await? {
+    match check_current_chain(&mut transaction, registry, &fresh).await? {
         ChainCheck::Unfinished(chain) => return Ok(Some(chain)),
         ChainCheck::Finished => {
             transaction.commit().await?;
@@ -170,13 +230,8 @@ async fn apply_next_date(
         Ok(Some((date, work))) => {
             let Some(task) = registry.task(&backfill.task_name) else {
                 let error = format!("task {} is not in this build", backfill.task_name);
-                return backfills::finish(
-                    connection,
-                    backfill.backfill_id,
-                    BackfillState::Failed,
-                    &reasons::backfill_failed(&error),
-                )
-                .await;
+                let reason = reasons::backfill_failed(&error);
+                return finish(connection, registry, backfill, BackfillState::Failed, &reason).await;
             };
             // A person asked for this date, so no occurrence expiry applies; `start_within` does.
             let run = NewRun {
@@ -187,17 +242,9 @@ async fn apply_next_date(
             let chain = runs::create(connection, &run).await?.chain_id();
             backfills::started_date(connection, backfill.backfill_id, chain, date.tomorrow().unwrap_or(date)).await
         }
-        Ok(None) => {
-            backfills::finish(connection, backfill.backfill_id, BackfillState::Done, &reasons::backfill_done()).await
-        }
+        Ok(None) => finish_after_last(connection, registry, backfill).await,
         Err(error) => {
-            backfills::finish(
-                connection,
-                backfill.backfill_id,
-                BackfillState::Failed,
-                &reasons::backfill_failed(&error),
-            )
-            .await
+            finish(connection, registry, backfill, BackfillState::Failed, &reasons::backfill_failed(&error)).await
         }
     }
 }

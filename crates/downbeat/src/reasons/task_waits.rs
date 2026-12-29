@@ -4,7 +4,7 @@
 use jiff::civil::Date;
 use uuid::Uuid;
 
-use super::{latest_start_basis, need_unmet, short, skipped_need, task_names};
+use super::{latest_start_basis, short, skipped_need, task_names};
 use crate::dates::LatestStart;
 use crate::zone::IanaZone;
 
@@ -64,10 +64,8 @@ fn expiry(latest: &LatestStart, date: Date, zone: &IanaZone) -> String {
     format!("{} ({})", crate::task_on_date::time_on(latest.at, date, zone), latest_start_basis(latest, zone))
 }
 
-/// A backfill's waiting run skipped because nothing left in it will run `task` for `date`.
+/// A backfill's waiting run skipped because nothing left in it will run `task` for `date`. It says
+/// what the record holds: a run old enough is deleted, so `task` may have succeeded.
 pub(crate) fn skipped_wait_in_backfill(task: &str, date: Date) -> String {
-    skipped_need(&format!(
-        "{}, and nothing left in this backfill will run it",
-        need_unmet(task, &format!("for {date}"))
-    ))
+    skipped_need(&format!("{task} has no success on record for {date}, and nothing left in this backfill will run it"))
 }

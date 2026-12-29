@@ -4,6 +4,7 @@
 //! Write each task as a function with `#[task]`, say when it runs and how in a pipeline function,
 //! describe the product in a [`Definition`], and start it with [`run`].
 
+mod backfill;
 mod check;
 mod child_process;
 mod cli;

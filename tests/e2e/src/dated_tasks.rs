@@ -275,6 +275,20 @@ pub async fn follows_by_own_midnight(_run: Run, date: ForDate) -> TaskResult<Dat
     Ok(*date)
 }
 
+/// Has no window itself.
+#[task]
+pub async fn leads_to_a_deadline(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
+/// Follows `leads_to_a_deadline`, and may start only until its date's midnight.
+#[task]
+pub async fn follows_with_a_deadline(_run: Run, date: ForDate) -> TaskResult<()> {
+    let _ = date;
+    Ok(())
+}
+
 /// The time by which a run of `deadline_in_input` must start, if any.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TaskData)]
 pub struct Deadline {
@@ -370,6 +384,8 @@ pub(crate) fn dated_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: Sc
     pipeline.task(starts_by_midnight_quietly).start_by(by_its_midnight).expire_quietly();
     pipeline.task(follows_by_midnight).start_by(by_its_midnight).after(starts_by_midnight);
     pipeline.task(follows_by_own_midnight).start_by(by_its_own_midnight).after(starts_by_midnight);
+    pipeline.task(leads_to_a_deadline);
+    pipeline.task(follows_with_a_deadline).start_by(by_its_midnight).after(leads_to_a_deadline);
     pipeline.task(deadline_in_input).start_by(by_the_input).retries(1).retry_after(1.seconds());
     pipeline.task(waits_then_expires).not_before(window_opens).start_by(window_closes);
     pipeline

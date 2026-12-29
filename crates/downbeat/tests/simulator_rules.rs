@@ -5,7 +5,7 @@
 //! and how a not-ready call ends by the task's `if_not_ready_wait` and `ready_by`: which runs wait
 //! for the next scheduled time. A task wait's
 //! rules are in `task_waits`, the newest hand-over's in `hand_overs`, and a backfill's in
-//! `backfill_waits`.
+//! `backfill_waits` and `backfill_outcomes`.
 
 use std::future::IntoFuture;
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,8 @@ use downbeat::rpc::types::{FailedBecause, QueuedBecause, RunStatus};
 use downbeat::testing::{Pause, SimNoRunBecause, Simulator};
 use downbeat::{Event, date};
 
+#[path = "simulator_rules/backfill_outcomes.rs"]
+mod backfill_outcomes;
 #[path = "simulator_rules/backfill_waits.rs"]
 mod backfill_waits;
 #[path = "simulator_rules/hand_overs.rs"]

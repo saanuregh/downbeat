@@ -1,0 +1,290 @@
+//! Ordered backfills in [`Simulator`]: starting one, and the driver, which follows
+//! `server/backfill.rs`: one date at a time, on the same rule for whether a date is done.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{IntoFuture, Ready, ready};
+use std::ops::RangeInclusive;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::Simulator;
+use super::types::{SimError, SimEvent, SimRun};
+use crate::backfill::{Tally, leaves_not_done};
+use crate::events::Event;
+use crate::operations::backfills;
+use crate::reasons;
+use crate::rpc::types::{BackfillState, StartedBy};
+use crate::store::runs::{Created, NewRun};
+use crate::task::KeyedInput;
+use crate::testing::handles::{ScheduleRef, TaskRef, schedule_name_in};
+
+pub(super) struct ActiveBackfill {
+    pub(super) id: i64,
+    pub(super) task: &'static str,
+    pub(super) schedule: Option<String>,
+    pub(super) work: KeyedInput,
+    pub(super) dates: Vec<Date>,
+    pub(super) next_index: usize,
+    pub(super) current_chain_id: Option<Uuid>,
+    pub(super) continue_on_failure: bool,
+    pub(super) range: (Date, Date),
+    pub(super) state: BackfillState,
+    pub(super) reason: Option<String>,
+}
+
+/// Builder for an ordered sequential backfill in [`Simulator`]. Await it to start the backfill;
+/// awaiting does not move the simulator's clock.
+#[must_use = "await it to start the simulated backfill"]
+pub struct SimBackfill<'a, T: TaskRef> {
+    sim: &'a mut Simulator,
+    task: T,
+    dates: RangeInclusive<Date>,
+    input: Option<T::Input>,
+    schedule: Option<String>,
+    continue_on_failure: bool,
+}
+
+impl<T: TaskRef> std::fmt::Debug for SimBackfill<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SimBackfill")
+            .field("task", &self.task.task_name())
+            .field("dates", &self.dates)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, T: TaskRef> SimBackfill<'a, T> {
+    pub(super) fn new(sim: &'a mut Simulator, task: T, dates: RangeInclusive<Date>) -> Self {
+        SimBackfill { sim, task, dates, input: None, schedule: None, continue_on_failure: false }
+    }
+
+    /// Supplies explicit input for every date in the backfill.
+    pub fn with_input(mut self, input: T::Input) -> Self {
+        self.input = Some(input);
+        self
+    }
+
+    /// Takes input from and records the backfill under this schedule.
+    ///
+    /// # Panics
+    ///
+    /// When `schedule` is a bare handle whose task has no schedule without a label.
+    pub fn for_schedule(mut self, schedule: impl ScheduleRef) -> Self {
+        self.schedule = Some(schedule_name_in(&self.sim.registry, schedule));
+        self
+    }
+
+    /// Continues to the next date even if a date's chain fails.
+    pub fn continue_on_failure(mut self) -> Self {
+        self.continue_on_failure = true;
+        self
+    }
+
+    /// Starts the backfill (running one date at a time, in order) and returns its backfill id.
+    fn enqueue(self) -> Result<i64, SimError> {
+        let name = self.task.task_name().to_owned();
+        let task = self.sim.active_task(&name)?;
+        let task_name = task.spec.name;
+        let (from, to) = (*self.dates.start(), *self.dates.end());
+        backfills::refuse(task, self.schedule.as_deref(), self.input.is_some(), from, to)
+            .map_err(SimError::BadRequest)?;
+        let schedule = self.schedule.as_ref().and_then(|name| self.sim.registry.schedules.get(name));
+        let raw_input = match self.input {
+            Some(input) => serde_json::to_value(input).map_err(|e| SimError::BadInput(e.to_string()))?,
+            None => schedule.map_or(Value::Null, |schedule| schedule.input.clone()),
+        };
+        let work = task.spec.keyed(raw_input, true).map_err(SimError::BadInput)?;
+        let mut dates = Vec::new();
+        for date in crate::dates::days_through(from, to) {
+            if !task.has_date(date, Some(&work.input)).map_err(SimError::RuleFailed)? {
+                continue;
+            }
+            dates.push(date);
+        }
+        if dates.is_empty() {
+            return Err(SimError::EmptyBackfill);
+        }
+        let id = self.sim.next_backfill_id;
+        self.sim.next_backfill_id += 1;
+        self.sim.backfills.push(ActiveBackfill {
+            id,
+            task: task_name,
+            schedule: self.schedule,
+            work,
+            dates,
+            next_index: 0,
+            current_chain_id: None,
+            continue_on_failure: self.continue_on_failure,
+            range: (from, to),
+            state: BackfillState::Running,
+            reason: None,
+        });
+        Ok(id)
+    }
+}
+
+impl<T: TaskRef> IntoFuture for SimBackfill<'_, T> {
+    type Output = Result<i64, SimError>;
+    type IntoFuture = Ready<Self::Output>;
+
+    /// Starts the backfill (running one date at a time, in order) and gives its backfill id; the
+    /// clock does not move.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimError`] if the task or schedule is unknown, the task is switched off or
+    /// latest-date-only, the schedule belongs to another task, input fails validation, a date rule
+    /// fails, or no dates match.
+    fn into_future(self) -> Self::IntoFuture {
+        ready(self.enqueue())
+    }
+}
+
+impl Simulator {
+    /// Starts an ordered sequential backfill over `dates` (one date at a time).
+    pub fn backfill<T: TaskRef>(&mut self, task: T, dates: RangeInclusive<Date>) -> SimBackfill<'_, T> {
+        SimBackfill::new(self, task, dates)
+    }
+
+    /// Current state of a simulated backfill created by [`Self::backfill`]: `Done` when every date it
+    /// went through is done, `Failed` when it stopped at one that is not, went through them all with
+    /// some not done, or its task is not in the definition. The simulator has no way to cancel a
+    /// backfill.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no backfill with `id` exists.
+    #[must_use]
+    pub fn backfill_state(&self, id: i64) -> BackfillState {
+        self.simulated_backfill(id).state
+    }
+
+    /// Why the simulated backfill ended as it did, in a sentence; `None` while it runs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no backfill with `id` exists.
+    #[must_use]
+    pub fn backfill_reason(&self, id: i64) -> Option<&str> {
+        self.simulated_backfill(id).reason.as_deref()
+    }
+
+    fn simulated_backfill(&self, id: i64) -> &ActiveBackfill {
+        let found = self.backfills.iter().find(|backfill| backfill.id == id);
+        found.unwrap_or_else(|| panic!("no simulated backfill with id {id}"))
+    }
+
+    pub(super) fn backfill_ready(&self, backfill: &ActiveBackfill) -> bool {
+        match backfill.current_chain_id {
+            None => true,
+            Some(chain_id) => !self.chain_unfinished(chain_id),
+        }
+    }
+
+    /// Moves each running backfill one date on once its current date's chain has finished, as
+    /// `server/backfill.rs` does: one date at a time, in order, stopping at a date that is not done
+    /// ([`crate::backfill`]) unless it continues on failure. A chain whose waiting runs are all stuck
+    /// is first skipped ([`Simulator::skip_stuck_backfill_waiters`]).
+    pub(super) async fn drive_backfills(&mut self) -> bool {
+        let mut acted = false;
+        for index in 0..self.backfills.len() {
+            if self.backfills[index].state != BackfillState::Running {
+                continue;
+            }
+            if let Some(chain_id) = self.backfills[index].current_chain_id {
+                if self.chain_unfinished(chain_id)
+                    && !self.skip_stuck_backfill_waiters(self.backfills[index].id, chain_id).await
+                {
+                    continue;
+                }
+                self.backfills[index].current_chain_id = None;
+                if !self.backfills[index].continue_on_failure
+                    && let Some((date, left)) = self.left_not_done(chain_id)
+                {
+                    self.end_backfill(index, BackfillState::Failed, reasons::backfill_stopped_at(date, &left));
+                    acted = true;
+                    continue;
+                }
+            }
+            let next_index = self.backfills[index].next_index;
+            if next_index >= self.backfills[index].dates.len() {
+                let (state, reason) = self.tally(self.backfills[index].id).ending();
+                self.end_backfill(index, state, reason);
+                acted = true;
+                continue;
+            }
+            let date = self.backfills[index].dates[next_index];
+            self.backfills[index].next_index += 1;
+            let backfill = &self.backfills[index];
+            let task = &self.registry.tasks[backfill.task];
+            let new = NewRun {
+                schedule: backfill.schedule.clone(),
+                ..NewRun::of_work(task, backfill.work.clone(), StartedBy::Backfill, Some(backfill.id), date)
+            };
+            if let Created::New { chain_id, .. } = self.enqueue_run(new) {
+                self.backfills[index].current_chain_id = Some(chain_id);
+            }
+            acted = true;
+        }
+        acted
+    }
+
+    /// Ends the backfill in this state and tells of it, as the driver's `finish` does.
+    fn end_backfill(&mut self, index: usize, state: BackfillState, reason: String) {
+        let backfill = &mut self.backfills[index];
+        backfill.state = state;
+        backfill.reason = Some(reason.clone());
+        let (from, to) = backfill.range;
+        let event =
+            Event::BackfillEnded { backfill_id: backfill.id, task: backfill.task.to_owned(), from, to, state, reason };
+        self.events.push(SimEvent { at: self.now, event });
+    }
+
+    fn chain_unfinished(&self, chain_id: Uuid) -> bool {
+        self.runs_of_chain(chain_id).any(|run| run.status.is_unfinished())
+    }
+
+    fn runs_of_chain(&self, chain_id: Uuid) -> impl Iterator<Item = &SimRun> {
+        self.runs_by_chain.get(&chain_id).into_iter().flatten().map(|&idx| &self.runs[idx])
+    }
+
+    /// The chain's date and what leaves it not done, as `store::backfills::left_not_done` finds it:
+    /// the first of its tasks whose latest run does.
+    fn left_not_done(&self, chain_id: Uuid) -> Option<(Date, String)> {
+        let mut latest: BTreeMap<&str, (Option<Timestamp>, &SimRun)> = BTreeMap::new();
+        for run in self.runs_of_chain(chain_id) {
+            let ended = run.finished_at.max(run.marked_at);
+            // An unfinished run is the latest; of two that ended at one instant, the one made later.
+            let newer = |(at, _): &(Option<Timestamp>, &SimRun)| at.is_some() && (ended.is_none() || ended >= *at);
+            if latest.get(run.task.as_str()).is_none_or(newer) {
+                latest.insert(&run.task, (ended, run));
+            }
+        }
+        latest
+            .into_values()
+            .filter(|(_, run)| leaves_not_done(run.status, run.skipped_because))
+            .min_by_key(|(ended, _)| *ended)
+            .map(|(_, run)| {
+                (run.for_date, reasons::left_not_done(&run.task, run.reason.as_deref().unwrap_or_default()))
+            })
+    }
+
+    /// How the backfill's dates came out so far, as `store::backfills::tally` counts them.
+    fn tally(&self, backfill_id: i64) -> Tally {
+        let mut dates = BTreeSet::new();
+        let mut not_done: BTreeMap<Date, String> = BTreeMap::new();
+        for (&chain_id, _) in self.chains.iter().filter(|(_, chain)| chain.backfill_id == Some(backfill_id)) {
+            dates.extend(self.runs_of_chain(chain_id).map(|run| run.for_date));
+            not_done.extend(self.left_not_done(chain_id));
+        }
+        let count = |len: usize| i64::try_from(len).unwrap_or(i64::MAX);
+        Tally {
+            dates: count(dates.len()),
+            not_done: count(not_done.len()),
+            first: not_done.first_key_value().map(|(date, left)| format!("{date}: {left}")),
+        }
+    }
+}

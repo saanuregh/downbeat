@@ -15,14 +15,16 @@ use super::interval;
 use super::pauses::pause_active;
 use super::runs::{Call, RunRow};
 
-/// A claimed run, with whether its chain's first run was started with `ignore_conditions` and the
-/// database's clock at claim time, read in the claim's statement so preparing the run needs no
+/// A claimed run, with whether its chain's first run was started with `ignore_conditions`, whether a
+/// backfill made the chain, and the database's clock at claim time, read in the claim's statement so preparing the run needs no
 /// other read.
 #[derive(Debug, FromRow)]
 pub(crate) struct Claimed {
     #[sqlx(flatten)]
     pub(crate) run: RunRow,
     pub(crate) chain_ignores_conditions: bool,
+    /// Whether a backfill made its chain.
+    pub(crate) in_backfill: bool,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) db_now: Timestamp,
 }
@@ -76,7 +78,9 @@ pub(crate) async fn claim(
                  ORDER BY c.priority DESC, c.run_at
                  LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING r.*, (SELECT ch.ignore_conditions FROM downbeat.chain ch WHERE ch.chain_id = r.chain_id)
-                       AS chain_ignores_conditions, now() AS db_now"
+                       AS chain_ignores_conditions,
+                       (SELECT ch.backfill_id IS NOT NULL FROM downbeat.chain ch WHERE ch.chain_id = r.chain_id)
+                       AS in_backfill, now() AS db_now"
     ))
     .bind(queue)
     .bind(worker)

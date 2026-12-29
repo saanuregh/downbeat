@@ -6,8 +6,8 @@ use downbeat_e2e::ScheduleGroup;
 use std::time::Duration;
 
 use downbeat::rpc::types::{
-    BackfillRequest, BackfillView, CalendarEntry, Done, ErrorCode, OverrideRequest, OverrideView, Page, PageRequest,
-    ScheduleDayState,
+    BackfillRequest, BackfillState, BackfillView, CalendarEntry, Done, ErrorCode, OverrideRequest, OverrideView, Page,
+    PageRequest, ScheduleDayState,
 };
 use downbeat::rpc::{Code, methods};
 use jiff::Timestamp;
@@ -149,9 +149,10 @@ async fn saving_or_removing_an_override_works_out_the_next_time_at_once() {
     eventually(pool, &next_due_is(first_time), Duration::from_secs(5)).await;
 }
 
-// A failed date stops the backfill, unless it continues on failure.
+// A failed date stops the backfill, unless it continues on failure, and then it ends failed too: not
+// every date is done.
 #[tokio::test]
-async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
+async fn a_backfill_stops_at_a_failed_date_unless_it_continues_on_failure() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
     let pool = &database.pool;
@@ -176,8 +177,8 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     assert_eq!(failed.reached, date("2030-01-31"), "the date it stopped at");
 
     start_backfill(&rpc, backfill(true)).await;
-    eventually(pool, "SELECT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'done')", Duration::from_secs(30))
-        .await;
+    let ended = "SELECT NOT EXISTS (SELECT 1 FROM downbeat.backfill WHERE state = 'running')";
+    eventually(pool, ended, Duration::from_secs(30)).await;
     let days: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM downbeat.run WHERE finished_at IS NOT NULL AND task_name = 'fails_on_its_day'",
     )
@@ -185,8 +186,14 @@ async fn a_backfill_fails_at_a_failed_date_unless_it_continues_on_failure() {
     .await
     .unwrap();
     assert_eq!(days, 3, "one failed run before, then both dates");
-    let done = &backfills(&rpc, None, None, None).await.items[0];
-    assert_eq!(done.reached, date("2030-03-31"), "the last date it ran");
+    let went_on = &backfills(&rpc, None, None, None).await.items[0];
+    assert_eq!(went_on.reached, date("2030-03-31"), "the last date it ran");
+    assert_eq!(went_on.state, BackfillState::Failed);
+    let reason = went_on.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.starts_with("2 of 2 dates are not done. The first is 2030-01-31: fails_on_its_day failed"),
+        "{reason}"
+    );
 }
 
 #[tokio::test]

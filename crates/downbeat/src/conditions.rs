@@ -128,10 +128,20 @@ pub(crate) struct RunFacts<'a> {
     /// Its chain was started with `ignore_conditions`: it checks neither the `dates` rule nor the
     /// window.
     pub(crate) chain_ignores_conditions: bool,
+    /// When the run was created, if its chain is one a backfill made.
+    pub(crate) in_backfill_since: Option<Timestamp>,
     /// The timeout a person gave the run, if any.
     pub(crate) timeout: Option<Timeout>,
     /// The turn the run takes, from its prepared input.
     pub(crate) turn_key: &'a str,
+}
+
+impl RunFacts<'_> {
+    /// When a link made the run in a backfill. A latest start that had passed by then ends it
+    /// skipped, not expired: no start could have met it, so nobody missed anything.
+    fn linked_in_backfill_at(&self) -> Option<Timestamp> {
+        self.in_backfill_since.filter(|_| self.started_by == StartedBy::Link)
+    }
 }
 
 /// What the conditions decide about a run before its first try.
@@ -191,7 +201,8 @@ pub(crate) async fn decide<H: History>(
     let latest_start = if run.chain_ignores_conditions {
         None
     } else {
-        match check_date_and_window(registry, task, run.for_date, &prepared.input, run.timeout, now) {
+        let linked_at = run.linked_in_backfill_at();
+        match check_date_and_window(registry, task, run.for_date, &prepared.input, run.timeout, linked_at, now) {
             Ok(latest_start) => latest_start,
             Err(fate) => return Ok(fate),
         }
@@ -288,14 +299,17 @@ pub(crate) async fn fact_holds<H: History>(
 
 /// The task's `dates` rule and window about the run's date, which every start obeys, each function
 /// called once: a date the rule is false for is skipped, a run whose latest start has passed
-/// expires, and a date whose `not_before` has not come waits. `Ok` with the date's latest start, if
-/// it has one, when they let the run go on. Shared by worker preparation and `run-once`.
+/// expires, and a date whose `not_before` has not come waits. A run a link made in a backfill at
+/// `linked_in_backfill_at`, after its latest start, is skipped as `too_late` instead. `Ok` with the
+/// date's latest start, if it has one, when they let the run go on. Shared by worker preparation
+/// and `run-once`.
 pub(crate) fn check_date_and_window(
     registry: &Registry,
     task: &RegisteredTask,
     date: Date,
     input: &Value,
     timeout: Option<Timeout>,
+    linked_in_backfill_at: Option<Timestamp>,
     now: Timestamp,
 ) -> Result<Option<LatestStart>, Fate> {
     match task.date_off_by(date, Some(input)) {
@@ -306,6 +320,9 @@ pub(crate) fn check_date_and_window(
     let window = task.window(date, Some(input), &registry.zone).map_err(Fate::DateRuleFailed)?;
     let longest_call = registry.longest_call(task, timeout);
     match window.call_at(now, longest_call) {
+        CallAt::PastLatestStart(latest) if linked_in_backfill_at.is_some_and(|at| at > latest.at) => {
+            Err(Fate::skipped(SkippedBecause::TooLate, reasons::too_late_in_backfill(date, &latest, &registry.zone)))
+        }
         CallAt::PastLatestStart(latest) => {
             Err(Fate::Expired { reason: reasons::past_latest_start(date, &latest, &registry.zone) })
         }

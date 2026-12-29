@@ -21,7 +21,8 @@
 //! In a backfill, a date's chain must finish before the next date starts, and a run that waits for
 //! a task nothing will run would hold it until its expiry. So the backfill's driver asks
 //! [`stuck_in_backfill`] about a chain it made whose unfinished runs all wait for a task, and skips
-//! them all once every one is stuck. The decision itself knows nothing of backfills.
+//! them all once every one is stuck; the date is then not done ([`crate::backfill`]). The decision
+//! itself knows nothing of backfills.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;

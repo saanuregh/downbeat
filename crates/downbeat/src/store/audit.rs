@@ -1,8 +1,9 @@
 //! The audit trail, and the engine's events, which are delivered from it: recording them, the
 //! audit list, and the watch's checks of a task's lapse events.
 
-use crate::rpc::types::AuditAction;
+use crate::rpc::types::{AuditAction, BackfillState};
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
@@ -69,6 +70,7 @@ pub(crate) enum StoredEvent {
     OccurrencesDropped { schedule: String, count: i64, at_least: bool, quiet: bool, first: Timestamp, last: Timestamp },
     ScheduleFailed { schedule: String, error: String },
     DatabaseUnreachable { worker: String },
+    BackfillEnded { backfill_id: i64, task: String, from: Date, to: Date, state: BackfillState, reason: String },
 }
 
 impl From<StoredEvent> for Event {
@@ -82,6 +84,9 @@ impl From<StoredEvent> for Event {
             }
             StoredEvent::ScheduleFailed { schedule, error } => Event::ScheduleFailed { schedule, error },
             StoredEvent::DatabaseUnreachable { worker } => Event::DatabaseUnreachable { worker },
+            StoredEvent::BackfillEnded { backfill_id, task, from, to, state, reason } => {
+                Event::BackfillEnded { backfill_id, task, from, to, state, reason }
+            }
         }
     }
 }
@@ -325,6 +330,25 @@ mod tests {
                 StoredEvent::DatabaseUnreachable { worker: "w-1".into() },
                 "database_unreachable",
                 Event::DatabaseUnreachable { worker: "w-1".into() },
+            ),
+            (
+                StoredEvent::BackfillEnded {
+                    backfill_id: 7,
+                    task: "nightly".into(),
+                    from: date(2030, 1, 1),
+                    to: date(2030, 1, 9),
+                    state: BackfillState::Failed,
+                    reason: "boom".into(),
+                },
+                "backfill_ended",
+                Event::BackfillEnded {
+                    backfill_id: 7,
+                    task: "nightly".into(),
+                    from: date(2030, 1, 1),
+                    to: date(2030, 1, 9),
+                    state: BackfillState::Failed,
+                    reason: "boom".into(),
+                },
             ),
         ];
 

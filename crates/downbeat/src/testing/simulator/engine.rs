@@ -17,7 +17,7 @@ use crate::reasons;
 use crate::rpc::types::{BackfillState, QueuedBecause, RunStatus, StartedBy};
 use crate::store::ending::Ending;
 use crate::store::runs::{Created, NewRun, Place, TakenFrom};
-use crate::task::{KeyedInput, TaskError};
+use crate::task::TaskError;
 use crate::testing::record::Success;
 use crate::testing::test_run::Records;
 use crate::worker::CallEnding;
@@ -39,18 +39,6 @@ pub(super) struct ChainState {
 
 pub(super) struct ActivePause {
     pub(super) until: Option<Timestamp>,
-}
-
-pub(super) struct ActiveBackfill {
-    pub(super) id: i64,
-    pub(super) task: &'static str,
-    pub(super) schedule: Option<String>,
-    pub(super) work: KeyedInput,
-    pub(super) dates: Vec<Date>,
-    pub(super) next_index: usize,
-    pub(super) current_chain_id: Option<Uuid>,
-    pub(super) continue_on_failure: bool,
-    pub(super) state: BackfillState,
 }
 
 pub(super) struct InFlightCall {
