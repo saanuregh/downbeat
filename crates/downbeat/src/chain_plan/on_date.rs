@@ -11,6 +11,7 @@ use crate::dates::{CallAt, LatestStart, SetBy, Window};
 use crate::evaluate::{self, NotEvaluated};
 use crate::pipeline::{FactSpec, FactTest};
 use crate::registry::Registry;
+use crate::rpc::types::ActivePause;
 use crate::starting::timeout_of;
 
 /// A member's verdict while a date is planned.
@@ -29,6 +30,8 @@ pub(crate) struct OnDate<'a> {
     facts: &'a Facts,
     date: Date,
     now: Timestamp,
+    /// The pauses that are over by then: they held a run on an earlier date of the backfill.
+    over: &'a [ActivePause],
     /// By the member's position.
     found: Vec<Found>,
 }
@@ -49,7 +52,12 @@ impl<'a> OnDate<'a> {
         date: Date,
         now: Timestamp,
     ) -> OnDate<'a> {
-        OnDate { registry, route, facts, date, now, found: vec![Found::NotYet; route.members.len()] }
+        OnDate { registry, route, facts, date, now, over: &[], found: vec![Found::NotYet; route.members.len()] }
+    }
+
+    /// The same, once these pauses are over.
+    pub(crate) fn after(self, over: &'a [ActivePause]) -> OnDate<'a> {
+        OnDate { over, ..self }
     }
 
     /// `None` when it is being worked out.
@@ -99,6 +107,7 @@ impl<'a> OnDate<'a> {
         let made_now = parent_may.is_none();
         let own =
             if route.ignores_conditions_of(member) { Verdict::Runs } else { self.own_conditions(member, made_now)? };
+        let own = self.once_resumed(member, own, made_now)?;
         Ok(match (own, parent_may) {
             (Verdict::Runs, Some(parent)) => Verdict::May(parent),
             (Verdict::Blocked(missing) | Verdict::Skipped(Because::NeedNotMet(missing)), Some(parent)) => {
@@ -107,6 +116,49 @@ impl<'a> OnDate<'a> {
             (Verdict::Waits(None, missing), Some(parent)) => Verdict::Waits(Some(parent), missing),
             (own, _) => own,
         })
+    }
+
+    /// What becomes of a run with this verdict, `made` for certain or not, when a pause holds it. What it lacks
+    /// now may be there once it is resumed. In a backfill what nothing there makes stays blocked, as a person
+    /// chooses what to do about it.
+    fn once_resumed(&mut self, member: &Member<'_>, own: Verdict, made: bool) -> Result<Verdict, String> {
+        let spec = &member.task.spec;
+        let Some(pause) = self.facts.paused.get(spec.name) else { return Ok(own) };
+        let ends_first = pause.pause.until.is_some_and(|until| until <= self.now);
+        if ends_first || self.over.contains(pause) || self.held_before(member, pause)? {
+            return Ok(own);
+        }
+        let paused = DependsOn::Paused { pause: pause.clone(), within: spec.limits.start_within, made };
+        Ok(match own {
+            Verdict::Runs | Verdict::May(_) => Verdict::May(paused),
+            Verdict::Waits(_, missing) => Verdict::Waits(Some(paused), missing),
+            Verdict::Skipped(Because::NeedNotMet(missing)) => Verdict::MayBeBlocked(paused, missing),
+            Verdict::MayBeBlocked(_, missing) if self.route.is_start() => Verdict::MayBeBlocked(paused, missing),
+            own => own,
+        })
+    }
+
+    /// Whether `pause` holds a run that goes before `member`'s: that is made only once it is over.
+    fn held_before(&mut self, member: &Member<'_>, pause: &ActivePause) -> Result<bool, String> {
+        let name = member.task.spec.name;
+        for (at, before) in self.route.members.iter().enumerate() {
+            let task = before.task.spec.name;
+            let in_its_chain = before.begins_at == member.begins_at;
+            let goes_before = if in_its_chain {
+                task != name && self.registry.reachable_from(task).contains(&name)
+            } else {
+                before.begins_at < member.begins_at
+            };
+            if goes_before
+                && self.facts.paused.get(task) == Some(pause)
+                && let Some(verdict) = self.verdict(at)?
+                && let Some(DependsOn::Paused { made, .. }) = verdict.depends_on()
+                && (*made || in_its_chain)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a run with this verdict may succeed, but not surely.

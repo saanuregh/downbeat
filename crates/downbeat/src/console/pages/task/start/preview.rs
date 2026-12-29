@@ -8,7 +8,7 @@ use maud::{Html, html};
 use super::super::backfill::{FROM, TO};
 use super::super::{step, task_path};
 use crate::chain_plan::start::StartRow;
-use crate::chain_plan::{Because, Verdict};
+use crate::chain_plan::{Because, DependsOn, Verdict};
 use crate::console::Page;
 use crate::console::components::{data_table, heading, whole_dates};
 use crate::console::forms::Fields;
@@ -111,7 +111,7 @@ impl Preview<'_> {
         html! { @if let Some(why) = why { (whole_dates(&why)) } }
     }
 
-    /// Why, for the started task: the run it makes or joins, and what its own date and conditions do to it.
+    /// Why, for the started task: the run it makes or joins, and what a pause, its date and its conditions do to it.
     fn own_why(&self, row: &StartRow) -> Html {
         let plan = self.plan;
         // The row's own reason says it all, in fewer words.
@@ -139,6 +139,8 @@ impl Preview<'_> {
 fn badge(verdict: &Verdict) -> Html {
     let (tone, word) = match verdict {
         Verdict::Runs => ("ok", "runs"),
+        Verdict::May(DependsOn::Paused { made: true, .. }) => ("wait", "held"),
+        Verdict::May(DependsOn::Paused { .. }) => ("wait", "may be held"),
         Verdict::May(_) => ("wait", "may run"),
         Verdict::Waits(None, _) => ("wait", "waits"),
         Verdict::Waits(Some(_), _) => ("wait", "may wait"),

@@ -354,7 +354,11 @@ pub(crate) fn pause_until(until: Option<Timestamp>) -> String {
 
 /// A queued run that a pause holds.
 pub(crate) fn held_by_pause(by: &str, until: Option<Timestamp>, note: &str) -> String {
-    format!("Held: paused by {by} {} ({note}).", pause_until(until))
+    format!("Held: {}.", paused_by(by, &pause_until(until), note))
+}
+
+fn paused_by(by: &str, until: &str, note: &str) -> String {
+    format!("paused by {by} {until} ({note})")
 }
 
 /// A queued run due later, with no reason stored.

@@ -12,10 +12,11 @@ use super::Route;
 use crate::conditions::SameInput;
 use crate::pipeline::FactTest;
 use crate::registry::RegisteredTask;
-use crate::rpc::types::SkippedBecause;
+use crate::rpc::types::{ActivePause, SkippedBecause};
 use crate::starting::turn_key;
 use crate::store::history;
-use crate::task::Turn;
+use crate::task::{Queue, Turn};
+use crate::views;
 
 /// What the history holds, for the tasks and dates of a plan.
 #[derive(Debug, Default)]
@@ -31,6 +32,8 @@ pub(crate) struct Facts {
     /// The backfill's tasks that need no run for a date, for a backfill of what is missing: their latest run
     /// for it does not leave it not done. Whether one succeeded, or they only had nothing to do.
     pub(crate) settled: HashMap<(&'static str, Date), Settled>,
+    /// The tasks whose runs a pause holds now, for a preview.
+    pub(crate) paused: HashMap<&'static str, ActivePause>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +90,8 @@ impl InputKey {
 /// Which [`Facts`] a plan needs.
 #[derive(Debug, Default)]
 pub(crate) struct Wanted {
+    /// Every task, with its queue.
+    pub(crate) tasks: Vec<(&'static str, Queue)>,
     /// The tasks whose successes and unfinished runs count, for every date.
     pub(crate) on_dates: Vec<&'static str>,
     pub(crate) within: Vec<(&'static str, Duration)>,
@@ -103,6 +108,7 @@ impl Wanted {
         let mut wanted = Wanted::default();
         for member in &route.members {
             let task = member.task;
+            add(&mut wanted.tasks, (task.spec.name, task.spec.limits.queue));
             if member.runs_first(route) || member.link.is_some_and(|link| link.when_changed.is_some()) {
                 add(&mut wanted.on_dates, task.spec.name);
             }
@@ -139,6 +145,12 @@ impl Wanted {
             }
         }
         Ok(wanted)
+    }
+
+    /// Reads the facts for these dates, and which tasks are paused.
+    pub(crate) async fn read_for_preview(&self, pool: &PgPool, dates: &[Date]) -> sqlx::Result<Facts> {
+        let (facts, paused) = tokio::try_join!(self.read(pool, dates), views::paused_tasks(pool, &self.tasks))?;
+        Ok(Facts { paused, ..facts })
     }
 
     /// Reads the facts for these dates.
@@ -184,4 +196,29 @@ fn add<T: PartialEq>(list: &mut Vec<T>, item: T) {
     if !list.contains(&item) {
         list.push(item);
     }
+}
+
+/// Of these tasks, those this pause of the simulator holds, as [`views::paused_tasks`] finds them.
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn held_by(
+    pause: &crate::testing::Pause,
+    tasks: &[(&'static str, Queue)],
+) -> HashMap<&'static str, ActivePause> {
+    use crate::rpc::types::{PauseKind, PauseView};
+    use crate::testing::Pause;
+
+    let (kind, name) = match pause {
+        Pause::Task(name) => (PauseKind::Task, name.as_str()),
+        Pause::Queue(name) => (PauseKind::Queue, name.as_str()),
+        Pause::All => (PauseKind::All, PauseKind::EVERYTHING),
+        Pause::Schedule(_) => return HashMap::new(),
+    };
+    let holds = |task: &str, queue: Queue| match kind {
+        PauseKind::Task => task == name,
+        PauseKind::Queue => queue.name() == name,
+        _ => true,
+    };
+    let pause = PauseView { paused_by: "ops".to_owned(), note: "disk full".to_owned(), ..PauseView::default() };
+    let held = tasks.iter().filter(|(task, queue)| holds(task, *queue));
+    held.map(|(task, _)| (*task, ActivePause { kind, name: name.to_owned(), pause: pause.clone() })).collect()
 }

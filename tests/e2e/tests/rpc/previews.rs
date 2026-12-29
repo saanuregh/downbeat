@@ -98,6 +98,15 @@ async fn a_start_preview_says_what_becomes_of_every_task_that_follows() {
         "{recent:?}"
     );
 
+    database.hold("starts_two_waiters").await;
+    let paused = start().preview().await.unwrap().effects;
+    let held = "Would be held: it is paused by test until resumed (held); its run expires if held for 1d.";
+    assert!(paused.contains(&held.to_owned()), "{paused:?}");
+    let follow = ["first_chained_waiter", "second_chained_waiter"];
+    assert_eq!(paused[paused.len() - 2..], follow.map(|task| format!("{task} may run: follows starts_two_waiters.")));
+    assert!(start().ignore_conditions().preview().await.unwrap().effects.contains(&held.to_owned()), "not a condition");
+    database.release().await;
+
     let late = rpc.start("leads_to_a_deadline", &()).for_date(day).preview().await.unwrap().effects;
     let expires = "follows_with_a_deadline would expire: its latest start was 2026-01-05 00:00 (by_its_midnight); it \
                    alerts.";

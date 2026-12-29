@@ -10,7 +10,7 @@ use super::answers::{Answer, Answers, choice_field, lacks_field, previewed};
 use super::explained;
 use crate::backfill::choices::{Choices, can_run_first};
 use crate::backfill::plan::{Plan, PlanRow};
-use crate::chain_plan::Verdict;
+use crate::chain_plan::{DependsOn, Verdict};
 use crate::console::Page;
 use crate::console::components::{data_table, heading, whole_dates};
 use crate::console::forms::Fields;
@@ -334,6 +334,8 @@ fn table_why(row: &PlanRow, verdict: &Verdict) -> Html {
 fn verdict_badge(verdict: &Verdict, count: usize) -> Html {
     let (tone, word) = match verdict {
         Verdict::Runs => ("ok", "run"),
+        Verdict::May(DependsOn::Paused { made: true, .. }) => ("wait", "held"),
+        Verdict::May(DependsOn::Paused { .. }) => ("wait", "may be held"),
         Verdict::May(_) => ("wait", "may run"),
         Verdict::Skipped(_) => ("skip", "skipped"),
         Verdict::Expires(_) => ("bad", "expired"),

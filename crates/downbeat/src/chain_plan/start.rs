@@ -10,7 +10,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::facts::{Facts, Wanted};
-use super::{Member, NotAnswered, OnDate, Route, Verdict, off_thread};
+use super::{DependsOn, Member, NotAnswered, OnDate, Route, Verdict, off_thread};
 use crate::dates::LatestStart;
 use crate::registry::Registry;
 use crate::rpc::types::StartRequest;
@@ -33,7 +33,7 @@ pub(crate) struct StartRow {
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     pub(crate) depth: usize,
     pub(crate) verdict: Verdict,
-    /// For a run that would wait for a task or expire.
+    /// For a run that would wait for a task, be held by a pause, or expire.
     pub(crate) expiry: Option<Expiry>,
 }
 
@@ -67,10 +67,9 @@ impl StartOf {
         let mut rows = Vec::new();
         for (index, member) in route.members.iter().enumerate() {
             let Some(verdict) = on_date.verdict(index)? else { continue };
-            let expiry = match verdict {
-                Verdict::Waits(..) | Verdict::Expires(_) => Some(self.expiry(&on_date, member, due)?),
-                _ => None,
-            };
+            let held = matches!(verdict.depends_on(), Some(DependsOn::Paused { .. }));
+            let expires = held || matches!(verdict, Verdict::Waits(..) | Verdict::Expires(_));
+            let expiry = if expires { Some(self.expiry(&on_date, member, due)?) } else { None };
             rows.push(StartRow { task: member.task.spec.name, depth: member.depth, verdict, expiry });
         }
         Ok(rows)
@@ -102,7 +101,7 @@ impl StartOf {
     pub(crate) async fn plan(self, pool: &PgPool, date: Date, due: Timestamp) -> Result<Vec<StartRow>, NotAnswered> {
         let asked = self.clone();
         let wanted = off_thread(move || Wanted::of(&asked.route()?, false)).await?;
-        let facts = wanted.read(pool, &[date]).await?;
+        let facts = wanted.read_for_preview(pool, &[date]).await?;
         off_thread(move || self.rows(&facts, date, due)).await
     }
 }

@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::backfills::refuse as refuse_backfill;
 use super::start::Asked;
 use super::{Error, Operations};
+use crate::chain_plan::Verdict;
 use crate::chain_plan::start::{StartOf, StartRow};
-use crate::chain_plan::{DependsOn, Verdict};
 use crate::conditions::History as _;
 use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::Preview;
@@ -38,7 +38,7 @@ pub(crate) struct StartPlan {
     pub(crate) dry_run: bool,
     /// What no row says: where the input comes from, a pause, a day that is off.
     pub(crate) notes: Vec<String>,
-    /// What the date and the conditions of the started task do to its run.
+    /// What a pause, the date and the conditions of the started task do to its run.
     pub(crate) own: Vec<String>,
     pub(crate) run: RunMade,
     /// The started task's row, then one for each task that follows it.
@@ -119,15 +119,15 @@ pub(super) async fn preview(ops: &Operations, asked: Asked<'_>) -> Result<StartP
         let unmet = unmet_skip_conditions(ops, found, &request, date).await?;
         match &rows[0].verdict {
             Verdict::Fails(error) => own.push(reasons::would_fail(error)),
-            // A need that is missing now may be met by the time it is asked, and one that is met may not.
-            Verdict::May(depends_on) | Verdict::MayBeBlocked(depends_on, _) | Verdict::Waits(Some(depends_on), _) => {
+            // A need that is missing now may be met by the time it is asked.
+            Verdict::May(_) | Verdict::MayBeBlocked(..) | Verdict::Waits(Some(_), _) => {
                 own.extend(unmet.iter().map(|reason| format!("May be skipped: {reason}.")));
-                if matches!(depends_on, DependsOn::Lately(..)) {
-                    own.push(reasons::may_run(depends_on));
-                }
             }
             _ => own.extend(unmet.iter().map(|reason| format!("Would be skipped: {reason}."))),
         }
+    }
+    own.extend(reasons::own_run_depends_on(&rows[0], date, &registry.zone));
+    if !ignore {
         own.extend(would_wait(ops, found, &request.input, date, timeout, due).await?);
     }
     let false_conditions = if ignore { false_conditions(ops, found, &request, date).await? } else { Vec::new() };
