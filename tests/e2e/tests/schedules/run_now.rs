@@ -9,7 +9,7 @@ use downbeat::rpc::types::{
     Started,
 };
 use downbeat::rpc::{Code, Previewable, methods};
-use downbeat_e2e::ScheduleGroup;
+use downbeat_e2e::{ScheduleGroup, Text};
 use jiff::civil::Date;
 use serde_json::json;
 use support::rpc::{Rpc, input, local_rpc_in, refusal, refusal_message, run_now_call};
@@ -40,28 +40,32 @@ async fn for_date(database: &Database, run: uuid::Uuid) -> Option<Date> {
     day.map(jiff_sqlx::Date::to_jiff)
 }
 
+/// For a task that has every date. One that does not have today's runs for its latest date, below.
 #[tokio::test]
 async fn a_schedule_runs_now_for_today() {
     let database = Database::fresh().await;
     let rpc = local_rpc_in(&database, ScheduleGroup::Rules).await;
 
     let before = utc_today();
-    let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
+    let run = rpc.run_now("ticks_at_midnight", StartRequest::default()).await.run_id();
     let after = utc_today();
 
     let view = rpc.call(methods::RunsGet { id: run }).await;
-    assert_eq!(view.task, "fails_on_its_day");
+    assert_eq!(view.task, "ticks_at_midnight");
     // Today's date, which may have changed during the call at midnight.
     let date = for_date(&database, run).await;
     assert!([Some(before), Some(after)].contains(&date), "{date:?}");
-    assert_eq!(view.schedule.as_deref(), Some("fails_on_its_day"));
+    assert_eq!(view.schedule.as_deref(), Some("ticks_at_midnight"));
     assert_eq!(view.started_by.as_str(), "client");
     let audit: Page<AuditEntry> = rpc.call(methods::AuditList { page: PageRequest::new() }).await;
     let entry = audit.items.iter().find(|entry| entry.run_id == Some(run)).expect("the start is audited");
-    assert_eq!(entry.schedule.as_deref(), Some("fails_on_its_day"));
+    assert_eq!(entry.schedule.as_deref(), Some("ticks_at_midnight"));
 
     let other_day = downbeat::date!("2030-01-31");
-    let typed = rpc.start_task_with("fails_on_its_day", input(()).for_date(other_day)).await.run_id();
+    let typed = rpc
+        .start_task_with("ticks_at_midnight", input(Text { text: "typed".into() }).for_date(other_day))
+        .await
+        .run_id();
     assert_eq!(rpc.call(methods::RunsGet { id: typed }).await.schedule, None, "a task start names no schedule");
 }
 
@@ -168,17 +172,17 @@ async fn the_preview_shows_the_date_and_a_day_off() {
     let today = utc_today();
     let tomorrow = today.tomorrow().unwrap();
     for date in [today, tomorrow] {
-        let off = OverrideRequest::new(["fails_on_its_day"], date, "a holiday");
+        let off = OverrideRequest::new(["ticks_at_midnight"], date, "a holiday");
         let _: Done = rpc.call(methods::OverridesAdd { request: off }).await;
     }
 
-    let preview = preview_run_now(&rpc, "fails_on_its_day").await;
+    let preview = preview_run_now(&rpc, "ticks_at_midnight").await;
 
     let effects = preview.effects.join("\n");
-    let date = |date| format!("Would run fails_on_its_day for {date}.");
+    let date = |date| format!("Would run ticks_at_midnight for {date}.");
     assert!(effects.contains(&date(today)) || effects.contains(&date(tomorrow)), "{effects}");
     assert!(effects.contains("Today is off for this schedule: a holiday"), "{effects}");
-    let runs = rpc.call(methods::RunsList(RunsQuery::default().task("fails_on_its_day"))).await;
+    let runs = rpc.call(methods::RunsList(RunsQuery::default().task("ticks_at_midnight"))).await;
     assert!(runs.items.is_empty(), "a preview starts nothing");
 }
 

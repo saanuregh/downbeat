@@ -103,12 +103,12 @@ async fn the_calendar_defaults_to_today_in_the_definitions_zone() {
 async fn run_now_takes_the_date_in_the_schedules_zone() {
     let zone = zone_off_utcs_date();
     let database = Database::fresh().await;
-    // `fails_on_its_day` is dated, for its occurrence's date, and has no zone of its own, so it is
-    // in the definition's; it fires only in `rules`, and without a worker the run stays queued.
+    // `ticks_at_midnight` has every date, so today is one, and no zone of its own, so it is in the
+    // definition's; it fires only in `rules`, and without a worker the run stays queued.
     let rpc = in_zone(&database, ScheduleGroup::Rules, zone).await;
     for _ in 0..2 {
         let today = local_today(&database, zone).await;
-        let run = rpc.run_now("fails_on_its_day", StartRequest::default()).await.run_id();
+        let run = rpc.run_now("ticks_at_midnight", StartRequest::default()).await.run_id();
         if local_today(&database, zone).await != today {
             continue;
         }
