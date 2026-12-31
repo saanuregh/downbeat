@@ -12,9 +12,10 @@ use crate::backfill::choices::{Choices, can_run_first};
 use crate::backfill::plan::{Plan, PlanRow};
 use crate::chain_plan::{DependsOn, Verdict};
 use crate::console::Page;
-use crate::console::components::{data_table, heading, whole_dates};
+use crate::console::components::{data_table, whole_dates};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Tone, back_button, carried, confirm_button};
+use crate::console::page_header::{Header, SectionHead};
 use crate::pipeline::FactTest;
 use crate::reasons::{self, task_names};
 use crate::registry::RegisteredTask;
@@ -61,7 +62,8 @@ impl Preview<'_> {
         } else {
             dates
         };
-        let starts_with = if self.name == task { String::new() } else { format!(" · starts with {task}") };
+        let starts_with = (self.name != task).then(|| format!("starts with {task}"));
+        let facts = [format!("{from} to {to}"), dates].into_iter().chain(starts_with);
         let questions = self.questions();
         let answered = questions.iter().all(Question::is_answered);
         let controls: Vec<Control> = (0..plan.rows.len()).map(|at| self.control(at, &questions)).collect();
@@ -72,7 +74,7 @@ impl Preview<'_> {
                 || plan.rows.iter().zip(&controls).any(|(row, control)| row.task == task && *control == Control::Choose)
         };
         html! {
-            (heading(page.clock(), &format!("Backfill {}?", self.name), Some(&format!("{from} to {to} · {dates}{starts_with}"))))
+            (Header::new(format!("Backfill {}?", self.name)).facts(facts))
             form method="post" action=(page.address()) data-test="confirm-form" {
                 (carried(page, fields, Answers::is_field))
                 @if plan.dates == 0 {
@@ -95,7 +97,7 @@ impl Preview<'_> {
                     @if answered && let Some(not_finished) = reasons::would_not_finish(plan, *continue_on_failure) {
                         p.message.bad data-test="stops" { (whole_dates(&not_finished)) }
                     }
-                    h2 { "What would run" span.aside { " · on each date, if every run succeeds" } }
+                    (SectionHead::new("What would run").fact("on each date, if every run succeeds"))
                     (self.table(&controls, chooses))
                 }
                 div.actions {

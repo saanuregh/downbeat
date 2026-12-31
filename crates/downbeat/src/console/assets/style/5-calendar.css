@@ -1,83 +1,4 @@
-/* The calendar: the way between days, the row above the board, and the board of schedules. */
-
-.day-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--space-3) var(--space-5);
-  margin-bottom: var(--space-3);
-}
-
-.day-head .sub,
-.day-head .actions,
-.bar .actions,
-.bar .filters {
-  margin: 0;
-}
-
-/* What to find and show, and the button for what is ticked: in reach however far down the board. */
-.bar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-4);
-  padding: var(--space-3) 0;
-  background: var(--bg);
-}
-
-.bar .filters {
-  gap: var(--space-2);
-}
-
-.bar input[type="search"] {
-  width: 240px;
-}
-
-.bar > .actions {
-  margin-left: auto;
-}
-
-.states {
-  display: flex;
-  gap: 2px;
-}
-
-.states a {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--control);
-  padding: 0 10px;
-  font-size: 13px;
-  color: var(--text-2);
-  border-radius: var(--radius);
-  white-space: nowrap;
-}
-
-.states a:hover {
-  background: var(--raised);
-  text-decoration: none;
-}
-
-.states a[aria-current] {
-  color: var(--text);
-  font-weight: 500;
-  background: var(--raised);
-}
-
-.states .n {
-  color: var(--muted);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-
-.states a.bad .n {
-  color: var(--bad-text);
-}
+/* The calendar's board of schedules. */
 
 /* The board: a card of pipelines, each a line that opens onto a table of its schedules. Its columns
    are the same widths everywhere, so they line up from one pipeline to the next. */
@@ -258,14 +179,9 @@
   padding-left: calc(var(--tick) + var(--space-3));
 }
 
-/* The keyboard moves to a row below the bar, not under it. */
-.board tr {
-  scroll-margin-top: calc(var(--control) + 2 * var(--space-3));
-}
-
 /* Each row draws the line above it, so a hidden one leaves no line behind. */
 .board td {
-  height: 32px;
+  height: 33px;
   padding: 0 var(--space-3);
   border: 0;
   border-top: 1px solid var(--line);
@@ -282,7 +198,6 @@
 
 .board td.when,
 .board td.now {
-  font-size: 13px;
   white-space: nowrap;
 }
 
@@ -317,6 +232,15 @@
 
 .board .became:empty {
   display: none;
+}
+
+/* What stands on one line is 8px apart, with the spaces between; two counts 12px, as in a header. */
+.board summary .badge {
+  margin-right: var(--space-1);
+}
+
+.board .became > * + .muted {
+  margin-left: var(--space-1);
 }
 
 .board .cell > .tag,
@@ -392,33 +316,8 @@
   }
 }
 
-/* The bar may take two lines here. */
-@media (max-width: 1080px) {
-  .board tr {
-    scroll-margin-top: calc(2 * var(--control) + var(--space-2) + 2 * var(--space-3));
-  }
-}
-
 /* On a narrow screen a row takes two lines: the name, then its times and what it became. */
 @media (max-width: 900px) {
-  .bar {
-    position: static;
-  }
-
-  .board tr {
-    scroll-margin-top: 0;
-  }
-
-  .bar .filters {
-    flex: 1 0 100%;
-    flex-wrap: nowrap;
-  }
-
-  .bar input[type="search"] {
-    flex: 1;
-    width: 0;
-  }
-
   .board-head,
   .board .pipeline > details:not(.none) > summary {
     grid-template-columns: var(--tick) minmax(0, 1fr);

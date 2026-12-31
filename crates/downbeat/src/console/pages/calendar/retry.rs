@@ -28,13 +28,13 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
     let page = ctx.section(Section::Calendar);
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
-    let subtitle = match about(&page, run, &fields).await {
+    let facts = match about(&page, run, &fields).await {
         // One that is gone is refused as the retry refuses it, so the board comes back with its ticks.
-        Err(Error::NotFound(_)) => None,
+        Err(Error::NotFound(_)) => Vec::new(),
         found => found.map_err(|error| page.err(error))?,
     };
     let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
-    let action = retry_action(&title, subtitle.as_deref());
+    let action = retry_action(&title, &facts);
     let again = move |mode| async move { runs::retry(ops, &actor, mode, run).await };
     let view = View::posted(&fields);
     let date = fields.get(DATE_FIELD).and_then(parse_date).unwrap_or_else(|| today(&page));
@@ -70,7 +70,7 @@ pub(super) fn listed_button(
             input type="hidden" name=(DATE_FIELD) value=(date.to_string());
             input type="hidden" name=(SCHEDULE_FIELD) value=(schedule);
             @if let Some(cursor) = cursor { input type="hidden" name=(CURSOR) value=(cursor); }
-            (view.hidden(""))
+            (view.hidden())
             button data-test="retry" { "Retry…" }
         }
     }

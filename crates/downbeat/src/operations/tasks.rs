@@ -17,8 +17,13 @@ use crate::views;
 
 pub(crate) async fn tasks(ops: &Operations) -> Result<Vec<TaskView>, Error> {
     let tasks: Vec<&RegisteredTask> = ops.registry.tasks.values().collect();
+    views_of(ops, &tasks).await
+}
+
+/// The views of these tasks alone, in their order, without their recent dates.
+pub(crate) async fn views_of(ops: &Operations, tasks: &[&RegisteredTask]) -> Result<Vec<TaskView>, Error> {
     let now = crate::store::database_now(&ops.pool).await?;
-    task_views(ops, &tasks, now).await
+    task_views(ops, tasks, now).await
 }
 
 pub(crate) async fn task(ops: &Operations, name: &str) -> Result<TaskView, Error> {
@@ -36,8 +41,7 @@ pub(crate) async fn task(ops: &Operations, name: &str) -> Result<TaskView, Error
 #[cfg(feature = "console")]
 pub(crate) async fn task_summary(ops: &Operations, name: &str) -> Result<TaskView, Error> {
     let task = super::task(&ops.registry, name)?;
-    let now = crate::store::database_now(&ops.pool).await?;
-    Ok(task_views(ops, &[task], now).await?.remove(0))
+    Ok(views_of(ops, &[task]).await?.remove(0))
 }
 
 /// How many dates the single-task view shows, ending at the task's default date.

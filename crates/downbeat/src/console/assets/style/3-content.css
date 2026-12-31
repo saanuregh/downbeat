@@ -1,5 +1,4 @@
-/* What pages show: boxes, tables, statuses, facts, stats, the status card, detail pages,
-   panels and messages. */
+/* What pages show: boxes, tables, statuses, facts, stats, detail pages, panels and messages. */
 
 /* Program output and big inputs scroll inside a box of at most about 24 lines, instead of
    widening the page. */
@@ -12,14 +11,6 @@ pre {
   overflow: auto;
   max-height: 24rem;
   line-height: 20px;
-}
-
-/* A reason cut to one line; the task's and run's pages show it whole. */
-.one-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 36ch;
 }
 
 /* The look of a card: tables, facts, side lists, stats, panels and the calendar's board. */
@@ -51,14 +42,12 @@ table {
 th,
 td {
   text-align: left;
-  padding: 10px var(--space-3);
+  padding: 6px var(--space-3);
   border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
 
 th {
-  padding-top: var(--space-2);
-  padding-bottom: var(--space-2);
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
@@ -112,11 +101,34 @@ td.name {
   max-width: 28ch;
 }
 
-/* A list's lead cell on one line: the name, its flags, then as much of the summary as fits. */
-td:has(> .lead) {
+/* A long list has one line a row: this cell takes the room that is left, and what it has no room for is cut
+   short. In a narrow window the lesser columns go, which the row's own page has. */
+tr:has(> .rest) > td {
+  white-space: nowrap;
+}
+
+tr:has(> .rest) > td.name {
+  max-width: none;
+}
+
+tr:has(> .rest) wbr {
+  display: none;
+}
+
+td.rest {
   width: 100%;
   max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
+@media (max-width: 1240px) {
+  :is(th, td).wide {
+    display: none;
+  }
+}
+
+/* A row's name, its flags, then as much of the summary as fits. */
 
 td .lead {
   display: flex;
@@ -124,10 +136,12 @@ td .lead {
   gap: var(--space-2);
 }
 
-/* The name gives way only once the summary is gone, then breaks after its underscores. */
+/* The name gives way only once the summary is gone. */
 td .lead > a {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 td .lead > .tag {
@@ -142,9 +156,12 @@ td .lead .summary {
   white-space: nowrap;
 }
 
-/* A link on from a table, such as "All runs of …", sits just under it. */
+/* The links on from a table, such as "All runs of …", sit just under it. */
 .table-wrap + p,
 .empty + p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
   margin-top: var(--space-2);
 }
 
@@ -153,7 +170,7 @@ td .lead .summary {
    cancelled and expired. */
 .badge {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   color: var(--text-2);
   white-space: nowrap;
@@ -162,10 +179,20 @@ td .lead .summary {
 .badge::before {
   content: "";
   flex: none;
+  align-self: center;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--tone);
+}
+
+/* On a row a status stands 8px from what follows it, with the space between them. */
+td .badge {
+  margin-right: var(--space-1);
+}
+
+td .badge + .badge {
+  margin-left: var(--space-1);
 }
 
 .badge.ok { --tone: var(--ok); }
@@ -178,6 +205,8 @@ td .lead .summary {
 .badge.skip,
 .badge.neutral { --tone: var(--skip); }
 .badge.neutral::before { height: 3px; border-radius: 1px; }
+/* A count of nothing. */
+.badge.zero { --tone: var(--line-strong); color: var(--muted); }
 
 /* A flag on a row, such as "paused", "off", "slow" or "overdue": quiet text in a thin outline. */
 .tag {
@@ -281,53 +310,6 @@ td .lead .summary {
 
 .stat.alert .v a.count {
   color: var(--bad-text);
-}
-
-/* The status block: the status, the reason and the buttons, read as part of the page's heading
-   and set off from the rest by a line under it. No box: the status mark carries the colour. */
-.status-card {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3) var(--space-5);
-  align-items: flex-start;
-  justify-content: space-between;
-  padding-bottom: var(--space-5);
-  margin-bottom: var(--space-5);
-  border-bottom: 1px solid var(--line);
-}
-
-.status-card .badge {
-  font-weight: 500;
-}
-
-.status-card .badge:not(.bad) {
-  color: var(--text);
-}
-
-.status-card .reason {
-  flex: 1 1 320px;
-  min-width: 0;
-}
-
-.status-card .reason p {
-  margin: var(--space-2) 0 0;
-  font-size: 16px;
-  line-height: 24px;
-  overflow-wrap: anywhere;
-}
-
-.status-card .reason p.muted {
-  font-size: 14px;
-  line-height: 20px;
-}
-
-.status-card .reason .label {
-  color: var(--muted);
-  margin-right: var(--space-2);
-}
-
-.status-card .actions {
-  margin: 0;
 }
 
 /* A detail page: the main column, and its facts in a side column on wide screens. */
@@ -486,6 +468,10 @@ td .lead .summary {
 
   .table-wrap td.text {
     white-space: normal;
+    min-width: 16rem;
+  }
+
+  .table-wrap td.rest {
     min-width: 16rem;
   }
 }

@@ -45,7 +45,7 @@ impl Refresh {
 
     fn label(self) -> &'static str {
         match self {
-            Refresh::Off => "Off",
+            Refresh::Off => "off",
             Refresh::TenSeconds => "10 sec",
             Refresh::OneMinute => "1 min",
             Refresh::FiveMinutes => "5 min",
@@ -53,19 +53,22 @@ impl Refresh {
         }
     }
 
-    /// The sidebar's control, and the line in which `live.js` says when the page is from, in `zone`,
-    /// or why it stands still.
+    /// The sidebar's control, the line in which `live.js` says when the page is from or why it stands still,
+    /// and the zone every time of the console is in.
     pub(super) fn control(self, zone: &IanaZone) -> Html {
         html! {
             div.refresh {
-                label for="auto-refresh" { "Auto refresh" }
-                // Without `autocomplete`, some browsers show an earlier choice again on a reload.
-                select id="auto-refresh" autocomplete="off" data-refresh=(COOKIE) data-zone=(zone.name()) data-test="auto-refresh" {
-                    @for choice in Refresh::ALL {
-                        option value=(choice.seconds()) selected[choice == self] { (choice.label()) }
+                label.field.alone {
+                    span { "Auto refresh" }
+                    // Without `autocomplete`, some browsers show an earlier choice again on a reload.
+                    select id="auto-refresh" autocomplete="off" data-refresh=(COOKIE) data-zone=(zone.name()) data-test="auto-refresh" {
+                        @for choice in Refresh::ALL {
+                            option value=(choice.seconds()) selected[choice == self] { (choice.label()) }
+                        }
                     }
                 }
                 div.said data-refresh-said {}
+                div.zone data-test="zone" { "Times in " (zone.name()) }
             }
         }
     }

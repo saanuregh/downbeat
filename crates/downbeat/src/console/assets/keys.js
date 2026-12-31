@@ -123,7 +123,7 @@
     const searches = [];
     if (text) {
       searches.push({ label: `Find tasks matching “${text}”`, href: `/tasks?find=${encodeURIComponent(text)}`, kind: "Search" });
-      // The runs list filters on the exact name, so only a task's own name gets this.
+      // A link to a task's runs names it whole, so only a task's own name gets this.
       const task = named.find((item) => item.kind === "Task" && item.label.toLowerCase() === text.toLowerCase());
       if (task) {
         searches.push({ label: `Runs of ${task.label}`, href: `/runs?task=${encodeURIComponent(task.label)}`, kind: "Search" });
@@ -254,7 +254,8 @@
     }
     // Those ticked before that have no row now are posted too.
     const count = document.querySelectorAll("td.tick input:checked, .choices input:checked").length;
-    for (const said of document.querySelectorAll("[data-ticked]")) said.textContent = count ? `${count} ticked` : "";
+    for (const said of document.querySelectorAll("[data-ticked]")) said.textContent = count ? ` ${count}` : "";
+    for (const said of document.querySelectorAll("[data-ticked-said]")) said.textContent = count ? `${count} ticked` : "";
   }
 
   document.addEventListener("change", (event) => {
@@ -313,7 +314,7 @@
         break;
       case "f": {
         const filter = document.querySelector(
-          "main form.filters :is(input:not([type=hidden]), select), main input[type=search]",
+          "main form.filters :is(input:not([type=hidden]), select)",
         );
         if (filter) {
           event.preventDefault();

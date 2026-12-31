@@ -26,7 +26,8 @@ use maud::{Html, html};
 
 use super::Fields;
 use crate::console::Page;
-use crate::console::components::{csrf_field, failure, heading};
+use crate::console::components::{csrf_field, failure};
+use crate::console::page_header::Header;
 use crate::console::session::CSRF_FIELD;
 use crate::operations::{Acted, Error, Mode};
 use crate::rpc::types::Preview;
@@ -43,8 +44,8 @@ pub(crate) const NOTE_FIELD: &str = "note";
 pub(crate) struct Action<'a> {
     /// The page's heading, a question such as "Cancel run 3f2a91c0?".
     pub(crate) title: &'a str,
-    /// A line under the heading, such as the run's task and date.
-    pub(crate) subtitle: Option<&'a str>,
+    /// What it is about, such as the run's task and date.
+    pub(crate) facts: &'a [String],
     /// The confirm button's label, such as "Cancel the run".
     pub(crate) confirm: &'a str,
     pub(crate) tone: Tone,
@@ -252,7 +253,7 @@ fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &
         }
     };
     let body = html! {
-        (heading(page.clock(), action.title, action.subtitle))
+        (Header::new(action.title).facts(action.facts))
         @match shown {
             Shown::Preview { effects, false_conditions } => {
                 div.panel data-test="preview" {

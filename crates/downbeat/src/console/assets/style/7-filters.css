@@ -1,0 +1,452 @@
+/* The filters above a list (`filters.rs`): one bar of joined controls, each with its label inside in grey, and
+   the list's own button at the right. Not set, a value is as grey as its label; set, it is dark. */
+
+/* Controls that work together stand edge to edge and share the line between them. */
+.joined {
+  display: inline-flex;
+  margin: 0;
+  padding-left: 1px;
+}
+
+.joined > :not(.extras),
+.joined > .extras > :not(noscript),
+.joined noscript > * {
+  position: relative;
+  height: var(--control);
+  margin: 0 0 0 -1px;
+  border: 1px solid var(--edge);
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.joined > :first-child,
+.joined > [type="hidden"] + *,
+.joined > .extras:first-child > :first-child,
+.joined > [type="hidden"] + .extras > :first-child {
+  border-top-left-radius: var(--radius);
+  border-bottom-left-radius: var(--radius);
+}
+
+/* The last one that shows has the round end: with script that is never the Apply button. */
+.joined > :last-child:not(.extras),
+.joined > .extras > :last-child:not(noscript),
+.joined :has(+ noscript:last-child),
+.joined > :has(+ .extras > noscript:only-child) {
+  border-top-right-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+}
+
+@media (scripting: none) {
+  .joined noscript {
+    display: contents;
+  }
+
+  .joined :has(+ noscript:last-child),
+  .joined > :has(+ .extras > noscript:only-child) {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .joined noscript:last-child > * {
+    border-top-right-radius: var(--radius);
+    border-bottom-right-radius: var(--radius);
+  }
+}
+
+.joined :is(.field, .button, button, .clear):hover,
+.joined .more > summary:hover,
+.joined .more[open] > summary {
+  background: var(--raised);
+}
+
+.joined :is(.button, button):active {
+  transform: none;
+}
+
+/* A field: its label in grey, then its value. */
+.field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  color: var(--text);
+  font: 500 13px/1 var(--font);
+  transition: background-color 120ms var(--ease);
+}
+
+.field > span {
+  padding-left: var(--space-3);
+  color: var(--muted);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.field :is(input, select) {
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--space-3) 0 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.field.any :is(input, select),
+.field ::placeholder {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Firefox draws a placeholder fainter than its colour. */
+.field ::placeholder {
+  opacity: 1;
+}
+
+.field select {
+  flex: 1;
+  appearance: none;
+  padding-right: 26px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  field-sizing: content;
+}
+
+.field select :is(option, optgroup) {
+  color: var(--text);
+  font-weight: 400;
+}
+
+.field [type="text"] {
+  flex: 1;
+  min-width: 10ch;
+  max-width: 28ch;
+  field-sizing: content;
+}
+
+/* A date is as wide as the browser draws it, and never narrower than this, so From and To are alike. */
+.field:has([type="date"]) {
+  min-width: 160px;
+}
+
+.field [type="date"] {
+  flex: 1;
+  padding-right: 10px;
+}
+
+.field > [type="date"]:first-child {
+  padding-left: var(--space-3);
+}
+
+/* The chevron of what opens a list. */
+.field:has(select)::after,
+.more > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.field:has(select)::after {
+  position: absolute;
+  top: calc(50% - 5px);
+  right: 13px;
+  pointer-events: none;
+}
+
+/* The ring is inside a joined control, where its neighbours cannot cover it. */
+.field:has(:focus-visible),
+.joined :is(.button, button, .clear, .more > summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: calc(var(--radius) - 2px);
+  z-index: 1;
+}
+
+.field :is(input, select):is(:focus, :focus-visible) {
+  outline: 0;
+  box-shadow: none;
+}
+
+.field.find input {
+  width: 100%;
+  padding: 0 var(--space-1) 0 0;
+}
+
+.field.find button {
+  order: -1;
+  flex: none;
+  width: 34px;
+  height: 100%;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+/* A field by itself, as in the sidebar. */
+.field.alone {
+  height: var(--control);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.field.alone:hover {
+  background: var(--raised);
+}
+
+.field.alone:has(:focus-visible) {
+  outline-offset: 1px;
+  border-radius: var(--radius);
+}
+
+/* The bar stays in reach however far down the list. */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) 0;
+  background: var(--bg);
+}
+
+.bar .filters {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  gap: var(--space-2) 0;
+  min-width: 0;
+}
+
+.bar > .actions {
+  margin: 0 0 0 auto;
+}
+
+/* The keyboard moves to a row below the bar, not under it. The bar can have two lines, and three with several
+   rarer filters. */
+.bar ~ * tr {
+  scroll-margin-top: calc(2 * var(--control) + var(--space-2) + 2 * var(--space-3));
+}
+
+.bar:has(.filters:is(.two, .many)) ~ * tr {
+  scroll-margin-top: calc(3 * var(--control) + 2 * var(--space-2) + 2 * var(--space-3));
+}
+
+/* Find and a select of fixed words keep one width each, so that picking moves nothing. Such a select takes
+   less only while a filter from "More" stands beside it in a window too narrow for both. */
+.filters > .field {
+  flex: none;
+}
+
+.field.find {
+  width: 220px;
+}
+
+.filters > .field:has(select) {
+  flex: 100 0 auto;
+  max-width: 184px;
+}
+
+/* The rarer filters that are set, then More and Clear. One such filter stays on the line: it is as wide as its
+   value and takes the room first, and a value too long for the line is cut short. Two go to a second line
+   together when there is no room. Several that a line cannot hold, their selects cut short, wrap. */
+.filters > .extras {
+  display: contents;
+}
+
+.filters > .extras:has(> .field ~ .field) {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: var(--space-2) 0;
+  min-width: 0;
+}
+
+.extras > * {
+  flex: none;
+}
+
+.extras > .field:has(select) {
+  flex: 10000 1 184px;
+  min-width: 184px;
+  max-width: max-content;
+}
+
+.extras:has(> .field ~ .field) > .field:has(select) {
+  flex: 1 1 96px;
+}
+
+/* Three or more have a line of their own, a bar like the first; in a narrow window two do. */
+.filters.many > .extras.extras {
+  display: flex;
+  flex: 1 0 100%;
+}
+
+.filters.many > .extras > :first-child {
+  border-top-left-radius: var(--radius);
+  border-bottom-left-radius: var(--radius);
+}
+
+.filters.many > :nth-last-child(2) {
+  border-top-right-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+}
+
+.filters :is(.clear, .apply) {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  color: var(--text-2);
+  font: 400 13px/1 var(--font);
+}
+
+.filters .clear:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+
+/* The rarer filters that are not set: a list under "More", each the same field at the list's width. */
+.more > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  padding: 0 13px 0 var(--space-3);
+  color: var(--muted);
+  font: 400 13px/1 var(--font);
+  list-style: none;
+  border-radius: inherit;
+}
+
+.more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.more > summary::after {
+  margin-top: -3px;
+}
+
+.more > .panel {
+  position: absolute;
+  top: calc(100% + var(--space-1) + 1px);
+  right: -1px;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 280px;
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--edge);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-float);
+}
+
+.more > .panel .field {
+  width: 100%;
+  height: var(--control);
+}
+
+.more > .panel .field + .field {
+  border-top: 1px solid var(--line);
+}
+
+.more > .panel .field:hover {
+  background: var(--raised);
+}
+
+.more > .panel input {
+  flex: 1;
+  max-width: none;
+}
+
+/* A filter beside a section's title. */
+.section-head .bar {
+  position: static;
+  padding: 0;
+}
+
+.section-head .filters {
+  flex: none;
+}
+
+.section-head .filters > .field:has(select) {
+  width: 184px;
+}
+
+@media (max-width: 1240px) {
+  .field.find {
+    width: 136px;
+  }
+
+  .extras > .field:has(select) {
+    flex-basis: 96px;
+    min-width: 96px;
+  }
+
+  .filters.two > .extras.extras {
+    display: flex;
+    flex: 1 0 100%;
+  }
+
+  .filters.two > .extras > :first-child {
+    border-top-left-radius: var(--radius);
+    border-bottom-left-radius: var(--radius);
+  }
+
+  .filters.two > :nth-last-child(2) {
+    border-top-right-radius: var(--radius);
+    border-bottom-right-radius: var(--radius);
+  }
+}
+
+/* On a narrow screen the bar scrolls away with the page, and wraps as it needs to. */
+@media (max-width: 900px) {
+  .bar {
+    position: relative;
+  }
+
+  /* "More" can be anywhere on its line, so its list opens at the bar's left edge, inside the window. */
+  .joined > .extras > .more {
+    position: static;
+  }
+
+  .more > .panel {
+    top: auto;
+    right: auto;
+    left: 0;
+    margin-top: var(--space-1);
+  }
+
+  .bar ~ * tr,
+  .bar:has(.filters:is(.two, .many)) ~ * tr {
+    scroll-margin-top: 0;
+  }
+
+  .bar .filters {
+    flex-basis: 100%;
+  }
+
+  /* Find has a line of its own, and what follows it is a bar like it. */
+  .filters > .field.find {
+    flex: 1 0 100%;
+    border-radius: var(--radius);
+  }
+
+  .filters > .field.find + .field {
+    border-top-left-radius: var(--radius);
+    border-bottom-left-radius: var(--radius);
+  }
+}

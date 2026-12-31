@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
+use jiff::Timestamp;
 use maud::html;
 
 use super::humanize;
-use super::pause::pause_path;
-use crate::console::components::{Clock, csrf_field, data_table, duration, heading, live, path_segment, with_query};
-use crate::console::{Console, PageCtx, PageResult, Section};
+use super::pause::{pause_path, pause_says, paused_badge};
+use crate::console::components::{Clock, badge, csrf_field, data_table, duration, live, path_segment, with_query};
+use crate::console::page_header::{Header, SectionHead};
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::pauses;
 use crate::operations::{Error, Operations};
-use crate::rpc::types::{PageRequest, PauseKind, PauseView};
+use crate::rpc::types::{PageRequest, PauseKind, PauseView, QueueView, RunStatus};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/queues", get(queues))
@@ -27,60 +29,27 @@ async fn queues(ctx: PageCtx) -> PageResult {
     let (found, everything) = tokio::try_join!(crate::operations::queues::queues(ops), pause_of_everything(ops))
         .map_err(|error| page.err(error))?;
     let clock = page.clock();
-    let everything = everything.map(|pause| everything_paused(&pause, clock));
     let everything_path = pause_path(PauseKind::All, PauseKind::EVERYTHING);
+    let actions = html! {
+        @if everything.is_some() {
+            form.inline method="post" action=(format!("{everything_path}/resume")) {
+                (csrf_field(page.session()))
+                button id="everything-resume" { "Resume everything" }
+            }
+        } @else {
+            a.button href=(everything_path) id="everything-pause" { "Pause everything…" }
+        }
+    };
+    let header = paused_as_everything(Header::new("Queues").actions(actions), everything.as_ref(), clock);
     page.ok(html! {
-        (heading(clock, "Queues", Some("What waits on each queue, and why")))
         (live(page.address(), "queues", html! {
-            div.actions {
-                @if everything.is_some() {
-                    form.inline method="post" action=(format!("{everything_path}/resume")) {
-                        (csrf_field(page.session()))
-                        button id="everything-resume" { "Resume everything" }
-                    }
-                } @else {
-                    a.button href=(everything_path) id="everything-pause" { "Pause everything…" }
-                }
-            }
-            @if let Some(everything) = everything {
-                p.message.paused data-test="paused-everything" { (everything) }
-            }
+            (header)
             @if found.is_empty() {
                 p.empty { "No queues." }
             }
             @for queue in &found {
-                @let runs = with_query("/runs", "queue", Some(&queue.name));
                 div data-test="queue" {
-                    div.section-head {
-                        h2 {
-                            span data-test="name" { (queue.name) }
-                        }
-                        div.actions {
-                            @if queue.paused.is_some() {
-                                form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Queue, &queue.name))) {
-                                    (csrf_field(page.session()))
-                                    button id=(format!("resume-{}", path_segment(&queue.name))) data-test="resume" { "Resume" }
-                                }
-                            } @else {
-                                a.button href=(pause_path(PauseKind::Queue, &queue.name)) id=(format!("pause-{}", path_segment(&queue.name))) data-test="pause" { "Pause…" }
-                            }
-                        }
-                    }
-                    @if let Some(paused) = &queue.paused {
-                        p.message.paused data-test="paused" { (paused_text("This queue is", paused, clock)) }
-                    }
-                    p {
-                        a href=(with_query(&runs, "status", Some("queued"))) id=(format!("queued-{}", path_segment(&queue.name))) {
-                            b data-test="queued" { (queue.queued) } " queued"
-                        }
-                        " · "
-                        a href=(with_query(&runs, "status", Some("running"))) id=(format!("running-{}", path_segment(&queue.name))) {
-                            b data-test="running" { (queue.running) } " running"
-                        }
-                        @if let Some(wait) = queue.longest_wait_seconds {
-                            span.muted { " · longest wait " (duration(wait)) }
-                        }
-                    }
+                    (queue_head(&page, queue))
                     @let counted: i64 = queue.queued_because.values().sum();
                     @if !queue.queued_because.is_empty() {
                         // The server looks into only so many of a long queue's runs.
@@ -93,9 +62,7 @@ async fn queues(ctx: PageCtx) -> PageResult {
                             }
                         }
                     }
-                    @if queue.workers.is_empty() {
-                        p.message.bad { "No running worker serves this queue." }
-                    } @else {
+                    @if !queue.workers.is_empty() {
                         (data_table("workers", queue.workers.len(), "", html! {
                             tr { th { "Worker" } th { "Slots" } th { "Build" } th { "Last seen" } }
                             @for worker in &queue.workers {
@@ -121,13 +88,52 @@ pub(super) async fn pause_of_everything(ops: &Operations) -> Result<Option<Pause
     Ok(first.items.into_iter().find(|item| item.kind == PauseKind::All).map(|item| item.pause))
 }
 
-/// What the queues page, the overview and a task's page say while everything is paused.
-pub(super) fn everything_paused(pause: &PauseView, clock: Clock<'_>) -> String {
-    paused_text("Every task is", pause, clock)
+/// The header with the pause of everything as its first state, when there is one: on the queues page, the
+/// overview and each task's page.
+pub(super) fn paused_as_everything(header: Header, pause: Option<&PauseView>, clock: Clock<'_>) -> Header {
+    match pause {
+        Some(pause) => {
+            let says = html! { "Every task. " (pause_says(pause, clock, Timestamp::now())) };
+            header.state("paused-everything", paused_badge(), says)
+        }
+        None => header,
+    }
 }
 
-/// "This queue is paused until 2026-12-04 18:00:00 by asha@example.com: disk maintenance".
-fn paused_text(what: &str, pause: &PauseView, clock: Clock<'_>) -> String {
-    let until = pause.until.map_or_else(|| "until resumed".to_owned(), |at| format!("until {}", clock.full(at)));
-    format!("{what} paused {until} by {}: {}", pause.paused_by, pause.note)
+/// A queue's name with how much is on it, its pause, and the button that pauses or resumes it.
+fn queue_head(page: &Page, queue: &QueueView) -> SectionHead {
+    let name = path_segment(&queue.name);
+    let runs = with_query("/runs", "queue", Some(&queue.name));
+    let count = |count: i64, status: RunStatus| {
+        let word = status.as_str();
+        html! {
+            a href=(with_query(&runs, "status", Some(word))) id=(format!("{word}-{name}")) {
+                span data-test=(word) { (count) } " " (word)
+            }
+        }
+    };
+    let actions = html! {
+        @if queue.paused.is_some() {
+            form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Queue, &queue.name))) {
+                (csrf_field(page.session()))
+                button id=(format!("resume-{name}")) data-test="resume" { "Resume" }
+            }
+        } @else {
+            a.button href=(pause_path(PauseKind::Queue, &queue.name)) id=(format!("pause-{name}")) data-test="pause" { "Pause…" }
+        }
+    };
+    let mut head = SectionHead::new(html! { span data-test="name" { (queue.name) } })
+        .fact(count(queue.queued, RunStatus::Queued))
+        .fact(count(queue.running, RunStatus::Running))
+        .actions(actions);
+    if let Some(wait) = queue.longest_wait_seconds {
+        head = head.fact(format!("longest wait {}", duration(wait)));
+    }
+    if let Some(pause) = &queue.paused {
+        head = head.state("paused", paused_badge(), pause_says(pause, page.clock(), Timestamp::now()));
+    }
+    if queue.workers.is_empty() {
+        head = head.state("no-worker", badge("bad", "no worker"), "No running worker serves this queue.");
+    }
+    head
 }

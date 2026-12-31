@@ -28,7 +28,7 @@ async fn a_run_leads_to_starting_what_the_tasks_after_it_wait_for_and_they_go_on
             .unwrap();
     let start = "/tasks/awaited_by_a_waiter/start?for_date=2026-01-05";
     let page = console.page(&format!("/runs/{root}")).await;
-    assert_eq!(page.text("follows-counts").as_deref(), Some("· 2 queued"));
+    assert_eq!(page.text("follows-counts").as_deref(), Some("2 queued"));
     let rows = page.texts("follows-row");
     assert!(rows[0].contains("first_chained_waiter") && rows[0].contains("and expires at"), "{rows:?}");
     assert_eq!(hrefs(&page, "start-awaited"), [start, start]);
@@ -62,7 +62,7 @@ async fn a_run_leads_to_starting_what_the_tasks_after_it_wait_for_and_they_go_on
     assert_eq!(finished(pool, awaited, SOON).await.status, "succeeded");
     eventually(pool, "SELECT count(*) = 4 FROM downbeat.run WHERE status = 'succeeded'", SOON).await;
     let page = console.page(&format!("/runs/{root}")).await;
-    assert_eq!(page.text("follows-counts").as_deref(), Some("· 2 succeeded"));
+    assert_eq!(page.text("follows-counts").as_deref(), Some("2 succeeded"));
     assert!(page.text("under-way").is_none() && page.text("start-awaited").is_none());
 }
 
@@ -74,7 +74,7 @@ async fn tasks_that_will_not_run_say_so_however_far_down_they_are() {
     let id: Uuid = sqlx::query_scalar("SELECT run_id FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
     assert_eq!(finished(&database.pool, id, SOON).await.status, "succeeded");
     let page = console.page(&format!("/runs/{id}")).await;
-    assert_eq!(page.text("follows-counts").as_deref(), Some("· 3 not run"));
+    assert_eq!(page.text("follows-counts").as_deref(), Some("3 not run"));
     let rows = page.texts("follows-row").join("\n");
     let alone = "Did not run: rehearsal_parent was started without the tasks that follow it.";
     assert_eq!(rows.matches(alone).count(), 2, "{rows}");

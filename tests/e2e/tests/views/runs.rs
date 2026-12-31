@@ -9,6 +9,7 @@ use downbeat::rpc::methods;
 use downbeat::rpc::types::{PauseKind, PauseRequest, QueuedBecause, RunStatus, RunView, RunsQuery, TaskView};
 use support::Database;
 use support::rpc::{Rpc, local_rpc_without_worker};
+use support::{Console, Ended, ended_yesterday};
 use uuid::Uuid;
 
 fn id(n: u128) -> Uuid {
@@ -395,4 +396,83 @@ async fn the_tasks_list_marks_a_scheduled_task_that_never_ran_overdue() {
         listed,
         "the list and the single task agree, but for the dates only the single task reads"
     );
+}
+
+/// A list narrowed to some tasks is read as each task's newest runs, and one of every task as a walk back
+/// through the history: both give the same runs in the same order, page by page, also where many ended at
+/// the same moment.
+#[tokio::test]
+async fn both_forms_of_the_runs_list_page_alike() {
+    let database = Database::fresh().await;
+    sqlx::query(
+        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
+                    VALUES (gen_random_uuid(), 'basics', 'echo') RETURNING chain_id)
+         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, status, reason,
+                                   started_at, finished_at, for_date, created_at)
+         SELECT gen_random_uuid(), (ARRAY['echo', 'shout', 'may_fail', 'noop'])[1 + n % 4], 'default', 0, now(),
+                CASE WHEN n % 5 = 0 THEN 'person' ELSE 'client' END, chain_id,
+                (ARRAY['succeeded', 'failed', 'skipped'])[1 + n % 3], 'It ended.', now(),
+                now() - interval '1 minute' * (n / 6), CURRENT_DATE, now()
+           FROM c, generate_series(1, 60) AS n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    let paged = async |query: RunsQuery| {
+        let (mut runs, mut cursor): (Vec<RunView>, Option<String>) = (Vec::new(), None);
+        loop {
+            let asked = cursor.iter().fold(query.clone().limit(7), RunsQuery::cursor);
+            let page = rpc.call(methods::RunsList(asked)).await;
+            runs.extend(page.items);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return runs;
+            }
+        }
+    };
+    let ids = |runs: &[RunView], keep: &dyn Fn(&RunView) -> bool| {
+        runs.iter().filter(|run| keep(run)).map(|run| run.run_id).collect::<Vec<_>>()
+    };
+
+    let every = paged(RunsQuery::new()).await;
+    assert_eq!(every.len(), 60);
+    let basics = paged(RunsQuery::new().pipeline("basics")).await;
+    let in_basics = |run: &RunView| run.pipeline.as_deref() == Some("basics");
+    assert!(basics.len() > 14 && basics.len() < 60, "{} runs, several pages of some", basics.len());
+    assert_eq!(ids(&basics, &|_| true), ids(&every, &in_basics));
+    let skipped = paged(RunsQuery::new().pipeline("basics").status(RunStatus::Skipped)).await;
+    assert_eq!(ids(&skipped, &|_| true), ids(&every, &|run| in_basics(run) && run.status == RunStatus::Skipped));
+    let failed = paged(RunsQuery::new().pipeline("basics").status(RunStatus::Failed)).await;
+    assert_eq!(ids(&failed, &|_| true), ids(&every, &|run| in_basics(run) && run.status == RunStatus::Failed));
+    let echoes = paged(RunsQuery::new().task("echo")).await;
+    assert_eq!(ids(&echoes, &|_| true), ids(&every, &|run| run.task == "echo"));
+}
+
+/// The runs page finds in the database just the runs of which [`RunView::needs_attention`] says so.
+#[tokio::test]
+async fn the_database_and_the_client_agree_on_what_needs_attention() {
+    let database = Database::fresh().await;
+    for status in ["succeeded", "failed", "skipped", "cancelled", "expired"] {
+        for case in 0..8_u8 {
+            let is = |bit: u8| case & (1 << bit) != 0;
+            // Only a run that succeeded is marked, and only an expired one expires quietly.
+            let marked = status == "succeeded" && is(1);
+            let expired_quietly = status == "expired" && is(1);
+            let ended = Ended { warned: is(0), marked, expired_quietly, dry_run: is(2), ..Ended::new("echo", status) };
+            ended_yesterday(&database.pool, ended).await;
+        }
+    }
+    support::seed_queued(&database, "echo", 1).await;
+    let rpc = local_rpc_without_worker(&database).await;
+    let every = rpc.call(methods::RunsList(RunsQuery::new().limit(200))).await.items;
+    assert_eq!(every.len(), 41);
+    let mut expected: Vec<String> =
+        every.iter().filter(|run| run.needs_attention()).map(|run| run.run_id.to_string()[28..].to_owned()).collect();
+    let page = Console::new(&rpc.base).page("/runs?status=needs_attention").await;
+    let mut shown = page.texts("run-link");
+    expected.sort_unstable();
+    shown.sort_unstable();
+    assert!(!expected.is_empty() && shown.len() < 50, "all on one page");
+    assert_eq!(shown, expected);
 }

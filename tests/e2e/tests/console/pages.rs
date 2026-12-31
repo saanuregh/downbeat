@@ -5,7 +5,9 @@
 
 use crate::support;
 
+use super::calendar::texts;
 use scraper::Selector;
+use support::rpc::local_rpc_without_worker;
 use support::{Console, Database, fresh_local_console, local_console, seed_queued};
 
 #[tokio::test]
@@ -27,7 +29,7 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
         ("/tasks/dated/backfill".to_owned(), "Tasks", "Backfill dated"),
         ("/pauses/task/echo".to_owned(), "Tasks", "Pause task echo"),
         ("/runs".to_owned(), "Runs", "Runs"),
-        (format!("/runs/{run}"), "Runs", "echo · run "),
+        (format!("/runs/{run}"), "Runs", "Run "),
         (format!("/chains/{chain}"), "Runs", "Chain "),
         ("/pipelines".to_owned(), "Pipelines", "Pipelines"),
         ("/pipelines/basics".to_owned(), "Pipelines", "basics"),
@@ -38,12 +40,21 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
     ];
     for (path, section, title) in screens {
         let page = console.page(&path).await;
-        // The tab is named as its page is, so tabs on two tasks tell apart.
+        // One header a page. The tab is named as its page is, so tabs on two tasks tell apart, but for a run,
+        // whose tab names its task too, and the calendar, whose title is the day.
         let title_shown = page.title();
-        assert!(title_shown.starts_with(title) && title_shown.ends_with(" · downbeat"), "{path}: {title_shown}");
-        assert_eq!(Some(title_shown.trim_end_matches(" · downbeat")), page.text("heading").as_deref(), "{path}");
-        assert!(page.text("heading").is_some_and(|heading| !heading.is_empty()), "{path} has a heading");
-        assert!(page.text("subtitle").unwrap().ends_with("times in UTC"), "{path} names the zone of its times");
+        let tab = title_shown.strip_suffix(" · downbeat").expect("the product's name");
+        assert_eq!(texts(&page, "main h1").len(), 1, "{path}");
+        let heading = page.text("heading").unwrap();
+        assert_eq!(texts(&page, "header.head > h1"), [heading.as_str()], "{path}");
+        match title {
+            "Run " => assert!(tab.starts_with("echo · run ") && heading.starts_with(title), "{tab}, {heading}"),
+            "Calendar" => assert_eq!(tab, title),
+            _ => assert!(heading.starts_with(title) && heading == tab, "{path}: {heading}, {tab}"),
+        }
+        assert_eq!(page.text("zone").as_deref(), Some("Times in UTC"), "{path} names the zone of its times");
+        assert!(!texts(&page, "main").concat().contains("times in UTC"), "{path} says it once");
+        assert_eq!(texts(&page, "header.head > .actions").len(), texts(&page, "main .head .actions").len(), "{path}");
         assert!(page.attribute("a.brand > svg.mark", "viewBox").is_some(), "{path} shows the logo");
         assert_eq!(page.attribute("nav a.current", "href").as_deref(), Some(section_path(section)), "{path}");
         assert_eq!(page.text("person").unwrap(), "local@localhost · local mode", "{path}");
@@ -65,6 +76,45 @@ fn section_path(section: &str) -> &'static str {
     }
 }
 
+/// Where a page's state or its actions change, a refresh brings its header too.
+#[tokio::test]
+async fn a_refresh_brings_a_changed_state_with_its_actions() {
+    let database = Database::fresh().await;
+    seed_queued(&database, "echo", 1).await;
+    let (run, chain): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT run_id, chain_id FROM downbeat.run").fetch_one(&database.pool).await.unwrap();
+    let rpc = local_rpc_without_worker(&database).await;
+    let console = Console::new(&rpc.base);
+    let live = |path: &str| {
+        let (console, path) = (&console, path.to_owned());
+        async move {
+            let answer = console.refresh(&path).await.text().await.unwrap();
+            let page = scraper::Html::parse_fragment(&answer);
+            let of = |selector: &str| {
+                let header = Selector::parse(&format!("section[data-live-url] header.head {selector}")).unwrap();
+                page.select(&header).flat_map(|each| each.text().collect::<Vec<_>>()).collect::<Vec<_>>().join(" ")
+            };
+            (of(".state-lines"), of(".actions"))
+        }
+    };
+    let paths = [format!("/runs/{run}"), format!("/chains/{chain}"), "/tasks/echo".to_owned(), "/queues".to_owned()];
+    for path in &paths {
+        assert!(!live(path).await.1.is_empty(), "{path} can be acted on");
+    }
+    console.act("/pauses/task/echo", &[("note", "disk work"), ("until_resumed", "true")]).await;
+    let (state, actions) = live("/tasks/echo").await;
+    assert!(state.contains("paused") && state.contains("disk work") && actions.contains("Resume"), "{state} {actions}");
+    console.act("/pauses/all/all", &[("note", "everything stops"), ("until_resumed", "true")]).await;
+    for path in ["/", "/queues", "/tasks/echo"] {
+        assert!(live(path).await.0.contains("everything stops"), "{path}");
+    }
+    console.act(&format!("/chains/{chain}/cancel"), &[]).await;
+    for path in &paths[..2] {
+        let (state, actions) = live(path).await;
+        assert!(state.contains("cancelled") && !actions.contains("Cancel"), "{path}: {state} {actions}");
+    }
+}
+
 #[tokio::test]
 async fn the_sidebar_groups_its_sections_and_shows_the_browsers_choice_of_refresh() {
     let (_database, _app, console) = fresh_local_console().await;
@@ -76,7 +126,7 @@ async fn the_sidebar_groups_its_sections_and_shows_the_browsers_choice_of_refres
 
     let choices = Selector::parse("[data-test=auto-refresh] option").unwrap();
     let choices: Vec<String> = page.html.select(&choices).map(|each| each.text().collect()).collect();
-    assert_eq!(choices, ["Off", "10 sec", "1 min", "5 min", "10 min"]);
+    assert_eq!(choices, ["off", "10 sec", "1 min", "5 min", "10 min"]);
     let chosen = "[data-test=auto-refresh] option[selected]";
     assert_eq!(page.attribute(chosen, "value").as_deref(), Some("0"), "off until someone chooses");
     for (cookie, shown) in [("300", "300"), ("7", "0"), ("soon", "0")] {

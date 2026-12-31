@@ -30,6 +30,9 @@ pub(crate) struct RunFilters<'a> {
     pub(crate) status: Option<RunStatus>,
     pub(crate) skipped_because: Option<SkippedBecause>,
     pub(crate) failed_because: Option<FailedBecause>,
+    /// Only runs that need attention, as [`RunView::needs_attention`](crate::rpc::types::RunView::needs_attention)
+    /// says it of one.
+    pub(crate) needs_attention: bool,
 }
 
 /// Narrow projection of `downbeat.run` for `GET /runs` (omits `call_log`, `error_chain`,
@@ -217,6 +220,9 @@ pub(crate) async fn page(
     query(half, filters, before, fetch).build_query_as().fetch_all(executor).await
 }
 
+/// Runs of some tasks are read as each task's newest, on the index `run_task`: a walk back through every
+/// task's history finds a page of a rare task's runs only after passing all the others. Failed runs are few
+/// and have an index of their own, so those are still found by the walk, as are runs that need attention.
 fn query(
     half: Half,
     filters: &RunFilters<'_>,
@@ -227,10 +233,39 @@ fn query(
         Half::Unfinished => ("created_at", "finished_at IS NULL"),
         Half::Finished => ("finished_at", "finished_at IS NOT NULL"),
     };
-    let mut sql = QueryBuilder::<Postgres>::new(format!("SELECT {LISTED_COLUMNS} FROM downbeat.run WHERE {finished}"));
-    if let Some(tasks) = filters.tasks {
-        sql.push(" AND task_name = ANY(").push_bind(tasks.clone()).push(")");
+    let few = filters.status == Some(RunStatus::Failed) || filters.failed_because.is_some() || filters.needs_attention;
+    let newest = |sql: &mut QueryBuilder<Postgres>| {
+        push_conditions(sql, time, filters, before);
+        sql.push(format!(" ORDER BY {time} DESC, run_id DESC LIMIT ")).push_bind(fetch);
+    };
+    let runs = format!("SELECT {LISTED_COLUMNS} FROM downbeat.run WHERE {finished}");
+    match filters.tasks {
+        Some(tasks) if half == Half::Finished && !few => {
+            let mut sql = QueryBuilder::<Postgres>::new("SELECT newest.* FROM unnest(");
+            sql.push_bind(tasks.clone()).push("::text[]) AS named(task) CROSS JOIN LATERAL (").push(runs);
+            sql.push(" AND task_name = named.task");
+            newest(&mut sql);
+            sql.push(format!(") AS newest ORDER BY {time} DESC, run_id DESC LIMIT ")).push_bind(fetch);
+            sql
+        }
+        tasks => {
+            let mut sql = QueryBuilder::<Postgres>::new(runs);
+            if let Some(tasks) = tasks {
+                sql.push(" AND task_name = ANY(").push_bind(tasks.clone()).push(")");
+            }
+            newest(&mut sql);
+            sql
+        }
     }
+}
+
+/// Every filter but the tasks, and what comes `before` the cursor.
+fn push_conditions(
+    sql: &mut QueryBuilder<Postgres>,
+    time: &str,
+    filters: &RunFilters<'_>,
+    before: Option<(Timestamp, Uuid)>,
+) {
     if let Some(started_by) = filters.started_by {
         sql.push(" AND started_by = ").push_bind(started_by);
     }
@@ -264,11 +299,17 @@ fn query(
         }
         sql.push(" AND failed_because = ").push_bind(because);
     }
+    if filters.needs_attention {
+        // Never an array's length, which the planner cannot estimate: with nothing to find it would walk
+        // the whole history. A run without warnings has none stored, not an empty list.
+        sql.push(
+            " AND NOT dry_run AND (status = 'failed' OR (status = 'expired' AND NOT expired_quietly)
+              OR (status = 'succeeded' AND warnings IS NOT NULL AND marked_by IS NULL))",
+        );
+    }
     if let Some((at, id)) = before {
         sql.push(format!(" AND ({time}, run_id) < (")).push_bind(at.to_sqlx()).push(", ").push_bind(id).push(")");
     }
-    sql.push(format!(" ORDER BY {time} DESC, run_id DESC LIMIT ")).push_bind(fetch);
-    sql
 }
 
 #[cfg(test)]
@@ -288,6 +329,7 @@ mod tests {
             status: None,
             skipped_because: None,
             failed_because: Some(FailedBecause::Timeout),
+            needs_attention: false,
         };
         let sql = query(Half::Finished, &filters, None, 10).into_string();
         assert!(sql.contains("status = 'failed' AND failed_because = $1"), "{sql}");

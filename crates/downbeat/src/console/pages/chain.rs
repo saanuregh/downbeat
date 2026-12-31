@@ -1,7 +1,7 @@
 //! One chain: the runs one start set off, task by task, each task's runs with their reasons or why it
 //! has none, how long each and the whole chain took, and cancelling the chain.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,9 +12,12 @@ use maud::{Html, html};
 use uuid::Uuid;
 
 use super::run::follows::ways_out;
-use crate::console::components::{csrf_field, data_table, duration, heading, live, path_segment, status_badge, took};
+use super::task::task_path;
+use super::{in_pipeline, reason_beside};
+use crate::console::components::{badge, csrf_field, data_table, duration, live, path_segment, status_badge, took};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
+use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::chains::{self, Awaited};
 use crate::reasons;
@@ -29,14 +32,11 @@ async fn chain(ctx: PageCtx, Path(raw_id): Path<String>) -> PageResult {
     let chain_id: Uuid = page.parse_path(&raw_id)?;
     let view = chains::chain(page.ops(), chain_id).await.map_err(|e| page.err(e))?;
     let awaited = chains::awaited(page.ops(), &view).await.map_err(|e| page.err(e))?;
-    let clock = page.clock();
-    let title = format!("Chain {}", reasons::short(view.chain_id));
-    let subtitle =
-        format!("pipeline {}, began with {} at {}", view.pipeline, view.first_task, clock.full(view.started_at));
-    page.titled(title.as_str()).ok(html! {
-        (heading(clock, &title, Some(subtitle.as_str())))
-        (live(page.address(), "chain", chain_body(&page, &view, &awaited)))
-    })
+    page.titled(title(chain_id)).ok(live(page.address(), "chain", chain_body(&page, &view, &awaited)))
+}
+
+fn title(chain: Uuid) -> String {
+    format!("Chain {}", reasons::short(chain))
 }
 
 /// Whether any task in the chain has a queued or running run.
@@ -44,18 +44,18 @@ fn moving(view: &ChainView) -> bool {
     view.nodes.iter().flat_map(|node| &node.runs).any(|run| run.status.is_unfinished())
 }
 
-/// How long the chain has taken, "4m 25s in total": from its start to its last run's end, or to now
+/// How long the chain has taken, "took 4m 25s in total": from its start to its last run's end, or to now
 /// while one is unfinished. A retry hours later counts the wait, so beside it is how long at least one
 /// run was in progress: from its first call to its end, the waits between its own attempts included.
-fn times(view: &ChainView, now: Timestamp) -> String {
+fn times(view: &ChainView, now: Timestamp) -> Vec<String> {
     let runs = || view.nodes.iter().flat_map(|node| &node.runs);
     let end = |run: &RunSummary| if run.status.is_unfinished() { now } else { run.at };
     let ended = runs().map(end).max().unwrap_or(view.started_at);
-    let so_far = if moving(view) { " so far" } else { "" };
     let total = duration((ended - view.started_at).as_secs());
+    let total = if moving(view) { format!("{total} so far") } else { format!("took {total} in total") };
     let mut worked: Vec<_> = runs().filter_map(|run| Some((run.started_at?, end(run)))).collect();
     if worked.is_empty() {
-        return format!("{total} in total{so_far}");
+        return vec![total];
     }
     worked.sort_unstable();
     let mut in_progress = SignedDuration::ZERO;
@@ -64,7 +64,7 @@ fn times(view: &ChainView, now: Timestamp) -> String {
         in_progress += ended.duration_since(started.max(counted_to)).max(SignedDuration::ZERO);
         counted_to = counted_to.max(ended);
     }
-    format!("{total} in total{so_far} · tasks in progress for {}", duration(in_progress.as_secs()))
+    vec![total, format!("tasks in progress for {}", duration(in_progress.as_secs()))]
 }
 
 /// One run of a task in the chain, or the reason a task has none, as a table row.
@@ -109,7 +109,7 @@ fn steps(view: &ChainView) -> Vec<Step<'_>> {
                 task_href: task_href.clone(),
                 after: after.clone(),
                 run: Some(run),
-                reason: run.reason.clone(),
+                reason: reason_beside(run.status, &run.reason).unwrap_or_default(),
                 retry: if index == 0 { retry.clone() } else { None },
             });
         }
@@ -117,32 +117,49 @@ fn steps(view: &ChainView) -> Vec<Step<'_>> {
     steps
 }
 
+/// What the chain is of and how long it took, how many of its tasks came to what, and its cancelling.
+fn header(page: &Page, view: &ChainView, now: Timestamp) -> Header {
+    let clock = page.clock();
+    let began = html! {
+        "began with " a href=(task_path(&view.first_task)) id="first-task-link" { (view.first_task.as_str()) }
+        " at " (clock.full(view.started_at))
+    };
+    let mut header = Header::new(title(view.chain_id)).fact(in_pipeline(&view.pipeline)).fact(began);
+    for time in times(view, now) {
+        header = header.fact(html! { span data-test="chain-times" { (time) } });
+    }
+    if let Some(at) = view.cancelled_at {
+        let by = view.cancelled_by.as_deref().unwrap_or("someone");
+        let says = format!("By {by} at {}. Nothing more starts in it.", clock.full(at));
+        header = header.state("cancelled", badge("neutral", "cancelled"), says);
+    }
+    let mut counts: BTreeMap<RunStatus, usize> = BTreeMap::new();
+    for run in view.nodes.iter().filter_map(|node| node.runs.first()) {
+        *counts.entry(run.status).or_default() += 1;
+    }
+    let not_run = view.nodes.iter().filter(|node| node.runs.is_empty()).count();
+    header = counts.into_iter().fold(header, |header, (status, count)| header.count(status_badge(status, Some(count))));
+    if not_run > 0 {
+        header = header.count(badge("neutral", &format!("{not_run} not run")));
+    }
+    if view.cancelled_at.is_none() && moving(view) {
+        header = header.actions(html! {
+            form.inline method="post" action=(format!("/chains/{}/cancel", view.chain_id)) {
+                (csrf_field(page.session()))
+                button.danger-quiet id="cancel-chain" data-test="cancel-chain" { "Cancel the chain…" }
+            }
+        });
+    }
+    header
+}
+
 fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
     let clock = page.clock();
     let now = Timestamp::now();
-    let cancelled = view.cancelled_at.map(|at| {
-        format!(
-            "Cancelled by {} at {}; nothing more starts in it.",
-            view.cancelled_by.as_deref().unwrap_or("someone"),
-            clock.full(at)
-        )
-    });
     let steps = steps(view);
-    let cancel_href =
-        (view.cancelled_at.is_none() && moving(view)).then(|| format!("/chains/{}/cancel", view.chain_id));
     html! {
-        @if let Some(cancelled) = cancelled {
-            p.panel data-test="cancelled" { (cancelled) }
-        }
-        @if let Some(href) = cancel_href {
-            div.actions {
-                form.inline method="post" action=(href) {
-                    (csrf_field(page.session()))
-                    button.danger-quiet id="cancel-chain" data-test="cancel-chain" { "Cancel the chain…" }
-                }
-            }
-        }
-        h2 { "Task by task" span.aside data-test="chain-times" { " · " (times(view, now)) } }
+        (header(page, view, now))
+        h2 { "Task by task" }
         (data_table("steps", steps.len(), "The chain has no tasks.", html! {
             thead { tr { th { "Task" } th { "After" } th { "Run" } th { "Status" } th { "Took" } th { "At" } th { "Reason" } th {} } }
             tbody {
@@ -179,9 +196,11 @@ fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited
                         }
                         td {
                             @if let Some(retry) = step.retry {
-                                form.inline method="post" action=(retry) {
-                                    (csrf_field(page.session()))
-                                    button id=(format!("retry-{}", step.key)) data-test="retry" { "Retry this step…" }
+                                div.actions {
+                                    form.inline method="post" action=(retry) {
+                                        (csrf_field(page.session()))
+                                        button id=(format!("retry-{}", step.key)) data-test="retry" { "Retry this step…" }
+                                    }
                                 }
                             }
                         }
@@ -200,7 +219,7 @@ async fn cancel(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> Pag
     let back = format!("/chains/{chain_id}");
     let title = format!("Cancel chain {}?", reasons::short(chain_id));
     let action =
-        Action { title: &title, subtitle: None, confirm: "Cancel the chain", tone: Tone::Danger, note: Note::Absent };
+        Action { title: &title, facts: &[], confirm: "Cancel the chain", tone: Tone::Danger, note: Note::Absent };
     let done = back.clone();
     let cancel_chain = move |mode| async move { chains::cancel_chain(ops, &actor, mode, chain_id).await };
     Ok(act(&page, &action, &back, &fields, cancel_chain, move |_| done).await)
@@ -222,10 +241,10 @@ mod tests {
         };
         let node = |runs| ChainNode { runs, ..ChainNode::default() };
         let mut view = ChainView { started_at: at("09:00:00"), ..ChainView::default() };
-        assert_eq!(times(&view, at("10:00:00")), "0s in total", "no run");
+        assert_eq!(times(&view, at("10:00:00")), ["took 0s in total"], "no run");
 
         view.nodes = vec![node(vec![run(RunStatus::Queued, None, "09:00:00")])];
-        assert_eq!(times(&view, at("09:00:30")), "30s in total so far", "waiting for a worker");
+        assert_eq!(times(&view, at("09:00:30")), ["30s so far"], "waiting for a worker");
 
         view.nodes = vec![
             node(vec![run(RunStatus::Succeeded, Some("09:00:10"), "09:01:10")]),
@@ -237,9 +256,9 @@ mod tests {
             ]),
             node(vec![run(RunStatus::Cancelled, None, "09:02:00")]),
         ];
-        assert_eq!(times(&view, at("20:00:00")), "4h 0m in total · tasks in progress for 3m 30s");
+        assert_eq!(times(&view, at("20:00:00")), ["took 4h 0m in total", "tasks in progress for 3m 30s"]);
 
         view.nodes.push(node(vec![run(RunStatus::Running, Some("13:00:30"), "13:00:30")]));
-        assert_eq!(times(&view, at("13:01:00")), "4h 1m in total so far · tasks in progress for 4m 0s");
+        assert_eq!(times(&view, at("13:01:00")), ["4h 1m so far", "tasks in progress for 4m 0s"]);
     }
 }

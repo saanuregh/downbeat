@@ -25,13 +25,14 @@ use serde::Deserialize;
 
 use self::preview::Preview;
 use super::task_path;
-use crate::console::components::{csrf_field, error_id, field_error, heading, with_query};
+use crate::console::components::{csrf_field, error_id, field_error, with_query};
 use crate::console::forms::action::{
     Action, Note, Tone, act, confirmed, goes_back, list_preview, refusal, refused, refused_page,
 };
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
+use crate::console::page_header::Header;
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::start::{Idempotency, plan_start, plan_start_schedule, start as start_task, start_schedule};
@@ -182,7 +183,7 @@ async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageRe
     let idempotency = posted_key.map(|key| Idempotency::of(&actor, key));
     let title = format!("Start {name}?");
     let confirm = if request.dry_run { "Start a dry run" } else { "Start" };
-    let action = Action { title: &title, subtitle: None, confirm, tone: Tone::Primary, note: Note::Absent };
+    let action = Action { title: &title, facts: &[], confirm, tone: Tone::Primary, note: Note::Absent };
     let task = name.clone();
     let (page_ref, fields_ref) = (&page, &fields);
     let refill = |status, refused: Option<String>| async move {
@@ -248,15 +249,9 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     }
     let actor = page.session().actor();
     let title = format!("Run {schedule} now?");
-    let subtitle = format!("starts {name} with the input this schedule gives a run now");
+    let facts = [format!("starts {name} with the input this schedule gives a run now")];
     let back = task_path(&name);
-    let action = Action {
-        title: &title,
-        subtitle: Some(&subtitle),
-        confirm: "Run now",
-        tone: Tone::Primary,
-        note: Note::Absent,
-    };
+    let action = Action { title: &title, facts: &facts, confirm: "Run now", tone: Tone::Primary, note: Note::Absent };
     let request = StartRequest::default();
     // Mint an idempotency key on the preview so confirming twice starts one run, without putting
     // random tokens inside the task page's live section.
@@ -342,8 +337,9 @@ fn start_page(
     let takes_input = !form.is_empty();
     let start = with_query(&format!("{path}/start"), FOR_DATE, options.another_date.as_deref());
     let fills_from = |schedule: &str| with_query(&start, "schedule", Some(schedule));
+    let about = task.description.as_deref().and_then(|text| text.split("\n\n").next());
     html! {
-        (heading(page.clock(), &title(&task.name), task.description.as_deref().and_then(|text| text.split("\n\n").next())))
+        (Header::new(title(&task.name)).about(about))
         (refusal(refused))
         form.panel method="post" action=(format!("{path}/start")) data-test="start-form" {
             (csrf_field(page.session()))

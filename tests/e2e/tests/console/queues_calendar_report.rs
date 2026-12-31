@@ -42,6 +42,8 @@ async fn the_pipelines_show_their_tasks_and_links() {
     assert!(!tasks.is_empty(), "the pipeline lists its tasks");
     assert!(basics.text("pipeline-tasks").is_some(), "the tasks are a table, not a drawing");
     assert_eq!(basics.text("chains").as_deref(), Some("No chains yet."));
+    let attention = basics.attribute("[data-test=runs-needing-attention]", "href");
+    assert_eq!(attention.as_deref(), Some("/runs?pipeline=basics&status=needs_attention"));
 
     let links = console.page("/pipelines/links").await;
     assert!(
@@ -126,10 +128,16 @@ async fn the_audit_shows_the_last_week_and_filters_by_date_action_person_and_tas
     assert_eq!(form.attribute("#filter-to", "value"), Some(utc_today().to_string()), "the form names the dates shown");
     let everything: Vec<String> = shown("/audit?from=&to=").await;
     assert_eq!(everything.len(), 5, "emptied dates hold nothing back");
+    assert!(form.text("clear").is_none(), "the page's own dates are not to clear");
+    assert!(console.page("/audit?from=&to=").await.text("clear").is_some(), "the way back to them");
     let one_day: Vec<String> = shown(&format!("/audit?from={long_ago}&to={long_ago}")).await;
     assert_eq!(one_day, ["asha@example.com retry"], "whole days, the last included");
     let person: Vec<String> = shown("/audit?actor=RAVI").await;
     assert_eq!(person, ["Ravi@example.com start"], "part of a name, ignoring case");
+    for (find, entry) in [("RAVI", "Ravi@example.com start"), ("ech", "asha@example.com start")] {
+        let found: Vec<String> = shown(&format!("/audit?find={find}")).await;
+        assert_eq!(found, [entry], "part of a person's or a task's name");
+    }
     let task: Vec<String> = shown("/audit?from=&task=echo&action=pause").await;
     assert_eq!(task, ["asha@example.com pause"]);
 
@@ -215,7 +223,7 @@ async fn a_queue_pauses_until_a_time_in_the_definitions_zone_and_resumes() {
         "paused queue resume form sits in .section-head > .actions"
     );
     let paused = after.text("paused").expect("the queue shows its pause");
-    assert!(paused.contains("until 2099-01-02 03:04:00 by local@localhost: nightly copy"), "{paused}");
+    assert!(paused.contains("Until 2099-01-02 03:04, by local@localhost: nightly copy"), "{paused}");
     let until: String = sqlx::query_scalar("SELECT until::text FROM downbeat.pause WHERE kind = 'queue'")
         .fetch_one(&database.pool)
         .await

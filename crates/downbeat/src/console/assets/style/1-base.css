@@ -31,6 +31,8 @@
   --row-hover: #f7f7f8;
   --line: rgb(23 23 23 / 8%);
   --line-strong: rgb(23 23 23 / 15%);
+  /* The quiet edge of joined controls, opaque because two share it. */
+  --edge: #dcdcdc;
   /* The edge of a field, which must stand out 3:1 from the surface. */
   --control-edge: #8a8a8f;
   --text: #171717;
@@ -72,6 +74,7 @@
     --row-hover: #1e1e20;
     --line: rgb(237 237 237 / 8%);
     --line-strong: rgb(237 237 237 / 14%);
+    --edge: #39393a;
     --control-edge: #6e6e74;
     --text: #ededed;
     --text-2: #a1a1a6;
@@ -175,6 +178,15 @@ kbd {
 
 kbd + kbd {
   margin-left: 2px;
+}
+
+/* What only a screen reader is told. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -17,9 +17,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::backfill::backfill_path;
-use crate::console::components::{
-    Clock, csrf_field, data_table, duration, heading, live, path_segment, status_badge, took,
-};
+use super::{in_pipeline, of_task, reason_beside, run_flags};
+use crate::console::components::{Clock, csrf_field, data_table, duration, live, sentence, status_badge, took};
+use crate::console::page_header::Header;
 use crate::console::session::Session;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::chains::{self, Awaited};
@@ -47,59 +47,28 @@ async fn run(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let awaited = chains::awaited(page.ops(), &chain).await.map_err(|error| page.err(error))?;
     let title = title(&view);
     let page = page.titled(title.as_str());
-    page.ok(html! {
-        (heading(page.clock(), &title, view.pipeline.as_deref()))
-        (live(page.address(), "run", run_body(&page, &view, &chain, &awaited)))
-    })
+    page.ok(live(page.address(), "run", run_body(&page, &view, &chain, &awaited)))
 }
 
-/// "daily_prices · run 3f2a91c0", the run named as people tell runs apart.
-pub(super) fn title(view: &RunView) -> String {
+/// "daily_prices · run 3f2a91c0", the run as its browser tab names it.
+fn title(view: &RunView) -> String {
     format!("{} · run {} · for {}", view.task, reasons::short(view.run_id), view.for_date)
 }
 
-/// The status card (the status, the reason, the progress and the buttons), then what follows the run,
-/// then the detail beside the facts, which a narrow screen moves above the detail. The reason already
-/// says why the run waits, was skipped or failed, so the card adds only what it does not say.
+/// The header (what the run is of, its state and its buttons), then what follows the run, then the detail
+/// beside the facts, which a narrow screen moves above the detail.
 fn run_body(page: &Page, view: &RunView, chain: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
-    let tags: Vec<String> = [
-        (!view.warnings.is_empty()).then(|| format!("{} warning(s)", view.warnings.len())),
-        view.slow.then(|| "slow".to_owned()),
-        view.dry_run.then(|| "dry run".to_owned()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let tags = tags.join(" · ");
     let facts = facts(view, page.clock());
     let chain_href = format!("/chains/{}", view.chain_id);
     let chain_label = reasons::short(view.chain_id);
     let waits_for = awaited.get(&view.run_id).map_or(&[][..], Vec::as_slice);
-    let pipeline = view.pipeline.clone().map(|name| (format!("/pipelines/{}", path_segment(&name)), name));
-    let task_href = format!("/tasks/{}", path_segment(&view.task));
     html! {
-        div.status-card {
-            div.reason {
-                span data-test="state" {
-                    (status_badge(view.status, None))
-                    @if !tags.is_empty() { " " span.muted { (tags) } }
-                }
-                p data-test="reason" { (view.reason.as_str()) }
-                @for missing in waits_for.iter().filter(|awaited| awaited.under_way.is_none()) {
-                    p.muted data-test="nothing-running" { (missing.task) " has no run under way for that date." }
-                }
-                @if let Some(progress) = &view.progress {
-                    p.muted { "Progress: " span data-test="progress" { (progress.as_str()) } }
-                }
-            }
-            (run_actions(page.session(), view, waits_for))
-        }
+        (header(page, view, waits_for))
         (follows::what_follows(view, chain, awaited))
         div.detail.side-first {
             div.detail-main { (run_detail(page.clock(), view)) }
             aside.detail-side {
                 div.facts {
-                    div.fact { div.k { "Task" } div.v { a href=(task_href) id="task-link" { (view.task.as_str()) } } }
                     div.fact {
                         div.k { "Chain" }
                         div.v.mono { a href=(chain_href) id="chain-link" data-test="chain-link" { (chain_label) } }
@@ -113,9 +82,6 @@ fn run_body(page: &Page, view: &RunView, chain: &ChainView, awaited: &HashMap<Uu
                             div.k { "Backfill" }
                             div.v { a href=(backfill_path(backfill)) id="backfill-link" data-test="backfill-link" { (backfill) } }
                         }
-                    }
-                    @if let Some((href, name)) = pipeline {
-                        div.fact { div.k { "Pipeline" } div.v { a href=(href) id="pipeline-link" { (name) } } }
                     }
                     @for (label, value) in facts {
                         div.fact { div.k { (label) } div.v data-test=(label) { (value) } }
@@ -132,18 +98,50 @@ fn run_body(page: &Page, view: &RunView, chain: &ChainView, awaited: &HashMap<Uu
     }
 }
 
+/// What the run is of and when it ran, and its state: its status with what its reason adds, what is wrong or
+/// special about it, and how far it is.
+fn header(page: &Page, view: &RunView, awaited: &[Awaited]) -> Header {
+    let (clock, now) = (page.clock(), Timestamp::now());
+    let expected = view.expected_seconds.map_or_default(|expected| format!(", expected {}", duration(expected)));
+    let time = match (view.started_at, view.finished_at) {
+        (Some(started), Some(finished)) => Some(format!(
+            "ended {}, took {}{expected}",
+            clock.short(finished, now),
+            took(Some(started), Some(finished), now)
+        )),
+        (Some(started), None) => {
+            Some(format!("started {}, {}{expected}", clock.short(started, now), took(Some(started), None, now)))
+        }
+        (None, Some(finished)) => Some(format!("ended {}, not started", clock.short(finished, now))),
+        (None, None) => None,
+    };
+    let mut header = Header::new(format!("Run {}", reasons::short(view.run_id)))
+        .fact(of_task(&view.task))
+        .fact(format!("for {}", view.for_date));
+    if let Some(time) = time {
+        header = header.fact(html! { span data-test="time" { (time) } });
+    }
+    if let Some(pipeline) = &view.pipeline {
+        header = header.fact(in_pipeline(pipeline));
+    }
+    let reason = reason_beside(view.status, &view.reason);
+    let tags: Vec<String> = run_flags(view).collect();
+    let says = html! {
+        span data-test="reason" { @if let Some(reason) = reason { (reason) } }
+        @if !tags.is_empty() { span.muted data-test="tags" { (sentence(&tags.join(", "))) } }
+        @for missing in awaited.iter().filter(|awaited| awaited.under_way.is_none()) {
+            span.muted data-test="nothing-running" { (missing.task) " has no run under way for that date." }
+        }
+        @if let Some(progress) = &view.progress {
+            span.muted { "Progress: " span data-test="progress" { (progress.as_str()) } }
+        }
+    };
+    header.state("state", status_badge(view.status, None), says).actions(run_actions(page.session(), view, awaited))
+}
+
 /// The run's facts, each labelled, times in the definition's zone.
 fn facts(view: &RunView, clock: Clock<'_>) -> Vec<(&'static str, String)> {
     let at = |at: Option<Timestamp>| at.map_or_else(|| "–".to_owned(), |at| clock.full(at));
-    let took = match view.started_at {
-        Some(started) => {
-            let expected =
-                view.expected_seconds.map_or_default(|expected| format!(", expected {}", duration(expected)));
-            let slow = if view.slow { "; slow" } else { "" };
-            format!("{}{expected}{slow}", took(Some(started), view.finished_at, Timestamp::now()))
-        }
-        None => "Not started".to_owned(),
-    };
     let calls = match view.interruptions {
         0 => view.calls.to_string(),
         interrupted => format!("{}, {interrupted} interrupted", view.calls),
@@ -153,7 +151,6 @@ fn facts(view: &RunView, clock: Clock<'_>) -> Vec<(&'static str, String)> {
         None => by.clone(),
     });
     [
-        Some(("Took", took)),
         Some(("Due", at(Some(view.due_at)))),
         Some(("Created", at(Some(view.created_at)))),
         Some(("Started", at(view.started_at))),
@@ -273,7 +270,7 @@ fn json_box(value: Option<&str>, test: &str) -> Html {
     }
 }
 
-/// The buttons of what can be done to the run now; each posts to its action's preview.
+/// The buttons of what can be done to the run now, each posting to its action's preview; none when nothing can.
 fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
     let base = format!("/runs/{}", view.run_id);
     let unfinished = view.status.is_unfinished();
@@ -282,32 +279,23 @@ fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
         view.status == RunStatus::Queued && view.queued_because.is_some_and(QueuedBecause::waits_on_a_check);
     // A linked run that ended before it was prepared has no input to start again with.
     let unprepared = view.input.is_none() && view.started_by == StartedBy::Link;
-    let buttons: Vec<(String, &str, Option<&str>, &str)> = [
-        unfinished.then_some(("cancel", "Cancel…", Some("danger-quiet"))),
-        waits_on_a_check.then_some(("check-now", "Check now…", None)),
-        failed.then_some(("retry", "Retry this step…", Some("primary"))),
-        (!unfinished && !unprepared).then_some(("restart", "Restart from here…", None)),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|(action, label, class)| (format!("{base}/{action}"), label, class, action))
-    .collect();
-    let mark_href = format!("{base}/mark-succeeded");
-    html! {
-        @if !buttons.is_empty() || failed {
-            div.actions {
-                @for awaited in awaited { (follows::way_out(view.run_id, awaited, true)) }
-                @for (href, label, class, action) in buttons {
-                    form.inline method="post" action=(href) {
-                        (csrf_field(session))
-                        button class=[class] id=(action) data-test=(action) { (label) }
-                    }
-                }
-                @if failed {
-                    a.button href=(mark_href) id="mark-succeeded" data-test="mark-succeeded" { "Mark succeeded…" }
-                }
+    let button = |action: &str, label: &str, class: Option<&str>| {
+        html! {
+            form.inline method="post" action=(format!("{base}/{action}")) {
+                (csrf_field(session))
+                button class=[class] id=(action) data-test=(action) { (label) }
             }
         }
+    };
+    html! {
+        @for awaited in awaited { (follows::way_out(view.run_id, awaited, true)) }
+        @if waits_on_a_check { (button("check-now", "Check now…", None)) }
+        @if failed { (button("retry", "Retry this step…", Some("primary"))) }
+        @if !unfinished && !unprepared { (button("restart", "Restart from here…", None)) }
+        @if failed {
+            a.button href=(format!("{base}/mark-succeeded")) id="mark-succeeded" data-test="mark-succeeded" { "Mark succeeded…" }
+        }
+        @if unfinished { (button("cancel", "Cancel…", Some("danger-quiet"))) }
     }
 }
 

@@ -8,7 +8,8 @@ use axum::routing::get;
 use jiff::Timestamp;
 use maud::html;
 
-use crate::console::components::{data_table, heading, live, path_segment, status_badge};
+use crate::console::components::{data_table, live, path_segment, status_badge};
+use crate::console::page_header::Header;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::rpc::types::{ChainSummary, RunStatus};
 
@@ -29,14 +30,14 @@ async fn pipelines(ctx: PageCtx) -> PageResult {
         })
         .collect();
     page.ok(html! {
-        (heading(clock, "Pipelines", Some("Tasks linked to run one after another, and their latest chains")))
+        (Header::new("Pipelines"))
         (live(page.address(), "pipelines-list", data_table("pipelines", rows.len(), "No pipelines.", html! {
             tr { th { "Pipeline" } th { "Tasks" } th { "Latest chain began" } th { "Latest status of its tasks" } }
             @for (name, tasks, began, counts) in rows {
                 tr data-test="pipeline" {
                     td { a href=(format!("/pipelines/{}", path_segment(&name))) id=(format!("pipeline-{}", path_segment(&name))) data-test="name" { (name) } }
                     td { (tasks) }
-                    td { (began.unwrap_or_else(|| "—".to_owned())) }
+                    td { (began.unwrap_or_else(|| "–".to_owned())) }
                     td {
                         @for (status, count) in counts {
                             (status_badge(status, Some(count))) " "

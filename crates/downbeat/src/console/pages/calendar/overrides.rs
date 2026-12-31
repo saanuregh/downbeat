@@ -32,13 +32,8 @@ async fn turn_off(ctx: PageCtx, fields: Fields) -> PageResult {
     let schedules: Vec<String> = fields.all(SCHEDULE_FIELD).map(str::to_owned).collect();
     let what = if schedules.len() == 1 { "schedule" } else { "schedules" };
     let title = format!("Turn {} {what} off on {date}?", schedules.len());
-    let action = Action {
-        title: &title,
-        subtitle: Some("Only this date changes, and what already ran stays"),
-        confirm: "Turn off",
-        tone: Tone::Danger,
-        note: Note::Required,
-    };
+    let facts = ["Only this date changes, and what already ran stays.".to_owned()];
+    let action = Action { title: &title, facts: &facts, confirm: "Turn off", tone: Tone::Danger, note: Note::Required };
     let note = fields.get(NOTE_FIELD).unwrap_or_default().to_owned();
     let run = move |mode| async move {
         match mode {
@@ -93,7 +88,8 @@ async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) 
     };
     let name = about.as_ref().map_or("the schedule", |found| found.schedule.as_str());
     let title = format!("Turn {name} back on?");
-    let turned_off = about.as_ref().map(|found| format!("{} turned it off: {}", found.created_by, found.note));
+    let turned_off: Vec<String> =
+        about.iter().map(|found| format!("{} turned it off: {}", found.created_by, found.note)).collect();
     // The date it was turned off on, which a hand-made post may not name.
     let off_on = about.as_ref().map_or(date, |found| found.date);
     let today = today(&page);
@@ -106,13 +102,8 @@ async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) 
         // It catches up from when it last fired or was looked at, which is often after such a time.
         effect.push_str(" If a time passed while it was off, the latest of them may start now.");
     }
-    let action = Action {
-        title: &title,
-        subtitle: turned_off.as_deref(),
-        confirm: "Turn back on",
-        tone: Tone::Primary,
-        note: Note::Absent,
-    };
+    let action =
+        Action { title: &title, facts: &turned_off, confirm: "Turn back on", tone: Tone::Primary, note: Note::Absent };
     let known = about.is_some();
     let run = move |mode| async move {
         match mode {

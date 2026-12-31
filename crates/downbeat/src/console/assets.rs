@@ -1,7 +1,8 @@
 //! The console's static files, built into the binary: its stylesheet, its live-refresh script
-//! (`live.js`), its keyboard script (`keys.js`) and its icon in browser tabs (`favicon.svg`). Pages
-//! link to them with a hash of their content in the query ([`style_url`], [`live_url`], [`keys_url`],
-//! [`favicon_url`]), so browsers may keep them for a year and still fetch a changed file at once.
+//! (`live.js`), its keyboard script (`keys.js`), the script of its filters (`filters.js`) and its icon in
+//! browser tabs (`favicon.svg`). Pages link to them with a hash of their content in the query
+//! ([`style_url`], [`live_url`], [`keys_url`], [`filters_url`], [`favicon_url`]), so browsers may keep them
+//! for a year and still fetch a changed file at once.
 
 use std::sync::LazyLock;
 
@@ -17,10 +18,12 @@ const STYLE: &[u8] = concat!(
     include_str!("assets/style/4-forms.css"),
     include_str!("assets/style/5-calendar.css"),
     include_str!("assets/style/6-backfill.css"),
+    include_str!("assets/style/7-filters.css"),
 )
 .as_bytes();
 const LIVE: &[u8] = include_bytes!("assets/live.js");
 const KEYS: &[u8] = include_bytes!("assets/keys.js");
+const FILTERS: &[u8] = include_bytes!("assets/filters.js");
 /// The logo in white on the light theme's `--ok` green. The colours are written out, because an
 /// icon cannot read the stylesheet's tokens, and fixed, so it looks the same on every tab bar.
 const FAVICON: &[u8] = include_bytes!("assets/favicon.svg");
@@ -48,6 +51,12 @@ pub(super) fn keys_url() -> &'static str {
     &URL
 }
 
+/// The address of the filters' script, naming its content.
+pub(super) fn filters_url() -> &'static str {
+    static URL: LazyLock<String> = LazyLock::new(|| versioned("/assets/filters.js", FILTERS));
+    &URL
+}
+
 /// The browser tab icon's address, naming its content.
 pub(super) fn favicon_url() -> &'static str {
     static URL: LazyLock<String> = LazyLock::new(|| versioned("/assets/favicon.svg", FAVICON));
@@ -69,6 +78,10 @@ pub(super) async fn live(address: Uri) -> Response {
 
 pub(super) async fn keys(address: Uri) -> Response {
     file(&address, keys_url(), KEYS, "text/javascript; charset=utf-8")
+}
+
+pub(super) async fn filters(address: Uri) -> Response {
+    file(&address, filters_url(), FILTERS, "text/javascript; charset=utf-8")
 }
 
 pub(super) async fn favicon(address: Uri) -> Response {
