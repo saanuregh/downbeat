@@ -1,6 +1,6 @@
-//! Every task: when it last ran and how, when it runs next, its pipeline and queue, and whether it
-//! is paused or overdue. `?find=` keeps the tasks whose name, pipeline or description holds the
-//! text.
+//! Every task: when it last ran and how, when it runs next, its pipeline and queue, and whether it is
+//! paused or overdue. `?find=` keeps the tasks with the text in one of their names or their description, and
+//! `?kind=` those that one thing starts.
 
 use std::sync::Arc;
 
@@ -9,13 +9,16 @@ use axum::extract::Query;
 use axum::extract::rejection::QueryRejection;
 use axum::routing::get;
 use jiff::Timestamp;
-use maud::html;
+use maud::{Html, html};
 use serde::Deserialize;
 
-use super::says_more;
-use crate::console::components::{breakable, data_table, heading, live, path_segment, status_badge};
-use crate::console::{Console, PageCtx, PageResult, Section};
-use crate::operations::tasks::tasks as all_tasks;
+use super::{NEVER, NONE_SOON, kind_asked, kind_filter, reason_beside, when_it_starts};
+use crate::console::components::{breakable, data_table, live, path_segment, status_badge};
+use crate::console::filters::FilterBar;
+use crate::console::page_header::Header;
+use crate::console::{Console, Page, PageCtx, PageResult, Section};
+use crate::operations::tasks::views_of;
+use crate::registry::{RegisteredTask, TaskKind};
 use crate::rpc::types::TaskView;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -25,81 +28,87 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 #[derive(Deserialize)]
 struct TasksQuery {
     find: Option<String>,
+    kind: Option<String>,
 }
 
 async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -> PageResult {
     let page = ctx.section(Section::Tasks);
-    let find = page.query(query)?.find.unwrap_or_default();
-    let all = all_tasks(page.ops()).await.map_err(|error| page.err(error))?;
-    let shown: Vec<TaskView> = all.into_iter().filter(|task| matches(task, &find)).collect();
-    let (clock, now) = (page.clock(), Timestamp::now());
-    let empty = if find.is_empty() { "This product has no tasks." } else { "No tasks match." };
+    let TasksQuery { find, kind } = page.query(query)?;
+    let find = find.unwrap_or_default().trim().to_owned();
+    let kind = kind_asked(kind.as_deref()).map_err(|error| page.err(error))?;
+    let registry = page.ops().registry();
+    let text = find.to_lowercase();
+    let shown: Vec<&RegisteredTask> = registry
+        .tasks
+        .values()
+        .filter(|task| matches(task, &text) && kind.is_none_or(|kind| registry.kind_of(task) == kind))
+        .collect();
+    let views = views_of(page.ops(), &shown).await.map_err(|error| page.err(error))?;
+    let empty = if registry.tasks.is_empty() { "This product has no tasks." } else { NO_MATCH };
+    let filters = FilterBar::new("/tasks").clear("/tasks").find(NAMES, &find).field(kind_filter(kind, &TaskKind::ALL));
     page.ok(html! {
-        (heading(clock, "Tasks", None))
-        form.filters method="get" action="/tasks" {
-            div {
-                label for="find" { "Find a task, pipeline or description" }
-                input id="find" type="search" name="find" value=(find.as_str()) data-test="find";
-            }
-            button { "Find" }
-        }
+        (Header::new("Tasks").over_filters())
+        (filters)
         (live(page.address(), "tasks-list", data_table("tasks", shown.len(), empty, html! {
-            tr { th { "Task" } th { "Last run" } th { "Next" } th { "Pipeline" } th { "Queue" } }
-            @for task in &shown {
-                tr {
-                    td.text {
-                        // One line: the name, its flags, then as much of the summary as fits.
-                        div.lead {
-                            a href=(format!("/tasks/{}", path_segment(&task.name))) id=(format!("task-{}", path_segment(&task.name))) data-test="task-name" {
-                                (breakable(&task.name))
-                            }
-                            @if let Some(off) = task.off.as_deref() {
-                                " " span.tag.wait data-test="off-badge" title=(off) { "off" }
-                            }
-                            @if task.paused.is_some() {
-                                " " span.tag.wait { "paused" }
-                            }
-                            @if task.overdue {
-                                " " span.tag.bad { "overdue" }
-                            }
-                            @if let Some(summary) = task.description.as_deref().and_then(|text| text.split("\n\n").next()) {
-                                span.muted.summary title=(summary) { (summary) }
-                            }
-                        }
-                    }
-                    td.nowrap {
-                        @match &task.last_run {
-                            Some(last) => {
-                                (status_badge(last.status, None))
-                                " " (clock.short(last.at, now))
-                                @if says_more(last.status, &last.reason) {
-                                    div.muted.one-line title=(last.reason.as_str()) { (last.reason.as_str()) }
-                                }
-                            }
-                            None => { span.muted { "Never ran" } }
-                        }
-                    }
-                    td.nowrap {
-                        @match task.next_occurrence {
-                            Some(next) => { (clock.short(next, now)) }
-                            None if task.off.is_some() => { span.muted { "Never: off" } }
-                            None => { span.muted { "Not scheduled" } }
-                        }
-                    }
-                    td { a href=(format!("/pipelines/{}", path_segment(&task.pipeline))) id=(format!("pipeline-of-{}", path_segment(&task.name))) { (task.pipeline.as_str()) } }
-                    td { (task.queue.as_str()) }
-                }
-            }
+            tr { th { "Task" } th { "Last run" } th { "Next" } th.wide { "Pipeline" } th.wide { "Queue" } }
+            @for (task, view) in shown.iter().zip(&views) { (row(&page, task, view)) }
         })))
     })
 }
 
-/// Whether `find` is in the task's name, pipeline or description, ignoring case.
-fn matches(task: &TaskView, find: &str) -> bool {
-    let find = find.trim().to_lowercase();
-    find.is_empty()
-        || [Some(task.name.as_str()), Some(task.pipeline.as_str()), task.description.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|text| text.to_lowercase().contains(&find))
+/// The names Find looks at here and on the runs page.
+pub(super) const NAMES: &str = "task, pipeline, queue or dates rule";
+const NO_MATCH: &str =
+    "No tasks match. Find looks at names of tasks, pipelines, queues and dates rules, and at descriptions.";
+
+/// One line: the name, its flags, and as much as fits of what its last run says or, when that says nothing
+/// more than its status, of what the task does.
+fn row(page: &Page, task: &RegisteredTask, view: &TaskView) -> Html {
+    let (clock, now) = (page.clock(), Timestamp::now());
+    let name = path_segment(&view.name);
+    let said = view.last_run.as_ref().and_then(|last| reason_beside(last.status, &last.reason));
+    let does = view.description.as_deref().and_then(|text| text.split("\n\n").next()).map(str::to_owned);
+    let starts = when_it_starts(page.ops().registry(), task);
+    html! {
+        tr {
+            td.rest {
+                div.lead {
+                    a href=(format!("/tasks/{name}")) id=(format!("task-{name}")) data-test="task-name" { (breakable(&view.name)) }
+                    @if let Some(off) = view.off.as_deref() {
+                        " " span.tag.wait data-test="off-badge" title=(off) { "off" }
+                    }
+                    @if view.paused.is_some() { " " span.tag.wait { "paused" } }
+                    @if view.overdue { " " span.tag.bad { "overdue" } }
+                    @if let Some(summary) = said.or(does) {
+                        " " span.muted.summary title=(summary) { (summary) }
+                    }
+                }
+            }
+            td {
+                @match &view.last_run {
+                    Some(last) => { (status_badge(last.status, None)) " " (clock.short(last.at, now)) }
+                    None => { span.muted { "Never ran" } }
+                }
+            }
+            td data-test="next" {
+                @match view.next_occurrence {
+                    Some(next) => {
+                        (clock.short(next, now))
+                        // How often, beside a time that is soon gone.
+                        @if page.ops().registry().kind_of(task) == TaskKind::Periodic { " " span.muted { (starts) } }
+                    }
+                    None if view.off.is_some() => { span.muted { (NEVER) } }
+                    None if !task.schedules.is_empty() => { span.muted { (NONE_SOON) } }
+                    None => { span.muted { (starts) } }
+                }
+            }
+            td.wide { a href=(format!("/pipelines/{}", path_segment(&view.pipeline))) id=(format!("pipeline-of-{name}")) { (view.pipeline.as_str()) } }
+            td.wide { (view.queue.as_str()) }
+        }
+    }
+}
+
+/// Whether `find`, in lower case, is in one of the task's names or its description.
+fn matches(task: &RegisteredTask, find: &str) -> bool {
+    task.is_named_like(find) || task.spec.description.is_some_and(|text| text.to_lowercase().contains(find))
 }

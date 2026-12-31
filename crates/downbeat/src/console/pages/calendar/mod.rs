@@ -1,6 +1,6 @@
 //! What runs on a date, and what ran. The board ([`board`]) has a row for each schedule under its
 //! pipeline: its times, what they became, the tasks that start after it, and why it is off;
-//! `?find=`, `?show=` and `?fold=` narrow it, and go along from day to day. `?schedule=` lists one
+//! `?find=`, `?kind=`, `?show=` and `?fold=` narrow it, and go along from day to day. `?schedule=` lists one
 //! schedule's occurrences one by one, a page at a time. Turning a date off for the ticked schedules,
 //! and back on, is in [`overrides`], and retrying a failed run in [`retry`].
 
@@ -24,13 +24,15 @@ use uuid::Uuid;
 
 use board::{Board, Ticked};
 
-use super::says_more;
-use crate::console::components::{CURSOR, Clock, data_table, heading, pager, path_segment, status_badge, with_query};
+use super::{kind_asked, reason_beside};
+use crate::console::components::{CURSOR, Clock, badge, data_table, pager, path_segment, status_badge, with_query};
+use crate::console::filters::{self, Field, FilterBar};
 use crate::console::forms::action::refusal;
 use crate::console::forms::{Fields, parse_date};
+use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{self, Error, calendar};
-use crate::registry::{RegisteredTask, Registry};
+use crate::registry::{RegisteredTask, Registry, TaskKind};
 use crate::rpc::types::{CalendarEntry, PageRequest, RunStatus, RunSummary};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -42,6 +44,7 @@ const DATE_FIELD: &str = "date";
 /// The field naming a schedule: the one whose occurrences are listed, or one to turn off.
 const SCHEDULE_FIELD: &str = "schedule";
 const FIND_FIELD: &str = "find";
+const KIND_FIELD: &str = "kind";
 const SHOW_FIELD: &str = "show";
 const FOLD_FIELD: &str = "fold";
 /// The field naming the schedule whose row was acted on, which the board then keeps in view.
@@ -57,26 +60,51 @@ pub(super) fn board_of_task(registry: &Registry, task: &str) -> Option<String> {
 }
 
 /// Which schedules the board shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Show {
     #[default]
     All,
     /// Those with a run that failed, or a task that failed after their latest run.
     Failed,
+    /// Those with a time that passed and left no run and no reason. A stopped server, a schedule added later
+    /// that day and a history cleaned up since all look like this, so it is not said to have been missed.
+    NoRecord,
     /// Those that are off, by a rule or by a person.
     Off,
 }
 
 impl Show {
-    const EACH: [Show; 3] = [Show::All, Show::Failed, Show::Off];
+    /// Those that show only some.
+    const SOME: [Show; 3] = [Show::Failed, Show::NoRecord, Show::Off];
 
-    /// Its word in the query.
+    /// Its word in the query; none for all.
     fn word(self) -> &'static str {
         match self {
-            Show::All => "all",
+            Show::All => "",
             Show::Failed => "failed",
+            Show::NoRecord => "no_record",
             Show::Off => "off",
+        }
+    }
+
+    /// Its name for people, as the rows say it.
+    fn label(self) -> &'static str {
+        match self {
+            Show::All => "any",
+            Show::Failed => "failed",
+            Show::NoRecord => "no record",
+            Show::Off => "off",
+        }
+    }
+
+    /// What an address asks for; an empty word asks for all.
+    fn asked(word: Option<&str>) -> Result<Show, Error> {
+        match word {
+            None | Some("" | "all") => Ok(Show::All),
+            Some(word) => Show::SOME
+                .into_iter()
+                .find(|show| show.word() == word)
+                .ok_or_else(|| Error::BadRequest(format!("`{word}` is not a status of the calendar"))),
         }
     }
 }
@@ -85,9 +113,11 @@ impl Show {
 #[derive(Debug, Clone, Default)]
 struct View {
     find: String,
+    /// Only schedules written as `every(…)`, or as `daily_at(…)`.
+    kind: Option<TaskKind>,
     show: Show,
     folded: bool,
-    /// The schedule just acted on: on the board whatever `show` says, with what starts after it open. No link
+    /// The schedule just acted on: on the board whatever the filters say, with what starts after it open. No link
     /// or form of the page carries it on.
     row: Option<String>,
 }
@@ -95,10 +125,10 @@ struct View {
 impl View {
     /// The view a form posted, as [`View::hidden`] wrote it.
     fn posted(fields: &Fields) -> View {
-        let word = fields.get(SHOW_FIELD).unwrap_or_default();
         View {
             find: fields.get(FIND_FIELD).unwrap_or_default().to_owned(),
-            show: Show::EACH.into_iter().find(|show| show.word() == word).unwrap_or_default(),
+            kind: kind_asked(fields.get(KIND_FIELD)).unwrap_or_default(),
+            show: Show::asked(fields.get(SHOW_FIELD)).unwrap_or_default(),
             folded: fields.get(FOLD_FIELD).is_some(),
             row: fields.get(ROW_FIELD).map(str::to_owned),
         }
@@ -106,15 +136,16 @@ impl View {
 
     /// Whether it leaves schedules out.
     fn is_narrowed(&self) -> bool {
-        !self.find.is_empty() || self.show != Show::All
+        !self.find.is_empty() || self.kind.is_some() || self.show != Show::All
     }
 
     /// The fields that differ from the plain board.
     fn fields(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let find = (!self.find.is_empty()).then_some((FIND_FIELD, self.find.as_str()));
+        let kind = self.kind.map(|kind| (KIND_FIELD, kind.word()));
         let show = (self.show != Show::All).then_some((SHOW_FIELD, self.show.word()));
         let fold = self.folded.then_some((FOLD_FIELD, "1"));
-        [find, show, fold].into_iter().flatten()
+        [find, kind, show, fold].into_iter().flatten()
     }
 
     /// The board of `date` seen this way; of today, whichever day that is, without one.
@@ -124,10 +155,10 @@ impl View {
         self.fields().fold(address, |address, (name, value)| with_query(&address, name, Some(value)))
     }
 
-    /// The view as fields of a form, but for the field `but`, which the form asks for itself.
-    fn hidden(&self, but: &str) -> Html {
+    /// The view as fields of a form.
+    fn hidden(&self) -> Html {
         html! {
-            @for (name, value) in self.fields().filter(|(name, _)| *name != but) {
+            @for (name, value) in self.fields() {
                 input type="hidden" name=(name) value=(value);
             }
         }
@@ -140,10 +171,11 @@ struct CalendarQuery {
     date: Option<String>,
     /// Where the board, or the one schedule's list, continues.
     cursor: Option<String>,
-    /// Lists this schedule's occurrences one by one.
+    /// Lists this schedule's occurrences one by one. Empty when any was chosen, which shows the board.
     schedule: Option<String>,
     find: Option<String>,
-    show: Option<Show>,
+    kind: Option<String>,
+    show: Option<String>,
     fold: Option<String>,
     row: Option<String>,
 }
@@ -166,11 +198,12 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
     let date = query.asked().map_err(|error| page.err(error))?.unwrap_or_else(|| today(&page));
     let view = View {
         find: query.find.unwrap_or_default().trim().to_owned(),
-        show: query.show.unwrap_or_default(),
+        kind: kind_asked(query.kind.as_deref()).map_err(|error| page.err(error))?,
+        show: Show::asked(query.show.as_deref()).map_err(|error| page.err(error))?,
         folded: query.fold.is_some(),
         row: query.row,
     };
-    if let Some(schedule) = query.schedule.as_deref() {
+    if let Some(schedule) = query.schedule.as_deref().filter(|schedule| !schedule.is_empty()) {
         return one_schedule(&page, date, &view, schedule, query.cursor).await;
     }
     let board = Board::read(page.ops(), date, query.cursor).await.map_err(|error| page.err(error))?;
@@ -204,7 +237,7 @@ fn day_page(
     page.render(
         status,
         html! {
-            (day_head(page, board.date, view, None))
+            (board.tally().into_iter().fold(day_header(page, board.date, view, None), Header::count))
             (refusal(refused))
             (board.show(page, view, ticked))
         },
@@ -223,17 +256,19 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
     )
     .map_err(|error| page.err(error))?;
     let (clock, now) = (page.clock(), Timestamp::now());
+    let mut header = day_header(page, date, view, Some(schedule));
+    for off in turned_off {
+        header =
+            header.state("turned-off", badge("wait", "turned off"), format!("By {}: {}", off.created_by, off.note));
+    }
+    let schedules = page.ops().registry().schedules.keys().map(String::as_str);
+    let filters = FilterBar::new("/calendar")
+        .clear(view.address(Some(date)))
+        .hidden(view.hidden())
+        .linked(Field::names(SCHEDULE_FIELD, "Schedule", schedule, schedules));
     page.ok(html! {
-        (day_head(page, date, view, Some(schedule)))
-        div.section-head {
-            h2 data-test="occurrences-of" { "Occurrences of " (schedule) }
-            a href=(view.address(Some(date))) data-test="all-schedules" { "All schedules" }
-        }
-        @for turned_off in turned_off {
-            p.message.paused data-test="turned-off" {
-                "Turned off by " (turned_off.created_by) ": " (turned_off.note)
-            }
-        }
+        (header)
+        (filters)
         (data_table("entries", found.items.len(), empty, html! {
             tr { th { "Time" } th { "Schedule" } th { "Task" } th { "What happened" } th {} }
             @for entry in &found.items {
@@ -276,7 +311,7 @@ fn entry_row(
                     None => { span.muted { "no record" } }
                 }
             }
-            td { @if let Some(run) = failed { (retry(run.run_id)) } }
+            td { @if let Some(run) = failed { div.actions { (retry(run.run_id)) } } }
         }
     }
 }
@@ -291,35 +326,32 @@ fn run_result(run: &RunSummary, clock: Clock<'_>, date: Date) -> Html {
 }
 
 /// Why a run ended as it did, when that says more than its status.
-fn why(run: &RunSummary) -> Option<&str> {
-    (!run.status.is_unfinished() && says_more(run.status, &run.reason)).then_some(run.reason.as_str())
+fn why(run: &RunSummary) -> Option<String> {
+    if run.status.is_unfinished() { None } else { reason_beside(run.status, &run.reason) }
 }
 
-/// The page's heading and the way to other days, which keep the view and the one `schedule` listed.
-fn day_head(page: &Page, date: Date, view: &View, schedule: Option<&str>) -> Html {
+/// The page's header, the day itself, with the way to other days, which keep the view and the one
+/// `schedule` listed. The date is one of the filters, so a filter keeps it.
+fn day_header(page: &Page, date: Date, view: &View, schedule: Option<&str>) -> Header {
     let address = |date: Option<Date>| with_query(&view.address(date), SCHEDULE_FIELD, schedule);
     let (previous, next) = (date.yesterday().unwrap_or(date), date.tomorrow().unwrap_or(date));
-    let short = |date: Date| date.strftime("%a %-d").to_string();
-    html! {
-        div.day-head {
-            div { (heading(page.clock(), "Calendar", Some(&date.strftime("%A %-d %B %Y").to_string()))) }
-            div.actions {
-                a.button href=(address(Some(previous))) id="previous-day" data-test="previous-day" title="The day before (p)" {
-                    "← " (short(previous))
-                }
-                form.actions method="get" action="/calendar" {
-                    input id="date" type="date" name=(DATE_FIELD) value=(date.to_string()) aria-label="Date";
-                    @if let Some(schedule) = schedule { input type="hidden" name=(SCHEDULE_FIELD) value=(schedule); }
-                    (view.hidden(DATE_FIELD))
-                    button { "Show" }
-                }
-                a.button href=(address(Some(next))) id="next-day" data-test="next-day" title="The day after (n)" {
-                    (short(next)) " →"
-                }
-                @if date != today(page) {
-                    a.button href=(address(None)) id="today" data-test="today" title="Today (t)" { "Today" }
-                }
-            }
+    let tip = |date: Date, key: &str| format!("{} ({key})", date.strftime("%A %-d %B"));
+    let days = html! {
+        // It stays where it is on today's page, so that the buttons beside it do too.
+        @if date == today(page) {
+            a.button role="link" aria-disabled="true" { "Today" }
+        } @else {
+            a.button href=(address(None)) id="today" data-test="today" title="Today (t)" { "Today" }
         }
-    }
+        span.joined {
+            a.button href=(address(Some(previous))) id="previous-day" data-test="previous-day"
+                title=(tip(previous, "p")) aria-label="The day before" { "←" }
+            label.field {
+                input id="date" type="date" name=(DATE_FIELD) value=(date.to_string()) form=(filters::FORM) aria-label="Date";
+            }
+            a.button href=(address(Some(next))) id="next-day" data-test="next-day"
+                title=(tip(next, "n")) aria-label="The day after" { "→" }
+        }
+    };
+    Header::new(date.strftime("%A %-d %B %Y").to_string()).over_filters().actions(days)
 }

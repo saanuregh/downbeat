@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 
-use super::assets::{favicon_url, keys_url, live_url, style_url};
+use super::assets::{favicon_url, filters_url, keys_url, live_url, style_url};
 use super::components::{LOGO, csrf_field, failure, path_segment};
 use super::{PageCtx, PageErrorKind, Section};
 
@@ -34,6 +34,7 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                     link rel="stylesheet" href=(style_url());
                     script src=(live_url()) defer {}
                     script src=(keys_url()) defer {}
+                    script src=(filters_url()) defer {}
                 }
                 body.app {
                     aside.sidebar {

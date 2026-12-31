@@ -2,6 +2,7 @@
 
 mod backfills;
 mod calendar;
+mod filters;
 mod forms;
 mod pages;
 mod queues_calendar_report;

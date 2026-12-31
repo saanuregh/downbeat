@@ -10,9 +10,10 @@ use super::super::{step, task_path};
 use crate::chain_plan::start::StartRow;
 use crate::chain_plan::{Because, DependsOn, Verdict};
 use crate::console::Page;
-use crate::console::components::{data_table, heading, whole_dates};
+use crate::console::components::{data_table, whole_dates};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, back_button, carried, confirm_button};
+use crate::console::page_header::{Header, SectionHead};
 use crate::operations::start_preview::{RunMade, StartPlan};
 use crate::reasons::{self, HeldUp};
 
@@ -31,15 +32,14 @@ impl Preview<'_> {
         let Preview { page, action, plan, .. } = *self;
         let zone = page.zone();
         let task = plan.rows[0].task;
-        let dry_run = if plan.dry_run { " · as a dry run" } else { "" };
-        let subtitle = format!("for {}{dry_run}", plan.for_date);
-        let subtitle = action.subtitle.map_or(subtitle.clone(), |more| format!("{subtitle} · {more}"));
+        let dry_run = plan.dry_run.then(|| "as a dry run".to_owned());
+        let facts = [format!("for {}", plan.for_date)].into_iter().chain(dry_run).chain(action.facts.iter().cloned());
         let held_up: Vec<HeldUp> =
             plan.rows.iter().filter_map(|row| reasons::held_up(row, plan.for_date, zone)).collect();
         let offers_backfill = plan.can_backfill && self.has_input;
         let notes: Vec<&String> = plan.notes.iter().chain(&plan.not_ready).collect();
         let body = html! {
-            (heading(page.clock(), action.title, Some(&subtitle)))
+            (Header::new(action.title).facts(facts))
             form method="post" action=(page.address()) data-test="confirm-form" {
                 (carried(page, fields, |name| [FROM, TO].contains(&name)))
                 @if offers_backfill {
@@ -70,7 +70,7 @@ impl Preview<'_> {
                         @for condition in &plan.false_conditions { li { (condition) } }
                     }
                 }
-                h2 { "What would happen" span.aside { " · if every run succeeds" } }
+                (SectionHead::new("What would happen").fact("if every run succeeds"))
                 (self.table())
                 div.actions {
                     (confirm_button(action.tone, action.confirm))

@@ -12,11 +12,13 @@ use jiff::Timestamp;
 use maud::{Html, html};
 use serde::Deserialize;
 
-use super::humanize;
 use super::task::task_path;
+use super::{humanize, of_task};
 use crate::console::components::{
-    breakable, csrf_field, data_table, duration, heading, live, pager, took, whole_dates, with_query,
+    badge, breakable, csrf_field, data_table, duration, live, pager, sentence, took, whole_dates, with_query,
 };
+use crate::console::filters::{Field, FilterBar};
+use crate::console::page_header::{Header, SectionHead};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfill_marks::{Mark, marks};
 use crate::operations::backfill_results::{dates, results};
@@ -39,9 +41,11 @@ const MARKS: usize = 366;
 /// The dates one page of the table lists.
 const DATES_SHOWN: u32 = 25;
 
-/// Which dates the table lists: `all` of them, or by default those not done when there are any.
+/// Which dates the table lists: `all` of them, or [`NOT_DONE`], which an ended backfill lists by itself when
+/// it left any.
 const SHOW: &str = "dates";
 const ALL: &str = "all";
+const NOT_DONE: &str = "not_done";
 
 #[derive(Deserialize)]
 struct Shown {
@@ -57,38 +61,30 @@ async fn backfill(ctx: PageCtx, Path(raw_id): Path<String>, query: Result<Query<
     let found = results(ops, id).await.map_err(|error| page.err(error))?;
     let backfill = &found.backfill;
     let running = backfill.state == BackfillState::Running;
-    let only_not_done = !running && found.not_done > 0 && shown.dates.as_deref() != Some(ALL);
+    let can_narrow = !running && found.not_done > 0;
+    let only_not_done = can_narrow && shown.dates.as_deref() != Some(ALL);
     let request = PageRequest { limit: Some(DATES_SHOWN), cursor: shown.cursor };
     let (listed, (marks, to_come)) =
         tokio::try_join!(dates(ops, id, only_not_done, &request), marks(ops, backfill, MARKS))
             .map_err(|error| page.err(error))?;
     let now = Timestamp::now();
-    let title = format!("Backfill {id}");
-    let subtitle = format!("{}, {} to {}", backfill.task, backfill.from, backfill.to);
     let current = marks.iter().rev().find_map(|mark| mark.started.map(|_| mark.date));
     // The date it is on, as the newest page lists it.
     let on = listed.items.first().filter(|date| running && Some(date.date) == current);
-    page.titled(title.as_str()).ok(html! {
-        (heading(page.clock(), &title, Some(&subtitle)))
+    page.titled(title(id)).ok(html! {
         (live(page.address(), "backfill", html! {
+            (header(&page, &found, to_come, on, now))
             div.detail {
                 div.detail-main {
-                    (status(&page, &found, to_come, on, now))
                     @if !marks.is_empty() {
                         h2 { "Dates" }
                         (strip(&marks))
                     }
-                    (dates_table(&page, &listed.items, only_not_done, running, now))
-                    (pager(page.address(), listed.next_cursor.as_deref()))
-                    @if !running && found.not_done > 0 {
-                        p {
-                            @if only_not_done {
-                                a href=(with_query(&backfill_path(id), SHOW, Some(ALL))) id="all-dates" data-test="all-dates" { "All dates →" }
-                            } @else {
-                                a href=(backfill_path(id)) id="not-done-dates" { "Only those not done →" }
-                            }
-                        }
+                    @if !listed.items.is_empty() {
+                        (dates_head(id, running, can_narrow.then_some(only_not_done)))
+                        (dates_table(&page, &listed.items, now))
                     }
+                    (pager(page.address(), listed.next_cursor.as_deref()))
                     @if !found.tasks.is_empty() {
                         h2 { "By task" }
                         (by_task(&found.tasks))
@@ -100,14 +96,18 @@ async fn backfill(ctx: PageCtx, Path(raw_id): Path<String>, query: Result<Query<
     })
 }
 
-/// Where the backfill is, or how it ended, and what to do about it.
-fn status(
+fn title(id: i64) -> String {
+    format!("Backfill {id}")
+}
+
+/// What the backfill is of, where it is or how it ended, and what to do about it.
+fn header(
     page: &Page,
     found: &BackfillResults,
     to_come: Option<usize>,
     on: Option<&BackfillDate>,
     now: Timestamp,
-) -> Html {
+) -> Header {
     let BackfillResults { backfill, done, not_done, .. } = found;
     let started = found.done + found.not_done + found.unfinished;
     // Retries can mend every date after the backfill has ended. Its oldest runs may be deleted by then.
@@ -145,25 +145,25 @@ fn status(
         (not_done, Some(0)) => Some(format!("Run the {not_done} again…")),
         (_, _) => Some("Run the rest…".to_owned()),
     });
-    html! {
-        div.status-card {
-            div.reason {
-                span data-test="state" { (state_badge(backfill.state)) }
-                p data-test="reason" { (whole_dates(&says)) }
-                p.muted data-test="counts" { (counts.join(" · ")) }
-            }
-            div.actions {
-                @if backfill.state == BackfillState::Running {
-                    (cancel_form(page, backfill))
-                }
-                @if let Some(label) = left.flatten() {
-                    a.button.primary
-                        href=(with_query(&format!("{}/backfill", task_path(&backfill.task)), "again", Some(&backfill.backfill_id.to_string())))
-                        id="run-again" data-test="run-again" { (label) }
-                }
-            }
+    // The sentence of a backfill that went through its dates has the counts, until a retry mends one.
+    let has_counts = to_come == Some(0) && says.starts_with(&format!("{not_done} of {started} date"));
+    let says = html! {
+        span data-test="reason" { (whole_dates(&says)) }
+        @if !has_counts { span.muted data-test="counts" { (sentence(&counts.join(", "))) } }
+    };
+    let actions = html! {
+        @if let Some(label) = left.flatten() {
+            a.button.primary
+                href=(with_query(&format!("{}/backfill", task_path(&backfill.task)), "again", Some(&backfill.backfill_id.to_string())))
+                id="run-again" data-test="run-again" { (label) }
         }
-    }
+        @if backfill.state == BackfillState::Running { (cancel_form(page, backfill)) }
+    };
+    Header::new(title(backfill.backfill_id))
+        .fact(of_task(&backfill.task))
+        .fact(format!("{} to {}", backfill.from, backfill.to))
+        .state("state", state_badge(backfill.state), says)
+        .actions(actions)
 }
 
 pub(super) fn cancel_form(page: &Page, backfill: &BackfillView) -> Html {
@@ -184,7 +184,7 @@ pub(super) fn state_badge(state: BackfillState) -> Html {
         BackfillState::Failed => "bad",
         _ => "neutral",
     };
-    html! { span class=(format!("badge {tone}")) { (state.as_str()) } }
+    badge(tone, state.as_str())
 }
 
 /// The colour and words of a date.
@@ -220,46 +220,50 @@ fn strip(marks: &[Mark]) -> Html {
     }
 }
 
-fn dates_table(page: &Page, dates: &[BackfillDate], only_not_done: bool, running: bool, now: Timestamp) -> Html {
-    let title = match (only_not_done, running) {
-        (true, _) => "Not done",
-        (false, true) => "Latest dates",
-        (false, false) => "All dates",
-    };
-    html! {
-        @if !dates.is_empty() {
-            h2 { (title) }
-            (data_table("dates", dates.len(), "", html! {
-                thead { tr { th { "Date" } th { "Outcome" } th { "What happened" } th { "Took" } th {} } }
-                tbody {
-                    @for date in dates {
-                        @let (tone, words) = date_tone(date.state);
-                        tr data-test="date-row" {
-                            td.nowrap { a href=(format!("/chains/{}", date.chain_id)) id=(format!("date-{}", date.date)) { (date.date) } }
-                            td.nowrap { span class=(format!("badge {tone}")) { (words) } }
-                            td.text {
-                                @match date.run_id {
-                                    Some(run) => { a href=(format!("/runs/{run}")) id=(format!("run-{run}")) { (date.reason) } }
-                                    None => { span.muted { (date.reason) } }
-                                }
+/// The title of the table of dates and, once the backfill ended with some not done, which of them it lists.
+fn dates_head(id: i64, running: bool, only_not_done: Option<bool>) -> SectionHead {
+    let head = SectionHead::new(if running { "Latest dates" } else { "Each date" });
+    let Some(only_not_done) = only_not_done else { return head };
+    let shown = if only_not_done { NOT_DONE } else { ALL };
+    let status = Field::select(SHOW, "Status", shown, [(NOT_DONE, "not done")]).any(ALL).usual(NOT_DONE);
+    head.actions(FilterBar::new(backfill_path(id)).field(status))
+}
+
+fn dates_table(page: &Page, dates: &[BackfillDate], now: Timestamp) -> Html {
+    data_table(
+        "dates",
+        dates.len(),
+        "",
+        html! {
+            thead { tr { th { "Date" } th { "Status" } th { "What happened" } th { "Took" } th {} } }
+            tbody {
+                @for date in dates {
+                    @let (tone, words) = date_tone(date.state);
+                    tr data-test="date-row" {
+                        td.nowrap { a href=(format!("/chains/{}", date.chain_id)) id=(format!("date-{}", date.date)) { (date.date) } }
+                        td.nowrap { (badge(tone, words)) }
+                        td.text {
+                            @match date.run_id {
+                                Some(run) => { a href=(format!("/runs/{run}")) id=(format!("run-{run}")) { (date.reason) } }
+                                None => { span.muted { (date.reason) } }
                             }
-                            td.nowrap { (took(date.started_at, date.finished_at, now)) }
-                            td {
-                                @if date.state == BackfillDateState::NotDone && let Some(run) = date.run_id {
-                                    div.actions {
-                                        form.inline method="post" action=(format!("/runs/{run}/retry")) {
-                                            (csrf_field(page.session()))
-                                            button id=(format!("retry-{run}")) data-test="retry" { "Retry…" }
-                                        }
+                        }
+                        td.nowrap { (took(date.started_at, date.finished_at, now)) }
+                        td {
+                            @if date.state == BackfillDateState::NotDone && let Some(run) = date.run_id {
+                                div.actions {
+                                    form.inline method="post" action=(format!("/runs/{run}/retry")) {
+                                        (csrf_field(page.session()))
+                                        button id=(format!("retry-{run}")) data-test="retry" { "Retry…" }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }))
-        }
-    }
+            }
+        },
+    )
 }
 
 /// On how many dates each task succeeded, was left not done, and had nothing to do.

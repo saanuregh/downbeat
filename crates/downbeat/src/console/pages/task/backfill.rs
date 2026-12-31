@@ -28,11 +28,12 @@ use super::start::check;
 use super::task_path;
 use crate::backfill::choices::Choices;
 use crate::backfill::input_of;
-use crate::console::components::{csrf_field, error_id, field_error, heading};
+use crate::console::components::{csrf_field, error_id, field_error};
 use crate::console::forms::action::{Action, Note, Tone, confirm_then_act, confirmed, goes_back, refusal, refused};
 use crate::console::forms::input::{FieldError, FieldErrors};
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::forms::{Fields, parse_date};
+use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfills::{backfill as stored_backfill, cancel_backfill, plan_backfill, start_backfill};
 use crate::operations::{Acted, Mode, schedules};
@@ -283,14 +284,9 @@ async fn cancel(ctx: PageCtx, Path((name, raw_id)): Path<(String, String)>, fiel
     let (ops, actor) = (page.ops(), page.session().actor());
     let shown = stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?;
     let (title, back) = (format!("Cancel backfill {id}?"), backfill_path(id));
-    let subtitle = format!("{name}, {} to {}", shown.from, shown.to);
-    let action = Action {
-        title: &title,
-        subtitle: Some(&subtitle),
-        confirm: "Cancel the backfill",
-        tone: Tone::Danger,
-        note: Note::Absent,
-    };
+    let facts = [name.clone(), format!("{} to {}", shown.from, shown.to)];
+    let action =
+        Action { title: &title, facts: &facts, confirm: "Cancel the backfill", tone: Tone::Danger, note: Note::Absent };
     let effect =
         "Would stop the backfill and cancel the date it is running now. Dates that already ran stay as they are.";
     let run = || async move { cancel_backfill(ops, &actor, id).await };
@@ -327,11 +323,11 @@ impl FormPage {
         let FormPage { form, errors, range, filled_from, again, refused, carried } = self;
         let name = task.spec.name;
         let path = task_path(name);
-        let own_dates = task.spec.dates.as_ref().map(|rule| format!(" Only the task's own dates run ({}).", rule.name));
+        let own_dates = task.spec.dates.as_ref().map(|rule| format!("dates: {}", rule.name));
         let (from_error, to_error) = (errors.of(FROM), errors.of(TO));
         let takes_input = !form.is_empty();
         html! {
-            (heading(page.clock(), &title(name), None))
+            (Header::new(title(name)).facts(own_dates.as_ref()))
             (refusal(refused.as_deref()))
             form.panel method="post" action=(format!("{path}/backfill")) data-test="backfill-form" {
                 (csrf_field(page.session()))
@@ -371,7 +367,7 @@ impl FormPage {
                 }
                 p.hint {
                     "One date at a time, oldest first."
-                    @if let Some(own) = own_dates { (own) }
+                    @if own_dates.is_some() { " Only the task's own dates run." }
                 }
                 fieldset.choices {
                     legend { "Which dates" }

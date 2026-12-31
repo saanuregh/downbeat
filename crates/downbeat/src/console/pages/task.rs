@@ -18,18 +18,20 @@ use serde_json::Value;
 
 use super::backfill::{backfill_path, cancel_form, state_badge};
 use super::calendar::board_of_task;
-use super::pause::pause_path;
-use super::queues::{everything_paused, pause_of_everything};
-use super::runs::run_table;
-use super::says_more;
+use super::pause::{pause_path, pause_says, paused_badge};
+use super::queues::{pause_of_everything, paused_as_everything};
+use super::runs::{NEEDS_ATTENTION, run_table};
+use super::{NEVER, NONE_SOON, beyond_status, in_pipeline, when_it_starts};
 use crate::console::components::{
-    Clock, breakable, csrf_field, data_table, duration, heading, live, pager, path_segment, status_badge, whole_dates,
+    badge, breakable, csrf_field, data_table, duration, live, pager, path_segment, status_badge, whole_dates,
     with_query,
 };
+use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{backfills, runs, schedules, tasks};
+use crate::registry::RegisteredTask;
 use crate::rpc::types::{
-    BackfillState, BackfillView, PageRequest, PauseKind, RunsQuery, ScheduleView, StartedBy, TaskView,
+    BackfillState, BackfillView, PageRequest, PauseKind, PauseView, RunsQuery, ScheduleView, StartedBy, TaskView,
 };
 use crate::task::{Shape, TaskSpec};
 
@@ -81,58 +83,29 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     .map_err(|error| page.err(error))?;
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let (clock, now) = (page.clock(), Timestamp::now());
-    let subtitle = subtitle(&shown);
     let path = task_path(&name);
     let show_backfills = !backfills.items.is_empty() || backfills_page.cursor.is_some();
     let next_cursor = backfills.next_cursor.clone();
-    let everything = everything.map(|pause| everything_paused(&pause, clock));
-    let last_reason =
-        shown.last_run.as_ref().filter(|last| says_more(last.status, &last.reason)).map(|last| last.reason.clone());
+    let header = header(&page, now, &shown, found, everything.as_ref()).actions(task_actions(&page, &path, &shown));
+    let all_runs = with_query("/runs", "task", Some(&name));
     page.titled(name.as_str()).ok(html! {
-        (heading(clock, &name, Some(subtitle.as_str())))
-        @if let Some(description) = &shown.description {
-            p data-test="description" { (description.as_str()) }
-        }
         (live(page.address(), "task", html! {
-            @if let Some(everything) = everything {
-                p.message.paused data-test="paused-everything" { (everything) }
-            }
-            (held_back(clock, &shown))
-
+            (header)
             div.detail {
                 div.detail-main {
-                    div.status-card {
-                        div.reason {
-                            span.label { "Last run" }
-                            span {
-                                @match &shown.last_run {
-                                    Some(last) => {
-                                        (status_badge(last.status, None))
-                                        " "
-                                        a href=(format!("/runs/{}", last.run_id)) id="last-run-link" {
-                                            (clock.short(last.at, now))
-                                        }
-                                    }
-                                    None => { span.muted { "none yet" } }
-                                }
-                            }
-                            @if let Some(reason) = last_reason {
-                                p { (reason) }
-                            }
-                        }
-                        (task_actions(&page, &path, &shown))
-                    }
                     h2 { "Recent runs" }
                     (run_table(clock, &runs.items, false, "No runs yet."))
                     p {
-                        a href=(with_query("/runs", "task", Some(&name))) id="all-runs" {
-                            "All runs of " (name.as_str()) " →"
-                        }
-                        " · "
-                        a href=(with_query(&with_query("/runs", "task", Some(&name)), "started_by", Some(StartedBy::Person.as_str())))
+                        a href=(all_runs) id="all-runs" { "All runs of " (name.as_str()) " →" }
+                        a href=(with_query(&all_runs, "started_by", Some(StartedBy::Person.as_str())))
                             id="started-by-a-person" data-test="started-by-a-person"
                         {
                             "Started by a person →"
+                        }
+                        a href=(with_query(&all_runs, "status", Some(NEEDS_ATTENTION)))
+                            id="runs-needing-attention" data-test="runs-needing-attention"
+                        {
+                            "Those that need attention →"
                         }
                     }
 
@@ -158,7 +131,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                     }
                 }
                 aside.detail-side {
-                    (task_facts(clock, now, &shown, &schedules))
+                    (task_facts(&shown))
                     (about(&shown, &found.spec))
                 }
             }
@@ -166,29 +139,67 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     })
 }
 
-fn task_facts(clock: Clock<'_>, now: Timestamp, shown: &TaskView, schedules: &[ScheduleView]) -> Html {
+/// What the task does, where it belongs and when it runs, and its state: what holds it back, and how its last
+/// run went.
+fn header(
+    page: &Page,
+    now: Timestamp,
+    shown: &TaskView,
+    found: &RegisteredTask,
+    everything: Option<&PauseView>,
+) -> Header {
+    let (clock, when) = (page.clock(), when_it_starts(page.ops().registry(), found));
+    let next = match shown.next_occurrence {
+        Some(next) => format!("{when}, next {}", clock.short(next, now)),
+        None if !found.schedules.is_empty() && shown.off.is_none() => format!("{when}, {}", NONE_SOON.to_lowercase()),
+        None => when,
+    };
+    let header = Header::new(shown.name.as_str())
+        .about(shown.description.as_deref())
+        .fact(in_pipeline(&shown.pipeline))
+        .fact(next);
+    let mut header = paused_as_everything(header, everything, clock);
+    if let Some(reason) = &shown.off {
+        header = header.state("off", badge("wait", "off"), format!("In this deployment: {reason}."));
+    }
+    if let Some(pause) = &shown.paused {
+        header = header.state("paused", paused_badge(), pause_says(pause, clock, now));
+    }
+    if shown.overdue {
+        let says = "It has not succeeded as often as it is expected to.";
+        header = header.state("overdue", badge("bad", "overdue"), says);
+    }
+    match &shown.last_run {
+        Some(last) => {
+            let says = html! {
+                "Last run "
+                a href=(format!("/runs/{}", last.run_id)) id="last-run-link" { (clock.short(last.at, now)) }
+                @if let Some(reason) = beyond_status(last.status, &last.reason) { ": " (reason) }
+            };
+            header.state("last-run", status_badge(last.status, None), says)
+        }
+        None => header.state("last-run", badge("neutral", "never ran"), ""),
+    }
+}
+
+fn task_facts(shown: &TaskView) -> Html {
+    let dates: Vec<&str> = [
+        shown.dates.as_deref(),
+        shown.reads_date.then_some("reads its date"),
+        shown.latest_date_only.then_some("only the latest date runs"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     html! {
         div.facts {
             div.fact {
-                div.k { "Next" }
-                div.v {
-                    (shown.next_occurrence.map_or_else(
-                        || no_next(schedules, shown.off.is_some()).to_owned(),
-                        |next| clock.short(next, now),
-                    ))
-                }
-            }
-            div.fact {
-                div.k { "Expected duration" }
+                div.k { "Usually takes" }
                 div.v { (shown.expected_seconds.map_or_else(|| "Not known yet".to_owned(), duration)) }
             }
-            div.fact {
-                div.k { "Pipeline" }
-                div.v {
-                    a href=(format!("/pipelines/{}", path_segment(&shown.pipeline))) id="pipeline-link" {
-                        (shown.pipeline.as_str())
-                    }
-                }
+            div.fact { div.k { "Queue" } div.v data-test="queue" { (shown.queue) } }
+            @if !dates.is_empty() {
+                div.fact { div.k { "Dates" } div.v data-test="dates" { (dates.join(", ")) } }
             }
         }
     }
@@ -208,76 +219,26 @@ fn about(shown: &TaskView, spec: &TaskSpec) -> Html {
     }
 }
 
-/// The line under the task's name: its queue, and how its dates work.
-fn subtitle(shown: &TaskView) -> String {
-    let mut words = vec![format!("On queue {}", shown.queue)];
-    if shown.reads_date {
-        words.push("reads its date".to_owned());
-    }
-    words.extend(shown.dates.as_ref().map(|rule| format!("dates: {rule}")));
-    if shown.latest_date_only {
-        words.push("only the latest date runs".to_owned());
-    }
-    words.join(" · ")
-}
-
 /// The task's actions.
 fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Html {
     // A task that is off refuses every start, so none is offered.
     let on = shown.off.is_none();
     let can_backfill = on && !shown.latest_date_only;
     html! {
-        div.actions {
-            @if on {
-                a.button.primary href=(format!("{path}/start")) id="start" data-test="start" { "Start…" }
-            }
-            @if can_backfill {
-                a.button href=(format!("{path}/backfill")) id="backfill" data-test="backfill" { "Backfill…" }
-            }
-            @if shown.paused.is_some() {
-                form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Task, &shown.name))) {
-                    (csrf_field(page.session()))
-                    button id="resume" data-test="resume" { "Resume" }
-                }
-            } @else {
-                a.button href=(pause_path(PauseKind::Task, &shown.name)) id="pause" data-test="pause" { "Pause…" }
-            }
+        @if on {
+            a.button.primary href=(format!("{path}/start")) id="start" data-test="start" { "Start…" }
         }
-    }
-}
-
-/// Why the task is held back: whether it is off here, its pause, and whether it is overdue.
-fn held_back(clock: Clock<'_>, shown: &TaskView) -> Html {
-    html! {
-        @if let Some(reason) = &shown.off {
-            p.message.paused data-test="off" { "Off in this deployment: " (reason.as_str()) "." }
+        @if can_backfill {
+            a.button href=(format!("{path}/backfill")) id="backfill" data-test="backfill" { "Backfill…" }
         }
-        @if let Some(pause) = &shown.paused {
-            p.message.paused data-test="paused" {
-                "Paused by " (pause.paused_by.as_str()) ": " (pause.note.as_str()) ". "
-                (pause.until.map_or_else(
-                    || "Until resumed.".to_owned(),
-                    |until| format!("Until {}.", clock.full(until)),
-                ))
+        @if shown.paused.is_some() {
+            form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Task, &shown.name))) {
+                (csrf_field(page.session()))
+                button id="resume" data-test="resume" { "Resume" }
             }
+        } @else {
+            a.button href=(pause_path(PauseKind::Task, &shown.name)) id="pause" data-test="pause" { "Pause…" }
         }
-        @if shown.overdue {
-            p.message.bad data-test="overdue" {
-                "This task is overdue: it has not succeeded as often as it is expected to."
-            }
-        }
-    }
-}
-
-/// What the task's next run shows without one: a task that is off never runs, and a schedule whose
-/// rule or dates leave no run within the lists' look-ahead has none soon.
-fn no_next(schedules: &[ScheduleView], off: bool) -> &'static str {
-    if off {
-        "Never: off"
-    } else if schedules.is_empty() {
-        "Not scheduled"
-    } else {
-        "None soon"
     }
 }
 
@@ -306,7 +267,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                     td { (schedule.times.as_str()) }
                     td.nowrap {
                         (schedule.next_occurrence.map_or_else(
-                            || no_next(schedules, off).to_owned(),
+                            || (if off { NEVER } else { NONE_SOON }).to_owned(),
                             |next| clock.short(next, now),
                         ))
                     }

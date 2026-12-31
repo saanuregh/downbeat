@@ -9,8 +9,10 @@ use axum::routing::get;
 use jiff::Timestamp;
 use maud::{Html, html};
 
-use super::queues::everything_paused;
-use crate::console::components::{Clock, data_table, duration, heading, live, path_segment, status_badge};
+use super::queues::paused_as_everything;
+use super::reason_beside;
+use crate::console::components::{Clock, data_table, duration, live, path_segment, status_badge};
+use crate::console::page_header::Header;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::overview as overview_ops;
 use crate::reasons;
@@ -34,12 +36,8 @@ async fn overview(ctx: PageCtx) -> PageResult {
     } else {
         data.pauses.items.len().to_string()
     };
-    let everything = data
-        .pauses
-        .items
-        .iter()
-        .find(|item| item.kind == PauseKind::All)
-        .map(|item| everything_paused(&item.pause, clock));
+    let everything = data.pauses.items.iter().find(|item| item.kind == PauseKind::All).map(|item| &item.pause);
+    let header = paused_as_everything(Header::new("Overview"), everything, clock);
     let registry = ops.registry();
     let held: Vec<(String, Option<String>, ActivePause)> = data
         .pauses
@@ -52,12 +50,8 @@ async fn overview(ctx: PageCtx) -> PageResult {
         .collect();
     let more_running = data.running.next_cursor.is_some();
     page.ok(html! {
-        (heading(clock, "Overview", Some("What needs attention now")))
         (live(page.address(), "overview", html! {
-            @if let Some(everything) = everything {
-                p.message.paused data-test="paused-everything" { (everything) }
-            }
-            h2 { "Now" }
+            (header)
             (counts(data.running_count, data.queued_count, data.needing_attention.len(), &paused_count))
 
             h2 id="needs-attention" { "Tasks whose last run needs attention" }
@@ -73,7 +67,7 @@ async fn overview(ctx: PageCtx) -> PageResult {
                             a.mono href=(format!("/runs/{}", last.run_id)) id=(format!("needs-attention-run-{}", last.run_id)) { (reasons::short(last.run_id)) }
                         }
                         td { (clock.short(last.at, now)) }
-                        td { (last.reason) }
+                        td { (reason_beside(last.status, &last.reason).unwrap_or_default()) }
                     }
                 }
             }))
@@ -158,7 +152,7 @@ fn running_table(clock: Clock<'_>, now: Timestamp, runs: &[RunView], more: bool)
                             " " span.tag.wait data-test="slow" { "slow" }
                         }
                     }
-                    td { (run.progress.as_deref().unwrap_or("—")) }
+                    td { (run.progress.as_deref().unwrap_or("–")) }
                 }
             }
         }))

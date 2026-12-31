@@ -20,7 +20,7 @@ async fn a_task_held_up_is_named_with_a_way_to_settle_it_first() {
     let posted = preview.fields("[data-test=confirm-form] input[type=hidden]:not([name=csrf])");
     let posted: Vec<(&str, &str)> = posted.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
     let asked = console.preview(&backfill, &posted).await;
-    assert_eq!(asked.text("subtitle").unwrap().split(" · ").next(), Some("2026-01-05 to 2026-01-05"));
+    assert!(asked.text("facts").unwrap().starts_with("2026-01-05 to 2026-01-05 "));
     assert_eq!(asked.texts("question").len(), 2, "{}", asked.html.html());
 
     // Nothing to backfill in place of a dry run, or of a start with nothing after it.

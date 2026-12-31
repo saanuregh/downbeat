@@ -23,7 +23,7 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
     // What was looked for is in view: a task found among those that start after a schedule, or that failed there.
     let opens = |line: &Line<'_>| match view.show {
         Show::Failed => line.follow_ons_failed() > 0,
-        Show::All | Show::Off => !line.names_itself(pipeline, &find),
+        Show::All | Show::NoRecord | Show::Off => !line.names_itself(pipeline, &find),
     };
     let (off, rows): (Vec<&Line<'_>>, Vec<&Line<'_>>) = lines.iter().partition(|line| line.off_by_rule().is_some());
     let total = lines.len();
@@ -125,14 +125,9 @@ fn pipeline_now(rows: &[&Line<'_>], day: Day<'_>) -> Html {
     joined(&parts)
 }
 
-/// `parts` on one line, a dot between them.
+/// `parts` on one line; the stylesheet widens the space between them.
 fn joined(parts: &[Html]) -> Html {
-    html! {
-        @for (index, part) in parts.iter().enumerate() {
-            @if index > 0 { span.muted { " · " } }
-            (part)
-        }
-    }
+    html! { @for (index, part) in parts.iter().enumerate() { @if index > 0 { " " } (part) } }
 }
 
 /// A schedule's row, and under it the tasks that start after it.
@@ -229,7 +224,7 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
         }
         // Last, as it may be long and be cut short.
         if let Some(why) = latest.as_ref().and_then(why) {
-            parts.push(html! { span.muted title=(why) { (why) } });
+            parts.push(html! { span.muted title=(&why) { (&why) } });
         }
     }
     html! {

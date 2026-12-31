@@ -7,6 +7,8 @@ use maud::{Html, html};
 use uuid::Uuid;
 
 use crate::console::components::{data_table, status_badge, whole_dates};
+use crate::console::page_header::SectionHead;
+use crate::console::pages::reason_beside;
 use crate::console::pages::task::start::start_path_for;
 use crate::console::pages::task::step;
 use crate::operations::chains::Awaited;
@@ -21,7 +23,7 @@ pub(super) fn what_follows(view: &RunView, chain: &ChainView, awaited: &HashMap<
         return html! {};
     }
     html! {
-        h2 { "What follows" span.aside data-test="follows-counts" { " · " (counts(&rows)) } }
+        (SectionHead::new("What follows").fact(html! { span data-test="follows-counts" { (counts(&rows)) } }))
         (data_table("follows", rows.len(), "", html! {
             thead { tr { th { "Task" } th { "Status" } th { "Reason" } } }
             tbody {
@@ -36,7 +38,7 @@ pub(super) fn what_follows(view: &RunView, chain: &ChainView, awaited: &HashMap<
                                     a href=(href) id=(id) data-test="follows-run" { (status_badge(run.status, None)) }
                                 }
                                 td.text {
-                                    (whole_dates(&run.reason))
+                                    (whole_dates(&reason_beside(run.status, &run.reason).unwrap_or_default()))
                                     (ways_out(run.run_id, awaited))
                                 }
                             }

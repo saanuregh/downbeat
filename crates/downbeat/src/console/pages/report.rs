@@ -10,7 +10,8 @@ use jiff::civil::Date;
 use maud::{Html, html};
 
 use super::runs::runs_of_day;
-use crate::console::components::{breakable, data_table, duration, heading, path_segment};
+use crate::console::components::{breakable, data_table, duration, path_segment};
+use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations;
 use crate::rpc::types::{DayReport, Report, RunStatus, TaskReport};
@@ -50,7 +51,7 @@ async fn report(ctx: PageCtx) -> PageResult {
         format!("No task failed, expired or warned in the last {DAYS} days.")
     };
     page.ok(html! {
-        (heading(page.clock(), "Report", Some(&format!("How each task did in the last {DAYS} days"))))
+        (Header::new("Report").fact(format!("Last {DAYS} days")))
         (table("report", &troubled, &empty, true))
         @if !fine.is_empty() {
             details.fold {

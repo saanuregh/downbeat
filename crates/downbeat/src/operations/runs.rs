@@ -51,14 +51,33 @@ impl Cursor {
     }
 }
 
+/// What the console narrows a list of runs by beside the API's own filters.
+#[derive(Debug, Default)]
+pub(crate) struct Narrowing {
+    /// Only runs of these tasks.
+    pub(crate) tasks: Option<Vec<String>>,
+    /// Only runs that need attention.
+    pub(crate) needs_attention: bool,
+}
+
 /// One list of runs: unfinished ones first, newest first, then finished ones, newest first.
 pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<RunView>, Error> {
+    runs_narrowed(ops, query, Narrowing::default()).await
+}
+
+/// As [`runs`], narrowed by more than the API's own filters.
+pub(crate) async fn runs_narrowed(
+    ops: &Operations,
+    query: &RunsQuery,
+    narrowing: Narrowing,
+) -> Result<Page<RunView>, Error> {
+    let Narrowing { tasks: only, needs_attention } = narrowing;
     let limit = page_size(&query.page);
     let cursor = query.page.cursor.as_deref().map(Cursor::parse).transpose()?;
     if query.for_date.is_some() && query.task.is_none() {
         return Err(Error::BadRequest("filter by for_date only together with task".to_owned()));
     }
-    let tasks = tasks_filter(ops, query)?;
+    let tasks = tasks_filter(ops, query, only)?;
     let filters = RunFilters {
         tasks: tasks.as_ref(),
         started_by: query.started_by,
@@ -70,10 +89,12 @@ pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<Run
         status: query.status,
         skipped_because: query.skipped_because,
         failed_because: query.failed_because,
+        needs_attention,
     };
     let wants_unfinished = query.status.is_none_or(RunStatus::is_unfinished)
         && query.skipped_because.is_none()
-        && query.failed_because.is_none();
+        && query.failed_because.is_none()
+        && !needs_attention;
     let wants_finished = query.status.is_none_or(|status| !status.is_unfinished()) && query.queued_because.is_none();
 
     let mut items = Vec::new();
@@ -125,9 +146,16 @@ pub(crate) async fn runs(ops: &Operations, query: &RunsQuery) -> Result<Page<Run
     Ok(Page { items, next_cursor: next })
 }
 
-/// The tasks a list shows: every task, narrowed by `task` and `pipeline`.
-fn tasks_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String>>, Error> {
+/// The tasks a list shows: every task, narrowed by `task`, by `pipeline` and to `only` these.
+fn tasks_filter(ops: &Operations, query: &RunsQuery, only: Option<Vec<String>>) -> Result<Option<Vec<String>>, Error> {
+    let both = |tasks: Option<Vec<String>>, more: Vec<String>| match tasks {
+        Some(tasks) => tasks.into_iter().filter(|task| more.contains(task)).collect(),
+        None => more,
+    };
     let mut tasks: Option<Vec<String>> = query.task.clone().map(|task| vec![task]);
+    if let Some(only) = only {
+        tasks = Some(both(tasks, only));
+    }
     if let Some(pipeline) = &query.pipeline {
         let in_pipeline: Vec<String> = ops
             .registry
@@ -137,10 +165,7 @@ fn tasks_filter(ops: &Operations, query: &RunsQuery) -> Result<Option<Vec<String
             .iter()
             .map(|task| (*task).to_owned())
             .collect();
-        tasks = Some(match tasks {
-            Some(tasks) => tasks.into_iter().filter(|task| in_pipeline.contains(task)).collect(),
-            None => in_pipeline,
-        });
+        tasks = Some(both(tasks, in_pipeline));
     }
     Ok(tasks)
 }

@@ -78,11 +78,13 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     assert!(tasks.texts("task-name").len() > 10, "every task of the test product");
     let found = console.page("/tasks?find=OWN_QUEUE").await;
     assert_eq!(found.texts("task-name"), ["on_its_own_queue"], "found by name, ignoring case");
-    assert_eq!(console.page("/tasks?find=nothing-like-this").await.text("tasks").as_deref(), Some("No tasks match."));
+    let nothing = console.page("/tasks?find=nothing-like-this").await.text("tasks").unwrap();
+    assert!(nothing.starts_with("No tasks match. Find looks at names of tasks, "), "{nothing}");
 
     let task = console.page("/tasks/on_its_own_queue").await;
     assert_eq!(task.text("heading").as_deref(), Some("on_its_own_queue"));
-    assert!(task.text("subtitle").unwrap().starts_with("On queue quick"), "{:?}", task.text("subtitle"));
+    assert_eq!(task.text("queue").as_deref(), Some("quick"));
+    assert_eq!(task.text("facts").as_deref(), Some("in links after a task"));
     assert_eq!(task.texts("started-by"), ["local@localhost"]);
     assert_eq!(task.attribute("#task", "data-live-url").as_deref(), Some("/tasks/on_its_own_queue"));
     let start = task.attribute("#task [data-test=start]", "id");
@@ -253,7 +255,10 @@ async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error()
     let latest = form.text("latest").expect("the latest date is named");
     assert!(latest.ends_with("missing") && latest.contains("20"), "with how it stands: {latest}");
     let preview = console.preview("/tasks/dated/start", &[("date_choice", "latest"), ("for_date", "2020-01-06")]).await;
-    assert!(!preview.text("subtitle").unwrap().contains("2020-01-06"), "a date left in the hidden field is not used");
+    assert!(
+        preview.text("facts").is_some_and(|facts| !facts.contains("2020-01-06")),
+        "a date left in the hidden field is not used"
+    );
     let empty = console.preview("/tasks/dated/start", &[("date_choice", "another"), ("for_date", "")]).await;
     assert_eq!((empty.status, empty.text("field-error").as_deref()), (422, Some("A date as YYYY-MM-DD.")));
 
@@ -265,7 +270,7 @@ async fn a_start_for_a_date_it_cannot_read_shows_the_form_again_with_the_error()
 
     let day = a_recent_weekday().to_string();
     let preview = console.preview("/tasks/dated/start", &[("for_date", &day)]).await;
-    assert!(preview.text("subtitle").unwrap().starts_with(&format!("for {day} ·")), "{:?}", preview.text("subtitle"));
+    assert_eq!(preview.text("facts"), Some(format!("for {day}")));
     assert!(runs_of(&database.pool, "dated").await.is_empty(), "a preview starts nothing");
 }
 
@@ -367,7 +372,7 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
     assert_eq!(missing.texts("field-error"), ["Required."], "the last date");
 
     let preview = console.preview("/tasks/dated/backfill", &range).await;
-    assert_eq!(preview.text("subtitle"), Some(format!("{from} to {to} · 5 dates · times in UTC")));
+    assert_eq!(preview.text("facts"), Some(format!("{from} to {to} 5 dates")));
     assert_eq!(preview.texts("verdict"), ["5 run", "5 run"], "dated, and notes_dated after it");
     assert!(preview.text("question").is_none(), "nothing leaves a date not done");
     let backfills = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downbeat.backfill").fetch_one(&database.pool);
@@ -375,7 +380,7 @@ async fn a_backfill_is_previewed_then_started_by_the_person() {
 
     let started = console.act("/tasks/dated/backfill", &range).await;
     assert_eq!(started.text("heading").as_deref(), Some("Backfill 1"), "on to the backfill's page");
-    assert_eq!(started.text("subtitle"), Some(format!("dated, {from} to {to} · times in UTC")));
+    assert_eq!(started.text("facts"), Some(format!("of dated {from} to {to}")));
     let task = console.page("/tasks/dated").await;
     assert_eq!(task.texts("backfill-row").len(), 1);
     assert_eq!(task.attribute("[data-test=backfill-link]", "href").as_deref(), Some("/backfills/1"));
@@ -412,17 +417,13 @@ async fn a_running_backfill_is_cancelled_after_a_preview() {
     let state = || sqlx::query_scalar::<_, String>("SELECT state FROM downbeat.backfill").fetch_one(&database.pool);
 
     let preview = console.preview(&cancel, &[]).await;
-    assert!(
-        preview.text("subtitle").unwrap().starts_with(&format!("dated, {from} to {to}")),
-        "{:?}",
-        preview.text("subtitle")
-    );
+    assert_eq!(preview.text("facts"), Some(format!("dated {from} to {to}")));
     assert!(effects(&preview).contains("cancel the date it is running now"), "{}", effects(&preview));
     assert_eq!(state().await.unwrap(), "running", "a preview cancels nothing");
 
     let ended = console.act(&cancel, &[]).await;
     assert_eq!(ended.text("heading").as_deref(), Some("Backfill 1"), "back on the backfill's page");
-    assert_eq!(ended.text("state").as_deref(), Some("cancelled"));
+    assert!(ended.text("state").unwrap().starts_with("cancelled "), "{:?}", ended.text("state"));
     assert!(ended.text("cancel-backfill").is_none(), "an ended backfill offers no cancel");
     assert_eq!(ended.text("run-again").as_deref(), Some("Run the rest…"));
     let task = console.page("/tasks/dated").await;
@@ -440,7 +441,7 @@ async fn a_task_that_is_off_says_why_and_offers_no_start() {
     let (_database, _app, console) = fresh_local_console().await;
 
     let task = console.page("/tasks/switched_off").await;
-    assert_eq!(task.text("off").as_deref(), Some("Off in this deployment: the tests switch it off."));
+    assert_eq!(task.text("off").as_deref(), Some("off In this deployment: the tests switch it off."));
     for action in ["start", "backfill", "run-now"] {
         assert_eq!(task.text(action), None, "{action} is not offered");
     }

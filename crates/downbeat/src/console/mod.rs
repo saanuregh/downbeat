@@ -13,9 +13,11 @@
 mod assets;
 mod components;
 mod config;
+mod filters;
 pub(crate) mod forms;
 mod layout;
 mod oidc;
+mod page_header;
 mod pages;
 mod provider_http;
 mod refresh;
@@ -97,6 +99,7 @@ fn router(state: Arc<Console>) -> Router {
         .route("/assets/style.css", get(assets::style))
         .route("/assets/live.js", get(assets::live))
         .route("/assets/keys.js", get(assets::keys))
+        .route("/assets/filters.js", get(assets::filters))
         .route("/assets/favicon.svg", get(assets::favicon))
         .route("/favicon.ico", get(assets::default_favicon))
         .route("/auth/sign-in", get(sign_in::sign_in_page))

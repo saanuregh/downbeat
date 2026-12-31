@@ -73,14 +73,16 @@ async fn a_backfills_page_leads_from_a_date_that_is_not_done_to_mending_it() {
     eventually(&database.pool, "SELECT state = 'failed' FROM downbeat.backfill", SOON).await;
 
     let ended = console.page("/backfills/1").await;
-    assert_eq!(ended.text("state").as_deref(), Some("failed"));
-    assert_eq!(ended.text("counts").as_deref(), Some("0 done · 2 not done"));
+    assert!(ended.text("state").unwrap().starts_with("failed 2 of 2 dates are not done."), "{:?}", ended.text("state"));
+    assert_eq!(ended.text("counts"), None, "the sentence has them");
+    assert_eq!(ended.attribute("#filter-dates [selected]", "value").as_deref(), Some("not_done"), "by itself");
     assert_eq!(ended.texts("date-row").len(), 2);
     assert_eq!(ended.text("Left out").as_deref(), Some("second_chained_waiter"));
     let retry = ended.attribute("form:has(> [data-test=retry])", "action").expect("a date not done is retried");
     assert!(retry.starts_with("/runs/") && retry.ends_with("/retry"), "{retry}");
     let all = console.page("/backfills/1?dates=all").await;
     assert_eq!(all.texts("date-row").len(), 2);
+    assert_eq!(all.attribute("#filter-dates [selected]", "value").as_deref(), Some("all"));
 
     assert_eq!(ended.text("run-again").as_deref(), Some("Run the 2 again…"));
     let form = console.page(&ended.attribute("[data-test=run-again]", "href").unwrap()).await;
@@ -157,7 +159,7 @@ async fn an_ended_backfills_page_says_what_is_left_of_it() {
     let rest = Some("Run the rest…".to_owned());
     assert_eq!(
         as_if("to_date = '2026-01-09'").await,
-        (stopped.to_owned(), "1 done · 4 not started".to_owned(), rest.clone())
+        (stopped.to_owned(), "1 done, 4 not started".to_owned(), rest.clone())
     );
     assert_eq!(
         as_if("only_missing = true").await,
@@ -170,6 +172,15 @@ async fn an_ended_backfills_page_says_what_is_left_of_it() {
     );
     // A rule that fails, or a schedule that is gone, leaves unknown what is to come.
     assert_eq!(as_if("schedule = 'gone'").await, (stopped.to_owned(), "1 done".to_owned(), rest));
+
+    // One date it left is retried and done, which the sentence of its end does not know.
+    let counted = "2 of 2 dates are not done. The first is 2026-01-05: it broke.";
+    sqlx::query("UPDATE downbeat.backfill SET schedule = NULL, reason = $1 WHERE backfill_id = 2")
+        .bind(counted)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(console.page("/backfills/2").await.text("counts").as_deref(), Some("1 done"));
 }
 
 #[tokio::test]
@@ -199,7 +210,7 @@ async fn a_linked_tasks_backfill_starts_with_the_task_that_leads_to_it() {
     let asked = [&RANGE[..], &[("start_with", "starts_two_waiters")]].concat();
     let preview = console.preview(backfill, &asked).await;
     assert_eq!(preview.text("heading").as_deref(), Some("Backfill first_chained_waiter?"));
-    assert!(preview.text("subtitle").unwrap().contains("starts with starts_two_waiters"));
+    assert!(preview.text("facts").unwrap().contains("starts with starts_two_waiters"));
     console.act(backfill, &[&asked[..], &ANSWERS].concat()).await;
     let started: String =
         sqlx::query_scalar("SELECT task_name FROM downbeat.backfill").fetch_one(&database.pool).await.unwrap();

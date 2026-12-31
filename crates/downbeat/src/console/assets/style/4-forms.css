@@ -1,4 +1,4 @@
-/* Buttons and forms: buttons, fields, choices, filters, and a section's and a row's own buttons. */
+/* Buttons and forms: buttons, fields, choices, and a row's own buttons. */
 
 button,
 .button {
@@ -28,6 +28,12 @@ button:hover,
 button:active,
 .button:active {
   transform: scale(0.98);
+}
+
+/* A way that leads nowhere from here, such as Today on today's page. */
+.button[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
 }
 
 button.primary,
@@ -193,43 +199,9 @@ textarea[aria-invalid="true"] {
   margin-top: var(--space-1);
 }
 
-/* A list's filters: one row of fields, the rarer ones folded away. */
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--space-3);
-  margin: 0 0 var(--space-5);
-}
-
-.filters label {
-  margin: 0 0 var(--space-1);
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted);
-}
-
-.filters .actions {
-  margin: 0;
-}
-
-/* The filters used less often, folded away until asked for or set. */
-.filters details {
-  flex-basis: 100%;
-}
-
 summary {
   cursor: pointer;
   width: max-content;
-}
-
-.filters details summary {
-  color: var(--text-2);
-  font-size: 13px;
-}
-
-.filters details summary:hover {
-  color: var(--text);
 }
 
 /* A section folded away under its heading, such as the schedules a date leaves off. */
@@ -250,31 +222,9 @@ summary {
   margin-bottom: var(--space-2);
 }
 
-.filters details .more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-}
-
-/* A section's own buttons sit beside its heading. */
-.section-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  margin: var(--space-6) 0 var(--space-2);
-}
-
-.section-head h2,
-.section-head .actions {
-  margin: 0;
-}
-
-/* A row's own buttons sit on the row, at its end. */
+/* A row's own buttons sit on the row, at its end, and make it no taller. */
 td .actions {
-  margin: 0;
+  margin: -4px 0;
   flex-wrap: nowrap;
   justify-content: flex-end;
 }

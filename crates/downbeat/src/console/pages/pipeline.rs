@@ -9,8 +9,11 @@ use axum::routing::get;
 use jiff::Timestamp;
 use maud::html;
 
+use super::count;
 use super::pipelines::latest_statuses;
-use crate::console::components::{data_table, heading, live, path_segment, status_badge};
+use super::runs::NEEDS_ATTENTION;
+use crate::console::components::{data_table, live, path_segment, status_badge, with_query};
+use crate::console::page_header::Header;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::pipelines;
 use crate::rpc::types::ChainSummary;
@@ -30,8 +33,9 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
         steps.sort_by_key(|(task, _)| view.tasks.iter().position(|node| node.task == *task).unwrap_or(usize::MAX));
         steps
     };
+    let runs = with_query("/runs", "pipeline", Some(&view.name));
     page.titled(view.name.as_str()).ok(html! {
-        (heading(clock, &view.name, Some("Each task's status is from the newest chain that ran it")))
+        (Header::new(view.name.as_str()).fact(count(view.tasks.len(), "task", "tasks")))
         (live(page.address(), "pipeline", html! {
             h2 { "Tasks and links" }
             (data_table("pipeline-tasks", view.tasks.len(), "No tasks.", html! {
@@ -60,12 +64,18 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
                             @if let Some(status) = statuses.get(&node.task) {
                                 (status_badge(*status, None))
                             } @else {
-                                span.muted { "—" }
+                                span.muted { "–" }
                             }
                         }
                     }
                 }
             }))
+            p {
+                a href=(runs) id="all-runs" data-test="all-runs" { "All runs of " (view.name) " →" }
+                a href=(with_query(&runs, "status", Some(NEEDS_ATTENTION))) id="runs-needing-attention" data-test="runs-needing-attention" {
+                    "Those that need attention →"
+                }
+            }
             h2 { "Recent chains" }
             (data_table("chains", view.recent_chains.len(), "No chains yet.", html! {
                 tr { th { "Began" } th { "First task" } th { "Tasks" } th { "Chain" } }
@@ -75,7 +85,7 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
                         td { (chain.first_task) }
                         td {
                             @for (task, status) in steps(chain) {
-                                (task) " " (status_badge(status, None)) " "
+                                span.nowrap { (task) " " (status_badge(status, None)) } " "
                             }
                             @if chain.cancelled {
                                 span.badge.neutral { "chain cancelled" }

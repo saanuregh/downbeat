@@ -10,13 +10,15 @@ use axum::extract::rejection::QueryRejection;
 use axum::routing::get;
 use jiff::civil::{Date, Time};
 use jiff::{Span, Timestamp};
-use maud::{Html, html};
+use maud::html;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::humanize;
-use crate::console::components::{Clock, data_table, heading, pager, path_segment};
+use crate::console::components::{Clock, data_table, pager, path_segment};
+use crate::console::filters::{Field, FilterBar};
 use crate::console::forms::parse_date;
+use crate::console::page_header::Header;
 use crate::console::{Console, PageCtx, PageResult, Section};
 use crate::operations::{Error, audit as entries};
 use crate::rpc::types::{AuditAction, PageRequest};
@@ -39,16 +41,22 @@ struct AuditQuery {
     action: Option<String>,
     actor: Option<String>,
     task: Option<String>,
+    find: Option<String>,
     cursor: Option<String>,
+}
+
+/// The first and last date shown when the address names none.
+fn usual_dates(today: Date) -> (Date, Date) {
+    (today.saturating_sub(Span::new().days(DAYS_SHOWN - 1)), today)
 }
 
 impl AuditQuery {
     /// The query with the page's own dates where the address names none.
     fn with_dates(self, today: Date) -> AuditQuery {
-        let first = today.saturating_sub(Span::new().days(DAYS_SHOWN - 1));
+        let (first, last) = usual_dates(today);
         AuditQuery {
             from: self.from.or_else(|| Some(first.to_string())),
-            to: self.to.or_else(|| Some(today.to_string())),
+            to: self.to.or_else(|| Some(last.to_string())),
             ..self
         }
     }
@@ -71,6 +79,7 @@ impl AuditQuery {
                 .map(|word| word.parse().map_err(|error| Error::BadRequest(format!("{error}"))))
                 .transpose()?,
             task: written(self.task.as_ref()).map(str::to_owned),
+            find: written(self.find.as_ref()).map(str::to_owned),
         })
     }
 }
@@ -82,16 +91,17 @@ fn written(field: Option<&String>) -> Option<&str> {
 
 async fn audit(ctx: PageCtx, query: Result<Query<AuditQuery>, QueryRejection>) -> PageResult {
     let page = ctx.section(Section::Audit);
-    let query = page.query(query)?.with_dates(page.zone().date(Timestamp::now()));
+    let today = page.zone().date(Timestamp::now());
+    let query = page.query(query)?.with_dates(today);
     let filters = query.filters(page.zone()).map_err(|error| page.err(error))?;
     let listed = PageRequest { limit: None, cursor: query.cursor.clone() };
     let found = entries::audit(page.ops(), &filters, &listed).await.map_err(|error| page.err(error))?;
     let clock = page.clock();
     page.ok(html! {
-        (heading(clock, "Audit", Some("Who did what to tasks on this server, newest first")))
-        (filter_form(&query))
+        (Header::new("Audit").over_filters())
+        (filter_bar(&query, today))
         (data_table("audit", found.items.len(), "Nothing recorded that these filters keep.", html! {
-            tr { th { "When" } th { "Who" } th { "Did" } th { "To" } th { "Detail" } }
+            tr { th { "When" } th { "Who" } th { "Action" } th { "On" } th { "Detail" } }
             @for entry in &found.items {
                 tr {
                     td.nowrap { (clock.full(entry.at)) }
@@ -116,42 +126,20 @@ async fn audit(ctx: PageCtx, query: Result<Query<AuditQuery>, QueryRejection>) -
     })
 }
 
-/// The filter form; it submits by `GET`, so the filters land in the address and start a new list.
-fn filter_form(query: &AuditQuery) -> Html {
-    let dates = [("from", "From", &query.from), ("to", "To", &query.to)];
-    let action = written(query.action.as_ref());
-    html! {
-        form.filters method="get" action="/audit" {
-            @for (name, label, value) in dates {
-                @let id = format!("filter-{name}");
-                div {
-                    label for=(id.as_str()) { (label) }
-                    input id=(id.as_str()) type="date" name=(name) value=(value.as_deref().unwrap_or_default());
-                }
-            }
-            div {
-                label for="filter-action" { "Did" }
-                select id="filter-action" name="action" {
-                    option value="" { "Anything" }
-                    @for word in AuditAction::ALL {
-                        option value=(word.as_str()) selected[action == Some(word.as_str())] { (humanize(word.as_str())) }
-                    }
-                }
-            }
-            div {
-                label for="filter-actor" { "Who" }
-                input id="filter-actor" name="actor" value=(query.actor.as_deref().unwrap_or_default()) placeholder="Part of a name" size="11";
-            }
-            div {
-                label for="filter-task" { "Task" }
-                input id="filter-task" name="task" size="11" value=(query.task.as_deref().unwrap_or_default());
-            }
-            div.actions {
-                button.primary { "Apply" }
-                a.button href="/audit" { "Clear" }
-            }
-        }
-    }
+/// The filters over the entries. A link may name one task or person, which stay in the bar while they are set.
+fn filter_bar(query: &AuditQuery, today: Date) -> FilterBar {
+    let text = |field| written(field).unwrap_or_default();
+    let (first, last) = usual_dates(today);
+    let actions = AuditAction::ALL.iter().map(|word| (word.as_str(), humanize(word.as_str())));
+    let task = text(query.task.as_ref());
+    FilterBar::new("/audit")
+        .clear("/audit")
+        .find("person, task or schedule", text(query.find.as_ref()))
+        .field(Field::select("action", "Action", text(query.action.as_ref()), actions))
+        .field(Field::date("from", "From", text(query.from.as_ref())).usual(first.to_string()))
+        .field(Field::date("to", "To", text(query.to.as_ref())).usual(last.to_string()))
+        .linked(Field::names("task", "Task", task, [task]))
+        .linked(Field::text("actor", "Who", text(query.actor.as_ref()), ""))
 }
 
 /// An entry's detail as short text: `key: value` pairs for an object, a pause's end in the page's

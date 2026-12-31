@@ -14,12 +14,13 @@ use maud::{Html, html};
 
 use super::queues::QUEUES;
 use super::task::task_path;
-use crate::console::components::{csrf_field, heading, path_segment};
+use crate::console::components::{Clock, badge, csrf_field, path_segment};
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act_or_form, confirm_then_act, refusal};
 use crate::console::forms::{self, Fields};
+use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageError, PageResult, Section};
 use crate::operations::{Error, pauses};
-use crate::rpc::types::{PauseKind, PauseRequest};
+use crate::rpc::types::{PauseKind, PauseRequest, PauseView};
 use crate::zone::IanaZone;
 
 /// The field holding when a pause ends, a date and time in the definition's zone.
@@ -34,6 +35,17 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 /// The address of the pause of `name`, which is [`PauseKind::EVERYTHING`] for everything.
 pub(super) fn pause_path(kind: PauseKind, name: &str) -> String {
     format!("/pauses/{}/{}", kind.as_str(), path_segment(name))
+}
+
+/// The word a header gives a pause.
+pub(super) fn paused_badge() -> Html {
+    badge("wait", "paused")
+}
+
+/// What a header says of a pause: "Until 18:00, by asha@example.com: disk maintenance".
+pub(super) fn pause_says(pause: &PauseView, clock: Clock<'_>, now: Timestamp) -> String {
+    let until = pause.until.map_or_else(|| "resumed".to_owned(), |at| clock.short(at, now));
+    format!("Until {until}, by {}: {}", pause.paused_by, pause.note)
 }
 
 /// What is paused or resumed, as the address names it.
@@ -122,7 +134,7 @@ async fn form(ctx: PageCtx, Path(named): Path<(String, String)>) -> PageResult {
 async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields) -> PageResult {
     let (page, target) = Target::of(ctx, named)?;
     let (title, back) = (format!("Pause {}?", target.words()), target.page(&page));
-    let action = Action { title: &title, subtitle: None, confirm: "Pause", tone: Tone::Danger, note: Note::Required };
+    let action = Action { title: &title, facts: &[], confirm: "Pause", tone: Tone::Danger, note: Note::Required };
     let (ops, actor) = (page.ops(), page.session().actor());
     let request = pause_request(&fields, page.zone());
     let (kind, name) = (target.kind, target.name.as_str());
@@ -137,7 +149,7 @@ async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields
 async fn resume(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields) -> PageResult {
     let (page, target) = Target::for_resume(ctx, named)?;
     let (title, back) = (format!("Resume {}?", target.words()), target.page(&page));
-    let action = Action { title: &title, subtitle: None, confirm: "Resume", tone: Tone::Primary, note: Note::Absent };
+    let action = Action { title: &title, facts: &[], confirm: "Resume", tone: Tone::Primary, note: Note::Absent };
     let effect = format!(
         "Would resume {}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired.",
         target.words()
@@ -153,7 +165,7 @@ fn pause_form(page: &Page, target: &Target, typed: &Fields, refused: Option<&str
     let ends = format!("Ends at ({})", page.zone().name());
     let until_resumed = typed.get(UNTIL_RESUMED_FIELD).is_some();
     html! {
-        (heading(page.clock(), &target.pause_title(), None))
+        (Header::new(target.pause_title()))
         (refusal(refused))
         form.panel method="post" action=(pause_path(target.kind, &target.name)) data-test="pause-form" {
             (csrf_field(page.session()))

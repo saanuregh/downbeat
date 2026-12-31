@@ -207,6 +207,8 @@ pub(crate) struct AuditFilters {
     pub(crate) actor: Option<String>,
     pub(crate) action: Option<AuditAction>,
     pub(crate) task: Option<String>,
+    /// Part of the name of who did it, or of the task or schedule it is about, ignoring case.
+    pub(crate) find: Option<String>,
 }
 
 /// Keyset position for [`page`]. New cursors carry `(at, audit_id)` directly so paging stays
@@ -224,7 +226,7 @@ pub(crate) async fn page(
     before: Option<AuditCursor>,
     limit: i64,
 ) -> sqlx::Result<Vec<AuditRow>> {
-    let AuditFilters { from, to, actor, action, task } = filters;
+    let AuditFilters { from, to, actor, action, task, find } = filters;
     let mut sql = QueryBuilder::<Postgres>::new(
         "SELECT audit_id, at, actor, action, task_name, run_id, schedule, detail FROM downbeat.audit WHERE true",
     );
@@ -242,6 +244,10 @@ pub(crate) async fn page(
     }
     if let Some(task) = task {
         sql.push(" AND task_name = ").push_bind(task.as_str());
+    }
+    if let Some(find) = find {
+        sql.push(" AND EXISTS (SELECT 1 FROM (VALUES (actor), (task_name), (schedule)) AS names (name)");
+        sql.push(" WHERE strpos(lower(name), lower(").push_bind(find.as_str()).push(")) > 0)");
     }
     match before {
         Some(AuditCursor::AtId(at, id)) => {

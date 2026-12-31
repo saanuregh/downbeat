@@ -121,11 +121,7 @@ tr:has(+ .continued) > td {
   margin: var(--space-2) 0 var(--space-1);
 }
 
-/* What follows a run, between its status and its detail. */
-.status-card + h2 {
-  margin-top: 0;
-}
-
+/* What follows a run, between its header and its detail. */
 .table-wrap:has(+ .detail) {
   margin-bottom: var(--space-6);
 }

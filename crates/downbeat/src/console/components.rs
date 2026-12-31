@@ -1,5 +1,5 @@
-//! Pieces every console page uses: headings, status badges, tables, the pager, live sections, the
-//! CSRF field, and times in the definition's zone. Every element a test reads carries a
+//! Pieces every console page uses: status badges, tables, the pager, live sections, the CSRF field, and
+//! times in the definition's zone. Every element a test reads carries a
 //! `data-test` hook.
 
 use axum::http::StatusCode;
@@ -14,17 +14,9 @@ use crate::operations::Error;
 use crate::rpc::types::RunStatus;
 use crate::zone::IanaZone;
 
-/// A page's heading and the line under it, which ends by naming the zone the page's times are in.
-pub(crate) fn heading(clock: Clock<'_>, title: &str, subtitle: Option<&str>) -> Html {
-    let zone = clock.zone_label();
-    let subtitle = match subtitle {
-        Some(subtitle) => format!("{subtitle} · {zone}"),
-        None => zone,
-    };
-    html! {
-        h1 data-test="heading" { (title) }
-        p.sub data-test="subtitle" { (subtitle) }
-    }
+/// A state in a word, as a coloured badge; `tone` is its class (`3-content.css`).
+pub(crate) fn badge(tone: &str, word: &str) -> Html {
+    html! { span class=(format!("badge {tone}")) { (word) } }
 }
 
 /// A run's status as a coloured badge, the word always shown; with `count`, "3 succeeded".
@@ -198,7 +190,7 @@ pub(crate) fn failure(error: &Error) -> (StatusCode, &'static str, String) {
 
 /// `text` as a sentence on its own: its first letter capitalised. The operations write their
 /// messages to be read after a colon, as the RPC shows them.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
@@ -253,11 +245,6 @@ impl<'a> Clock<'a> {
     /// The date `at` falls on in the zone.
     pub(crate) fn date(self, at: Timestamp) -> Date {
         self.zone.date(at)
-    }
-
-    /// The label for a page's subtitle, such as "times in Asia/Kolkata".
-    pub(crate) fn zone_label(self) -> String {
-        format!("times in {}", self.zone.name())
     }
 
     /// Date and time to the second, such as "2026-12-04 10:01:05".
@@ -321,7 +308,6 @@ mod tests {
         let clock = Clock::new(&kolkata);
         let at = utc("2026-12-04T04:31:05Z");
         assert_eq!(clock.full(at), "2026-12-04 10:01:05");
-        assert_eq!(clock.zone_label(), "times in Asia/Kolkata");
         let now = utc("2026-12-04T06:00:00Z");
         assert_eq!(clock.short(at, now), "10:01", "today");
         let earlier = utc("2026-12-03T10:45:00Z");

@@ -17,13 +17,16 @@ use uuid::Uuid;
 
 use rows::group;
 
-use super::{DATE_FIELD, FIND_FIELD, SCHEDULE_FIELD, Show, View};
+use super::{DATE_FIELD, SCHEDULE_FIELD, SHOW_FIELD, Show, View};
 use crate::console::Page;
-use crate::console::components::{CURSOR, Clock, csrf_field, pager, with_query};
+use crate::console::components::{CURSOR, Clock, badge, csrf_field, pager, with_query};
+use crate::console::filters::{Field, FilterBar};
 use crate::console::forms::action::NOTE_FIELD;
+use crate::console::pages::kind_filter;
 use crate::operations::{Error, Operations, calendar, chains};
-use crate::registry::FollowOn;
+use crate::registry::{FollowOn, RegisteredTask, Registry, TaskKind};
 use crate::rpc::types::{OverrideView, PageRequest, RunStatus, RunSummary, ScheduleDay, ScheduleDayState};
+use crate::schedule::Times;
 use crate::store::chains::RunBeside;
 use crate::zone::IanaZone;
 
@@ -52,6 +55,10 @@ pub(super) struct Ticked<'a> {
 /// One schedule's row.
 struct Line<'a> {
     schedule: &'a str,
+    /// Whether it is written as `every(…)` or as `daily_at(…)`.
+    kind: TaskKind,
+    /// The names of the rules that say on which dates it runs: its own and its task's.
+    rules: Vec<&'a str>,
     day: ScheduleDay,
     /// Set when a person turned the date off for it.
     turned_off: Option<OverrideView>,
@@ -90,7 +97,9 @@ impl<'a> Board<'a> {
                             (follow_on, run)
                         })
                         .collect();
-                    lines.push(Line { schedule, turned_off: turned_off.remove(schedule), day, follow_ons });
+                    let turned_off = turned_off.remove(schedule);
+                    let (kind, rules) = written(registry, task, schedule);
+                    lines.push(Line { schedule, kind, rules, day, turned_off, follow_ons });
                 }
             }
             if !lines.is_empty() {
@@ -108,19 +117,17 @@ impl<'a> Board<'a> {
 
     pub(super) fn show(&self, page: &Page, view: &View, ticked: &Ticked<'_>) -> Html {
         let find = view.find.to_lowercase();
-        let found: Vec<(&str, Vec<&Line<'_>>)> = self
+        let asked = |line: &Line<'_>| line.is_shown(view.show) && view.kind.is_none_or(|kind| kind == line.kind);
+        let groups: Vec<(&str, Vec<&Line<'_>>)> = self
             .pipelines
             .iter()
             .flatten()
-            .map(|(pipeline, lines)| (*pipeline, lines.iter().filter(|line| line.matches(pipeline, &find)).collect()))
+            .map(|(pipeline, lines)| {
+                let found = lines.iter().filter(|line| line.matches(pipeline, &find));
+                (*pipeline, found.filter(|line| asked(line) || line.is_row_of(view)).collect())
+            })
+            .filter(|(_, lines): &(_, Vec<_>)| !lines.is_empty())
             .collect();
-        let count = |show| found.iter().flat_map(|(_, lines)| lines).filter(|line| line.is_shown(show)).count();
-        let counts = Show::EACH.map(|show| (show, count(show)));
-        let mut groups = found;
-        for (_, lines) in &mut groups {
-            lines.retain(|line| line.is_shown(view.show) || line.is_row_of(view));
-        }
-        groups.retain(|(_, lines)| !lines.is_empty());
         let shown: Vec<&str> = groups
             .iter()
             .flat_map(|(_, lines)| lines)
@@ -136,7 +143,7 @@ impl<'a> Board<'a> {
             zone: page.zone(),
         };
         html! {
-            (self.bar(view, counts))
+            (self.bar(view))
             (turn_off_form(page, self.date, view, self.cursor.as_deref(), ticked, &shown))
             @if groups.is_empty() {
                 p.empty data-test="entries" {
@@ -176,37 +183,52 @@ impl<'a> Board<'a> {
         with_query(&view.address(Some(self.date)), CURSOR, self.cursor.as_deref())
     }
 
-    /// The row above the board: what to find, which schedules to show, and the button that turns the
-    /// ticked ones off.
-    fn bar(&self, view: &View, counts: [(Show, usize); 3]) -> Html {
-        let date = self.date.to_string();
-        html! {
-            div.bar {
-                form.filters method="get" action="/calendar" {
-                    input type="search" name=(FIND_FIELD) value=(view.find) placeholder="Schedule, task or pipeline"
-                        aria-label="Find a schedule, task or pipeline" data-test="find";
-                    input type="hidden" name=(DATE_FIELD) value=(date);
-                    (view.hidden(FIND_FIELD))
-                    button { "Find" }
-                }
-                nav.states aria-label="Schedules to show" {
-                    @for (show, count) in counts {
-                        @let words = match show { Show::All => "All", Show::Failed => "Failed", Show::Off => "Off" };
-                        a
-                            href=(self.address(&View { show, ..view.clone() }))
-                            aria-current=[(show == view.show).then_some("true")]
-                            class=[(show == Show::Failed && count > 0).then_some("bad")]
-                            data-test=(format!("show-{}", show.word()))
-                        { (words) " " span.n { (count) } }
-                    }
-                }
-                div.actions {
-                    span.muted data-ticked aria-live="polite" {}
-                    button form=(FORM) { "Turn off…" }
-                }
-            }
-        }
+    /// How many of the schedules on this page of the board, which most days is all of them, failed, left no
+    /// record and are off, whatever the filters show; the zeros too, so that nothing moves from day to day.
+    /// Nothing for a day that could not be read.
+    pub(super) fn tally(&self) -> Vec<Html> {
+        let Some(pipelines) = &self.pipelines else { return Vec::new() };
+        let tally = |show: Show| {
+            let count = pipelines.iter().flat_map(|(_, lines)| lines).filter(|line| line.is_shown(show)).count();
+            let tone = match show {
+                _ if count == 0 => "zero",
+                Show::Failed => "bad",
+                Show::NoRecord | Show::All => "neutral",
+                Show::Off => "skip",
+            };
+            badge(tone, &format!("{count} {}", show.label()))
+        };
+        Show::SOME.map(tally).into()
     }
+
+    /// The filters over the board, and the button that turns the ticked schedules off, which says how many
+    /// they are (`keys.js`).
+    fn bar(&self, view: &View) -> FilterBar {
+        let cleared = View { folded: view.folded, ..View::default() };
+        let statuses = Show::SOME.map(|show| (show.word(), show.label()));
+        FilterBar::new("/calendar")
+            .clear(cleared.address(Some(self.date)))
+            .hidden(cleared.hidden())
+            .find("schedule, task, pipeline or dates rule", &view.find)
+            .field(kind_filter(view.kind, &[TaskKind::Periodic, TaskKind::SetTimes]))
+            .field(Field::select(SHOW_FIELD, "Status", view.show.word(), statuses))
+            .action(html! {
+                button form=(FORM) { span { "Turn off" span data-ticked {} "…" } }
+                // A screen reader says nothing of what changes inside a button.
+                span.unseen data-ticked-said aria-live="polite" {}
+            })
+    }
+}
+
+/// How a schedule of `task` is written, and the names of the rules for its dates.
+fn written<'a>(registry: &'a Registry, task: &'a RegisteredTask, schedule: &str) -> (TaskKind, Vec<&'a str>) {
+    let found = registry.schedules.get(schedule);
+    let kind = match found.map(|found| &found.times) {
+        Some(Times::Every { .. }) => TaskKind::Periodic,
+        Some(Times::DailyAt(_)) | None => TaskKind::SetTimes,
+    };
+    let own = found.and_then(|found| found.on.as_ref()).map(|rule| rule.name);
+    (kind, own.into_iter().chain(task.spec.dates.as_ref().map(|rule| rule.name)).collect())
 }
 
 /// The form of the ticks and buttons: the day and view to come back to, the note given before, and a box
@@ -224,7 +246,7 @@ fn turn_off_form(
         form id=(FORM) method="post" action="/calendar/overrides" {
             (csrf_field(page.session()))
             input type="hidden" name=(DATE_FIELD) value=(date.to_string());
-            (view.hidden(""))
+            (view.hidden())
             @if let Some(cursor) = cursor { input type="hidden" name=(CURSOR) value=(cursor); }
             @if let Some(note) = ticked.note { input type="hidden" name=(NOTE_FIELD) value=(note); }
             @if !elsewhere.is_empty() {
@@ -267,19 +289,22 @@ impl Day<'_> {
 }
 
 impl Line<'_> {
-    /// Whether `find`, in lower case, is in the names of the schedule, its pipeline, or a task it leads to.
+    /// Whether `find`, in lower case, is in a name of its own or of a task it leads to.
     fn matches(&self, pipeline: &str, find: &str) -> bool {
         self.names_itself(pipeline, find) || self.follow_ons.iter().any(|(follow_on, _)| contains(follow_on.task, find))
     }
 
+    /// Whether `find` is in the name of the schedule, its task, its pipeline or a rule for its dates.
     fn names_itself(&self, pipeline: &str, find: &str) -> bool {
-        [self.schedule, self.day.task.as_str(), pipeline].into_iter().any(|name| contains(name, find))
+        let names = [self.schedule, self.day.task.as_str(), pipeline];
+        names.into_iter().chain(self.rules.iter().copied()).any(|name| contains(name, find))
     }
 
     fn is_shown(&self, show: Show) -> bool {
         match show {
             Show::All => true,
             Show::Failed => self.failed(),
+            Show::NoRecord => self.turned_off.is_none() && self.without_record() > 0,
             Show::Off => !self.can_turn_off(),
         }
     }
@@ -307,6 +332,14 @@ impl Line<'_> {
             ScheduleDayState::Runs { outcomes, .. } => {
                 outcomes.iter().filter(|outcome| outcome.status == status).map(|outcome| outcome.count).sum()
             }
+            _ => 0,
+        }
+    }
+
+    /// How many of its past occurrences have neither a run nor a reason on record.
+    fn without_record(&self) -> u32 {
+        match &self.day.day {
+            ScheduleDayState::Runs { no_run, .. } => *no_run,
             _ => 0,
         }
     }

@@ -106,29 +106,13 @@ aside.sidebar nav a.current {
 /* How often the page refreshes, and the line that says when it did, whose room is always kept. */
 aside.sidebar .refresh {
   display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-1);
   margin-top: auto;
-  padding: 0 var(--space-2);
 }
 
-.refresh label {
-  margin: 0;
-  color: var(--text-2);
-  font-weight: 400;
-}
-
-.refresh select {
-  width: 84px;
-  height: 28px;
-  padding: 0 6px;
-  font-size: 13px;
-}
-
-.refresh .said {
-  grid-column: 1 / -1;
+.refresh :is(.said, .zone) {
   min-height: 16px;
+  padding: 0 var(--space-2);
   color: var(--muted);
   font-size: 12px;
   line-height: 16px;
@@ -150,16 +134,137 @@ main {
   padding: var(--space-6);
 }
 
-/* The page's heading: the title, the line under it, then the page. */
-.sub {
-  color: var(--muted);
-  margin: var(--space-1) 0 var(--space-5);
+/* A page's header (`page_header.rs`): the title and the buttons share the first line; what the page is about, its
+   facts and its state have the whole width under it. A section's title has the same parts, on one line. */
+.head,
+.section-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--space-5);
 }
 
-/* What a heading says beside its title, such as how long a chain took. */
-.aside {
+/* More buttons than fit beside the title, as of a run that waits for several tasks, wrap. */
+.head {
+  grid-template-columns: minmax(0, 1fr) fit-content(70%);
+  margin-bottom: var(--space-5);
+}
+
+.head.over-filters {
+  margin-bottom: 0;
+}
+
+.head h1 {
+  line-height: var(--control);
+}
+
+.head > *,
+.section-head > .state-lines {
+  grid-column: 1 / -1;
+}
+
+.head > h1 {
+  grid-column: 1;
+}
+
+.head > .actions {
+  grid-area: 1 / 2;
+  justify-content: flex-end;
+  margin: 0;
+}
+
+/* When nothing can be done. */
+.head > .actions:empty {
+  display: none;
+}
+
+.head .about {
+  max-width: 100ch;
+  margin: 2px 0 0;
+}
+
+.head + h2,
+.head + section > h2:first-child,
+.head + section > .section-head:first-child {
+  margin-top: 0;
+}
+
+.facts-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  margin: 2px 0 0;
   color: var(--muted);
-  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* A state: its word, then a sentence, which starts at the same place on every line. */
+.state-lines {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 80ch);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-2) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.state-lines .state {
+  display: contents;
+}
+
+.state-lines .badge {
+  font-weight: 500;
+}
+
+.state-lines .says .muted {
+  display: block;
+}
+
+.state-lines .together {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+}
+
+.section-head {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--space-4);
+  margin: var(--space-6) 0 var(--space-2);
+}
+
+.section-head h2 {
+  line-height: var(--control);
+  margin: 0;
+}
+
+.section-head > .facts-line {
+  grid-area: 1 / 2;
+  align-self: center;
+  margin: 0;
+}
+
+.section-head > .actions {
+  grid-area: 1 / 3;
+  margin: 0;
+}
+
+.section-head > .state-lines {
+  margin: 0 0 var(--space-2);
+}
+
+/* A link in text: the text's own colour, underlined. */
+main p a:not(.button),
+.state-lines a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+main p a:not(.button):hover,
+.state-lines a:hover {
+  text-decoration-color: currentColor;
 }
 
 .muted {
@@ -330,13 +435,13 @@ dialog.palette li[aria-selected="true"] {
   aside.sidebar .refresh {
     order: 4;
     grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: center;
     flex-basis: 100%;
     margin: 0;
-    padding: 0;
   }
 
-  .refresh .said {
-    grid-column: auto;
+  .refresh .zone {
+    order: -1;
   }
 
   aside.sidebar .me {
@@ -348,5 +453,24 @@ dialog.palette li[aria-selected="true"] {
 
   main {
     padding: var(--space-5) var(--space-4);
+  }
+}
+
+/* On a phone the title has a line to itself, and the buttons the next. */
+@media (max-width: 640px) {
+  .head > * {
+    order: 2;
+  }
+
+  .head > h1 {
+    order: 0;
+    grid-column: 1 / -1;
+  }
+
+  .head > .actions {
+    order: 1;
+    grid-area: auto / 1 / auto / -1;
+    justify-content: flex-start;
+    margin: var(--space-1) 0 var(--space-2);
   }
 }

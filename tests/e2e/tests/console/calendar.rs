@@ -15,13 +15,18 @@ use support::rpc::{fresh_local_rpc, local_rpc_with, local_rpc_without_worker};
 use support::schedules::{seed_follow_on, seed_occurrence, turn_off};
 use support::{Console, Database, SOON, eventually, fresh_local_console, snapshot, utc_at, utc_date, utc_today};
 
-const DAY: &str = "/calendar?date=2030-01-07";
+pub(super) const DAY: &str = "/calendar?date=2030-01-07";
 
 /// The text of every element `selector` (CSS) matches, its runs of spaces as one.
 pub(super) fn texts(page: &Page, selector: &str) -> Vec<String> {
     let selector = Selector::parse(selector).unwrap();
     let text = |element: scraper::ElementRef<'_>| element.text().collect::<String>();
     page.html.select(&selector).map(|element| text(element).split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// What the day's header counts: its schedules that failed, left no record, and are off.
+pub(super) fn tally(page: &Page) -> Vec<String> {
+    texts(page, "[data-test=tally] .badge")
 }
 
 /// The schedules whose rows have a tick box.
@@ -51,7 +56,7 @@ async fn the_calendar_groups_schedules_by_pipeline_and_finds_what_leads_to_a_tas
     let (_database, _app, console) = fresh_local_console().await;
 
     let day = console.page(DAY).await;
-    assert_eq!(texts(&day, ".sub"), ["Monday 7 January 2030 · times in UTC"]);
+    assert_eq!(day.text("heading").as_deref(), Some("Monday 7 January 2030"));
     let clock = "[data-test=pipeline]:has([data-test=schedule][title=report])";
     assert_eq!(texts(&day, &format!("{clock} [data-test=schedule]")), ["report", "dated"], "as the pipeline has them");
     let each = day.attribute("[data-test=show-each][href$=\"schedule=report\"]", "href");
@@ -74,6 +79,9 @@ async fn the_calendar_groups_schedules_by_pipeline_and_finds_what_leads_to_a_tas
     let nothing = console.page(&format!("{DAY}&find=no_such_task")).await;
     assert_eq!(nothing.text("entries").as_deref(), Some("No schedule matches."));
 
+    let by_rule = console.page(&format!("{DAY}&find=weekday")).await;
+    assert_eq!(by_rule.texts("schedule"), ["dated"], "a rule for its dates");
+
     let off = console.page(&format!("{DAY}&show=off")).await;
     assert!(off.texts("schedule").is_empty() && !off.texts("day-off").is_empty(), "only what is off");
     let folded = console.page(&format!("{DAY}&fold=1")).await;
@@ -93,7 +101,11 @@ async fn the_calendar_reads_its_day_from_the_address() {
     let (_database, _app, console) = fresh_local_console().await;
     let unread = console.get("/calendar?date=not-a-date").await;
     assert_eq!((unread.status, unread.text("error").as_deref()), (400, Some("`not-a-date` is not a date")));
-    assert_eq!(console.get(&format!("{DAY}&show=nothing")).await.status, 400);
+    for unknown in ["show=nothing", "kind=nothing"] {
+        assert_eq!(console.get(&format!("{DAY}&{unknown}")).await.status, 400, "{unknown}");
+    }
+    let unset = console.page(&format!("{DAY}&find=&kind=&show=&schedule=")).await;
+    assert_eq!(unset.texts("schedule"), console.page(DAY).await.texts("schedule"), "as a form without a script asks");
     let cleared = console.page("/calendar?date=").await;
     assert_eq!(cleared.attribute("#date", "value"), Some(utc_today().to_string()), "an emptied date shows today");
     assert!(cleared.text("read-at").unwrap().starts_with("At "), "today's page says when it was read");
@@ -101,8 +113,8 @@ async fn the_calendar_reads_its_day_from_the_address() {
     assert_eq!(console.page(DAY).await.attribute("[data-test=today]", "href").as_deref(), Some("/calendar"));
 }
 
-/// A failed task that starts after a schedule's counts for the schedule, its pipeline and the Failed
-/// link, and shows there; so does a run that has not finished show as what it is.
+/// A failed task that starts after a schedule's counts for the schedule, its pipeline and the day, and
+/// shows among those that failed; so does a run that has not finished show as what it is.
 #[tokio::test]
 async fn a_failed_follow_on_task_counts_for_its_schedule() {
     let database = Database::fresh().await;
@@ -115,12 +127,12 @@ async fn a_failed_follow_on_task_counts_for_its_schedule() {
     seed_occurrence(&database.pool, "report", "report", at(9), RunStatus::Queued).await;
 
     let day = console.page(&format!("/calendar?date={date}")).await;
-    assert_eq!(texts(&day, "[data-test=show-failed]"), ["Failed 1"]);
+    assert_eq!(tally(&day)[0], "1 failed");
     let clock = "[data-test=pipeline]:has([data-test=schedule][title=dated])";
-    assert_eq!(texts(&day, &format!("{clock} [data-test=pipeline-now]")), ["1 failed · 1 queued"]);
+    assert_eq!(texts(&day, &format!("{clock} [data-test=pipeline-now]")), ["1 failed 1 queued"]);
     assert!(texts(&day, "[data-test=pipeline-now]").iter().all(|now| now != "all done"), "work is still queued");
     let row = |schedule: &str| format!("tr:has([data-test=schedule][title={schedule}]) [data-test=counts]");
-    assert_eq!(texts(&day, &row("report")), ["queued ".to_owned() + &queued_at(&day) + " · 1 no record"]);
+    assert_eq!(texts(&day, &row("report")), ["queued ".to_owned() + &queued_at(&day) + " 1 no record"]);
 
     let failures = console.page(&format!("/calendar?date={date}&show=failed")).await;
     assert_eq!(failures.texts("schedule"), ["dated"]);
@@ -148,7 +160,7 @@ async fn a_pipeline_is_all_done_only_when_everything_went_well() {
 
     let day = console.page(&format!("/calendar?date={date}")).await;
     assert_eq!(texts(&day, now), ["1 expired"]);
-    assert_eq!(texts(&day, "[data-test=show-failed]"), ["Failed 0"], "it did not start, so it did not fail");
+    assert_eq!(tally(&day)[0], "0 failed", "it did not start, so it did not fail");
 
     sqlx::query("UPDATE downbeat.run SET status = 'succeeded' WHERE run_id = $1")
         .bind(missed)
@@ -175,9 +187,9 @@ async fn one_schedules_occurrences_page_by_cursor_and_keep_their_day() {
     assert!(next.contains(&format!("schedule={every}")) && next.contains("&cursor="), "{next}");
     let second = console.page(&next).await;
     assert_eq!(second.texts("schedule").len(), 50);
-    assert_eq!(second.text("occurrences-of"), Some(format!("Occurrences of {every}")));
+    assert_eq!(second.attribute("#filter-schedule [selected]", "value").as_deref(), Some(every));
     assert_eq!(second.attribute("[data-test=pager-first]", "href"), Some(format!("{DAY}&schedule={every}")));
-    assert_eq!(second.attribute("[data-test=all-schedules]", "href").as_deref(), Some(DAY));
+    assert_eq!(second.attribute("[data-test=clear]", "href").as_deref(), Some(DAY));
     let next_day = second.attribute("[data-test=next-day]", "href");
     assert_eq!(next_day, Some(format!("/calendar?date=2030-01-08&schedule={every}")), "the schedule's next day");
     // Without a date the page shows today, and its pager keeps that date, so a page opened before
@@ -214,7 +226,7 @@ async fn a_day_long_ago_shows_who_turned_it_off() {
     assert_eq!(texts(&day, &format!("{row} [data-test=remove-override]")), ["Turn back on…"]);
     assert!(!offered(&day).contains(&"report".to_owned()), "it is off already");
     let alone = console.page(&format!("/calendar?date={long_ago}&schedule=report")).await;
-    assert_eq!(alone.text("turned-off").as_deref(), Some("Turned off by test: test"));
+    assert_eq!(alone.text("turned-off").as_deref(), Some("turned off By test: test"));
 }
 
 /// Past the 200 schedules a page holds, its links go on from where it is, but for those to another day.
@@ -234,13 +246,11 @@ async fn a_board_of_more_schedules_than_a_page_holds_goes_on_to_the_next() {
     let on_first = first.texts("schedule");
     assert!(second.texts("schedule").iter().all(|schedule| !on_first.contains(schedule)), "each on one page");
 
-    for link in ["show-all", "show-off", "fold"] {
-        let address = second.attribute(&format!("[data-test={link}]"), "href").unwrap();
-        assert!(address.contains("&cursor="), "{link} stays on this page: {address}");
-    }
+    let fold = second.attribute("[data-test=fold]", "href").unwrap();
+    assert!(fold.contains("&cursor="), "folding stays on this page: {fold}");
     let elsewhere = console.page(&format!("{DAY}&find=no_such_task")).await;
     assert_eq!(elsewhere.text("entries").as_deref(), Some("No schedule on this page matches."));
-    let folded = console.page(&second.attribute("[data-test=fold]", "href").unwrap()).await;
+    let folded = console.page(&fold).await;
     assert_eq!(folded.texts("schedule"), second.texts("schedule"));
     let first_again = second.attribute("[data-test=pager-first]", "href");
     assert_eq!(first_again.as_deref(), Some(DAY));
@@ -276,7 +286,7 @@ async fn schedules_are_turned_off_and_back_on_from_the_board() {
     assert_eq!(day.attribute("[data-test=find]", "value").as_deref(), Some("ed"), "back to the same view");
     let day_whole = console.page(DAY).await;
     let alone = console.page(&format!("{DAY}&schedule=report")).await;
-    let why = "Turned off by local@localhost: exchange holiday";
+    let why = "turned off By local@localhost: exchange holiday";
     assert_eq!(alone.text("turned-off").as_deref(), Some(why), "its own list says why it is empty");
     assert_eq!(day_whole.texts("turned-off"), ["local: exchange holiday", "local: exchange holiday"]);
     let offered = offered(&day_whole);
@@ -289,8 +299,8 @@ async fn schedules_are_turned_off_and_back_on_from_the_board() {
     let ticked = [("date", "2030-01-07"), ("schedule", "weekly"), ("note", "typed before")];
     let confirm = console.preview(&remove, &ticked).await;
     assert_eq!(confirm.text("heading").as_deref(), Some("Turn report back on?"));
-    let turned_off = "local@localhost turned it off: exchange holiday · times in UTC";
-    assert_eq!(confirm.text("subtitle").as_deref(), Some(turned_off), "in full, which the row may cut short");
+    let turned_off = "local@localhost turned it off: exchange holiday";
+    assert_eq!(confirm.text("facts").as_deref(), Some(turned_off), "in full, which the row may cut short");
     let effect = "report runs at its usual times still to come on 2030-01-07 again.";
     assert_eq!(confirm.text("effects").as_deref(), Some(effect));
     let undated = console.preview(&remove, &[]).await;

@@ -60,7 +60,8 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
     assert_eq!(first.texts("run-row").len(), 50, "one page of runs");
     assert!(first.texts("run-task").iter().all(|task| task == "echo"), "only echo's runs");
     assert!(first.attribute("[data-test=\"runs\"]", "data-live-url").is_some(), "the list can refresh");
-    assert_eq!(first.attribute("#filter-task", "value").as_deref(), Some("echo"), "the form shows the filter");
+    let chosen = first.attribute("#filter-task [selected]", "value");
+    assert_eq!(chosen.as_deref(), Some("echo"), "the bar shows the filter");
     let next = first.attribute("[data-test=\"pager-next\"]", "href").expect("a next page");
     assert!(next.starts_with("/runs?task=echo&cursor="), "{next}");
 
@@ -75,7 +76,7 @@ async fn the_runs_list_filters_and_pages_in_the_database() {
     assert_eq!(all.texts("run-row").len(), 50);
 
     let failed = console.page("/runs?status=failed").await;
-    assert_eq!(failed.text("runs-table").as_deref(), Some("No runs match these filters."));
+    assert_eq!(failed.text("runs-table").as_deref(), Some("No runs match."));
 
     let misspelt = console.get("/runs?status=faild").await;
     assert_eq!(misspelt.status, 400);
@@ -117,10 +118,11 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     let ended = finished(&database.pool, started, SOON).await;
 
     let page = console.page(&format!("/runs/{started}")).await;
-    assert!(page.text("heading").unwrap().starts_with("may_fail · run "), "{:?}", page.text("heading"));
-    assert_eq!(page.text("reason").unwrap(), ended.reason);
-    assert!(page.text("state").unwrap().starts_with("failed"), "{:?}", page.text("state"));
     let short = &started.simple().to_string()[24..];
+    assert_eq!(page.text("heading"), Some(format!("Run {short}")));
+    assert!(page.text("facts").unwrap().starts_with("of may_fail for "), "{:?}", page.text("facts"));
+    assert_eq!(page.text("reason").unwrap(), ended.reason.replace("Failed: f", "F"), "its status is beside it");
+    assert!(page.text("state").unwrap().starts_with("failed"), "{:?}", page.text("state"));
     let found = console.get(&format!("/runs/{short}")).await;
     assert_eq!(found.status, 303, "the short id people see leads to the run");
     assert_eq!(found.headers["location"], format!("/runs/{started}").as_str());
@@ -133,8 +135,8 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     for action in ["cancel", "check-now"] {
         assert!(page.text(action).is_none(), "a failed run does not offer {action}");
     }
-    let mark = page.attribute(".status-card [data-test=status]", "class").unwrap();
-    assert!(mark.split(' ').any(|class| class == "bad"), "the status block marks the failure: {mark}");
+    let mark = page.attribute("header [data-test=status]", "class").unwrap();
+    assert!(mark.split(' ').any(|class| class == "bad"), "the header marks the failure: {mark}");
     assert!(page.text("Checkpoint").is_none(), "a run without a checkpoint does not say so");
     assert_eq!(page.text("output").as_deref(), Some("None"), "a failed run returned nothing");
     assert!(page.text("input").unwrap().contains("fail now"));
@@ -149,15 +151,15 @@ async fn a_failed_run_and_its_chain_show_what_happened_and_what_can_be_done() {
     );
     eventually(&database.pool, &settled, SOON).await;
     let chain = console.page(&chain_link).await;
-    assert!(chain.text("subtitle").unwrap().contains("began with may_fail at"), "{:?}", chain.text("subtitle"));
+    assert!(chain.text("facts").unwrap().contains("began with may_fail at"), "{:?}", chain.text("facts"));
     let tasks = chain.texts("step-task");
     assert_eq!(tasks.first().map(String::as_str), Some("may_fail"), "{tasks:?}");
     assert!(tasks.len() > 1, "the tasks the chain could reach: {tasks:?}");
     assert_eq!(chain.texts("retry").len(), 1, "the failed step can be retried");
     let took = chain.texts("step-took");
     assert!(took[0].ends_with('s') && took.iter().skip(1).all(|took| took == "–"), "only a run takes time: {took:?}");
-    let times = chain.text("chain-times").unwrap();
-    assert!(times.contains(" in total · tasks in progress for "), "{times}");
+    let times = chain.texts("chain-times");
+    assert!(times[0].starts_with("took ") && times[1].starts_with("tasks in progress for "), "{times:?}");
     assert!(chain.text("cancel-chain").is_none(), "nothing in it is unfinished");
 }
 
@@ -173,7 +175,7 @@ async fn cancelling_a_run_previews_then_cancels_it_as_the_person() {
     let preview = console.preview(&path, &[]).await;
     assert!(preview.text("effects").unwrap().contains("Would cancel the waiting run of echo."));
     assert_eq!(preview.text("confirm").as_deref(), Some("Cancel the run"));
-    assert!(preview.text("subtitle").unwrap().starts_with("echo · run "), "{:?}", preview.text("subtitle"));
+    assert!(preview.text("facts").unwrap().starts_with("echo for "), "{:?}", preview.text("facts"));
 
     let done = preview_then_confirm(&database, &console, &path, &[]).await;
     assert!(done.text("state").unwrap().starts_with("cancelled"), "{:?}", done.text("state"));
@@ -218,6 +220,8 @@ async fn a_failed_run_is_retried_restarted_and_marked_as_succeeded() {
     assert!(page.attribute("input[name=\"restart_key\"]", "value").is_none(), "no random token inside live section");
     let restart = format!("/runs/{failed}/restart");
     let preview = console.preview(&restart, &[]).await;
+    let heading = format!("Restart a new chain from run {}?", &failed.to_string()[28..]);
+    assert_eq!(preview.text("heading").as_deref(), Some(heading.as_str()));
     let key = preview.attribute("input[name=\"restart_key\"]", "value").expect("the restart preview carries a key");
     let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;
     let new_chain = restarted.attribute("[data-test=\"chain-link\"]", "href").unwrap();
@@ -336,7 +340,7 @@ async fn cancelling_a_chain_previews_then_cancels_it_as_the_person() {
 
     let done = preview_then_confirm(&database, &console, &path, &[]).await;
     assert!(
-        done.text("cancelled").unwrap().starts_with(&format!("Cancelled by {PERSON} at ")),
+        done.text("cancelled").unwrap().starts_with(&format!("cancelled By {PERSON} at ")),
         "{:?}",
         done.text("cancelled")
     );
@@ -359,7 +363,7 @@ async fn restarting_a_dry_run_starts_a_dry_run_and_says_so() {
     let effects = preview.text("effects").unwrap_or_default();
     assert!(effects.contains("as a dry run"), "{effects}");
     let restarted = preview_then_confirm(&database, &console, &restart, &[("restart_key", &key)]).await;
-    assert!(restarted.text("state").unwrap_or_default().contains("dry run"), "{:?}", restarted.text("state"));
+    assert!(restarted.text("state").unwrap_or_default().contains("Dry run"), "{:?}", restarted.text("state"));
     let dry_runs: Vec<bool> = sqlx::query_scalar("SELECT dry_run FROM downbeat.run WHERE task_name = 'says_if_dry'")
         .fetch_all(&database.pool)
         .await

@@ -9,9 +9,9 @@ use axum::extract::Path;
 use axum::routing::post;
 use uuid::Uuid;
 
-use super::title;
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act};
+use crate::console::pages::run_facts;
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::start::{Idempotency, start};
@@ -34,15 +34,10 @@ async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRe
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/runs/{run}");
-    let subtitle = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
+    let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Cancel run {}?", crate::reasons::short(run));
-    let action = Action {
-        title: &title,
-        subtitle: subtitle.as_deref(),
-        confirm: "Cancel the run",
-        tone: Tone::Danger,
-        note: Note::Absent,
-    };
+    let action =
+        Action { title: &title, facts: &facts, confirm: "Cancel the run", tone: Tone::Danger, note: Note::Absent };
     let done = back.clone();
     Ok(act(
         &page,
@@ -60,15 +55,9 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/runs/{run}");
-    let subtitle = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
+    let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Check run {} now?", crate::reasons::short(run));
-    let action = Action {
-        title: &title,
-        subtitle: subtitle.as_deref(),
-        confirm: "Check now",
-        tone: Tone::Primary,
-        note: Note::Absent,
-    };
+    let action = Action { title: &title, facts: &facts, confirm: "Check now", tone: Tone::Primary, note: Note::Absent };
     let done = back.clone();
     let effect = "Would make the waiting run due now, so what it waits on is checked again at once.".to_owned();
     Ok(confirm_then_act(
@@ -88,9 +77,9 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
     let run: Uuid = page.parse_path(&raw)?;
     let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/runs/{run}");
-    let subtitle = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
+    let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
-    let action = retry_action(&title, subtitle.as_deref());
+    let action = retry_action(&title, &facts);
     let stay = back.clone();
     let done = move |done: crate::rpc::types::Done| done.run_id.map_or(stay, |new| format!("/runs/{new}"));
     Ok(act(&page, &action, &back, &fields, move |mode| async move { runs::retry(ops, &actor, mode, run).await }, done)
@@ -106,8 +95,8 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     let actor = page.session().actor();
     let run = runs::run(ops, run_id).await.map_err(|error| page.err(error))?;
     let back = format!("/runs/{run_id}");
-    let subtitle = super::title(&run);
-    let title = format!("Restart a new chain from {}?", run.task);
+    let facts = run_facts(&run);
+    let title = format!("Restart a new chain from run {}?", crate::reasons::short(run_id));
     let mut request = StartRequest::new(run.input.clone().unwrap_or_default()).even_if_queued().for_date(run.for_date);
     if run.dry_run {
         request = request.dry_run();
@@ -119,7 +108,7 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     let task = run.task.clone();
     let action = Action {
         title: &title,
-        subtitle: Some(&subtitle),
+        facts: &facts,
         confirm: if run.dry_run { "Restart as a dry run" } else { "Restart" },
         tone: Tone::Primary,
         note: Note::Absent,
@@ -130,14 +119,14 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
 }
 
 /// What retrying a run asks, wherever it is asked.
-pub(in crate::console::pages) fn retry_action<'a>(title: &'a str, subtitle: Option<&'a str>) -> Action<'a> {
-    Action { title, subtitle, confirm: "Retry", tone: Tone::Primary, note: Note::Absent }
+pub(in crate::console::pages) fn retry_action<'a>(title: &'a str, facts: &'a [String]) -> Action<'a> {
+    Action { title, facts, confirm: "Retry", tone: Tone::Primary, note: Note::Absent }
 }
 
-/// For a preview, the line naming the run; a confirm goes straight on.
-pub(in crate::console::pages) async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Option<String>, Error> {
+/// For a preview, what the run is; a confirm goes straight on.
+pub(in crate::console::pages) async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Vec<String>, Error> {
     if fields.get(CONFIRM_FIELD) == Some("yes") {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    Ok(Some(title(&runs::run(page.ops(), run).await?)))
+    Ok(run_facts(&runs::run(page.ops(), run).await?))
 }
