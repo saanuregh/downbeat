@@ -235,9 +235,10 @@
   margin: 0 0 0 auto;
 }
 
-/* The keyboard moves to a row below the bar, not under it. With several rarer filters it can have three lines. */
+/* The keyboard moves to a row below the bar, not under it. The bar can have two lines, and three with several
+   rarer filters. */
 .bar ~ * tr {
-  scroll-margin-top: calc(var(--control) + 2 * var(--space-3));
+  scroll-margin-top: calc(2 * var(--control) + var(--space-2) + 2 * var(--space-3));
 }
 
 .bar:has(.filters:is(.two, .many)) ~ * tr {
@@ -341,7 +342,7 @@
 .more > .panel {
   position: absolute;
   top: calc(100% + var(--space-1) + 1px);
-  left: -1px;
+  right: -1px;
   z-index: 3;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -395,11 +396,6 @@
     min-width: 96px;
   }
 
-  .more > .panel {
-    right: -1px;
-    left: auto;
-  }
-
   .filters.two > .extras.extras {
     display: flex;
     flex: 1 0 100%;
@@ -419,7 +415,19 @@
 /* On a narrow screen the bar scrolls away with the page, and wraps as it needs to. */
 @media (max-width: 900px) {
   .bar {
+    position: relative;
+  }
+
+  /* "More" can be anywhere on its line, so its list opens at the bar's left edge, inside the window. */
+  .joined > .extras > .more {
     position: static;
+  }
+
+  .more > .panel {
+    top: auto;
+    right: auto;
+    left: 0;
+    margin-top: var(--space-1);
   }
 
   .bar ~ * tr,
