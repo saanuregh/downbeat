@@ -51,11 +51,8 @@ impl Subject {
 
     fn matches(&self, who: &Who) -> bool {
         match self {
-            Subject::Email(expected) => who.email().is_some_and(|email| email.eq_ignore_ascii_case(expected)),
-            Subject::Domain(expected) => who
-                .email()
-                .and_then(|email| email.rsplit_once('@').map(|(_, domain)| domain))
-                .is_some_and(|domain| domain.eq_ignore_ascii_case(expected)),
+            Subject::Email(expected) => who.has_email(expected),
+            Subject::Domain(expected) => who.email_domain().is_some_and(|domain| domain.eq_ignore_ascii_case(expected)),
             Subject::Group(group) => who.in_group(group),
             Subject::Key(name) => who.key_name() == Some(name.as_str()),
         }

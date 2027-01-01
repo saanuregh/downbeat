@@ -533,11 +533,19 @@ fn listening(
     #[cfg(feature = "console")]
     if authority.is_custom()
         && let Some(console_cfg) = &console
-        && console_cfg.sign_in.allowed_domains.is_empty()
-        && console_cfg.sign_in.allowed_emails.is_empty()
-        && console_cfg.sign_in.allowed_groups.is_empty()
     {
-        tracing::info!("Definition::access_for alone gates console sign-in");
+        if console_cfg.sign_in.allowed_domains.is_empty()
+            && console_cfg.sign_in.allowed_emails.is_empty()
+            && console_cfg.sign_in.allowed_groups.is_empty()
+        {
+            tracing::info!("Definition::access_for alone gates console sign-in");
+        }
+        if !console_cfg.sign_in.groups_claim_explicit && console_cfg.sign_in.allowed_groups.is_empty() {
+            tracing::info!(
+                "OIDC groups will not be passed to Definition::access_for; set {} to include them",
+                env::GROUPS_CLAIM
+            );
+        }
     }
     let listener = config.map(|cfg| (cfg, Arc::new(authority)));
     Ok((listen.local, console, listener))

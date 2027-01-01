@@ -133,6 +133,16 @@ async fn allowed_emails_startup_refusals() {
     let empty = refusal_with(&database, &[("DOWNBEAT_ALLOWED_EMAILS", "")]).await;
     assert!(empty.contains("DOWNBEAT_ALLOWED_EMAILS is set but empty"), "{empty}");
 
+    let empty_domain =
+        refusal_with(&database, &[("DOWNBEAT_ALLOWED_EMAILS", "asha@example.com"), ("DOWNBEAT_ALLOWED_DOMAINS", "")])
+            .await;
+    assert!(empty_domain.contains("DOWNBEAT_ALLOWED_DOMAINS is set but empty"), "{empty_domain}");
+
+    let empty_group =
+        refusal_with(&database, &[("DOWNBEAT_ALLOWED_DOMAINS", "example.com"), ("DOWNBEAT_ALLOWED_GROUPS", " , ")])
+            .await;
+    assert!(empty_group.contains("DOWNBEAT_ALLOWED_GROUPS is set but empty"), "{empty_group}");
+
     let overlap = refusal_with(
         &database,
         &[("DOWNBEAT_ALLOWED_DOMAINS", "example.com"), ("DOWNBEAT_ALLOWED_EMAILS", "asha@example.com")],

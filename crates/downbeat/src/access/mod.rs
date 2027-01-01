@@ -117,13 +117,32 @@ impl Who {
         Who::Key { name: name.into() }
     }
 
-    /// The person's email address, or `None` for an API key.
+    /// The person's email address as reported by the identity provider, or `None` for an API key.
+    ///
+    /// Identity providers may preserve mixed case; prefer [`Who::has_email`] for case-insensitive
+    /// matching.
     #[must_use]
     pub fn email(&self) -> Option<&str> {
         match self {
             Who::Person { email, .. } => Some(email.as_str()),
             Who::Key { .. } => None,
         }
+    }
+
+    /// Whether this caller is a person with `email` (ASCII case-insensitive).
+    #[must_use]
+    pub fn has_email(&self, email: &str) -> bool {
+        self.email().is_some_and(|candidate| candidate.eq_ignore_ascii_case(email))
+    }
+
+    /// The domain part of the person's email address (after `@`), or `None` for an API key or a
+    /// malformed address without non-empty local and domain parts.
+    #[must_use]
+    pub fn email_domain(&self) -> Option<&str> {
+        self.email()
+            .and_then(|email| email.rsplit_once('@'))
+            .filter(|(local, domain)| !local.is_empty() && !domain.is_empty())
+            .map(|(_, domain)| domain)
     }
 
     /// The person's subject identifier, or `None` for an API key.
@@ -243,12 +262,14 @@ impl Access {
     }
 
     /// Whether the caller can view the console and read endpoints.
-    pub(crate) fn can_view(&self) -> bool {
+    #[must_use]
+    pub fn can_view(&self) -> bool {
         self.view
     }
 
     /// Whether the caller has no view permission and no actions anywhere.
-    pub(crate) fn is_none(&self) -> bool {
+    #[must_use]
+    pub fn is_none(&self) -> bool {
         !self.view && self.everywhere.is_empty() && self.in_areas.is_empty() && self.pause_queues.is_empty()
     }
 

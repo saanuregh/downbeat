@@ -203,3 +203,44 @@ fn checked_queues_and_allows_pause_queue_work_and_panic_on_unused_queue() {
         "expected unused queue panic listing used queues, got: {message:?}"
     );
 }
+
+#[test]
+fn who_email_helpers_actions_set_ops_and_access_predicates_work() {
+    const START_RETRY: Actions = Actions::of(&[Action::Start, Action::Retry]);
+    const PAUSES: Actions = Actions::of(&[Action::Pause, Action::Resume]);
+    const COMBINED: Actions = START_RETRY.union(PAUSES);
+    const WITHOUT_RETRY: Actions = COMBINED.difference(Actions::of(&[Action::Retry]));
+
+    assert!(Actions::NONE.is_empty());
+    assert!(!COMBINED.is_empty());
+    assert_eq!(WITHOUT_RETRY.iter().collect::<Vec<_>>(), vec![Action::Start, Action::Pause, Action::Resume]);
+
+    let mixed_case = Who::person("Admin@Example.COM", "sub-1");
+    assert!(mixed_case.has_email("admin@example.com"));
+    assert!(mixed_case.has_email("ADMIN@EXAMPLE.COM"));
+    assert!(!mixed_case.has_email("other@example.com"));
+    assert_eq!(mixed_case.email_domain(), Some("Example.COM"));
+
+    assert_eq!(Who::person("no-at-sign", "sub-2").email_domain(), None);
+    assert_eq!(Who::person("@example.com", "sub-3").email_domain(), None);
+    assert_eq!(Who::person("user@", "sub-4").email_domain(), None);
+
+    let key = Who::key("billing-bot");
+    assert!(!key.has_email("billing-bot"));
+    assert_eq!(key.email_domain(), None);
+
+    assert!(Access::none().is_none());
+    assert!(!Access::none().can_view());
+    assert!(Access::viewer().can_view());
+    assert!(!Access::viewer().is_none());
+    assert!(Access::operator().can_view());
+    assert!(!Access::operator().is_none());
+
+    let write_area = Access::none().allow_in(INVOICING, Action::Start);
+    assert!(!write_area.can_view());
+    assert!(!write_area.is_none());
+
+    let write_queue = Access::none().allow_pause_queue(Queue::named("heavy"));
+    assert!(!write_queue.can_view());
+    assert!(!write_queue.is_none());
+}
