@@ -161,3 +161,45 @@ fn areas_without_access_for_fail_check_but_allow_schedules_and_simulator() {
         let _ = sim;
     }
 }
+
+#[test]
+fn checked_queues_and_allows_pause_queue_work_and_panic_on_unused_queue() {
+    const HEAVY: Queue = Queue::named("heavy");
+    const UNUSED: Queue = Queue::named("unused");
+
+    // Declaring a Queue without AccessArea never requires Definition::access_for.
+    let queue_only = Definition::new("UTC").pipeline("work", |p| {
+        p.task(charge_card).queue(HEAVY);
+        p.task(global_cleanup);
+    });
+    let checked = downbeat::testing::check(queue_only).expect("queues never trigger MISSING_ACCESS_FOR");
+    assert_eq!(checked.queues(), &BTreeSet::from([Queue::DEFAULT, HEAVY]));
+
+    let operator = Access::operator();
+    let viewer = Access::viewer();
+    let queue_viewer = Access::viewer().allow_pause_queue(HEAVY);
+    let queue_write_only = Access::none().allow_pause_queue(HEAVY);
+    let area_only = Access::viewer().allow_in(PAYMENTS, Actions::ALL);
+    let pause_only_global = Access::none().allow_everywhere(Action::Pause);
+
+    assert!(checked.allows_pause_queue(&operator, HEAVY));
+    assert!(checked.allows_pause_queue(&operator, Queue::DEFAULT));
+    assert!(!checked.allows_pause_queue(&viewer, HEAVY));
+    assert!(checked.allows_pause_queue(&queue_viewer, HEAVY));
+    assert!(!checked.allows_pause_queue(&queue_viewer, Queue::DEFAULT));
+    assert!(checked.allows_pause_queue(&queue_write_only, HEAVY));
+    assert!(!checked.allows_pause_queue(&area_only, HEAVY));
+    assert!(!checked.allows_pause_queue(&pause_only_global, HEAVY));
+
+    let panic_result = std::panic::catch_unwind(|| checked.allows_pause_queue(&operator, UNUSED));
+    let payload = panic_result.expect_err("unused queue must panic");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        message.contains("unused") && message.contains("default") && message.contains("heavy"),
+        "expected unused queue panic listing used queues, got: {message:?}"
+    );
+}

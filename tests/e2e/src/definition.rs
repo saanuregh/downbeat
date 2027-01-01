@@ -139,6 +139,8 @@ fn evaluate_custom_access(who: Who, fail_file: Option<&std::path::Path>) -> Resu
             "scoped" => Access::viewer()
                 .allow_in(BASICS_AREA, Actions::ALL.without(Action::MarkSucceeded))
                 .allow_in(UPSTREAM_AREA, Actions::ALL),
+            "queue_ops" => Access::viewer().allow_pause_queue(QUICK),
+            "queue_writer" => Access::none().allow_pause_queue(QUICK),
             "ops" => Access::operator(),
             _ => Access::none(),
         }),
@@ -147,6 +149,7 @@ fn evaluate_custom_access(who: Who, fail_file: Option<&std::path::Path>) -> Resu
             "scoped@example.com" => Access::viewer()
                 .allow_in(BASICS_AREA, Actions::ALL.without(Action::MarkSucceeded))
                 .allow_in(UPSTREAM_AREA, Actions::ALL),
+            "queueops@example.com" => Access::viewer().allow_pause_queue(QUICK),
             "op@example.com" => Access::operator(),
             _ => Access::none(),
         }),

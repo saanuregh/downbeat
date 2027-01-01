@@ -3,12 +3,13 @@
 //! 15-email multiline lists, Case C nested-claim group roles + filtered session cookies, and
 //! mid-session revocation clearing cookies cleanly.
 
+use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::fake_provider::{SESSION, setup, sign_in, start_with};
 use crate::support::console::{Console, open, set_cookies};
-use crate::support::{Database, Ended, ended_yesterday};
+use crate::support::{App, Database, Ended, ended_yesterday, free_port, wait_until_up};
 
 async fn audit_count(database: &Database) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE action <> 'event'")
@@ -524,4 +525,57 @@ async fn unconfigured_console_omits_role_badge_and_access_areas() {
     let person_sel = scraper::Selector::parse("[data-test=\"person\"]").unwrap();
     let person_text: String = page.html.select(&person_sel).next().unwrap().text().collect();
     assert!(!person_text.contains(" ·  · "), "must not have double separator: {person_text:?}");
+}
+
+async fn start_local_console(database: &Database, role: Option<&str>) -> (App, Console) {
+    let listen = format!("127.0.0.1:{}", free_port());
+    let mut env = vec![("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LISTEN", listen.as_str())];
+    if let Some(role) = role {
+        env.push(("DOWNBEAT_LOCAL_ROLE", role));
+    }
+    let app = App::with_env(database, &["server"], ScheduleGroup::Base, &env);
+    let base = format!("http://{listen}");
+    wait_until_up(&base).await;
+    (app, Console::new(&base))
+}
+
+#[tokio::test]
+async fn local_console_respects_local_role_and_preserves_unset_sidebar() {
+    let database = Database::fresh().await;
+
+    // DOWNBEAT_LOCAL_ROLE=operator: shows `operator` badge and mutating POST succeeds.
+    let (op_app, op) = start_local_console(&database, Some("operator")).await;
+    let op_page = op.page("/tasks/echo").await;
+    assert_eq!(op_page.text("person").as_deref(), Some("local@localhost · operator · local mode"));
+    assert_eq!(op_page.text("role").as_deref(), Some("operator"));
+    assert_eq!(
+        op_page.attribute("[data-test=\"role\"]", "title").as_deref(),
+        Some("views everything; everywhere: every action")
+    );
+    op.act("/pauses/task/echo", &[("note", "local op"), ("until_resumed", "true")]).await;
+    drop(op_app);
+
+    // DOWNBEAT_LOCAL_ROLE=viewer: shows `viewer` badge, hides mutating controls, returns 403 on POST.
+    let audit_before = audit_count(&database).await;
+    let (viewer_app, viewer) = start_local_console(&database, Some("viewer")).await;
+    for path in ["/", "/tasks", "/tasks/echo", "/queues", "/runs", "/audit"] {
+        let page = viewer.page(path).await;
+        assert_eq!(page.text("person").as_deref(), Some("local@localhost · viewer · local mode"));
+        assert_eq!(page.text("role").as_deref(), Some("viewer"));
+        assert_eq!(page.attribute("[data-test=\"role\"]", "title").as_deref(), Some("views everything"));
+        assert_no_unauthorized_controls(path, &page.html);
+    }
+    let csrf = viewer.csrf().await;
+    assert_eq!(viewer.get("/tasks/echo/start").await.status, 403);
+    assert_post_variants_forbidden(&viewer, &csrf, "/tasks/echo/start", &[("f_text", "hi")]).await;
+    assert_post_variants_forbidden(&viewer, &csrf, "/pauses/task/echo/resume", &[]).await;
+    assert_eq!(audit_count(&database).await, audit_before, "local viewer refusals must not add audit rows");
+    drop(viewer_app);
+
+    // Unset DOWNBEAT_LOCAL_ROLE: preserves exact `local@localhost · local mode` with no role badge.
+    let (_default_app, default_console) = start_local_console(&database, None).await;
+    let default_page = default_console.page("/tasks/echo").await;
+    assert_eq!(default_page.text("person").as_deref(), Some("local@localhost · local mode"));
+    assert_eq!(default_page.text("role"), None);
+    assert!(default_page.html.select(&scraper::Selector::parse("[data-test=\"start\"]").unwrap()).next().is_some());
 }

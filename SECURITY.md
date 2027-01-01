@@ -63,12 +63,13 @@ What downbeat protects against:
   refuses framing.
 - **Access control.** Optional built-in viewer/operator roles (`DOWNBEAT_ROLE_VIEWER`,
   `DOWNBEAT_ROLE_OPERATOR`) or a custom `Definition::access_for` hook with typed `AccessArea`
-  boundaries, mutually exclusive at startup. Viewing is global; mutating operations check permission
-  before input validation or idempotency replay and require a proof token to write an audit row.
-  Callers without view access receive `forbidden` on unknown targets (no existence oracle and no
-  area names in refusal messages) and cannot sign in to the console (`403` with no cookie).
-  `Definition::access_for` runs with a 5-second timeout and panic guard and fails closed (`503` on
-  the console, `internal` on RPC); any caching or fallback belongs to the product.
+  boundaries and optional per-queue pause grants (`Access::allow_pause_queue`), mutually exclusive
+  at startup. Viewing is global; mutating operations check permission before input validation or
+  idempotency replay and require a proof token to write an audit row. Callers without view access
+  receive `forbidden` on unknown targets (no existence oracle and no area or queue names in refusal
+  messages) and cannot sign in to the console (`403` with no cookie). `Definition::access_for` runs
+  with a 5-second timeout and panic guard and fails closed (`503` on the console, `internal` on
+  RPC); any caching or fallback belongs to the product.
 - **Secrets in settings.** Settings come from `DOWNBEAT_` environment variables, never from flags or files.
   The console's client secret and cookie key are read only from the environment and never shown,
   and the child process that runs a task function does not get them. This stops
@@ -86,6 +87,8 @@ What downbeat protects against:
   in no one, so it listens on a loopback address only, and it answers only requests
   addressed to this machine, and none whose headers (`Forwarded`, `Via`, `X-Forwarded-*`) say they came
   through a proxy. A proxy that adds none of these is not noticed, so never put one in front of it.
+  Optional `DOWNBEAT_LOCAL_ROLE` (`viewer` or `operator`) previews restricted local console and RPC
+  access and is refused unless `DOWNBEAT_LOCAL=true` is set.
 
 What downbeat does not protect against, and leaves to you:
 

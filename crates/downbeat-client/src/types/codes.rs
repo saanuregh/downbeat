@@ -63,8 +63,8 @@ pub(crate) fn strict<'de, D: Deserializer<'de>, T: Word>(deserializer: D) -> Res
 /// Declares a closed set of words: the enum, its text, its strict reading from text, and, with the
 /// `sqlx` feature, its column type in Postgres.
 macro_rules! words {
-    ($(#[doc = $doc:literal])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal,)* }) => {
-        $(#[doc = $doc])*
+    ($(#[$meta:meta])* $name:ident { $($(#[doc = $variant_doc:literal])* $variant:ident => $text:literal,)* }) => {
+        $(#[$meta])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         pub enum $name {
             $(
@@ -405,6 +405,10 @@ words! {
 
 words! {
     /// What kind of error a call failed with, as an RPC error answer's `data.code` says it.
+    ///
+    /// Future versions may add variants, so callers matching on `ErrorCode` should include a
+    /// `_ =>` wildcard arm.
+    #[non_exhaustive]
     ErrorCode {
         /// The call's params are not valid for it.
         BadRequest => "bad_request",

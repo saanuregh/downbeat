@@ -121,14 +121,14 @@ fn queue_head(page: &Page, queue: &QueueView) -> SectionHead {
     let mut head = SectionHead::new(html! { span data-test="name" { (queue.name) } })
         .fact(count(queue.queued, RunStatus::Queued))
         .fact(count(queue.running, RunStatus::Running));
-    if queue.paused.is_some() && permit.may_everywhere(AccessAction::Resume) {
+    if queue.paused.is_some() && permit.may_on_queue(AccessAction::Resume, &queue.name) {
         head = head.actions(html! {
             form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Queue, &queue.name))) {
                 (csrf_field(page.session()))
                 button id=(format!("resume-{name}")) data-test="resume" { "Resume" }
             }
         });
-    } else if queue.paused.is_none() && permit.may_everywhere(AccessAction::Pause) {
+    } else if queue.paused.is_none() && permit.may_on_queue(AccessAction::Pause, &queue.name) {
         head = head.actions(html! {
             a.button href=(pause_path(PauseKind::Queue, &queue.name)) id=(format!("pause-{name}")) data-test="pause" { "Pause…" }
         });

@@ -126,6 +126,7 @@ pub(crate) async fn upload_report(run: Run) -> TaskResult<()> {
 }
 
 pub(crate) fn batch(pipeline: &mut Pipeline<Market>) {
+    pipeline.access_area(crate::access::BATCH);
     pipeline.task(rebuild_search_index).queue(HEAVY).timeout(1.hours()).retries(1);
     pipeline.task(fails_once).retries(2).retry_after(5.seconds()..=20.seconds());
     pipeline

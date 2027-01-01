@@ -17,6 +17,9 @@ pub(crate) const LISTEN: &str = "DOWNBEAT_LISTEN";
 /// `true` to try downbeat out on this machine: the server trusts the development key and `start`
 /// calls it with that key.
 pub(crate) const LOCAL: &str = "DOWNBEAT_LOCAL";
+/// `viewer` or `operator` to preview access control in `DOWNBEAT_LOCAL=true` mode across both the
+/// local console and local RPC.
+pub(crate) const LOCAL_ROLE: &str = "DOWNBEAT_LOCAL_ROLE";
 /// The API keys the RPC trusts: `name=<sha256>,…`.
 pub(crate) const API_KEYS: &str = "DOWNBEAT_API_KEYS";
 /// The server whose RPC `start` calls, such as `https://downbeat.internal`.
@@ -66,6 +69,7 @@ pub(crate) const ALL: &[&str] = &[
     CONNECTIONS,
     LISTEN,
     LOCAL,
+    LOCAL_ROLE,
     API_KEYS,
     SERVER_URL,
     API_KEY,
@@ -264,6 +268,11 @@ mod tests {
     #[test]
     fn role_variables_are_known_variables() {
         assert_eq!(vars(&["DOWNBEAT_ROLE_VIEWER", "DOWNBEAT_ROLE_OPERATOR"]), None);
+    }
+
+    #[test]
+    fn local_role_is_a_known_variable() {
+        assert_eq!(vars(&["DOWNBEAT_LOCAL_ROLE"]), None);
     }
 
     #[test]

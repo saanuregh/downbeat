@@ -497,6 +497,7 @@ fn listening(
         )));
     }
     let roles = crate::access::roles::EnvRoles::from_env().map_err(ProcessError::Refused)?;
+    let local_role = crate::access::authority::LocalRole::from_env().map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
     let console = {
         let has_role_persons = roles.as_ref().is_some_and(crate::access::roles::EnvRoles::has_person_rules);
@@ -518,9 +519,11 @@ fn listening(
     let client_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
     let authority = crate::access::select_authority(crate::access::AuthorityChoice {
         roles,
+        local_role,
         access_for: registry.access_for.clone(),
         has_access_areas: registry.has_access_areas(),
         known_areas: registry.access_areas(),
+        known_queues: registry.queues(),
         has_listen: config.is_some(),
         local_mode: listen.local,
         has_console: console.is_some(),

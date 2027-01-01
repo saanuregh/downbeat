@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 
+use crate::Queue;
 use crate::access::{Access, AccessArea, Action};
 use crate::operations::{Actor, Error};
 use crate::registry::Registry;
@@ -96,10 +97,16 @@ impl Permit {
         self.access.may_everywhere(action)
     }
 
-    /// Whether the caller holds `action` anywhere (everywhere or in at least one area).
+    /// Whether the caller holds `action` anywhere (everywhere, in at least one area, or on at
+    /// least one queue).
     #[cfg(any(feature = "console", test))]
     pub(crate) fn has_any(&self, action: Action) -> bool {
         self.access.has_any(action)
+    }
+
+    /// Whether the caller may perform `action` on `queue_name`.
+    pub(crate) fn may_on_queue(&self, action: Action, queue_name: &str) -> bool {
+        self.access.may_on_queue(action, queue_name)
     }
 
     /// Whether the caller may perform `action` on `task_name`.
@@ -127,7 +134,7 @@ impl Permit {
         if self.access.has_any(action) { Ok(()) } else { Err(Error::Forbidden(generic_refusal(action))) }
     }
 
-    /// Requires `action` everywhere (for global scopes such as queue/all pauses).
+    /// Requires `action` everywhere (for global scopes such as pausing everything).
     pub(crate) fn allowed_everywhere(&self, action: Action) -> Result<Permission, Error> {
         if self.access.may_everywhere(action) {
             return Ok(self.grant(action));
@@ -138,7 +145,7 @@ impl Permit {
         let mut message = format!("not allowed: requires `{action}` everywhere");
         let held = self.access.areas_for(action);
         if !held.is_empty() {
-            let _ = write!(message, "; caller has `{action}` only in {}", join_areas(&held));
+            let _ = write!(message, "; caller has `{action}` only in {}", join_quoted(&held));
         }
         Err(Error::Forbidden(message))
     }
@@ -161,7 +168,7 @@ impl Permit {
                 let required: Vec<AccessArea> = task.areas.iter().copied().collect();
                 format!(
                     "not allowed to perform `{action}` on task `{task_name}`: requires `{action}` in {}",
-                    join_areas(&required)
+                    join_quoted(&required)
                 )
             }
             Some(_) => format!(
@@ -199,6 +206,39 @@ impl Permit {
         Err(Error::Forbidden(message))
     }
 
+    /// Requires `action` (`Pause` or `Resume`) on `queue_name` (either everywhere or via
+    /// [`Access::allow_pause_queue`]).
+    pub(crate) fn allowed_on_queue(
+        &self,
+        registry: &Registry,
+        action: Action,
+        queue_name: &str,
+    ) -> Result<Permission, Error> {
+        if self.may_on_queue(action, queue_name) {
+            return Ok(self.grant(action));
+        }
+        if !self.can_view() {
+            return Err(Error::Forbidden(generic_refusal(action)));
+        }
+        let mut message = format!(
+            "not allowed to perform `{action}` on queue `{queue_name}`: requires `{action}` everywhere or pause access \
+             on queue `{queue_name}`"
+        );
+        let held: Vec<Queue> = self.access.pause_queues().collect();
+        if !held.is_empty() {
+            let _ = write!(message, "; caller has pause access only on {}", join_quoted(&held));
+            let unattached: Vec<Queue> = held.into_iter().filter(|queue| !registry.uses_queue(queue.name())).collect();
+            if !unattached.is_empty() {
+                let note = match unattached.as_slice() {
+                    [only] => format!("queue `{only}` is"),
+                    many => format!("queues {} are", join_quoted(many)),
+                };
+                let _ = write!(message, " ({note} not used by any task in this definition)");
+            }
+        }
+        Err(Error::Forbidden(message))
+    }
+
     /// Requires `action` (`Pause` or `Resume`) on `(kind, name)`.
     #[cfg(any(feature = "console", test))]
     pub(crate) fn allowed_on_pause(
@@ -211,7 +251,8 @@ impl Permit {
         match kind {
             PauseKind::Task => self.allowed_on_task(registry, action, name),
             PauseKind::Schedule => self.allowed_on_schedule(registry, action, name),
-            PauseKind::Queue | PauseKind::All | PauseKind::Unknown => self.allowed_everywhere(action),
+            PauseKind::Queue => self.allowed_on_queue(registry, action, name),
+            PauseKind::All | PauseKind::Unknown => self.allowed_everywhere(action),
         }
     }
 
@@ -232,8 +273,8 @@ fn generic_refusal(action: Action) -> String {
     format!("not allowed to perform `{action}`")
 }
 
-fn join_areas(areas: &[AccessArea]) -> String {
-    areas.iter().map(|area| format!("`{area}`")).collect::<Vec<_>>().join(", ")
+fn join_quoted<T: std::fmt::Display>(items: &[T]) -> String {
+    items.iter().map(|item| format!("`{item}`")).collect::<Vec<_>>().join(", ")
 }
 
 fn append_held_details(message: &mut String, registry: &Registry, access: &Access, action: Action) {
@@ -241,12 +282,12 @@ fn append_held_details(message: &mut String, registry: &Registry, access: &Acces
     if held.is_empty() {
         return;
     }
-    let _ = write!(message, "; caller has `{action}` only in {}", join_areas(&held));
+    let _ = write!(message, "; caller has `{action}` only in {}", join_quoted(&held));
     let unattached: Vec<AccessArea> = held.into_iter().filter(|&area| !registry.has_area(area)).collect();
     if !unattached.is_empty() {
         let note = match unattached.as_slice() {
             [only] => format!("area `{only}` is"),
-            many => format!("areas {} are", join_areas(many)),
+            many => format!("areas {} are", join_quoted(many)),
         };
         let _ = write!(message, " ({note} not attached to any task in this definition)");
     }

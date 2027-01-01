@@ -96,6 +96,46 @@ async fn assert_backfill_preview_hides_disallowed_options(
     assert!(scoped_unblocked.select(&leave_opt_sel).next().is_some(), "scoped still sees Leave out option");
 }
 
+async fn assert_queue_pause_console(
+    provider: &crate::fake_provider::Provider,
+    base: &str,
+    role_sel: &scraper::Selector,
+) {
+    provider.next("queueops@example.com");
+    let queue_ops_cookie = sign_in(base).await.unwrap();
+    let queue_ops = Console::with_cookie(base, &queue_ops_cookie);
+    let queues_page = queue_ops.page("/queues").await;
+    let queue_role = queues_page.html.select(role_sel).next().expect("queue_ops role badge");
+    assert_eq!(queue_role.text().collect::<String>(), "limited");
+    assert_eq!(queue_role.value().attr("title"), Some("views everything; queue quick: pause, resume"));
+
+    let pause_quick = scraper::Selector::parse("#pause-quick").unwrap();
+    let resume_quick = scraper::Selector::parse("#resume-quick").unwrap();
+    let pause_default = scraper::Selector::parse("#pause-default").unwrap();
+    let pause_everything = scraper::Selector::parse("#everything-pause").unwrap();
+    assert!(queues_page.html.select(&pause_quick).next().is_some(), "queue_ops sees Pause… on quick");
+    assert!(queues_page.html.select(&pause_default).next().is_none(), "queue_ops must not see Pause… on default");
+    assert!(queues_page.html.select(&pause_everything).next().is_none(), "queue_ops must not see Pause everything…");
+
+    assert_eq!(queue_ops.get("/pauses/queue/quick").await.status, 200);
+    queue_ops.act("/pauses/queue/quick", &[("note", "drain quick"), ("until_resumed", "true")]).await;
+    let queues_paused = queue_ops.page("/queues").await;
+    assert!(queues_paused.html.select(&resume_quick).next().is_some(), "queue_ops sees Resume on paused quick");
+    assert!(queues_paused.html.select(&pause_default).next().is_none());
+    assert!(queues_paused.html.select(&pause_everything).next().is_none());
+    queue_ops.act("/pauses/queue/quick/resume", &[]).await;
+
+    let queue_csrf = queue_ops.csrf().await;
+    for path in ["/pauses/queue/default", "/pauses/all/everything"] {
+        assert_eq!(queue_ops.get(path).await.status, 403, "GET {path}");
+        let posted = queue_ops
+            .post(path, &[("csrf", &queue_csrf), ("note", "nope"), ("until_resumed", "true"), ("confirm", "yes")])
+            .await;
+        assert_eq!(posted.status(), 403, "POST {path}");
+    }
+    assert_eq!(queue_ops.get("/pauses/queue/no_such_queue").await.status, 404);
+}
+
 #[tokio::test]
 async fn console_tier2_write_only_scoped_ui_and_hook_failures() {
     let database = Database::fresh().await;
@@ -201,6 +241,11 @@ async fn console_tier2_write_only_scoped_ui_and_hook_failures() {
     // 5b. Backfill preview hides disallowed `RunFirst` and `IgnoreConditions` options for tasks
     //     outside the caller's areas (both in blocked questions and in the plan table select).
     assert_backfill_preview_hides_disallowed_options(&database, &op, &scoped, &csrf).await;
+
+    // 5c. Queue-scoped caller (`queueops@example.com`) sees Pause/Resume on `quick` ONLY,
+    //     hides them on `default` and hides `Pause everything…`, and can pause/resume `quick`
+    //     while `default` and `all` return 403.
+    assert_queue_pause_console(&provider, &console.base, &role_sel).await;
 
     // 6. Hook error & panic on Console: HTTP 503 with NO Set-Cookie removal header (preserves cookie),
     //    and removing the fail file makes the SAME cookie immediately succeed (200) again.

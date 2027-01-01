@@ -547,3 +547,86 @@ async fn backfill_choices_chain_cancel_root_and_removed_targets() {
     assert_forbidden(overrides::remove_override(&ops, &pay_only, gone_override).await, "removed sched override");
     assert!(overrides::remove_override(&ops, &operator, gone_override).await.is_ok());
 }
+
+#[test]
+fn permit_checks_queue_pause_grants_and_refusals() {
+    const GHOST_QUEUE: Queue = Queue::named("ghost_q");
+    let registry = test_registry();
+
+    let q_viewer = client("q-ops", Access::viewer().allow_pause_queue(FAST));
+    assert!(q_viewer.may_on_queue(Action::Pause, "fast") && q_viewer.may_on_queue(Action::Resume, "fast"));
+    assert!(!q_viewer.may_on_queue(Action::Start, "fast") && !q_viewer.may_on_queue(Action::Pause, "default"));
+    assert!(q_viewer.allowed_on_pause(&registry, Action::Pause, PauseKind::Queue, "fast").is_ok());
+    assert!(q_viewer.allowed_on_pause(&registry, Action::Resume, PauseKind::Queue, "fast").is_ok());
+    for (kind, name) in
+        [(PauseKind::All, PauseKind::EVERYTHING), (PauseKind::Task, "pay_root"), (PauseKind::Schedule, "pay_root")]
+    {
+        assert_forbidden(q_viewer.allowed_on_pause(&registry, Action::Pause, kind, name), name);
+    }
+
+    let msg =
+        assert_forbidden(q_viewer.allowed_on_pause(&registry, Action::Pause, PauseKind::Queue, "default"), "default");
+    assert!(msg.contains("queue `default`") && msg.contains("only on `fast`") && !msg.contains("not used"), "{msg}");
+
+    let ghost_viewer = client("ghost-q", Access::viewer().allow_pause_queue(GHOST_QUEUE));
+    let ghost_msg =
+        assert_forbidden(ghost_viewer.allowed_on_pause(&registry, Action::Pause, PauseKind::Queue, "fast"), "ghost");
+    assert!(
+        ghost_msg.contains("`ghost_q`") && ghost_msg.contains("not used by any task in this definition"),
+        "{ghost_msg}"
+    );
+
+    let write_only = client("q-bot", Access::none().allow_pause_queue(FAST));
+    for target in ["default", "no_such_queue"] {
+        assert_eq!(
+            assert_forbidden(write_only.allowed_on_queue(&registry, Action::Pause, target), target),
+            "not allowed to perform `pause`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_pause_and_resume_enforcement_no_oracle_and_audit() {
+    let db = TempDb::fresh().await;
+    let ops = Operations::new(db.pool.clone(), test_registry());
+    let q_viewer = client("q-ops", Access::viewer().allow_pause_queue(FAST));
+    let q_bot = client("q-bot", Access::none().allow_pause_queue(FAST));
+    let held = PauseRequest::new("maintenance").until_resumed();
+
+    assert!(pauses::pause(&ops, &q_viewer, Mode::Apply, PauseKind::Queue, "fast", held.clone()).await.is_ok());
+    assert!(pauses::resume(&ops, &q_viewer, PauseKind::Queue, "fast").await.is_ok());
+    assert_eq!(db.audit_count().await, 2);
+
+    for (kind, name) in [
+        (PauseKind::Queue, "default"),
+        (PauseKind::All, PauseKind::EVERYTHING),
+        (PauseKind::Task, "pay_root"),
+        (PauseKind::Schedule, "pay_root"),
+    ] {
+        assert_forbidden(pauses::pause(&ops, &q_viewer, Mode::Apply, kind, name, held.clone()).await, name);
+    }
+    assert!(matches!(
+        pauses::pause(&ops, &q_viewer, Mode::Apply, PauseKind::Queue, "no_such_queue", held.clone()).await,
+        Err(Error::NotFound(_))
+    ));
+    assert_eq!(db.audit_count().await, 2);
+
+    assert!(pauses::pause(&ops, &q_bot, Mode::Apply, PauseKind::Queue, "fast", held.clone()).await.is_ok());
+    assert!(pauses::resume(&ops, &q_bot, PauseKind::Queue, "fast").await.is_ok());
+    assert_eq!(db.audit_count().await, 4);
+
+    for target in ["default", "no_such_queue"] {
+        assert_eq!(
+            assert_forbidden(
+                pauses::pause(&ops, &q_bot, Mode::Apply, PauseKind::Queue, target, held.clone()).await,
+                target
+            ),
+            "not allowed to perform `pause`"
+        );
+        assert_eq!(
+            assert_forbidden(pauses::resume(&ops, &q_bot, PauseKind::Queue, target).await, target),
+            "not allowed to perform `resume`"
+        );
+    }
+    assert_eq!(db.audit_count().await, 4);
+}

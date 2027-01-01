@@ -1,0 +1,484 @@
+# Access control
+
+By default, every person admitted to the console and every API key in `DOWNBEAT_API_KEYS` has full
+operator access. This guide walks through setting up each level of access control, from a simple
+console email allowlist to built-in roles and custom per-area and per-queue policies.
+
+See [Running and deploying](running.md#console-and-tls) for the base console OIDC settings
+(`DOWNBEAT_CONSOLE_URL`, `DOWNBEAT_OIDC_*`, `DOWNBEAT_COOKIE_KEY`) and
+[API and clients](api.md#http-json-rpc) for generating API keys with `<binary> keygen`.
+
+## Choosing a setup
+
+| Need | What to configure | Affects API keys? | Rust changes? |
+| --- | --- | --- | --- |
+| Small team, everyone is an operator | `DOWNBEAT_ALLOWED_EMAILS` (with optional `DOWNBEAT_ALLOWED_DOMAINS` / `DOWNBEAT_ALLOWED_GROUPS`) | No | No |
+| Read-only viewers and full operators (console and/or API keys) | `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` | Yes (every key must have a role) | No |
+| Scoped operators by area or queue, write-only API keys, or an external role store (Postgres, Casbin, OpenID AuthZEN) | `AccessArea`, `Queue`, and `Definition::access_for` | Yes (`.access_for` decides every key) | Yes |
+
+Choose **one** role authority per server: `DOWNBEAT_ROLE_*` **or** `Definition::access_for`.
+Setting both is refused at startup.
+
+## 1. Simple console allowlist (no roles)
+
+Use `DOWNBEAT_ALLOWED_EMAILS` when you only need to restrict who can sign in to the console and
+want every admitted person and every API key to keep full access.
+
+### Personal `@gmail.com` accounts
+
+```sh
+export DOWNBEAT_OIDC_ISSUER=https://accounts.google.com
+export DOWNBEAT_OIDC_CLIENT_ID="your-client-id"
+export DOWNBEAT_OIDC_CLIENT_SECRET="your-client-secret"
+export DOWNBEAT_ALLOWED_EMAILS="
+alice@gmail.com
+bob@gmail.com
+"
+```
+
+### Google Workspace accounts
+
+For Google Workspace, always gate on Google's `hd` (hosted domain) claim with
+`DOWNBEAT_GROUPS_CLAIM=hd` and `DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>`. Do not rely on
+`DOWNBEAT_ALLOWED_DOMAINS` alone with Google, because an unmanaged personal Google account can
+verify a corporate email without carrying an `hd` claim.
+
+```sh
+export DOWNBEAT_OIDC_ISSUER=https://accounts.google.com
+export DOWNBEAT_OIDC_CLIENT_ID="your-client-id"
+export DOWNBEAT_OIDC_CLIENT_SECRET="your-client-secret"
+export DOWNBEAT_GROUPS_CLAIM=hd
+export DOWNBEAT_ALLOWED_GROUPS=example.com
+# Optional: restrict sign-in to specific Workspace members instead of the whole domain:
+export DOWNBEAT_ALLOWED_EMAILS="
+alice@example.com
+bob@example.com
+"
+```
+
+### How allowlists combine and revoke sessions
+
+- `DOWNBEAT_ALLOWED_DOMAINS` and `DOWNBEAT_ALLOWED_EMAILS` are **ORed** together for the address
+  check, and **ANDed** with `DOWNBEAT_ALLOWED_GROUPS` when groups are set:
+  `(domain || email) && group`.
+- To avoid accidental narrowing mistakes, startup refuses any email in `DOWNBEAT_ALLOWED_EMAILS`
+  whose domain is already listed in `DOWNBEAT_ALLOWED_DOMAINS`.
+- `DOWNBEAT_ALLOWED_EMAILS` accepts comma- or newline-separated verified email addresses (ASCII
+  case-insensitive) and refuses present-but-empty values.
+- Open console sessions re-check `DOWNBEAT_ALLOWED_DOMAINS` and `DOWNBEAT_ALLOWED_EMAILS` on every
+  request, so removing someone and restarting revokes their session immediately.
+
+## 2. Built-in roles (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`)
+
+Two roles cover most teams without writing Rust:
+
+- **`viewer`**: reads every console page and every read RPC method. Mutating console controls are
+  hidden, and direct POSTs or write RPC calls return `403` / `forbidden` with no audit row.
+- **`operator`**: full read and write access across every task, schedule, queue, and global pause.
+
+### Entry syntax
+
+Both `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` accept comma- or newline-separated
+entries:
+
+| Entry | Matches | Notes |
+| --- | --- | --- |
+| `alice@example.com` | Verified console email | Bare email (no `email:` prefix); ASCII case-insensitive. |
+| `domain:example.com` | Verified console email domain | ASCII case-insensitive. |
+| `group:downbeat-ops` | Extracted OIDC group or role | Exact match against `DOWNBEAT_GROUPS_CLAIM`. |
+| `key:billing-service` | API key name from `DOWNBEAT_API_KEYS` | Exact match; unknown key names are refused at startup. |
+
+Important rules when either `DOWNBEAT_ROLE_*` variable is set:
+
+- **Deny by default:** every key in `DOWNBEAT_API_KEYS` must appear in `DOWNBEAT_ROLE_VIEWER` or
+  `DOWNBEAT_ROLE_OPERATOR` (unmapped keys are refused at startup), and enabling the console
+  requires at least one person entry (`email`, `domain:`, or `group:`).
+- **Widest role wins:** rules only add permissions. Someone matching both a viewer rule and an
+  operator rule gets `operator`. To catch accidental narrowing mistakes, startup refuses a viewer
+  email whose domain is already listed in `DOWNBEAT_ROLE_OPERATOR`.
+- **Allowlists still apply:** if any `DOWNBEAT_ALLOWED_*` variable is also set, a person must pass
+  both the allowlist and a role rule to sign in.
+- **Fail-closed startup:** present-but-empty `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_ROLE_VIEWER`, or
+  `DOWNBEAT_ROLE_OPERATOR` is refused. `DOWNBEAT_ROLE_*` is also refused without `DOWNBEAT_LISTEN`
+  or alongside `DOWNBEAT_LOCAL=true`.
+
+### Recipe: Google Workspace or email-only team
+
+```sh
+export DOWNBEAT_OIDC_ISSUER=https://accounts.google.com
+export DOWNBEAT_OIDC_CLIENT_ID="your-client-id"
+export DOWNBEAT_OIDC_CLIENT_SECRET="your-client-secret"
+export DOWNBEAT_GROUPS_CLAIM=hd
+export DOWNBEAT_ALLOWED_GROUPS=example.com
+
+export DOWNBEAT_ROLE_VIEWER="
+alice@example.com
+bob@example.com
+key:metrics-reader
+"
+export DOWNBEAT_ROLE_OPERATOR="
+carol@example.com
+key:billing-service
+"
+```
+
+### Recipe: Keycloak (nested realm or client roles)
+
+`DOWNBEAT_GROUPS_CLAIM` follows a two-rule lookup: a value starting with `/` is an RFC 6901 JSON
+Pointer into the ID token claims (escaping `~` as `~0` and `/` as `~1`); any other value is an
+exact top-level claim name. Add extra OIDC scopes with `DOWNBEAT_OIDC_SCOPES` (comma- or
+space-separated, added to `email profile`).
+
+```sh
+export DOWNBEAT_OIDC_ISSUER="https://sso.example.com/realms/prod"
+export DOWNBEAT_OIDC_CLIENT_ID="downbeat"
+export DOWNBEAT_OIDC_CLIENT_SECRET="your-client-secret"
+export DOWNBEAT_OIDC_SCOPES="roles"
+
+# Realm roles (or use "/resource_access/my.app/roles" for client roles):
+export DOWNBEAT_GROUPS_CLAIM="/realm_access/roles"
+export DOWNBEAT_ROLE_VIEWER="group:downbeat-viewer,key:metrics-reader"
+export DOWNBEAT_ROLE_OPERATOR="group:downbeat-operator,key:deploy-bot"
+```
+
+### Recipe: Okta and Authentik
+
+Configure your Okta or Authentik application to include a `groups` claim in the ID token, and
+filter that claim at the provider (for example to `downbeat-*`) so the encrypted session cookie
+stays under its 3,800-byte limit.
+
+```sh
+export DOWNBEAT_OIDC_ISSUER="https://example.okta.com/oauth2/default"
+export DOWNBEAT_OIDC_CLIENT_ID="your-client-id"
+export DOWNBEAT_OIDC_CLIENT_SECRET="your-client-secret"
+export DOWNBEAT_OIDC_SCOPES="groups"
+export DOWNBEAT_GROUPS_CLAIM="groups"
+
+export DOWNBEAT_ROLE_VIEWER="group:downbeat-viewer"
+export DOWNBEAT_ROLE_OPERATOR="group:downbeat-operator"
+```
+
+### Recipe: Auth0 (namespaced top-level claim)
+
+Because Auth0 custom claims use a URL as a top-level JSON key, omit the leading `/` so
+`DOWNBEAT_GROUPS_CLAIM` performs an exact top-level lookup rather than a JSON Pointer traversal:
+
+```sh
+export DOWNBEAT_OIDC_ISSUER="https://example.us.auth0.com/"
+export DOWNBEAT_OIDC_CLIENT_ID="your-client-id"
+export DOWNBEAT_OIDC_CLIENT_SECRET="your-client-secret"
+export DOWNBEAT_GROUPS_CLAIM="https://example.com/roles"
+
+export DOWNBEAT_ROLE_VIEWER="group:viewer"
+export DOWNBEAT_ROLE_OPERATOR="group:operator"
+```
+
+### Recipe: Restricting RPC API keys
+
+Generate one key per service:
+
+```sh
+<binary> keygen --name metrics-reader
+<binary> keygen --name deploy-bot
+```
+
+Put every `name=<sha256>` entry in `DOWNBEAT_API_KEYS` and assign each key a role:
+
+```sh
+export DOWNBEAT_API_KEYS="metrics-reader=<sha256>,deploy-bot=<sha256>"
+export DOWNBEAT_ROLE_VIEWER="key:metrics-reader"
+export DOWNBEAT_ROLE_OPERATOR="key:deploy-bot"
+```
+
+Over `POST /rpc`, authorization refusals return HTTP `200` with JSON-RPC code `-32000` and
+`error.data.code = "forbidden"`. `downbeat_client::types::ErrorCode` is `#[non_exhaustive]`, so
+include a `_ =>` arm when matching on it:
+
+```rust
+use downbeat_client::methods::TasksStart;
+use downbeat_client::types::{ErrorCode, StartRequest};
+
+async fn start_or_report(client: &downbeat_client::Client, date: Date) -> anyhow::Result<()> {
+    let call = TasksStart {
+        name: "daily_report".into(),
+        request: StartRequest::default().for_date(date),
+        idempotency_key: None,
+    };
+    match client.call(call).await {
+        Ok(started) => println!("started {}", started.run_id()),
+        Err(downbeat_client::Error::Refused { error_code: Some(ErrorCode::Forbidden), message, .. }) => {
+            eprintln!("access denied: {message}");
+        }
+        Err(downbeat_client::Error::Refused { error_code: Some(code), message, .. }) => match code {
+            ErrorCode::NotFound => eprintln!("unknown task: {message}"),
+            _ => eprintln!("refused ({code}): {message}"),
+        },
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+```
+
+## 3. Custom access control (`AccessArea`, `Queue`, `Definition::access_for`)
+
+Use custom access control when you need per-area permissions, queue-scoped pauses, write-only API
+keys, or rules stored in Postgres, Casbin, or OpenID AuthZEN. For a complete multi-pipeline
+product example, read [`crates/downbeat/examples/market/access.rs`](../crates/downbeat/examples/market/access.rs)
+and its tests in [`crates/downbeat/examples/market/tests/access.rs`](../crates/downbeat/examples/market/tests/access.rs).
+
+### Step 1: Attach `AccessArea`s and `Queue`s to pipelines and tasks
+
+Define each `AccessArea` and `Queue` once as a `const` (invalid names fail to compile). Call
+`.access_area(...)` on a pipeline to cover all its tasks, and/or on an individual task entry to
+add another area. Leave sensitive global tasks (such as `housekeeping` in the market example)
+without an area so only callers with `everywhere` access can act on them.
+
+```rust
+use downbeat::access::{Access, Action, Actions, Who};
+
+const PAYMENTS: AccessArea = AccessArea::named("payments");
+const INVOICING: AccessArea = AccessArea::named("invoicing");
+const AREAS: [AccessArea; 2] = [PAYMENTS, INVOICING];
+const HEAVY: Queue = Queue::named("heavy");
+
+#[task]
+async fn charge_card(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn send_invoice(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn billing(pipeline: &mut Pipeline<Market>) {
+    pipeline.access_area(PAYMENTS);
+    pipeline.task(charge_card).queue(HEAVY).schedule(daily_at([time!("09:00")]));
+    // Entry-level areas add to the pipeline's areas.
+    pipeline.task(send_invoice).after(charge_card).access_area(INVOICING);
+}
+```
+
+### Step 2: Register `.access_for(...)` on `Definition`
+
+#### OIDC groups, scoped operators, queue pauses, and write-only API keys
+
+```rust
+async fn resolve_access(who: Who) -> Access {
+    match who {
+        // Write-only API key: can only start tasks in INVOICING, cannot read anything.
+        Who::Key { name, .. } if name == "invoicing-bot" => {
+            Access::none().allow_in(INVOICING, Action::Start)
+        }
+        // Scoped operator: views everything, acts in PAYMENTS except mark_succeeded,
+        // and may pause or resume the HEAVY queue (never other queues or Pause everything).
+        Who::Person { .. } if who.in_group("payments-ops") => Access::viewer()
+            .allow_in(PAYMENTS, Actions::ALL.without(Action::MarkSucceeded))
+            .allow_pause_queue(HEAVY),
+        Who::Person { email, .. } if email == "admin@example.com" => Access::operator(),
+        _ => Access::none(),
+    }
+}
+
+fn billing_definition() -> Definition<Market> {
+    definition().pipeline("billing", billing).access_for(resolve_access)
+}
+```
+
+When `Definition::access_for` is set without any `DOWNBEAT_ALLOWED_*` variable, `.access_for` is
+the sole console sign-in gate, so always default unknown callers to `Access::none()`. For
+`who.groups()` and `who.in_group(...)` to receive OIDC groups under `Definition::access_for`, set
+`DOWNBEAT_GROUPS_CLAIM` explicitly (for example `DOWNBEAT_GROUPS_CLAIM=groups` or
+`DOWNBEAT_GROUPS_CLAIM=/realm_access/roles`); otherwise groups are omitted from the session cookie
+unless `DOWNBEAT_ALLOWED_GROUPS` is set. Note also that `Actions::ALL` grows if a future release
+adds a mutating `Action`; use `Actions::of(&[...])` when a grant must remain a fixed set across
+upgrades.
+
+#### Database-backed roles (Postgres table)
+
+Initialize the database pool lazily inside `.access_for` rather than inside `definition()`:
+`<binary> check` calls `definition()` without a Tokio runtime, whereas `.access_for` runs on the
+server's runtime. Returning `Result<Access, E>` fails closed (`503` on the console without
+clearing the session cookie, `internal` over RPC):
+
+```rust
+fn access_from_role_store<Store, F, Fut>(
+    open_pool: F,
+    load_rows: fn(Store, Who) -> Fut,
+) -> Definition<Market>
+where
+    Store: Clone + Send + Sync + 'static,
+    F: Fn() -> anyhow::Result<Store> + Send + Sync + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<Option<Vec<(String, String)>>>> + Send + 'static,
+{
+    let pool = std::sync::Arc::new(std::sync::Mutex::new(None::<Store>));
+    definition().pipeline("billing", billing).access_for(move |who| {
+        let pool = pool.clone();
+        let store = {
+            let mut guard = pool.lock().unwrap();
+            match guard.as_ref() {
+                Some(existing) => Ok(existing.clone()),
+                None => open_pool().map(|created| {
+                    *guard = Some(created.clone());
+                    created
+                }),
+            }
+        };
+        async move {
+            let Some(rows) = load_rows(store?, who).await? else {
+                return Ok::<_, anyhow::Error>(Access::none());
+            };
+            AREAS.into_iter().try_fold(Access::viewer(), |access, area| {
+                let actions: Actions = rows
+                    .iter()
+                    .filter(|(name, _)| name == area.name())
+                    .map(|(_, word)| word.parse::<Action>())
+                    .collect::<Result<Actions, _>>()?;
+                Ok::<_, anyhow::Error>(access.allow_in(area, actions))
+            })
+        }
+    })
+}
+```
+
+#### Policy engine (Casbin or OpenID AuthZEN)
+
+Check view permission first (returning `Access::none()` if denied), then evaluate `AREAS × Action::ALL`.
+For a remote policy server such as OpenID AuthZEN, send one batched evaluation request for those
+pairs—and cache inside the hook if your revocation window allows—so calls stay well inside the
+5-second hook timeout:
+
+```rust
+async fn access_from_policy_engine<F, Fut>(who: &Who, check_pair: F) -> anyhow::Result<Access>
+where
+    F: Fn(&Who, &str, &str) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<bool>>,
+{
+    if !check_pair(who, "*", "view").await? {
+        return Ok(Access::none());
+    }
+    let mut access = Access::viewer();
+    for area in AREAS {
+        let mut allowed = Actions::NONE;
+        for &action in Action::ALL {
+            if check_pair(who, area.name(), action.as_str()).await? {
+                allowed = allowed.with(action);
+            }
+        }
+        access = access.allow_in(area, allowed);
+    }
+    Ok(access)
+}
+```
+
+### Step 3: Inspect statically and test without Postgres
+
+Run `<binary> check` to verify every task's areas and print the reverse `area -> tasks` index
+(including unscoped tasks). `<binary> check`, `downbeat::testing::check`, and `server` startup all
+refuse a definition that declares access areas without `.access_for`. `<binary> tasks` shows each
+task's areas beside its pipeline and queue.
+
+```sh
+<binary> check
+<binary> tasks
+```
+
+Test area coverage, queue coverage, and your `.access_for` rules in `cargo test` without Postgres
+using `downbeat::testing::check`:
+
+```rust
+async fn check_billing_access() {
+    let checked = downbeat::testing::check(billing_definition()).unwrap();
+    assert_eq!(checked.areas(), &std::collections::BTreeSet::from(AREAS));
+    assert_eq!(checked.queues(), &std::collections::BTreeSet::from([Queue::DEFAULT, HEAVY]));
+
+    let bot = resolve_access(Who::key("invoicing-bot")).await;
+    assert_eq!(bot, Access::none().allow_in(INVOICING, Action::Start));
+    assert!(checked.allows(&bot, Action::Start, send_invoice));
+    assert!(!checked.allows(&bot, Action::Start, charge_card));
+    assert!(!checked.allows_pause_queue(&bot, HEAVY));
+
+    let ops = resolve_access(Who::person("ops@example.com", "sub-1").with_groups(["payments-ops"])).await;
+    assert!(checked.allows(&ops, Action::Start, charge_card));
+    assert!(!checked.allows(&ops, Action::MarkSucceeded, charge_card));
+    assert!(checked.allows_pause_queue(&ops, HEAVY));
+    assert!(!checked.allows_pause_queue(&ops, Queue::DEFAULT));
+}
+```
+
+`check` inspects static `area -> tasks` coverage only; it never calls `.access_for`.
+
+## 4. Previewing locally (`DOWNBEAT_LOCAL_ROLE`)
+
+When running locally with `DOWNBEAT_LOCAL=true`, set `DOWNBEAT_LOCAL_ROLE` to `viewer` or
+`operator` to preview access control across both the local console and `POST /rpc` (using
+`LOCAL_DEVELOPMENT_KEY`) without setting up an OIDC provider:
+
+```sh
+# Preview the built-in market example console in read-only mode:
+DOWNBEAT_LOCAL_ROLE=viewer mise run demo
+```
+
+Or against your own product binary:
+
+```sh
+export DOWNBEAT_DATABASE_URL=postgres://localhost/myproduct
+export DOWNBEAT_LOCAL=true
+export DOWNBEAT_LOCAL_ROLE=viewer
+cargo run -- server worker
+```
+
+- With `DOWNBEAT_LOCAL_ROLE=viewer`, the console sidebar shows `local@localhost · viewer · local mode`,
+  hides mutating controls, answers `403` on mutating POSTs, and returns `forbidden` on write RPC
+  calls.
+- With `DOWNBEAT_LOCAL_ROLE` unset, local mode stays unrestricted (`local@localhost · local mode`).
+- `DOWNBEAT_LOCAL_ROLE` is refused unless `DOWNBEAT_LOCAL=true` is set, and refuses empty or
+  unrecognized values. In local mode, `DOWNBEAT_LOCAL=true` bypasses `Definition::access_for`
+  (logged at startup).
+
+## Enforcement rules and operational checklist
+
+- **Global reads:** viewing is a single `view: bool` flag (`Access::viewer()`), never filtered per
+  task or pipeline.
+- **Write-only callers:** a key with `Access::none().allow_in(...)` (or `.allow_pause_queue(...)`)
+  can call its permitted writes, receives `forbidden` on every read method and on unknown targets
+  (no existence oracle and no area or queue names in refusal messages), and a write-only person
+  receives `403` with no cookie on the console.
+- **Linked tasks, cancels, backfills, and pauses:**
+  - Permission is checked on the tasks a request names; downstream tasks linked by `.after(...)`
+    belong to the definition.
+  - `chains.cancel` checks the chain's `first_task`; `backfills.cancel` checks the backfill's root
+    task.
+  - `backfills.start` checks the root task, `run_first`, and `ignore_conditions_of` (not
+    `leave_out`).
+  - `Access::allow_pause_queue(queue)` grants both `Action::Pause` and `Action::Resume` on that
+    queue only. Pausing everything (`PauseKind::All`), pausing other queues, and acting on unscoped
+    tasks or removed tasks/schedules require `everywhere` permission.
+- **Cookies and OIDC groups:** encoded session cookies are capped at 3,800 bytes. Under Tier 1
+  (`DOWNBEAT_ROLE_*`), only groups referenced by `DOWNBEAT_ALLOWED_GROUPS` or `DOWNBEAT_ROLE_*` are
+  stored in the cookie. Under Tier 2 (`Definition::access_for`), when `DOWNBEAT_GROUPS_CLAIM` is
+  explicitly set, all groups from that claim are stored in the cookie unfiltered (so filter large
+  group claims at the provider); otherwise, if `DOWNBEAT_ALLOWED_GROUPS` is set, only matching
+  groups from the default `groups` claim are stored; if neither is set, no groups are stored.
+- **Hook runtime guarantees:** `.access_for` runs with a 5-second timeout and panic guard, performs
+  no internal caching, and logs a one-time warning if it grants an `AccessArea` or `Queue` that no
+  task in the definition uses. Products own any caching or break-glass fallback.
+- **Rotating `DOWNBEAT_COOKIE_KEY`:** because a session cookie keeps the filtered group snapshot
+  captured at sign-in, rotate `DOWNBEAT_COOKIE_KEY` whenever you switch the active access authority
+  or change `DOWNBEAT_GROUPS_CLAIM` or `DOWNBEAT_ALLOWED_GROUPS`.
+- **Upgrading from 0.9:** 0.9 servers refuse the new `DOWNBEAT_*` access variables at startup and
+  strip the new `subject` and `groups` session cookie fields if they renew a cookie. Upgrade all
+  servers before enabling `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_OIDC_SCOPES`, `DOWNBEAT_ROLE_*`,
+  `DOWNBEAT_LOCAL_ROLE`, or `Definition::access_for`.
+
+## Troubleshooting startup refusals
+
+| Startup error | Cause and fix |
+| --- | --- |
+| `tasks declare access areas, but Definition::access_for is not set` | One or more pipelines/tasks call `.access_area(...)` without `.access_for(...)` on `Definition`. Register `.access_for(...)` or remove the areas. |
+| `DOWNBEAT_ROLE_VIEWER and DOWNBEAT_ROLE_OPERATOR cannot be used when Definition::access_for is set` | Both Tier 1 and Tier 2 are configured. Pick one authority per server. |
+| `API key … in DOWNBEAT_API_KEYS has no key:… entry in DOWNBEAT_ROLE_VIEWER or DOWNBEAT_ROLE_OPERATOR` | Once either `DOWNBEAT_ROLE_*` variable is set, every key in `DOWNBEAT_API_KEYS` must appear as `key:<name>` in `DOWNBEAT_ROLE_VIEWER` or `DOWNBEAT_ROLE_OPERATOR`. |
+| `DOWNBEAT_ROLE_* item N …` (`email:` prefix or unknown key) | Write bare emails (`alice@example.com`, no `email:` prefix) and ensure every `key:<name>` matches an entry in `DOWNBEAT_API_KEYS`. |
+| `DOWNBEAT_ALLOWED_EMAILS` email already covered by `DOWNBEAT_ALLOWED_DOMAINS` | Remove the domain or the redundant email; the two variables are ORed, not intersected. |
+| `DOWNBEAT_ROLE_VIEWER` email covered by `DOWNBEAT_ROLE_OPERATOR` domain | Role rules only add permissions, so an operator `domain:` overrides a viewer email. Remove the domain or switch to explicit emails/groups. |
+| `DOWNBEAT_LOCAL_ROLE works only with DOWNBEAT_LOCAL=true` | Unset `DOWNBEAT_LOCAL_ROLE` outside local development, or set `DOWNBEAT_LOCAL=true`. |
