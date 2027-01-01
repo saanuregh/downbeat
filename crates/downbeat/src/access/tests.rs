@@ -25,7 +25,7 @@ fn base_choice<'a>() -> AuthorityChoice<'a> {
         has_listen: true,
         local_mode: false,
         has_console: false,
-        api_key_names: &[],
+        client_names: &[],
     }
 }
 
@@ -245,8 +245,8 @@ async fn custom_authority_handles_ok_err_panic_timeout_and_warns_once_for_unatta
 fn authority_selection_covers_valid_and_refused_combinations() {
     struct Refused<'a>(&'a str, EnvRoles, bool, bool, bool, &'a [&'a str], &'a str);
 
-    let select = |roles, has_listen, local_mode, has_console, api_key_names| {
-        select_authority(AuthorityChoice { roles, has_listen, local_mode, has_console, api_key_names, ..base_choice() })
+    let select = |roles, has_listen, local_mode, has_console, client_names| {
+        select_authority(AuthorityChoice { roles, has_listen, local_mode, has_console, client_names, ..base_choice() })
     };
 
     assert!(matches!(select(None, true, false, false, &["reader"]), Ok(Authority::Unrestricted)));
@@ -311,7 +311,7 @@ fn authority_selection_handles_tier2_hook_and_areas() {
     let hook_plus_roles = select_authority(AuthorityChoice {
         roles: Some(key_roles),
         access_for: Some(dummy_hook()),
-        api_key_names: &["reader", "ops"],
+        client_names: &["reader", "ops"],
         ..base_choice()
     })
     .unwrap_err();

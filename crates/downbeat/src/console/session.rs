@@ -412,11 +412,15 @@ mod tests {
     }
 
     fn test_config(domains: &[&str], emails: &[&str], groups: &[&str]) -> Config {
+        use std::sync::OnceLock;
         use std::time::Duration;
 
         use openidconnect::ClientSecret;
 
         use crate::console::config::SignIn;
+
+        static TEST_KEY: OnceLock<cookie::Key> = OnceLock::new();
+        let cookie_key = TEST_KEY.get_or_init(cookie::Key::generate).clone();
 
         Config {
             public_url: "http://127.0.0.1:7401".to_owned(),
@@ -432,7 +436,7 @@ mod tests {
                 groups_claim_explicit: false,
             },
             client_secret: ClientSecret::new("secret".to_owned()),
-            cookie_key: cookie::Key::from(&[7_u8; 64]),
+            cookie_key,
             session_idle: Duration::from_hours(1),
             session_absolute: Duration::from_hours(3),
             loopback_http: true,

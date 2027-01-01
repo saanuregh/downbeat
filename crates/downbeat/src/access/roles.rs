@@ -26,7 +26,8 @@ pub(crate) struct RolesContext<'a> {
     pub local_mode: bool,
     pub has_custom_hook: bool,
     pub has_console: bool,
-    pub api_key_names: &'a [&'a str],
+    /// Public names of configured RPC clients from `DOWNBEAT_API_KEYS` (never raw secrets or hashes).
+    pub client_names: &'a [&'a str],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,12 +169,12 @@ impl EnvRoles {
             ));
         }
 
-        let configured_keys: BTreeSet<&str> = context.api_key_names.iter().copied().collect();
-        let mut mapped_keys: BTreeSet<&str> = BTreeSet::new();
+        let configured_clients: BTreeSet<&str> = context.client_names.iter().copied().collect();
+        let mut mapped_clients: BTreeSet<&str> = BTreeSet::new();
 
         for rule in &self.rules {
             if let Subject::Key(name) = &rule.subject {
-                if !configured_keys.contains(name.as_str()) {
+                if !configured_clients.contains(name.as_str()) {
                     return Err(format!(
                         "{} item {} references a key that is not configured in {}",
                         rule.var,
@@ -181,14 +182,14 @@ impl EnvRoles {
                         env::API_KEYS
                     ));
                 }
-                mapped_keys.insert(name.as_str());
+                mapped_clients.insert(name.as_str());
             }
         }
 
-        for &key_name in context.api_key_names {
-            if !mapped_keys.contains(key_name) {
+        for &client_name in context.client_names {
+            if !mapped_clients.contains(client_name) {
                 return Err(format!(
-                    "API key `{key_name}` in {} has no `key:{key_name}` entry in {} or {}",
+                    "API key `{client_name}` in {} has no `key:{client_name}` entry in {} or {}",
                     env::API_KEYS,
                     env::ROLE_VIEWER,
                     env::ROLE_OPERATOR
@@ -294,8 +295,8 @@ pub(crate) fn is_valid_email(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn ctx<'a>(api_key_names: &'a [&'a str]) -> RolesContext<'a> {
-        RolesContext { has_listen: true, local_mode: false, has_custom_hook: false, has_console: true, api_key_names }
+    fn ctx<'a>(client_names: &'a [&'a str]) -> RolesContext<'a> {
+        RolesContext { has_listen: true, local_mode: false, has_custom_hook: false, has_console: true, client_names }
     }
 
     #[test]
@@ -458,13 +459,13 @@ mod tests {
         assert!(key_only_roles.validate(&c).unwrap_err().contains(env::CONSOLE_URL));
 
         // Unknown key:<name> refuses by var + item index and never echoes the raw value.
-        let secret_key_roles = EnvRoles::parse(None, Some("key:super-secret-pasted-key")).unwrap().unwrap();
+        let unknown_caller_roles = EnvRoles::parse(None, Some("key:pasted-raw-value")).unwrap().unwrap();
         let mut c = ctx(&[]);
         c.has_console = false;
-        let err = secret_key_roles.validate(&c).unwrap_err();
+        let err = unknown_caller_roles.validate(&c).unwrap_err();
         assert!(err.contains(env::ROLE_OPERATOR) && err.contains("item 1"), "{err}");
         assert!(err.contains(env::API_KEYS), "{err}");
-        assert!(!err.contains("super-secret-pasted-key"), "must not echo raw key value: {err}");
+        assert!(!err.contains("pasted-raw-value"), "must not echo raw key value: {err}");
 
         // Leading whitespace after `group:` is trimmed so `"group: ops"` matches `"ops"`.
         let spaced_group = EnvRoles::parse(None, Some("group: ops")).unwrap().unwrap();

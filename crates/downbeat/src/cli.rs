@@ -515,7 +515,7 @@ fn listening(
     };
     let config =
         crate::server::http::Config::load(listen.address, listen.api_keys.as_deref(), listen.local, console.is_some())?;
-    let api_key_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
+    let client_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
     let authority = crate::access::select_authority(crate::access::AuthorityChoice {
         roles,
         access_for: registry.access_for.clone(),
@@ -524,7 +524,7 @@ fn listening(
         has_listen: config.is_some(),
         local_mode: listen.local,
         has_console: console.is_some(),
-        api_key_names: &api_key_names,
+        client_names: &client_names,
     })
     .map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]

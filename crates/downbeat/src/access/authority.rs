@@ -118,7 +118,7 @@ pub(crate) struct AuthorityChoice<'a> {
     pub(crate) has_listen: bool,
     pub(crate) local_mode: bool,
     pub(crate) has_console: bool,
-    pub(crate) api_key_names: &'a [&'a str],
+    pub(crate) client_names: &'a [&'a str],
 }
 
 /// Selects the server's access authority from the parsed role variables, `Definition::access_for`,
@@ -133,7 +133,7 @@ pub(crate) fn select_authority(choice: AuthorityChoice<'_>) -> Result<Authority,
             local_mode: choice.local_mode,
             has_custom_hook: choice.access_for.is_some(),
             has_console: choice.has_console,
-            api_key_names: choice.api_key_names,
+            client_names: choice.client_names,
         })?;
         return Ok(Authority::Env(roles));
     }
