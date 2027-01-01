@@ -122,6 +122,10 @@ async fn the_sidebar_groups_its_sections_and_shows_the_browsers_choice_of_refres
     let shown: Vec<String> = page.html.select(&sidebar).map(|each| each.text().collect()).collect();
     let groups = "Overview, Activity, Calendar, Queues, Runs, Definitions, Pipelines, Tasks, Records, Audit";
     assert_eq!(shown.join(", "), groups);
+    let menu = page.attribute("button.menu", "popovertarget").expect("a phone has them behind a button");
+    for part in ["sections", "auto-refresh", "person"] {
+        assert!(page.attribute(&format!("#{menu}[popover] [data-test={part}]"), "data-test").is_some(), "{part}");
+    }
 
     let choices = Selector::parse("[data-test=auto-refresh] option").unwrap();
     let choices: Vec<String> = page.html.select(&choices).map(|each| each.text().collect()).collect();

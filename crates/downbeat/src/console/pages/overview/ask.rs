@@ -1,5 +1,6 @@
-//! Retrying in the row. `GET /?ask=<run>` draws the overview with that run's row open: why the run failed, and
-//! what a retry would do. It changes nothing, so the row stays open over a refresh and works without scripts.
+//! Retrying in the row. `GET /?ask=<run>` draws the overview with that run's row open: why the run failed, when there
+//! is more to say than the row does, and what a retry would do. It changes nothing, so the row stays open over a
+//! refresh and works without scripts.
 //! `POST /overview/runs/{id}/retry` retries the run, and `POST /overview/retry` each of several, as if one by one.
 //! Both lead back to the overview, where the row follows the new run.
 
@@ -14,7 +15,7 @@ use jiff::Timestamp;
 use maud::{Html, html};
 use uuid::Uuid;
 
-use super::words::{sentence_middle, start_path, who_waits};
+use super::words::{says_why_of, sentence_middle, start_path, who_waits};
 use super::{OVERVIEW, again, may};
 use crate::access::Action as AccessAction;
 use crate::console::components::{breakable, csrf_field, day_name, duration, path_segment, sentence, with_query};
@@ -89,7 +90,7 @@ pub(super) fn retry_offered<'a>(page: &Page, task: &'a NotDone) -> Option<&'a La
     task.retry_of().filter(|_| task.under_way.is_none() && may(page, AccessAction::Retry, task.task))
 }
 
-/// Why the run failed, and what a retry of it would do.
+/// What a retry of the run would do, beside why the run failed when there is more to say than the row does.
 async fn one(page: &Page, overview: &Overview, task: &NotDone, last: &LastTry) -> Result<Html, PageError> {
     let may_retry = may(page, AccessAction::Retry, task.task);
     let run = runs::run(page.ops(), last.run_id).await.map_err(|error| page.err(error))?;
@@ -129,10 +130,7 @@ async fn one(page: &Page, overview: &Overview, task: &NotDone, last: &LastTry) -
     Ok(html! {
         div.ask {
             div.ask-grid {
-                div {
-                    h3 { (why_title(last.status)) }
-                    (why(page, &run, overview.now))
-                }
+                @if let Some(why) = why(page, &run, overview.now, says_why_of(task, last.run_id)) { div { (why) } }
                 div {
                     @match &preview {
                         Ok(effects) => {
@@ -170,37 +168,32 @@ async fn one(page: &Page, overview: &Overview, task: &NotDone, last: &LastTry) -
     })
 }
 
-fn why_title(status: RunStatus) -> &'static str {
-    match status {
-        RunStatus::Skipped => "Why it was skipped",
-        RunStatus::Expired => "Why it expired",
-        _ => "Why it failed",
-    }
-}
-
-/// How the run's last try ended, and what it left to read.
-fn why(page: &Page, run: &RunView, now: Timestamp) -> Html {
+/// Why the run ended as it did: what a failed one left to read, or else its reason. None when that is only the reason
+/// and it `is_said` already, by the row.
+fn why(page: &Page, run: &RunView, now: Timestamp, is_said: bool) -> Option<Html> {
+    let reason = why_ended(run.status, &run.reason).unwrap_or_default();
+    let bare = |text: &str| text.trim().trim_end_matches('.').to_lowercase();
+    let detail = run.detail.as_ref().filter(|_| run.status == RunStatus::Failed && run.calls > 0);
+    let left = detail.and_then(|detail| {
+        let stderr = detail.stderr_tail.as_deref().map(str::trim_end).filter(|text| !text.is_empty());
+        let text = stderr.map_or_else(|| detail.error_chain.join("\n"), str::to_owned);
+        (!text.is_empty() && bare(&text) != bare(&reason)).then_some((detail, text))
+    });
+    let Some((detail, text)) = left else {
+        return (!is_said).then(|| html! { h3 { "Its last run" } p data-test="error" { (sentence(&run.reason)) } });
+    };
     let ended = run.finished_at.map_or_default(|at| page.clock().short(at, now));
-    let detail = run.detail.as_ref();
-    let took = detail.and_then(|detail| detail.call_log.last()).map(|call| (call.ended_at - call.started_at).as_secs());
+    let took = detail.call_log.last().map(|call| (call.ended_at - call.started_at).as_secs());
     let after = took.map_or_default(|seconds| format!(", after {}", duration(seconds)));
     let which = match run.attempts {
         1 => "Its only try".to_owned(),
         attempts => format!("Try {} of {attempts}", run.attempt.min(attempts)),
     };
-    let text = detail.and_then(|detail| {
-        let stderr = detail.stderr_tail.as_deref().map(str::trim_end).filter(|text| !text.is_empty());
-        stderr.map(str::to_owned).or_else(|| Some(detail.error_chain.join("\n")).filter(|text| !text.is_empty()))
-    });
-    let reason = why_ended(run.status, &run.reason).unwrap_or_else(|| sentence(&run.reason));
-    html! {
-        @if run.status == RunStatus::Failed && run.calls > 0 {
-            p { (which) " failed at " (ended) (after) "." }
-            pre.mono data-test="error" { (text.unwrap_or(reason)) }
-        } @else {
-            p data-test="error" { (reason) }
-        }
-    }
+    Some(html! {
+        h3 { "Why it failed" }
+        p { (which) " failed at " (ended) (after) "." }
+        pre.mono data-test="error" { (text) }
+    })
 }
 
 /// A preview's sentence under "Retry will": "Run a again for 2026-12-31." for "Would run a again …".

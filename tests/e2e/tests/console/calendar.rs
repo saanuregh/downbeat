@@ -24,9 +24,14 @@ pub(super) fn texts(page: &Page, selector: &str) -> Vec<String> {
     page.html.select(&selector).map(|element| text(element).split_whitespace().collect::<Vec<_>>().join(" ")).collect()
 }
 
-/// What the day's header counts: its schedules that failed, left no record, and are off.
+/// What the day's header counts: its schedules, then those that failed, had times with no run, and are off.
 pub(super) fn tally(page: &Page) -> Vec<String> {
-    texts(page, "[data-test=tally] .badge")
+    texts(page, "[data-test=tally] > span")
+}
+
+/// How many of its schedules failed, as the day's header says it.
+pub(super) fn failed_count(page: &Page) -> Option<String> {
+    tally(page).into_iter().find(|count| count.ends_with(" failed"))
 }
 
 /// The schedules whose rows have a tick box.
@@ -65,6 +70,14 @@ async fn the_calendar_groups_schedules_by_pipeline_and_finds_what_leads_to_a_tas
     let searched = console.page(&format!("{DAY}&find=report")).await;
     let each = searched.attribute("[data-test=show-each]", "href");
     assert_eq!(each, Some(format!("{DAY}&find=report&schedule=report")), "the way back keeps the search");
+    assert!(offered(&day).is_empty(), "no boxes until they are asked for");
+    let pick = day.attribute("[data-test=pick]", "href").expect("a way to turn some off");
+    assert_eq!(pick, format!("{DAY}&pick=1"));
+    let day = console.page(&pick).await;
+    assert!(!offered(&day).is_empty() && day.text("pick").is_none());
+    let next = day.attribute("[data-test=next-day]", "href");
+    assert_eq!(next.as_deref(), Some("/calendar?date=2030-01-08&pick=1"), "the boxes stay from day to day");
+    assert_eq!(day.attribute("[data-test=stop-picking]", "href").as_deref(), Some(DAY));
     let off = day.texts("day-off");
     assert!(off.iter().any(|off| off.starts_with("switched_off_daily")), "one a rule turns off is folded: {off:?}");
     assert!(!offered(&day).contains(&"switched_off_daily".to_owned()), "and cannot be turned off again");
@@ -127,12 +140,13 @@ async fn a_failed_follow_on_task_counts_for_its_schedule() {
     seed_occurrence(&database.pool, "report", "report", at(9), RunStatus::Queued).await;
 
     let day = console.page(&format!("/calendar?date={date}")).await;
-    assert_eq!(tally(&day)[0], "1 failed");
+    assert_eq!(failed_count(&day).as_deref(), Some("1 failed"));
     let clock = "[data-test=pipeline]:has([data-test=schedule][title=dated])";
     assert_eq!(texts(&day, &format!("{clock} [data-test=pipeline-now]")), ["1 failed 1 queued"]);
     assert!(texts(&day, "[data-test=pipeline-now]").iter().all(|now| now != "all done"), "work is still queued");
     let row = |schedule: &str| format!("tr:has([data-test=schedule][title={schedule}]) [data-test=counts]");
-    assert_eq!(texts(&day, &row("report")), ["queued ".to_owned() + &queued_at(&day) + " 1 no record"]);
+    assert!(day.attribute("details.single", "class").is_some(), "the line of a lone schedule repeats nothing");
+    assert_eq!(texts(&day, &row("report")), ["queued ".to_owned() + &queued_at(&day) + " 1 had no run"]);
 
     let failures = console.page(&format!("/calendar?date={date}&show=failed")).await;
     assert_eq!(failures.texts("schedule"), ["dated"]);
@@ -160,7 +174,8 @@ async fn a_pipeline_is_all_done_only_when_everything_went_well() {
 
     let day = console.page(&format!("/calendar?date={date}")).await;
     assert_eq!(texts(&day, now), ["1 expired"]);
-    assert_eq!(tally(&day)[0], "0 failed", "it did not start, so it did not fail");
+    assert_eq!(failed_count(&day), None, "it did not start, so it did not fail");
+    assert!(tally(&day)[0].ends_with(" schedules"), "how many there are is always said: {:?}", tally(&day));
 
     sqlx::query("UPDATE downbeat.run SET status = 'succeeded' WHERE run_id = $1")
         .bind(missed)
@@ -224,7 +239,8 @@ async fn a_day_long_ago_shows_who_turned_it_off() {
     let row = "tr:has([data-test=schedule][title=report])";
     assert_eq!(texts(&day, &format!("{row} [data-test=turned-off]")), ["test: test"]);
     assert_eq!(texts(&day, &format!("{row} [data-test=remove-override]")), ["Turn back on…"]);
-    assert!(!offered(&day).contains(&"report".to_owned()), "it is off already");
+    let picking = console.page(&format!("/calendar?date={long_ago}&pick=1")).await;
+    assert!(!offered(&picking).contains(&"report".to_owned()), "it is off already");
     let alone = console.page(&format!("/calendar?date={long_ago}&schedule=report")).await;
     assert_eq!(alone.text("turned-off").as_deref(), Some("turned off By test: test"));
 }
@@ -282,15 +298,20 @@ async fn schedules_are_turned_off_and_back_on_from_the_board() {
     assert!(preview.attribute("#note", "required").is_some(), "the preview asks why");
     assert_eq!(snapshot(&database).await, before, "a preview writes nothing");
 
-    let day = console.act("/calendar/overrides", &[&fields[..], &[("note", "exchange holiday")]].concat()).await;
+    let fields = [&fields[..], &[("pick", "1"), ("note", "exchange holiday")]].concat();
+    let day = console.act("/calendar/overrides", &fields).await;
+    assert!(day.text("pick").is_some(), "once it is done the boxes go");
     assert_eq!(day.attribute("[data-test=find]", "value").as_deref(), Some("ed"), "back to the same view");
     let day_whole = console.page(DAY).await;
     let alone = console.page(&format!("{DAY}&schedule=report")).await;
     let why = "turned off By local@localhost: exchange holiday";
     assert_eq!(alone.text("turned-off").as_deref(), Some(why), "its own list says why it is empty");
     assert_eq!(day_whole.texts("turned-off"), ["local: exchange holiday", "local: exchange holiday"]);
-    let offered = offered(&day_whole);
-    assert!(!offered.contains(&"report".to_owned()) && !offered.contains(&"dated".to_owned()), "{offered:?}");
+    let offered = offered(&console.page(&format!("{DAY}&pick=1")).await);
+    assert!(
+        !offered.is_empty() && !offered.contains(&"report".to_owned()) && !offered.contains(&"dated".to_owned()),
+        "{offered:?}"
+    );
     let person = "local@localhost".to_owned();
     assert_eq!(last_audit(&database).await, (person.clone(), "add_override".to_owned()));
 
@@ -371,7 +392,7 @@ async fn a_refused_turn_off_keeps_what_was_ticked() {
         methods::CalendarSchedules { date: Some("2030-01-07".parse().unwrap()), page: PageRequest::new().limit(1) };
     let first = rpc.call(first_only).await;
     let cursor = first.next_cursor.expect("more schedules than one");
-    let later = console.page(&format!("{DAY}&cursor={cursor}")).await;
+    let later = console.page(&format!("{DAY}&pick=1&cursor={cursor}")).await;
     assert!(!offered(&later).contains(&first.items[0].schedule) && !offered(&later).is_empty());
     let carried = later.attribute("#turn-off [name=cursor]", "value").expect("its cursor");
     let gone = first.items[0].schedule.as_str();

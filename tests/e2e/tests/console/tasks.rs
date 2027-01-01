@@ -82,7 +82,7 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
 
     let task = console.page("/tasks/on_its_own_queue").await;
     assert_eq!(task.text("heading").as_deref(), Some("on_its_own_queue"));
-    assert_eq!(task.text("queue").as_deref(), Some("quick"));
+    assert_eq!(task.text("queue").as_deref(), Some("Runs on queue quick."));
     assert_eq!(task.text("facts").as_deref(), Some("in links after a task"));
     assert_eq!(task.texts("started-by"), ["local@localhost"]);
     assert_eq!(task.attribute("#task", "data-live-url").as_deref(), Some("/tasks/on_its_own_queue"));
@@ -340,7 +340,8 @@ async fn a_task_that_is_off_says_why_and_offers_no_start() {
     }
     assert!(task.text("pause").is_some(), "a pause is still offered");
     let list = console.page("/tasks").await;
-    assert_eq!(list.text("off-badge").as_deref(), Some("off"), "the Tasks list marks it too");
+    let state = super::calendar::texts(&list, "tr:has(#task-switched_off) [data-test=state]");
+    assert_eq!(state, ["off"], "the Tasks list says so too");
     let on = console.page("/tasks/echo").await;
     assert_eq!(on.text("off"), None);
     assert!(on.text("start").is_some());

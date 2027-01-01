@@ -1,7 +1,7 @@
-//! The list of what is not at rest: the tasks that are not done, the most urgent first, the queues that are full,
-//! what is paused and what is running. A row is a task's name with the reason under it, its last 14 days, which of
-//! them are not done, and the one thing to do about it. A row of several tasks is in [`together`], and what is not
-//! a task's day (a queue, a pause, a run) in [`beside`].
+//! The lists of what is not at rest: what a person has to look at, which is the tasks that are not done, the most
+//! urgent first, and the queues that are full; and what is paused or running. A row is a task's name with the reason
+//! under it, its last 14 days, which of them are not done, and the one thing to do about it. A row of several tasks
+//! is in [`together`], and what is not a task's day (a queue, a pause, a run) in [`beside`].
 
 mod beside;
 mod together;
@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use maud::{Html, Output, ToHtml, html};
 
 use super::ask::Asked;
-use super::words::{Words, days_said, start_path, what_settles};
+use super::words::{Words, days_said, start_path};
 use super::{SHOW_ALL, may};
 use crate::access::Action as AccessAction;
 use crate::console::Page;
@@ -97,65 +97,84 @@ fn part(title: &str, count: &str, hint: &str, (measure, when): (&str, &str), str
     }
 }
 
-impl ToHtml for WorkList<'_> {
-    fn append_html_to(&self, output: &mut Output) {
-        let Overview { rows, waiting, pauses, running, .. } = self.overview;
+/// Parts of a list under each other, in the same columns.
+fn table(parts: &Html) -> Html {
+    html! {
+        table.work data-test="work" {
+            colgroup { col.c-mark; col; col.c-spark; col.c-for; col.c-when; col.c-act; }
+            (parts)
+        }
+    }
+}
+
+/// The head of the column of charts, over the first part that has any.
+const DAYS_HEAD: &str = "Last 14 days";
+
+impl WorkList<'_> {
+    /// What a person has to look at: the tasks that are not done, and the queues that are full.
+    pub(super) fn to_do(&self) -> Html {
+        let Overview { rows, waiting, .. } = self.overview;
+        if rows.is_empty() && waiting.is_empty() {
+            return html! {};
+        }
+        let open = self.asked.as_ref().map(|asked| asked.row);
+        let shown = if self.shows_all || open.is_some_and(|row| row >= ROWS) { rows.len() } else { ROWS };
+        table(&html! {
+            @if !rows.is_empty() {
+                tbody id="not-done" data-test="not-done" {
+                    (part("Not done", &self.overview.not_done().to_string(), &self.hint(), ("Which days", "Last tried"), DAYS_HEAD))
+                    @for (nth, row) in rows.iter().enumerate().take(shown) {
+                        @let asked = self.asked.as_ref().filter(|asked| asked.row == nth);
+                        (self.row(row, asked.is_some()))
+                        @if let Some(asked) = asked { tr.ask data-test="ask" { td colspan="6" { (asked.body) } } }
+                    }
+                    @if rows.len() > shown {
+                        tr.rest { td colspan="6" { a href=(SHOW_ALL) id="show-all" data-test="show-all" { (rows.len() - shown) " more" } } }
+                    }
+                }
+            }
+            @if !waiting.is_empty() {
+                tbody data-test="waiting" {
+                    (part("Waiting for a free slot", &waiting.len().to_string(), "", ("Waiting for", "Since"), ""))
+                    @for queue in waiting { (self.queue(queue)) }
+                }
+            }
+        })
+    }
+
+    /// What is paused, and what is running.
+    pub(super) fn under_way(&self) -> Html {
+        let Overview { pauses, running, .. } = self.overview;
         // A run listed as a task's new try is not listed twice.
         let listed = |run: &RunView| {
             let mut tries = self.overview.listed().filter_map(|task| task.under_way.as_ref());
             tries.any(|try_| try_.run_id == run.run_id)
         };
         let others: Vec<&RunView> = running.items.iter().filter(|run| !listed(run)).collect();
-        if rows.is_empty() && waiting.is_empty() && pauses.items.is_empty() && others.is_empty() {
-            return;
+        if pauses.items.is_empty() && others.is_empty() {
+            return html! {};
         }
-        let open = self.asked.as_ref().map(|asked| asked.row);
-        let shown = if self.shows_all || open.is_some_and(|row| row >= ROWS) { rows.len() } else { ROWS };
-        let strip = |first: bool| if first { "Last 14 days" } else { "" };
-        output.push(html! {
-            table.work data-test="work" {
-                colgroup { col.c-mark; col; col.c-spark; col.c-for; col.c-when; col.c-act; }
-                @if !rows.is_empty() {
-                    tbody id="not-done" data-test="not-done" {
-                        (part("Not done", &self.overview.not_done().to_string(), &self.hint(), ("Which days", "Last tried"), strip(true)))
-                        @for (nth, row) in rows.iter().enumerate().take(shown) {
-                            @let asked = self.asked.as_ref().filter(|asked| asked.row == nth);
-                            (self.row(row, asked.is_some()))
-                            @if let Some(asked) = asked { tr.ask data-test="ask" { td colspan="6" { (asked.body) } } }
-                        }
-                        @if rows.len() > shown {
-                            tr.rest { td colspan="6" { a href=(SHOW_ALL) id="show-all" data-test="show-all" { (rows.len() - shown) " more" } } }
-                        }
-                    }
+        table(&html! {
+            @if !pauses.items.is_empty() {
+                tbody data-test="paused" {
+                    (part("Paused", &count_of(pauses.items.len(), pauses.next_cursor.is_some()), "", ("Paused for", "Since"), DAYS_HEAD))
+                    @for pause in &pauses.items { (self.pause(pause)) }
                 }
-                @if !waiting.is_empty() {
-                    tbody data-test="waiting" {
-                        (part("Waiting for a free slot", &waiting.len().to_string(), "", ("Waiting for", "Since"), ""))
-                        @for queue in waiting { (self.queue(queue)) }
-                    }
-                }
-                @if !pauses.items.is_empty() {
-                    tbody data-test="paused" {
-                        (part("Paused", &count_of(pauses.items.len(), pauses.next_cursor.is_some()), "", ("Paused for", "Since"), ""))
-                        @for pause in &pauses.items { (self.pause(pause)) }
-                    }
-                }
-                @if !others.is_empty() {
-                    tbody data-test="running" {
-                        @let title = if others.len() < running.items.len() { "Also running" } else { "Running now" };
-                        (part(title, &count_of(others.len(), running.next_cursor.is_some()), "", ("Running for", "Started"), strip(rows.is_empty())))
-                        @for run in &others { (self.running(run)) }
-                        @if running.next_cursor.is_some() {
-                            tr.rest { td colspan="6" { a href="/runs?status=running" id="all-running" { "All running runs" } } }
-                        }
+            }
+            @if !others.is_empty() {
+                tbody data-test="running" {
+                    @let title = if others.len() < running.items.len() { "Also running" } else { "Running now" };
+                    @let days_head = if pauses.items.is_empty() { DAYS_HEAD } else { "" };
+                    (part(title, &count_of(others.len(), running.next_cursor.is_some()), "", ("Running for", "Started"), days_head))
+                    @for run in &others { (self.running(run)) }
+                    @if running.next_cursor.is_some() {
+                        tr.rest { td colspan="6" { a href="/runs?status=running" id="all-running" { "All running runs" } } }
                     }
                 }
             }
-        });
+        })
     }
-}
 
-impl WorkList<'_> {
     fn now(&self) -> Timestamp {
         self.overview.now
     }
@@ -224,7 +243,7 @@ impl WorkList<'_> {
         charts::strip(task, &self.overview.days_of(found, self.held), self.overview.today)
     }
 
-    /// Which days are not done, and what settles them when there are more than one.
+    /// Which days are not done.
     fn which_days(&self, task: &NotDone) -> Html {
         let clock = self.page.clock();
         if task.kind == Kind::Overdue {
@@ -241,10 +260,7 @@ impl WorkList<'_> {
         if task.days.is_empty() {
             return html! {};
         }
-        html! {
-            b { (days_said(&task.days, task.one_run_settles, self.overview.today)) }
-            @if let Some(settles) = what_settles(task) { span.owes { (settles) } }
-        }
+        html! { b { (days_said(&task.days, task.one_run_settles, self.overview.today)) } }
     }
 
     /// When the task was last tried, and what that is: when it failed, was due, or succeeded.

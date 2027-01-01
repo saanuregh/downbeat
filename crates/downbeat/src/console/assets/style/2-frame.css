@@ -445,7 +445,35 @@ dialog.palette li[aria-selected="true"] {
   }
 }
 
-/* On a narrow screen the sidebar becomes a bar at the top, its sections wrapping onto more rows. */
+/* What the menu holds is part of the sidebar, as if the menu were not there. */
+@media not all and (max-width: 900px) {
+  #menu {
+    display: contents;
+  }
+
+  button.menu {
+    display: none;
+  }
+}
+
+/* The menu, once it is open: under the bar, and gone with it when the page is scrolled. It looks so at any width,
+   because a window may widen while it is open. */
+#menu:popover-open {
+  position: absolute;
+  inset: calc(var(--control) + 2 * var(--space-2) + var(--space-1)) var(--space-4) auto auto;
+  display: grid;
+  gap: var(--space-4);
+  width: 260px;
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-float);
+}
+
+/* On a narrow screen the sidebar is a bar at the top, and the rest of it a menu that its button opens. */
 @media (max-width: 900px) {
   body.app {
     display: block;
@@ -454,10 +482,9 @@ dialog.palette li[aria-selected="true"] {
   aside.sidebar {
     position: static;
     height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
+    flex-flow: row wrap;
     align-items: center;
-    gap: var(--space-2) var(--space-3);
+    gap: var(--space-2);
     padding: var(--space-2) var(--space-4);
     border-right: 0;
     border-bottom: 1px solid var(--line);
@@ -469,41 +496,11 @@ dialog.palette li[aria-selected="true"] {
 
   a.search {
     margin-left: auto;
-    gap: var(--space-3);
+    padding: 0 var(--space-3);
   }
 
-  aside.sidebar nav {
-    order: 3;
-    flex-basis: 100%;
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-
-  aside.sidebar .group {
-    display: contents;
-  }
-
-  .group-name {
+  a.search kbd {
     display: none;
-  }
-
-  aside.sidebar .refresh {
-    order: 4;
-    grid-template-columns: auto auto minmax(0, 1fr);
-    align-items: center;
-    flex-basis: 100%;
-    margin: 0;
-  }
-
-  .refresh .zone {
-    order: -1;
-  }
-
-  aside.sidebar .me {
-    order: 5;
-    flex-basis: 100%;
-    padding: 0;
-    border-top: 0;
   }
 
   main {

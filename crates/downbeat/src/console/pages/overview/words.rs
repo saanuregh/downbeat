@@ -1,9 +1,11 @@
-//! What is said of a task that is not done: why, since which days, what settles them, and by when it must start.
-//! The overview says it in a row, and the task's own page under its name.
+//! What is said of a task that is not done: why, since which days, and by when it must start. The overview says it in
+//! a row, the task's own page under its name, and the list of tasks and the search beside it, the search with what
+//! settles those days.
 
 use jiff::Timestamp;
 use jiff::civil::Date;
 use maud::{Html, html};
+use uuid::Uuid;
 
 use crate::console::Page;
 use crate::console::components::{day_name, duration, sentence, with_query};
@@ -50,7 +52,7 @@ impl Words<'_> {
         html! { (self.reason(task)) @if task.under_way.is_none() { (after(task)) } }
     }
 
-    /// Why the task is listed, without what follows from it.
+    /// Why the task is listed, without what follows from it. [`says_why_of`] tells when that is why its run ended so.
     pub(in crate::console::pages) fn reason(&self, task: &NotDone) -> String {
         let clock = self.page.clock();
         let at = |at: Timestamp| clock.short(at, self.now);
@@ -93,7 +95,7 @@ impl Words<'_> {
     }
 
     /// "Your retry failed too, at 08:54", of a failure that was one.
-    pub(in crate::console::pages) fn failed_retry(&self, task: &NotDone) -> Option<String> {
+    fn failed_retry(&self, task: &NotDone) -> Option<String> {
         let last = task.last_try.as_ref().filter(|_| task.kind == Kind::Failed)?;
         let by = last.retried_by.as_ref()?;
         let at = self.page.clock().short(last.ended_at, self.now);
@@ -123,6 +125,13 @@ impl Words<'_> {
     }
 }
 
+/// Whether [`Words::reason`] says why this run ended as it did, and not what else the task is listed for.
+pub(in crate::console::pages) fn says_why_of(task: &NotDone, run: Uuid) -> bool {
+    let of_its_run = matches!(task.kind, Kind::Failed | Kind::Skipped | Kind::Expired | Kind::Cancelled);
+    let last = task.last_try.as_ref().filter(|_| of_its_run && task.under_way.is_none());
+    last.is_some_and(|last| last.run_id == run)
+}
+
 /// "3 tasks wait for it"; nothing when none does.
 pub(in crate::console::pages) fn who_waits(tasks: usize) -> Option<String> {
     match tasks {
@@ -145,7 +154,7 @@ pub(in crate::console::pages) fn start_path(task: &NotDone) -> String {
 }
 
 /// What follows from a task that is not done, after the reason.
-pub(in crate::console::pages) fn after(task: &NotDone) -> Html {
+fn after(task: &NotDone) -> Html {
     html! {
         @if let Some(who) = who_waits(task.waiting).filter(|_| task.kind.counts()) { " " (who) "." }
         @if task.works_again { " Later days are done." }

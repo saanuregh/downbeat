@@ -6,7 +6,7 @@ use maud::{Html, html};
 use uuid::Uuid;
 
 use super::super::{ROW_FIELD, SCHEDULE_FIELD, Show, View, retry, row_id, run_result, why};
-use super::{Day, FORM, Line, Ticked, latest};
+use super::{COUNTED, Day, FORM, Line, Ticked, latest};
 use crate::console::components::{breakable, duration, status_badge, with_query};
 use crate::console::pages::runs::runs_of_day;
 use crate::console::pages::task::task_path;
@@ -39,10 +39,11 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
                     (off_table(&off))
                 }
             } @else {
-                @if rows.iter().any(|line| day.can_turn_off(line)) {
+                @if rows.iter().any(|line| day.has_box(line)) {
                     input.tick type="checkbox" hidden data-ticks aria-label=(format!("Tick every schedule of {pipeline}"));
                 }
-                details open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
+                // What became of a single schedule is on its row, when nothing under it says more.
+                details.single[matches!(lines, [line] if line.row_says_all())] open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
                     summary {
                         span.name {
                             b { (pipeline) }
@@ -112,7 +113,7 @@ fn pipeline_now(rows: &[&Line<'_>], day: Day<'_>) -> Html {
     if failed > 0 {
         parts.push(status_badge(RunStatus::Failed, Some(failed)));
     }
-    for status in [RunStatus::Running, RunStatus::Queued, RunStatus::Expired, RunStatus::Cancelled] {
+    for status in COUNTED {
         let count = rows.iter().filter(|line| line.has(status)).count();
         if count > 0 {
             parts.push(status_badge(status, Some(count)));
@@ -138,7 +139,7 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
         tbody {
             tr id=(row_id(line.schedule)) data-test="entry" {
                 td.tick {
-                    @if day.can_turn_off(line) {
+                    @if day.has_box(line) {
                         input type="checkbox" form=(FORM) name=(SCHEDULE_FIELD) value=(line.schedule)
                             checked[ticked.schedules.contains(&line.schedule)] aria-label=(format!("Tick {}", line.schedule));
                     }
@@ -215,11 +216,11 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             }
         }
         if *no_run > 0 {
-            parts.push(html! { span.muted { @if *occurrences > 1 { (no_run) " " } "no record" } });
+            parts.push(html! { span.muted.nowrap { @if *occurrences > 1 { (no_run) " " } "had no run" } });
         }
         if *upcoming > 0 && day.date == day.today {
             parts.push(html! {
-                span.muted {
+                span.muted.nowrap {
                     @if *occurrences == 1 { "in " (duration((*first - day.now).as_secs())) } @else { (upcoming) " to come" }
                 }
             });

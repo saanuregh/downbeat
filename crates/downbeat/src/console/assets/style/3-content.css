@@ -204,8 +204,6 @@ td .badge + .badge {
 .badge.skip,
 .badge.neutral { --tone: var(--skip); }
 .badge.neutral::before { height: 3px; border-radius: 1px; }
-/* A count of nothing. */
-.badge.zero { --tone: var(--line-strong); color: var(--muted); }
 
 /* A flag on a row, such as "paused", "off", "slow" or "overdue": quiet text in a thin outline. */
 .tag {
@@ -282,7 +280,8 @@ td .badge + .badge {
   align-items: start;
 }
 
-.detail-main > :first-child {
+.detail-main > :first-child,
+.detail-side > h2:first-child {
   margin-top: 0;
 }
 
@@ -291,6 +290,14 @@ td .badge + .badge {
   line-height: 16px;
   color: var(--muted);
   margin: var(--space-5) 0 var(--space-2);
+}
+
+.detail-side .fold {
+  margin: var(--space-4) 0 0;
+}
+
+.detail-side .fold h2 {
+  margin-top: var(--space-3);
 }
 
 /* An empty list says so in a quiet line where the table would be. */

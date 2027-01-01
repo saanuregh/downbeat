@@ -1,6 +1,6 @@
 //! Retries on the console's calendar: what a retried run's row says, and retrying from it.
 
-use super::calendar::{last_weekday, tally, texts};
+use super::calendar::{failed_count, last_weekday, tally, texts};
 use crate::support;
 
 use downbeat::rpc::types::RunStatus;
@@ -48,12 +48,12 @@ async fn a_retried_schedule_is_no_longer_failed_and_names_who_retried_it() {
     let day = Day::fresh().await;
     let pool = &day.database.pool;
     let failed = seed_occurrence(pool, "dated", "dated", day.at(6, 0), RunStatus::Failed).await;
-    assert_eq!(tally(&day.board().await)[0], "1 failed");
+    assert_eq!(failed_count(&day.board().await).as_deref(), Some("1 failed"));
 
     let retry = seed_retry(pool, failed, "asha@example.com", RunStatus::Succeeded).await;
     seed_follow_on(pool, retry, "notes_dated", RunStatus::Succeeded).await;
     let board = day.board().await;
-    assert_eq!(tally(&board)[0], "0 failed");
+    assert_eq!(failed_count(&board), None);
     assert_eq!(became(&board, "dated"), "succeeded 07:01 retried by asha");
     let run = board.attribute("tr:has([data-test=schedule][title=dated]) [data-test=run]", "href");
     assert_eq!(run, Some(format!("/runs/{retry}")));
@@ -88,7 +88,7 @@ async fn a_follow_on_tasks_retry_that_did_no_work_hides_no_failure() {
     let follow_on = "tbody:has([data-test=schedule][title=dated]) [data-test=follow-on] td.now";
     let board = day.board().await;
     assert!(texts(&board, follow_on)[0].starts_with("failed "), "{:?}", texts(&board, follow_on));
-    assert_eq!(tally(&board)[0], "1 failed");
+    assert_eq!(failed_count(&board).as_deref(), Some("1 failed"));
 
     let only_skipped = "UPDATE downbeat.run SET status = 'skipped' WHERE run_id = $1";
     sqlx::query(only_skipped).bind(failed).execute(pool).await.unwrap();
@@ -132,7 +132,7 @@ async fn a_failed_row_is_retried_from_the_calendar_and_stays_in_view() {
     let preview = day.console.preview(&posts_to, &borrowed(&fields)).await;
     assert!(preview.text("effects").unwrap().contains("Would run report again"), "{:?}", preview.text("effects"));
     let back = day.console.act(&posts_to, &borrowed(&fields)).await;
-    assert_eq!(tally(&back)[0], "1 failed", "one is left");
+    assert_eq!(failed_count(&back).as_deref(), Some("1 failed"), "one is left");
     assert!(back.texts("schedule").contains(&"report".to_owned()), "the row stays: {:?}", back.texts("schedule"));
     assert!(became(&back, "report").starts_with("queued "), "{}", became(&back, "report"));
     assert!(became(&back, "report").contains("retried by "), "{}", became(&back, "report"));

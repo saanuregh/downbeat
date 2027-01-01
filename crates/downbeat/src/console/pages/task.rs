@@ -1,13 +1,13 @@
-//! One task: how it stands ([`state`]), its last 30 days, its facts, what starts it, its limits, its input and
+//! One task: how it stands ([`state`]), its last 30 days, what starts it and its limits ([`rules`]), its input and
 //! output, its schedules, its recent runs and backfills, and its actions: retry a day that is not done, start
 //! ([`start`]), run a schedule now, pause and resume the task or a schedule ([`super::pause`]), and backfill
 //! ([`backfill`]).
 
 mod backfill;
+mod rules;
 pub(super) mod start;
 mod state;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -25,22 +25,21 @@ use super::calendar::board_of_task;
 use super::pause::{pause_path, pause_says, paused_badge};
 use super::queues::{pause_of_everything, paused_as_everything};
 use super::runs::{NEEDS_ATTENTION, run_table};
-use super::{NEVER, NONE_SOON, beyond_status, in_pipeline, when_it_starts};
-use crate::access::{AccessArea, Action as AccessAction};
+use super::{NEVER, NONE_SOON, in_pipeline, reason_beside, when_it_starts};
+use crate::access::Action as AccessAction;
 use crate::console::components::{
-    badge, breakable, csrf_field, data_table, duration, live, pager, path_segment, status_badge, whole_dates,
-    with_query,
+    badge, breakable, csrf_field, data_table, live, pager, path_segment, status_badge, whole_dates, with_query,
 };
 use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::overview::standing::DayBar;
 use crate::operations::{backfills, runs, schedules, tasks};
-use crate::registry::RegisteredTask;
+use crate::registry::{RegisteredTask, Registry};
 use crate::rpc::types::{
     BackfillState, BackfillView, PageRequest, PauseKind, PauseView, RunStatus, RunsQuery, ScheduleView, StartedBy,
     TaskView,
 };
-use crate::task::{Shape, TaskSpec};
+use crate::task::Shape;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = router.route("/tasks/{name}", get(task));
@@ -49,7 +48,7 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 }
 
 /// The most recent runs the task's page lists; a link leads to all of them.
-const RECENT_RUNS: u32 = 20;
+const RECENT_RUNS: u32 = 6;
 /// The backfills one page of the task's page lists.
 const BACKFILLS_SHOWN: u32 = 10;
 
@@ -96,7 +95,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let path = task_path(&name);
     let show_backfills = !backfills.items.is_empty() || backfills_page.cursor.is_some();
     let next_cursor = backfills.next_cursor.clone();
-    let mut header = lines(&page, now, header(&page, now, &shown, found, everything.as_ref()), &shown, &state, &days);
+    let mut header = lines(&page, header(&page, now, &shown, found, everything.as_ref()), &shown, &state, &days);
     if let Some(actions) = task_actions(&page, &path, &shown, &state) {
         header = header.actions(actions);
     }
@@ -145,8 +144,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                     }
                 }
                 aside.detail-side {
-                    (task_facts(&shown, found))
-                    (about(&shown, &found.spec))
+                    (about(ops.registry(), found))
                 }
             }
         }))
@@ -170,7 +168,13 @@ fn header(
     let header = Header::new(shown.name.as_str())
         .about(shown.description.as_deref())
         .fact(in_pipeline(&shown.pipeline))
-        .fact(next);
+        .fact(next)
+        .facts(shown.last_run.as_ref().map(|last| {
+            html! {
+                "last run "
+                a.quiet-link href=(format!("/runs/{}", last.run_id)) id="last-run-link" { (clock.short(last.at, now)) }
+            }
+        }));
     let mut header = paused_as_everything(header, everything, clock);
     if let Some(reason) = &shown.off {
         header = header.state("off", badge("wait", "off"), format!("In this deployment: {reason}."));
@@ -186,76 +190,34 @@ fn header(
 }
 
 /// The header with how the task stands: which of its days are not done, what trouble it has, and how its last run
-/// went.
-fn lines(
-    page: &Page,
-    now: Timestamp,
-    header: Header,
-    shown: &TaskView,
-    state: &State<'_>,
-    days: &[DayBar<'_>],
-) -> Header {
+/// ended, unless that is said already or it only succeeded and there is more to say.
+fn lines(page: &Page, header: Header, shown: &TaskView, state: &State<'_>, days: &[DayBar<'_>]) -> Header {
+    let header = state.lines(page, header, days);
     let Some(last) = &shown.last_run else {
-        return state.lines(page, header, days, shown, None).state("last-run", badge("neutral", "never ran"), "");
+        return header.state("last-run", badge("neutral", "never ran"), "");
     };
-    let reason = beyond_status(last.status, &last.reason);
-    let ran = html! {
-        "Last run "
-        a href=(format!("/runs/{}", last.run_id)) id="last-run-link" { (page.clock().short(last.at, now)) }
-    };
-    if last.status == RunStatus::Succeeded && reason.is_none() && state.is_done(days) {
-        return state.lines(page, header, days, shown, Some(&ran));
+    let reason = reason_beside(last.status, &last.reason);
+    let only_succeeded = last.status == RunStatus::Succeeded && reason.is_none();
+    if state.says_why_of(last.run_id) || (only_succeeded && header.has_state()) {
+        return header;
     }
-    let says = html! { (ran) @if let Some(reason) = reason { ": " (reason) } };
-    state.lines(page, header, days, shown, None).state("last-run", status_badge(last.status, None), says)
+    header.state("last-run", status_badge(last.status, None), reason.unwrap_or_default())
 }
 
-fn task_facts(shown: &TaskView, found: &RegisteredTask) -> Html {
-    let dates: Vec<&str> = [
-        shown.dates.as_deref(),
-        shown.reads_date.then_some("reads its date"),
-        shown.latest_date_only.then_some("only the latest date runs"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    html! {
-        div.facts {
-            div.fact {
-                div.k { "Usually takes" }
-                div.v { (shown.expected_seconds.map_or_else(|| "Not known yet".to_owned(), duration)) }
-            }
-            div.fact { div.k { "Queue" } div.v data-test="queue" { (shown.queue) } }
-            @if !dates.is_empty() {
-                div.fact { div.k { "Dates" } div.v data-test="dates" { (dates.join(", ")) } }
-            }
-            @if let Some(areas) = access_areas_fact(&found.areas) { (areas) }
-        }
-    }
-}
-
-fn access_areas_fact(areas: &BTreeSet<AccessArea>) -> Option<Html> {
-    if areas.is_empty() {
-        return None;
-    }
-    let names: Vec<&str> = areas.iter().map(|area| area.name()).collect();
-    let label = if names.len() == 1 { "Access area" } else { "Access areas" };
-    Some(html! {
-        div.fact { div.k { (label) } div.v data-test="access-areas" { (names.join(", ")) } }
-    })
-}
-
-/// What starts the task, its limits, and its input and output.
-fn about(shown: &TaskView, spec: &TaskSpec) -> Html {
+/// What starts the task, its limits, and its input and output, which are folded away.
+fn about(registry: &Registry, task: &RegisteredTask) -> Html {
     html! {
         h2 { "What starts it" }
-        (sentences(&shown.triggers, "Only a person or a program starts it."))
+        (rules::list(&rules::starts(registry, task)))
         h2 { "Limits" }
-        (sentences(&shown.limits, "The defaults."))
-        h2 { "Input" }
-        (shape(spec.input_shape()))
-        h2 { "Output" }
-        (shape(spec.output_shape()))
+        (rules::list(&rules::limits(task)))
+        details.fold {
+            summary id="input-and-output" data-test="input-and-output" { "Input and output" }
+            h2 { "Input" }
+            (shape(task.spec.input_shape()))
+            h2 { "Output" }
+            (shape(task.spec.output_shape()))
+        }
     }
 }
 
@@ -390,20 +352,6 @@ fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Html {
     }
 }
 
-fn sentences(items: &[String], empty: &str) -> Html {
-    html! {
-        @if items.is_empty() {
-            p.muted { (empty) }
-        } @else {
-            ul.lines {
-                @for item in items {
-                    li { (item.as_str()) }
-                }
-            }
-        }
-    }
-}
-
 /// A task's published input or output shape: its type and, for a struct, its fields.
 fn shape(shape: &Shape) -> Html {
     html! {
@@ -418,29 +366,5 @@ fn shape(shape: &Shape) -> Html {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use super::access_areas_fact;
-    use crate::access::AccessArea;
-
-    const FINANCE: AccessArea = AccessArea::named("finance");
-    const PAYMENTS: AccessArea = AccessArea::named("payments");
-
-    #[test]
-    fn access_areas_fact_omitted_when_empty_and_labelled_when_present() {
-        assert!(access_areas_fact(&BTreeSet::new()).is_none());
-
-        let one = access_areas_fact(&BTreeSet::from([PAYMENTS])).unwrap().into_string();
-        assert!(one.contains("Access area"), "{one}");
-        assert!(one.contains(r#"data-test="access-areas">payments<"#), "{one}");
-
-        let two = access_areas_fact(&BTreeSet::from([PAYMENTS, FINANCE])).unwrap().into_string();
-        assert!(two.contains("Access areas"), "{two}");
-        assert!(two.contains(r#"data-test="access-areas">finance, payments<"#), "{two}");
     }
 }

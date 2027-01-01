@@ -1,4 +1,4 @@
-/* The overview: its answer, the list of what is not at rest, and the tasks worth improving. Red is "a person is
+/* The overview: its answer, the lists of what is not at rest, and the tasks worth improving. Red is "a person is
    needed", amber "at risk or put right", and what went well a quiet green. */
 
 /* A title that is an answer, with a mark as a badge has. */
@@ -47,11 +47,6 @@ h1.verdict .said {
   font-variant-numeric: tabular-nums;
 }
 
-.head .facts-line time {
-  color: var(--text);
-  font-weight: 500;
-}
-
 /* A link among facts: the facts' own colour, underlined. */
 .quiet-link {
   color: inherit;
@@ -68,10 +63,11 @@ h1.verdict .said {
   text-decoration-color: currentColor;
 }
 
-/* The list: a row is a task's name, the reason under it, its last 14 days, which of them are not done, when it
+/* A list: a row is a task's name, the reason under it, its last 14 days, which of them are not done, when it
    was last tried, and the one thing to do. */
 table.work {
   table-layout: fixed;
+  margin-bottom: var(--space-4);
 }
 
 .work col.c-mark { width: 40px; }
@@ -121,13 +117,15 @@ table.work {
   overflow-wrap: anywhere;
 }
 
-/* A long error does not push the other rows away. The whole of it is in the opened row. */
+/* A long error does not push the other rows away. The opened row shows the whole of it. */
 .work .why {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+
+.work tr.open .why { display: block; }
 
 .work td.for,
 .work td.when {
@@ -142,15 +140,13 @@ table.work {
 }
 
 .work td.when { padding-right: 0; }
-.work td.for .owes { display: block; line-height: 18px; }
 .work td.for .slow { color: var(--wait-text); }
 .work td.act { padding-right: var(--space-4); text-align: right; }
 .work td.act .badge { white-space: nowrap; }
 .work td.act .inline { display: inline; }
 
 /* A part of the list is headed by one quiet line, which names its measures. */
-.work tr.group > th,
-.improve tr.group > th {
+.work tr.group > th {
   height: 34px;
   padding-top: 0;
   padding-bottom: 0;
@@ -159,8 +155,7 @@ table.work {
   background: var(--bg);
 }
 
-.work tr.group > th:first-child,
-.improve tr.group > th {
+.work tr.group > th:first-child {
   padding-left: var(--space-4);
   color: var(--text);
   font-size: 13px;
@@ -176,8 +171,7 @@ table.work {
 .group .n { margin-left: 6px; }
 .group .hint { margin-left: var(--space-3); font-size: 12px; }
 
-.work tbody + tbody > tr.group > th,
-.improve tbody + tbody > tr.group > th {
+.work tbody + tbody > tr.group > th {
   border-top: 1px solid var(--line);
 }
 
@@ -224,6 +218,8 @@ table.work {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2) var(--space-6);
 }
+
+.ask-grid:not(:has(> :nth-child(2))) { grid-template-columns: minmax(0, 1fr); }
 
 .ask h3 {
   margin: 0 0 var(--space-1);
@@ -293,7 +289,6 @@ table.work {
   table-layout: fixed;
 }
 
-.improve col.c-much { width: 200px; }
 .improve col.c-chart { width: 45%; }
 .improve thead th { height: 40px; vertical-align: middle; }
 .improve thead th:first-child { padding-left: var(--space-4); }
@@ -306,14 +301,9 @@ table.work {
 
 .improve td.what { padding-left: var(--space-4); }
 .improve td.chart { padding-right: var(--space-4); }
-.improve .much { font-variant-numeric: tabular-nums; }
-.improve .much b { display: block; font-size: 18px; line-height: 24px; }
-.improve .much span { display: block; color: var(--text-2); font-size: 13px; line-height: 18px; }
 
-.section-head .read {
-  font-size: 12px;
-  line-height: var(--control);
-}
+.fold.once > p { margin: var(--space-3) 0 0; font-size: 13px; }
+.fold.worth[open] .short { display: none; }
 
 .fold.once { margin-top: var(--space-3); color: var(--text-2); }
 .fold.once b { color: var(--text); }
@@ -349,7 +339,6 @@ table.work {
   .work col.c-when { width: 92px; }
   .work col.c-act { width: 124px; }
   .ask-grid { grid-template-columns: minmax(0, 1fr); }
-  .improve col.c-much { width: 172px; }
   .improve col.c-chart { width: 42%; }
 }
 
@@ -384,13 +373,10 @@ table.work {
   .work tbody:last-child > tr:last-child,
   .improve tbody:last-child > tr:last-child { border-bottom: 0; }
 
-  .work tr.group,
-  .improve tr.group { display: block; padding: 7px var(--space-3); background: var(--bg); }
-  .work tr.group > th:first-child,
-  .improve tr.group > th { height: auto; padding: 0; border: 0; background: none; white-space: normal; }
+  .work tr.group { display: block; padding: 7px var(--space-3); background: var(--bg); }
+  .work tr.group > th:first-child { height: auto; padding: 0; border: 0; background: none; white-space: normal; }
   .work tr.group > th:not(:first-child) { display: none; }
-  .work tbody + tbody > tr.group > th,
-  .improve tbody + tbody > tr.group > th { border-top: 0; }
+  .work tbody + tbody > tr.group > th { border-top: 0; }
   .work tbody:first-of-type > tr.group { border-radius: var(--radius-card) var(--radius-card) 0 0; }
   .group .hint { display: block; margin-left: 0; }
 
@@ -400,7 +386,6 @@ table.work {
   .work td.what { grid-area: 1 / 2; }
   .work td.act { grid-area: 1 / 3; padding: 0 0 0 var(--space-2); }
   .work td.for { grid-area: 2 / 2 / auto / 4; margin-top: 3px; }
-  .work td.for .owes { display: inline; }
   .work td.when { grid-area: 3 / 2 / auto / 4; }
   .work td.when::before { content: attr(data-label) " "; }
   .work tr.rest,
@@ -421,12 +406,8 @@ table.work {
   .ask .members td.when { display: none; }
   .ask .members td.act { grid-area: 1 / 3 / 3; align-self: center; }
 
-  .section-head:has(+ .improve) > .facts-line { grid-area: 2 / 1 / auto / 4; margin-bottom: var(--space-2); }
   .improve tr { grid-template-columns: minmax(0, 1fr); row-gap: 6px; padding: var(--space-3); }
   .improve td.what,
   .improve td.chart { padding: 0; }
   .improve td.chart { padding-bottom: 18px; }
-  .improve .much b,
-  .improve .much span { display: inline; font-size: 14px; line-height: 20px; }
-  .improve .much b { margin-right: 6px; }
 }

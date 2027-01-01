@@ -1,6 +1,6 @@
-//! The overview, the page to work from. Its title is the answer: how many tasks are not done. Under it stand the
-//! last 24 hours and the next 12, the list of what is not at rest ([`work_list`]), where a run is retried in its
-//! row ([`ask`]), and the tasks that got their work done with trouble ([`worth_improving`]).
+//! The overview, the page to work from. Its title is the answer: how many tasks are not done. Under it stand those
+//! tasks ([`work_list`]), where a run is retried in its row ([`ask`]), the last 24 hours and the next 12, what is
+//! paused or running, and the tasks that got their work done with trouble ([`worth_improving`]).
 
 pub(super) mod ask;
 pub(super) mod words;
@@ -74,8 +74,9 @@ async fn render(page: &Page, status: StatusCode, query: &OverviewQuery, refused:
     let shown = html! {
         (header(page, &overview))
         @if let Some(refused) = refused { (refused) }
+        (list.to_do())
         (charts::beat(&overview.half_hours, clock, overview.now))
-        (list)
+        (list.under_way())
         (worth_improving::section(page, &overview, &held, shows_all))
         (decides())
     };
@@ -133,23 +134,25 @@ fn header(page: &Page, overview: &Overview) -> Header {
     if let Some(pause) = everything {
         header = header.state("paused-everything", paused_badge(), pause_says(&pause.pause, clock, now));
     }
-    let workers = count(overview.workers, "worker", "workers");
-    let quiet = overview.quietest_worker.map(|seen| (now - seen).as_secs().max(0));
-    let seen = if overview.workers == 1 { "seen" } else { "all seen" };
     header = header
-        .fact(html! { time data-test="now" { (clock.short(now, now)) } })
-        .fact(html! {
-            a.quiet-link href="/queues" id="workers" data-test="workers" { (workers) }
-            @if let Some(quiet) = quiet { " " (seen) " within " (quiet) "s" }
-        })
         .fact(html! {
             a.quiet-link href="/runs?status=running" id="running-count" data-test="running-count" { (overview.running_count) " running" }
         })
         .fact(html! {
             a.quiet-link href="/runs?status=queued" id="queued-count" data-test="queued-count" { (overview.queued_count) " queued" }
         });
-    if let Some(ended) = overview.last_finished {
-        header = header.fact(html! { span data-test="last-ended" { "last run ended " (clock.short(ended, now)) } });
+    // Only when they may be why work stands still.
+    if overview.workers == 0 || !overview.waiting.is_empty() {
+        let workers = count(overview.workers, "worker", "workers");
+        let quiet = overview.quietest_worker.map(|seen| (now - seen).as_secs().max(0));
+        let seen = if overview.workers == 1 { "seen" } else { "all seen" };
+        header = header.fact(html! {
+            a.quiet-link href="/queues" id="workers" data-test="workers" { (workers) }
+            @if let Some(quiet) = quiet { " " (seen) " within " (quiet) "s" }
+        });
+        if let Some(ended) = overview.last_finished {
+            header = header.fact(html! { span data-test="last-ended" { "last run ended " (clock.short(ended, now)) } });
+        }
     }
     header.fact(if let Some(due) = overview.next_due {
         html! {
@@ -201,7 +204,9 @@ fn decides() -> Html {
                 li { "A task that a person put right stays listed for 30 minutes." }
                 li {
                     b { "Worth improving" } " lists a task that took over three quarters of its time limit on each of the last 2 "
-                    "days it ran, or that had trouble on 3 or more of the last 14 days. It is read at most once a minute."
+                    "days it ran, or that had trouble on 3 or more of the last 14 days: a run failed, worked only after "
+                    "another try, or ended with a warning. The last two send no alert. Trouble on the most days comes first. "
+                    "It is read at most once a minute."
                 }
             }
         }

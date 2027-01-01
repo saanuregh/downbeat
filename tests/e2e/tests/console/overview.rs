@@ -41,7 +41,11 @@ impl<'a> Past<'a> {
             status,
             for_days_ago,
             ended,
-            reason: if status == "failed" { "Failed: the feed said no." } else { "It ended." },
+            reason: match status {
+                "failed" => "Failed: the feed said no.",
+                "succeeded" => "Succeeded.",
+                _ => "It ended.",
+            },
             skipped_because: None,
             retry: None,
             dry_run: false,
@@ -189,6 +193,7 @@ async fn the_title_is_the_answer() {
     let seen = Seen::fresh().await;
     let title = async || seen.overview().await.text("heading").unwrap();
     assert!(title().await.starts_with("Nothing has run yet"), "{}", title().await);
+    assert_eq!(seen.overview().await.text("workers"), None, "workers only when something is wrong");
 
     seen.ran(Past::new("undated_parent", "succeeded", 0, 5)).await;
     assert!(title().await.starts_with("Everything due is done"), "{}", title().await);
@@ -205,6 +210,34 @@ async fn the_title_is_the_answer() {
 
     execute(&seen.database, "DELETE FROM downbeat.worker").await;
     assert!(title().await.starts_with("No worker is running"), "{}", title().await);
+    let page = seen.overview().await;
+    assert_eq!(page.text("workers").as_deref(), Some("0 workers"));
+    assert!(page.text("last-ended").unwrap().starts_with("last run ended "), "since when");
+}
+
+/// Where each part of the page starts, in the order they stand.
+fn order<'a>(page: &Page, parts: &[&'a str]) -> Vec<&'a str> {
+    let html = page.html.html();
+    let mut found: Vec<(usize, &str)> =
+        parts.iter().filter_map(|part| Some((html.find(&format!("data-test=\"{part}\""))?, *part))).collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, part)| part).collect()
+}
+
+#[tokio::test]
+async fn what_is_not_done_comes_before_the_chart_and_what_is_running_after_it() {
+    let seen = Seen::fresh().await;
+    support::seed_queued(&seen.database, "echo", 1).await;
+    support::start_first_runs(&seen.database, 1).await;
+    seen.rpc.pause_until_resumed(PauseKind::Queue, "quick", "maintenance").await;
+    let parts = ["not-done", "waiting", "beat", "paused", "running"];
+    assert_eq!(order(&seen.overview().await, &parts), ["beat", "paused", "running"]);
+
+    seen.ran(Past::new("dated_target", "failed", 0, 4)).await;
+    support::seed_queued(&seen.database, "echo", 1).await;
+    execute(&seen.database, "UPDATE downbeat.run SET run_at = now() - interval '2 hours' WHERE status = 'queued'")
+        .await;
+    assert_eq!(order(&seen.overview().await, &parts), parts);
 }
 
 #[tokio::test]
@@ -457,16 +490,28 @@ async fn trouble_that_was_put_right_is_worth_improving_when_it_is_common() {
     }
     seen.ran(Past { failures: 1, ..Past::new("never_ready", "succeeded", 1, 1440) }).await;
     let page = seen.overview().await;
-    let much = page.texts("much");
-    assert_eq!(much, ["3 of 3days had failed runs", "3 of 3days needed a retry"], "{much:?}");
     let why = super::calendar::texts(&page, "[data-test=improve-row] [data-test=why]");
-    assert_eq!(why, ["The feed said no. 3 of 6 runs failed.", "A try failed on 3 of 3 runs."]);
-    assert!(page.text("others").unwrap().starts_with("1 other task had trouble"), "{:?}", page.text("others"));
+    assert_eq!(
+        why,
+        [
+            "Had failed runs on 3 of 3 days. The feed said no. 3 of 6 runs failed.",
+            "Needed a retry on 3 of 3 days. A try failed on 3 of 3 runs."
+        ]
+    );
+    let says = "2 tasks are worth improving: the worst, dated_target, had failed runs on 3 of 3 days. \
+                1 other had trouble on a day or two.";
+    assert_eq!(page.text("worth").as_deref(), Some(says));
+    assert_eq!(page.text("others").as_deref(), Some("1 other had trouble on a day or two and recovered: never_ready"));
+    let is_open = |page: &Page| page.attribute("details:has(> #worth)", "open").is_some();
+    assert!(is_open(&page), "there is nothing else to do");
     let day = utc_today().yesterday().unwrap();
     let link = page.attribute(&format!("#day-dated_target-{day}"), "href");
     assert_eq!(link, Some(format!("/runs?task=dated_target&for_date={day}")));
     let runs = seen.console.page(&link.unwrap()).await;
     assert_eq!(runs.texts("run-row").len(), 2, "a bar leads to the runs it counts");
+
+    seen.ran(Past::new("starts_by_midnight", "failed", 0, 4)).await;
+    assert!(!is_open(&seen.overview().await), "what is not done comes first");
 }
 
 #[tokio::test]

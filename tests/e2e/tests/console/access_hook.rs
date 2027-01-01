@@ -150,7 +150,7 @@ async fn console_tier2_write_only_scoped_ui_and_hook_failures() {
 
     let echo_page = scoped.page("/tasks/echo").await;
     let task_areas: String = echo_page.html.select(&areas_sel).next().expect("task access-areas").text().collect();
-    assert_eq!(task_areas.trim(), "basics");
+    assert_eq!(task_areas.trim(), "Access area: basics.");
 
     // Verify startup info logs for Tier 2 console sign-in gating and active authority.
     let log = console.log();

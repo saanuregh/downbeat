@@ -20,7 +20,7 @@ pub(crate) fn is_near(seconds: f64, limit: Duration) -> bool {
     seconds > limit.as_secs_f64() * 0.75
 }
 
-/// What the trouble of a task is, the parts of the list in their order.
+/// What the trouble of a task is, the gravest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Part {
     NearLimit,
@@ -65,8 +65,8 @@ pub(crate) struct Others {
     pub(crate) busiest: Option<(Date, usize)>,
 }
 
-/// The tasks worth improving, by part and then the worst first, and the others that had some trouble. A task
-/// stands once, in the first part that fits, and not at all while it is `not_done`.
+/// The tasks worth improving, those with trouble on the most days first, and the others that had some. A task stands
+/// once, with the first trouble that fits, and not at all while it is `not_done`.
 pub(crate) fn worth_improving(
     registry: &Registry,
     days: &[TaskDay],
@@ -108,7 +108,9 @@ pub(crate) fn worth_improving(
             None => {}
         }
     }
-    found.sort_by_cached_key(|troubled| (troubled.part, Reverse(weight(troubled)), troubled.task));
+    found.sort_by_cached_key(|troubled| {
+        (Reverse(troubled.hit_days), troubled.part, Reverse(weight(troubled)), troubled.task)
+    });
     (found, summed(others))
 }
 
@@ -214,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_keep_their_order_and_the_worst_of_each_is_first() {
+    fn trouble_on_the_most_days_is_first_and_then_the_gravest() {
         let mut days = vec![took(1, 80.0), took(2, 80.0)];
         for day in 1..=3 {
             days.push(TaskDay { warned: 1, ..on("warns", day) });
@@ -223,7 +225,7 @@ mod tests {
             days.push(TaskDay { failed: 1, ..on("flaky", day) });
         }
         let names: Vec<_> = found(&days).into_iter().map(|(task, ..)| task).collect();
-        assert_eq!(names, ["grows", "flaky", "fine", "saved", "warns"], "`fine` needed more retries than `saved`");
+        assert_eq!(names, ["flaky", "fine", "saved", "warns", "grows"], "`fine` needed more retries than `saved`");
     }
 
     #[test]

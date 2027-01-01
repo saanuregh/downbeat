@@ -56,8 +56,9 @@ async fn turn_off(ctx: PageCtx, fields: Fields) -> PageResult {
             }
         }
     };
-    let view = View::posted(&fields);
-    let day = view.address(Some(date));
+    // Back, or refused, the reader goes on choosing; once it is done the boxes go.
+    let view = View { picks: true, ..View::posted(&fields) };
+    let day = View { picks: false, ..view.clone() }.address(Some(date));
     let board = |status, refused| board_again(&page, date, &view, &fields, status, refused);
     Ok(act_or_form(&page, &action, &fields, run, move |_| day, board).await)
 }

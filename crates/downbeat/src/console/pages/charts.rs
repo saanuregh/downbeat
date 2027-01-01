@@ -83,7 +83,7 @@ pub(crate) fn beat(half_hours: &[HalfHour], clock: Clock<'_>, now: Timestamp) ->
         div.beat data-test="beat" {
             div.beat-head {
                 span {
-                    b { "Last 24 hours" } span data-test="ran" { (ran) " ran" }
+                    b { "Last 24 hours" } span data-test="ran" { (ran) @if ran == 1 { " run" } @else { " runs" } }
                     @if wrong > 0 { " · " span.bad data-test="went-wrong" { (wrong) " went wrong" } }
                     @if missed > 0 { " · " span.bad.hollow data-test="did-not-start" { (missed) " did not start" } }
                 }
@@ -386,10 +386,12 @@ pub(crate) fn days_axis(today: Date, days: i64) -> Html {
     let starts_with_one = mondays.iter().any(|nth| *nth < 3);
     // Beside today there is room for none, and on a narrow screen not for one close to it.
     let named = mondays.into_iter().chain((!starts_with_one).then_some(0)).filter(|nth| nth + 3 < bars);
+    // On a phone a name is as wide as a fifth of the chart.
+    let is_crowded = |nth: usize| nth + bars / 5 >= bars;
     html! {
         svg.axis width="100%" height="20" aria-hidden="true" {
             @for nth in named {
-                text.late[nth + 4 >= bars].early[nth == 0] x=(percent(nth, 0.0, bars)) y="14" { (dates[nth].strftime("%a %-d").to_string()) }
+                text.late[nth + 4 >= bars].crowded[is_crowded(nth)].early[nth == 0] x=(percent(nth, 0.0, bars)) y="14" { (dates[nth].strftime("%a %-d").to_string()) }
             }
             text.today x="100%" y="14" text-anchor="end" { "today" }
         }

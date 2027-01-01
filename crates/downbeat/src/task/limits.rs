@@ -234,26 +234,38 @@ impl Limits {
     /// tries. Time spent waiting in the queue, for a turn or until ready, the time to stop and a
     /// shutdown's requeue, which spends no try, are not counted.
     pub(crate) fn longest_run(&self) -> String {
-        let waits: Vec<Duration> = (1..=u32::from(self.retries)).map(|retry| self.wait_before(retry)).collect();
-        let (each, total) = match self.time_limit() {
-            Some(timeout) => {
-                let worked = timeout.saturating_mul(self.tries());
-                let total = waits.iter().fold(worked, |total, wait| total.saturating_add(*wait));
+        let (each, total) = match self.time_limit().zip(self.most_work()) {
+            Some((timeout, total)) => {
                 let each = format!("each try up to {}", format_duration(timeout));
                 (each, format!("at most {} of work", format_duration(total)))
             }
             None => ("no timeout".to_owned(), "no limit on its work".to_owned()),
         };
-        let (Some(shortest), Some(longest)) = (waits.first(), waits.last()) else {
+        let Some(apart) = self.tries_apart() else {
             return format!("{each}; no retry; {total}");
-        };
-        let apart = if shortest == longest {
-            format_duration(*shortest)
-        } else {
-            format!("{} to {}", format_duration(*shortest), format_duration(*longest))
         };
         let on = self.retry_on_kinds().describe();
         format!("{each}; up to {} tries on {on}, {apart} apart; {total}", self.tries())
+    }
+
+    /// The longest a run can work: every try up to its timeout, and the waits between them. `None` without a timeout.
+    pub(crate) fn most_work(&self) -> Option<Duration> {
+        let worked = self.time_limit()?.saturating_mul(self.tries());
+        let waits = (1..=u32::from(self.retries)).map(|retry| self.wait_before(retry));
+        Some(waits.fold(worked, Duration::saturating_add))
+    }
+
+    /// How long a run waits between its tries: "30s", or "1m to 10m" when the waits grow. `None` for a single try.
+    pub(crate) fn tries_apart(&self) -> Option<String> {
+        if self.retries == 0 {
+            return None;
+        }
+        let (shortest, longest) = (self.wait_before(1), self.wait_before(u32::from(self.retries)));
+        Some(if shortest == longest {
+            format_duration(shortest)
+        } else {
+            format!("{} to {}", format_duration(shortest), format_duration(longest))
+        })
     }
 
     /// The limits that differ from the defaults, in words, for `check` and the API.

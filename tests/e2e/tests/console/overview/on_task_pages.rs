@@ -23,6 +23,8 @@ async fn a_task_says_which_days_are_not_done() {
         long_ago.text("not-done"),
         Some(format!("not done {day}. The feed said no. 1 task waits for it. Later days are done."))
     );
+    assert!(long_ago.text("last-run").is_none(), "one line says how it stands");
+    assert!(long_ago.text("facts").unwrap().contains("last run "), "{:?}", long_ago.text("facts"));
     let retry = long_ago.attribute("[data-test=retry]", "href");
     assert_eq!(retry, Some(format!("/runs/{old}")), "the overview does not look back so far");
 
@@ -30,9 +32,8 @@ async fn a_task_says_which_days_are_not_done() {
     let (run, _) = seen.ran(Past::new("dated_target", "failed", 0, 9)).await;
     let failing = page().await;
     let says = failing.text("not-done").unwrap();
-    assert!(says.starts_with(&format!("not done 3 days since {day}; each needs its own run.")), "{says}");
-    assert!(!says.contains("The feed"), "the line on its last run says why: {says}");
-    assert!(failing.text("last-run").unwrap().ends_with(": the feed said no."), "{:?}", failing.text("last-run"));
+    assert!(says.starts_with(&format!("not done 3 days since {day}. The feed said no.")), "{says}");
+    assert!(failing.text("last-run").is_none());
     let retry = failing.attribute("[data-test=retry]", "href").unwrap();
     assert_eq!(retry, format!("/?ask={run}"));
     assert!(seen.console.page(&retry).await.text("ask").is_some(), "its row is open there");
@@ -46,6 +47,7 @@ async fn a_task_says_which_days_are_not_done() {
     seen.confirm(&format!("/overview/runs/{run}/retry"), &[]).await;
     let queued = page().await;
     assert!(queued.text("not-done").unwrap().contains("Started by you at "), "{:?}", queued.text("not-done"));
+    assert_eq!(queued.text("last-run").as_deref(), Some("failed The feed said no."), "why is still said meanwhile");
     assert!(queued.attribute("[data-test=retry]", "href").is_none(), "it is being retried");
 }
 
@@ -58,10 +60,10 @@ async fn a_task_whose_every_day_is_done_says_since_when_and_what_trouble_it_has(
     }
     let page = seen.console.page("/tasks/odd_root").await;
     let done = page.text("done").unwrap();
-    assert!(done.starts_with(&format!("done For every day since {}. Last run ", day_name(3))), "{done}");
-    assert!(page.text("last-run").is_none(), "that line says it");
+    assert_eq!(done, format!("done For every day since {}.", day_name(3)));
+    assert!(page.text("last-run").is_none(), "a run that succeeded needs no line");
     let trouble = page.text("trouble").unwrap();
-    assert_eq!(trouble, "works only after a retry 3 of 4 days needed a retry. A try failed on 3 of 4 runs.");
+    assert_eq!(trouble, "works only after a retry Needed a retry on 3 of 4 days. A try failed on 3 of 4 runs.");
     assert_eq!(page.text("days-troubled").as_deref(), Some("3 of them with trouble"));
 
     // The overview lists a day from before those it looks back on when its run failed on one of them, and then
@@ -70,6 +72,30 @@ async fn a_task_whose_every_day_is_done_says_since_when_and_what_trouble_it_has(
     assert!(seen.console.page("/tasks/odd_root").await.text("trouble").is_some());
     seen.ran(Past::new("odd_root", "failed", 20, 1440)).await;
     assert!(seen.console.page("/tasks/odd_root").await.text("trouble").is_none());
+}
+
+#[tokio::test]
+async fn a_last_run_with_more_to_say_has_a_line_of_its_own() {
+    let seen = Seen::fresh().await;
+    let warned = "Succeeded with a warning: an old file.";
+    seen.ran(Past::new("odd_root", "succeeded", 0, 5).because(warned)).await;
+    let page = seen.console.page("/tasks/odd_root").await;
+    assert_eq!(page.text("done").as_deref(), Some("done For today."));
+    assert_eq!(page.text("last-run").as_deref(), Some("succeeded With a warning: an old file."));
+    assert_eq!(super::super::calendar::texts(&page, "[data-test=runs-table] th").last().unwrap(), "Run");
+    let reason = |page: &Page| page.html.html().contains("<th>Reason</th>");
+    assert!(reason(&page), "one of its runs has a reason");
+    for ended in 10..30 {
+        seen.ran(Past::new("keeps_three", "succeeded", 0, ended).because("Succeeded.")).await;
+    }
+    let page = seen.console.page("/tasks/keeps_three").await;
+    assert_eq!(page.texts("run-row").len(), 6, "a link leads to the rest");
+    assert!(!reason(&page) && page.text("last-run").is_none());
+
+    // No day looked back on is done, so nothing else says how it stands.
+    seen.ran(Past::new("never_ready", "succeeded", 40, 5)).await;
+    let page = seen.console.page("/tasks/never_ready").await;
+    assert_eq!((page.text("done"), page.text("last-run").as_deref()), (None, Some("succeeded")));
 }
 
 #[tokio::test]
@@ -98,7 +124,7 @@ async fn a_task_that_is_held_up_overdue_or_cancelled_is_not_called_done() {
     assert!(since.starts_with(&format!("done For every day since {}.", day_name(1))), "{since}");
     seen.ran(Past::new("odd_root", "cancelled", 0, 5).because("Cancelled by asha.")).await;
     let cancelled = page("odd_root").await;
-    assert_eq!(cancelled.text("not-done").as_deref(), Some("cancelled Today. Not counted."));
+    assert_eq!(cancelled.text("not-done").as_deref(), Some("cancelled Today. Cancelled by asha. Not counted."));
     assert!(cancelled.text("done").is_none());
 
     seen.ran(Past::new("expected_often", "succeeded", 0, 60)).await;
@@ -159,6 +185,18 @@ async fn the_list_of_tasks_shows_each_ones_days_and_is_narrowed_by_how_it_stands
     assert_eq!((usual("undated_parent"), usual("echo")), (vec!["1m 0s".to_owned()], vec![String::new()]));
     assert_eq!(days("switched_off").as_deref(), Some("the last 14 days: 1 not done"), "nobody put it right");
 
+    let cell = |page: &Page, task: &str, part: &str| {
+        super::super::calendar::texts(page, &format!("tr:has(#task-{task}) {part}")).join(" ")
+    };
+    let state = |task: &str| cell(&all, task, "[data-test=state]");
+    assert_eq!(state("dated_target"), format!("not done {}", day_name(1)), "though its last run succeeded");
+    assert!(state("odd_root").starts_with("done today "), "{}", state("odd_root"));
+    assert_eq!((state("switched_off"), state("echo")), ("off".to_owned(), "never ran".to_owned()));
+    assert!(state("never_ready").starts_with("paused since "), "{}", state("never_ready"));
+    assert_eq!(cell(&all, "dated_target", ".summary"), "The feed said no.", "why, beside its name");
+    assert_eq!(cell(&all, "on_its_own_queue", ".tag"), "queue quick");
+    assert_eq!(cell(&all, "echo", ".tag"), "", "the usual queue goes without saying");
+
     for (state, tasks) in [("not_done", "dated_target"), ("had_trouble", "odd_root"), ("paused", "never_ready")] {
         let page = seen.console.page(&format!("/tasks?state={state}")).await;
         assert_eq!(page.texts("task-name"), [tasks], "{state}");
@@ -167,4 +205,9 @@ async fn the_list_of_tasks_shows_each_ones_days_and_is_narrowed_by_how_it_stands
     let none = seen.console.page("/tasks?state=paused&find=echo").await;
     assert!(none.texts("task-name").is_empty() && none.text("tasks").unwrap().starts_with("No tasks match."));
     assert_eq!(seen.console.get("/tasks?state=fine").await.status, 400);
+
+    // A list cut down to one task still says that it waits for another.
+    seen.ran(Past::new("undated_parent", "failed", 0, 0)).await;
+    let alone = seen.console.page("/tasks?find=dated_after_undated").await;
+    assert_eq!(cell(&alone, "dated_after_undated", "[data-test=state]"), "waiting for undated_parent");
 }

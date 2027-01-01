@@ -1,6 +1,8 @@
-//! Every task: how each of its last 14 days went, how long it usually takes, when it last ran and how, when it runs
-//! next, its pipeline and queue, and whether it is paused or overdue. `?find=` keeps the tasks with the text in one of
-//! their names or their description, `?kind=` those that one thing starts, and `?state=` those that stand so.
+//! Every task: how each of its last 14 days went, how long it usually takes, how it stands ([`stands`]), when it runs
+//! next, and its pipeline. `?find=` keeps the tasks with the text in one of their names or their description, `?kind=`
+//! those that one thing starts, and `?state=` those that stand so.
+
+pub(super) mod stands;
 
 use std::sync::Arc;
 
@@ -13,8 +15,9 @@ use jiff::civil::Date;
 use maud::{Html, html};
 use serde::Deserialize;
 
-use super::{NEVER, NONE_SOON, charts, kind_asked, kind_filter, reason_beside, when_it_starts};
-use crate::console::components::{breakable, data_table, duration, live, path_segment, status_badge};
+use self::stands::{Says, Stands};
+use super::{NONE_SOON, charts, kind_asked, kind_filter, reason_beside, when_it_starts};
+use crate::console::components::{badge, breakable, data_table, duration, live, path_segment};
 use crate::console::filters::{Field, FilterBar};
 use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageError, PageResult, Section};
@@ -26,6 +29,7 @@ use crate::operations::overview::standing::{DayBar, Standing, TaskDays, standing
 use crate::operations::tasks::views_of;
 use crate::registry::{RegisteredTask, TaskKind};
 use crate::rpc::types::TaskView;
+use crate::task::Queue;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/tasks", get(tasks))
@@ -40,37 +44,37 @@ struct TasksQuery {
 
 /// How a task stands, as the list can be narrowed by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stands {
+enum StateFilter {
     NotDone,
     /// On one of the last 14 days, though its work was done.
     HadTrouble,
     Paused,
 }
 
-impl Stands {
-    const ALL: [Stands; 3] = [Stands::NotDone, Stands::HadTrouble, Stands::Paused];
+impl StateFilter {
+    const ALL: [StateFilter; 3] = [StateFilter::NotDone, StateFilter::HadTrouble, StateFilter::Paused];
 
     /// Its value in the address, and its words.
     fn word(self) -> (&'static str, &'static str) {
         match self {
-            Stands::NotDone => ("not_done", "not done"),
-            Stands::HadTrouble => ("had_trouble", "had trouble"),
-            Stands::Paused => ("paused", "paused"),
+            StateFilter::NotDone => ("not_done", "not done"),
+            StateFilter::HadTrouble => ("had_trouble", "had trouble"),
+            StateFilter::Paused => ("paused", "paused"),
         }
     }
 
     /// The one an address asks for; an empty word asks for any.
-    fn asked(word: Option<&str>) -> Result<Option<Stands>, Error> {
+    fn asked(word: Option<&str>) -> Result<Option<StateFilter>, Error> {
         let Some(word) = word.filter(|word| !word.is_empty()) else { return Ok(None) };
-        let stands = Stands::ALL.into_iter().find(|stands| stands.word().0 == word);
+        let stands = StateFilter::ALL.into_iter().find(|stands| stands.word().0 == word);
         stands.map(Some).ok_or_else(|| Error::BadRequest(format!("`{word}` is not a state of a task")))
     }
 
     fn holds(self, Row { listed, days, view, .. }: &Row<'_>) -> bool {
         match self {
-            Stands::NotDone => listed.is_some_and(|listed| listed.kind.counts()),
-            Stands::HadTrouble => days.iter().any(|day| day.state == DayState::HadTrouble),
-            Stands::Paused => view.paused.is_some(),
+            StateFilter::NotDone => listed.is_some_and(|listed| listed.kind.counts()),
+            StateFilter::HadTrouble => days.iter().any(|day| day.state == DayState::HadTrouble),
+            StateFilter::Paused => view.paused.is_some(),
         }
     }
 }
@@ -80,7 +84,7 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
     let TasksQuery { find, kind, state } = page.query(query)?;
     let find = find.unwrap_or_default().trim().to_owned();
     let kind = kind_asked(kind.as_deref()).map_err(|error| page.err(error))?;
-    let stands = Stands::asked(state.as_deref()).map_err(|error| page.err(error))?;
+    let stands = StateFilter::asked(state.as_deref()).map_err(|error| page.err(error))?;
     let registry = page.ops().registry();
     let text = find.to_lowercase();
     let shown: Vec<&RegisteredTask> = registry
@@ -89,6 +93,7 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
         .filter(|task| matches(task, &text) && kind.is_none_or(|kind| registry.kind_of(task) == kind))
         .collect();
     let now = TasksNow::read(&page, shown).await?;
+    let says = Says::new(&page, &now);
     let rows: Vec<Row<'_>> = now.rows().filter(|row| stands.is_none_or(|stands| stands.holds(row))).collect();
     let empty = match stands {
         _ if registry.tasks.is_empty() => "This product has no tasks.",
@@ -97,17 +102,21 @@ async fn tasks(ctx: PageCtx, query: Result<Query<TasksQuery>, QueryRejection>) -
     };
     let filters =
         FilterBar::new("/tasks").clear("/tasks").find(NAMES, &find).field(kind_filter(kind, &TaskKind::ALL)).field(
-            Field::select("state", "State", stands.map_or("", |stands| stands.word().0), Stands::ALL.map(Stands::word)),
+            Field::select(
+                "state",
+                "State",
+                stands.map_or("", |stands| stands.word().0),
+                StateFilter::ALL.map(StateFilter::word),
+            ),
         );
     page.ok(html! {
         (Header::new("Tasks").over_filters())
         (filters)
         (live(page.address(), "tasks-list", data_table("tasks", rows.len(), empty, html! {
             tr {
-                th { "Task" } th { "Last " (DAYS) " days" } th { "Usually" } th { "Last run" } th { "Next" }
-                th.wide { "Pipeline" } th.wide { "Queue" }
+                th { "Task" } th { "Last " (DAYS) " days" } th { "Usually" } th { "State" } th { "Next" } th.wide { "Pipeline" }
             }
-            @for one in &rows { (row(&page, one, now.standing.recent.today)) }
+            @for one in &rows { (row(&page, one, &says.stands(one), now.standing.recent.today)) }
         })))
     })
 }
@@ -132,7 +141,9 @@ pub(super) struct Row<'a> {
 impl<'a> TasksNow<'a> {
     pub(super) async fn read(page: &Page, tasks: Vec<&'a RegisteredTask>) -> Result<TasksNow<'a>, PageError> {
         let ops = page.ops();
-        let how = async { standing_now(ops, &tasks, DAYS).await.map_err(|error| page.err(error)) };
+        // Of all, because one of these may wait for a task that is not among them.
+        let all: Vec<&RegisteredTask> = ops.registry().tasks.values().collect();
+        let how = async { standing_now(ops, &all, DAYS).await.map_err(|error| page.err(error)) };
         let (standing, held) = tokio::try_join!(how, page.task_days())?;
         // After the others, so that one page does not take every connection the server has.
         let views = views_of(ops, &tasks).await.map_err(|error| page.err(error))?;
@@ -155,26 +166,28 @@ const NO_MATCH: &str =
     "No tasks match. Find looks at names of tasks, pipelines, queues and dates rules, and at descriptions.";
 const NONE_STANDS_SO: &str = "No task stands so.";
 
-/// One line: the name, its flags, and as much as fits of what its last run says or, when that says nothing
-/// more than its status, of what the task does.
-fn row(page: &Page, Row { task, view, days, .. }: &Row<'_>, today: Date) -> Html {
+/// One line: the name, its flags, and as much as fits of why it is not done or, when it is, of what its last run says
+/// beyond its status or what the task does.
+fn row(page: &Page, Row { task, view, days, .. }: &Row<'_>, stands: &Stands, today: Date) -> Html {
     let (clock, now) = (page.clock(), Timestamp::now());
     let name = path_segment(&view.name);
-    let said = view.last_run.as_ref().and_then(|last| reason_beside(last.status, &last.reason));
-    let does = view.description.as_deref().and_then(|text| text.split("\n\n").next()).map(str::to_owned);
+    let Stands { tone, word, rest, why, .. } = stands;
+    let is_bad = *tone == "bad";
+    let said = || view.last_run.as_ref().and_then(|last| reason_beside(last.status, &last.reason));
+    let does = || view.description.as_deref().and_then(|text| text.split("\n\n").next()).map(str::to_owned);
+    let summary = if is_bad { Some(why.clone()) } else { said().or_else(does) };
     let starts = when_it_starts(page.ops().registry(), task);
     html! {
         tr {
             td.rest {
                 div.lead {
                     a href=(format!("/tasks/{name}")) id=(format!("task-{name}")) data-test="task-name" { (breakable(&view.name)) }
-                    @if let Some(off) = view.off.as_deref() {
-                        " " span.tag.wait data-test="off-badge" title=(off) { "off" }
-                    }
-                    @if view.paused.is_some() { " " span.tag.wait { "paused" } }
-                    @if view.overdue { " " span.tag.bad { "overdue" } }
-                    @if let Some(summary) = said.or(does) {
-                        " " span.muted.summary title=(summary) { (summary) }
+                    // What its state does not say already.
+                    @if view.paused.is_some() && *word != "paused" { " " span.tag.wait { "paused" } }
+                    @if view.overdue && *word != "overdue" { " " span.tag.bad { "overdue" } }
+                    @if view.queue != Queue::DEFAULT.name() { " " span.tag { "queue " (view.queue) } }
+                    @if let Some(summary) = summary {
+                        " " span.summary.muted[!is_bad] title=(summary) { (summary) }
                     }
                 }
             }
@@ -187,12 +200,7 @@ fn row(page: &Page, Row { task, view, days, .. }: &Row<'_>, today: Date) -> Html
                 }
             }
             td.usual.nowrap data-test="usual" { (view.expected_seconds.map_or_default(duration)) }
-            td {
-                @match &view.last_run {
-                    Some(last) => { (status_badge(last.status, None)) " " (clock.short(last.at, now)) }
-                    None => { span.muted { "Never ran" } }
-                }
-            }
+            td data-test="state" title=(why) { (badge(tone, word)) " " (rest) }
             td data-test="next" {
                 @match view.next_occurrence {
                     Some(next) => {
@@ -200,13 +208,12 @@ fn row(page: &Page, Row { task, view, days, .. }: &Row<'_>, today: Date) -> Html
                         // How often, beside a time that is soon gone.
                         @if page.ops().registry().kind_of(task) == TaskKind::Periodic { " " span.muted { (starts) } }
                     }
-                    None if view.off.is_some() => { span.muted { (NEVER) } }
+                    None if view.off.is_some() => { span.muted { "–" } }
                     None if !task.schedules.is_empty() => { span.muted { (NONE_SOON) } }
                     None => { span.muted { (starts) } }
                 }
             }
             td.wide { a href=(format!("/pipelines/{}", path_segment(&view.pipeline))) id=(format!("pipeline-of-{name}")) { (view.pipeline.as_str()) } }
-            td.wide { (view.queue.as_str()) }
         }
     }
 }

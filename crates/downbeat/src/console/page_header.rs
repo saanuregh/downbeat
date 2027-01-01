@@ -58,6 +58,11 @@ impl Header {
         self
     }
 
+    /// Whether anything is said of its state yet.
+    pub(crate) fn has_state(&self) -> bool {
+        !self.states.is_empty()
+    }
+
     /// One more count, such as "2 succeeded"; the counts share a line.
     pub(crate) fn count(mut self, badge: impl ToHtml) -> Header {
         self.counts.push(badge.to_html());

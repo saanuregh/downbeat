@@ -34,10 +34,6 @@
   color: var(--text);
 }
 
-.beat-head .bad {
-  color: var(--bad-text);
-}
-
 .beat-head .bad::before {
   content: "";
   display: inline-block;
@@ -278,7 +274,7 @@ td.usual { color: var(--text-2); }
     margin-left: 0;
   }
 
-  .history svg.axis text.early {
+  .history svg.axis text:is(.early, .crowded) {
     display: none;
   }
 }

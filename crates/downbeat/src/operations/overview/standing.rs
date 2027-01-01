@@ -75,7 +75,6 @@ pub(crate) struct RecentDays {
 /// What every task did on each recent day, counted.
 #[derive(Debug)]
 pub(crate) struct TaskDays {
-    pub(crate) read_at: Timestamp,
     pub(crate) days: Vec<TaskDay>,
     failures: Vec<DayFailure>,
 }
@@ -185,8 +184,8 @@ pub(crate) fn last_days(today: Date, days: i64) -> impl Iterator<Item = Date> {
 /// Reads what these tasks did on each of the last `days` days. For every task this is the slowest read there is, so
 /// its caller holds on to it.
 pub(crate) async fn task_days(ops: &Operations, tasks: &[&str], days: i64) -> Result<TaskDays, Error> {
-    let read_at = crate::store::database_now(&ops.pool).await?;
-    let first = last_days(ops.registry.zone.date(read_at), days).next().unwrap_or(Date::MIN);
+    let now = crate::store::database_now(&ops.pool).await?;
+    let first = last_days(ops.registry.zone.date(now), days).next().unwrap_or(Date::MIN);
     let days_fut = async {
         let mut lookups = task_days::for_lookups(&ops.pool).await?;
         let days = task_days::task_days(&mut lookups, tasks, first).await?;
@@ -200,7 +199,7 @@ pub(crate) async fn task_days(ops: &Operations, tasks: &[&str], days: i64) -> Re
         Ok::<_, Error>(failures)
     };
     let (days, failures) = tokio::try_join!(days_fut, failures_fut)?;
-    Ok(TaskDays { read_at, days: by_day(days), failures: by_day(failures) })
+    Ok(TaskDays { days: by_day(days), failures: by_day(failures) })
 }
 
 /// Reads how these tasks stand now, over the last `days` days.

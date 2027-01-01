@@ -6,6 +6,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
+use super::calendar::texts;
 use crate::fake_provider::{SESSION, setup, sign_in, start_with};
 use crate::support::console::{Console, open, set_cookies};
 use crate::support::{Database, Ended, ended_yesterday};
@@ -390,6 +391,17 @@ async fn seed_failed_scheduled_run_today(database: &Database) -> Uuid {
     failed_chain_id
 }
 
+/// Only who may turn a date off has the way to the calendar's checkboxes, and the boxes once they are asked for.
+async fn assert_calendar_ticks_by_role(viewer: &Console, op: &Console, day: &str) {
+    let picking = format!("{day}&pick=1");
+    let boxes = async |person: &Console| person.page(&picking).await.attribute("td.tick input", "name").is_some();
+    assert!(op.page(day).await.text("pick").is_some() && boxes(op).await, "an operator turns dates off");
+    for path in [day, &picking] {
+        assert!(!viewer.page(path).await.html.html().contains("Turn off"), "a viewer does not: {path}");
+    }
+    assert!(!boxes(viewer).await);
+}
+
 /// The overview still says to a viewer why a run failed, and that they cannot retry it.
 async fn assert_overview_by_role(viewer: &Console, op: &Console, failed_run: Uuid) {
     let path = format!("/?ask={failed_run}");
@@ -397,7 +409,9 @@ async fn assert_overview_by_role(viewer: &Console, op: &Console, failed_run: Uui
     let page = viewer.page(&path).await;
     assert_no_unauthorized_controls(&path, &page.html);
     let asked = page.text("ask").unwrap();
-    assert!(asked.contains("Why it failed") && asked.contains("You cannot retry it"), "{asked}");
+    assert!(asked.contains("You cannot retry it"), "{asked}");
+    let row = texts(&page, "tr.open [data-test=why]");
+    assert!(!row.is_empty() && !row[0].is_empty(), "the row says why it failed: {row:?}");
     let overview = op.page(&path).await;
     for control in ["retry", "confirm", "ask-mark", "resume"] {
         assert!(overview.text(control).is_some(), "operator must see {control} on the overview");
@@ -496,12 +510,7 @@ async fn viewer_ui_hides_all_unauthorized_controls_and_operator_keeps_them() {
         assert_eq!(role.value().attr("title"), Some("views everything"));
     }
 
-    // Calendar board for viewer has zero checkboxes and no Turn off button.
-    let cal = viewer.page(&calendar_day).await;
-    let checkbox_sel = scraper::Selector::parse("input[type=\"checkbox\"]").unwrap();
-    assert!(cal.html.select(&checkbox_sel).next().is_none(), "viewer must not see calendar checkboxes");
-    assert!(!cal.html.html().contains("Turn off"), "viewer must not see Turn off button");
-
+    assert_calendar_ticks_by_role(&viewer, &op, &calendar_day).await;
     assert_overview_by_role(&viewer, &op, failed_run).await;
 
     // Operator: sidebar shows operator role badge and normal controls are present.
@@ -518,7 +527,6 @@ async fn viewer_ui_hides_all_unauthorized_controls_and_operator_keeps_them() {
 
     let op_cal = op.page(&calendar_day).await;
     let retry_sel = scraper::Selector::parse("[data-test=\"retry\"]").unwrap();
-    assert!(op_cal.html.select(&checkbox_sel).next().is_some(), "operator must see calendar checkboxes");
     assert!(op_cal.html.select(&retry_sel).next().is_some(), "operator must see calendar board retry button");
 
     let op_cal_sched = op.page(&calendar_failed_sched).await;

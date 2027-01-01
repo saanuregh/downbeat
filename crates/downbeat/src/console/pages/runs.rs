@@ -79,6 +79,16 @@ pub(super) fn ended_between(path: &str, zone: &IanaZone, from: Timestamp, to: Op
 /// of each it is the long list, of one line a run. `empty` is the text shown when there are none.
 pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, empty: &str) -> Html {
     let now = Timestamp::now();
+    // On a task's page the newest few stand in a narrower column: why they ended so only when one says it, and
+    // the run's id, which says the least, last.
+    let show_reason = show_task || runs.iter().any(|run| !reason(run).is_empty());
+    let run_link = |run: &RunView| {
+        html! {
+            td.mono {
+                a href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-link" { (reasons::short(run.run_id)) }
+            }
+        }
+    };
     data_table(
         "runs-table",
         runs.len(),
@@ -86,23 +96,22 @@ pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, emp
         html! {
             thead {
                 tr {
-                    th { "Run" }
+                    @if show_task { th { "Run" } }
                     th { "Status" }
                     @if show_task { th { "Task" } }
                     th.wide[show_task] { "For date" }
                     th.wide[show_task] { "Started by" }
                     th { "Created" }
                     th { "Took" }
-                    th { "Reason" }
+                    @if show_reason { th { "Reason" } }
+                    @if !show_task { th { "Run" } }
                 }
             }
             tbody {
                 @for run in runs {
                     @let reason = reason(run);
                     tr data-test="run-row" {
-                        td.mono {
-                            a href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-link" { (reasons::short(run.run_id)) }
-                        }
+                        @if show_task { (run_link(run)) }
                         td { (status_badge(run.status, None)) }
                         @if show_task {
                             td.name {
@@ -115,7 +124,8 @@ pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, emp
                         td.wide[show_task] data-test="started-by" { (run.actor.as_deref().unwrap_or(run.started_by.as_str())) }
                         td.nowrap title=(clock.full(run.created_at)) { (clock.short(run.created_at, now)) }
                         td.nowrap { (took(run.started_at, run.finished_at, now)) }
-                        td.rest[show_task].text[!show_task] title=[show_task.then_some(&reason)] { (reason) }
+                        @if show_reason { td.rest[show_task].text[!show_task] title=[show_task.then_some(&reason)] { (reason) } }
+                        @if !show_task { (run_link(run)) }
                     }
                 }
             }

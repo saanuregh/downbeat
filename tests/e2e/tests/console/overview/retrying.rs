@@ -12,8 +12,8 @@ async fn retry_asks_in_the_row_and_changes_nothing() {
     assert_eq!(ask, format!("/?ask={run}"));
 
     let open = seen.console.page(&ask).await;
-    let asked = open.text("ask").unwrap();
-    assert!(asked.contains("the feed said no") || asked.contains("The feed said no."), "{asked}");
+    assert_eq!(rows(&open)[0][1], "The feed said no. 1 task waits for it.");
+    assert!(open.text("error").is_none(), "the row above says why");
     assert!(open.text("effects").unwrap().starts_with("Run dated_target again"), "{:?}", open.text("effects"));
     assert_eq!(open.text("confirm").as_deref(), Some("Retry today"), "it says which day");
     let also = open.text("also").unwrap();
@@ -41,6 +41,32 @@ async fn retry_asks_in_the_row_and_changes_nothing() {
 
     let gone = seen.console.page(&format!("/?ask={}", Uuid::new_v4())).await;
     assert!(gone.text("ask").is_none() && !rows(&gone).is_empty(), "the list without an open row");
+}
+
+#[tokio::test]
+async fn the_open_row_shows_what_the_run_wrote_when_that_says_more() {
+    let seen = Seen::fresh().await;
+    let (run, _) = seen.ran(Past::new("dated_target", "failed", 0, 9)).await;
+    let error = async |chain: &[&str]| {
+        sqlx::query("UPDATE downbeat.run SET error_chain = $2 WHERE run_id = $1")
+            .bind(run)
+            .bind(chain)
+            .execute(&seen.database.pool)
+            .await
+            .unwrap();
+        seen.console.page(&format!("/?ask={run}")).await.text("error")
+    };
+    assert_eq!(error(&["the feed said no"]).await, None, "the reason again");
+    let more = error(&["the feed said no", "connection refused"]).await;
+    assert_eq!(more.as_deref(), Some("the feed said no\nconnection refused"));
+
+    // The row of a task whose schedule cannot start it says that, and not why its last run failed.
+    let (blocked, _) = seen.ran(Past::new("dated", "failed", 0, 9)).await;
+    seen.blocked("dated").await;
+    let open = seen.console.page(&format!("/?ask={blocked}")).await;
+    let row = super::super::calendar::texts(&open, "tr.open [data-test=why]");
+    assert!(row[0].starts_with("Its schedule cannot start it: "), "{row:?}");
+    assert_eq!(open.text("error").as_deref(), Some("Failed: the feed said no."));
 }
 
 #[tokio::test]

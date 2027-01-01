@@ -1,8 +1,8 @@
 //! What runs on a date, and what ran. The board ([`board`]) has a row for each schedule under its
 //! pipeline: its times, what they became, the tasks that start after it, and why it is off;
 //! `?find=`, `?kind=`, `?show=` and `?fold=` narrow it, and go along from day to day. `?schedule=` lists one
-//! schedule's occurrences one by one, a page at a time. Turning a date off for the ticked schedules,
-//! and back on, is in [`overrides`], and retrying a run that left its work not done
+//! schedule's occurrences one by one, a page at a time. Turning a date off for the ticked schedules, which have
+//! their boxes with `?pick=1`, and back on, is in [`overrides`], and retrying a run that left its work not done
 //! in [`retry`].
 
 mod board;
@@ -48,6 +48,8 @@ const FIND_FIELD: &str = "find";
 const KIND_FIELD: &str = "kind";
 const SHOW_FIELD: &str = "show";
 const FOLD_FIELD: &str = "fold";
+/// The field with which the rows have boxes, to turn the date off for those ticked.
+const PICK_FIELD: &str = "pick";
 /// The field naming the schedule whose row was acted on, which the board then keeps in view.
 const ROW_FIELD: &str = "row";
 
@@ -93,7 +95,7 @@ impl Show {
         match self {
             Show::All => "any",
             Show::Failed => "failed",
-            Show::NoRecord => "no record",
+            Show::NoRecord => "had no run",
             Show::Off => "off",
         }
     }
@@ -118,6 +120,8 @@ struct View {
     kind: Option<TaskKind>,
     show: Show,
     folded: bool,
+    /// Whether the reader chooses schedules to turn off.
+    picks: bool,
     /// The schedule just acted on: on the board whatever the filters say, with what starts after it open. No link
     /// or form of the page carries it on.
     row: Option<String>,
@@ -131,6 +135,7 @@ impl View {
             kind: kind_asked(fields.get(KIND_FIELD)).unwrap_or_default(),
             show: Show::asked(fields.get(SHOW_FIELD)).unwrap_or_default(),
             folded: fields.get(FOLD_FIELD).is_some(),
+            picks: fields.get(PICK_FIELD).is_some(),
             row: fields.get(ROW_FIELD).map(str::to_owned),
         }
     }
@@ -146,7 +151,8 @@ impl View {
         let kind = self.kind.map(|kind| (KIND_FIELD, kind.word()));
         let show = (self.show != Show::All).then_some((SHOW_FIELD, self.show.word()));
         let fold = self.folded.then_some((FOLD_FIELD, "1"));
-        [find, kind, show, fold].into_iter().flatten()
+        let pick = self.picks.then_some((PICK_FIELD, "1"));
+        [find, kind, show, fold, pick].into_iter().flatten()
     }
 
     /// The board of `date` seen this way; of today, whichever day that is, without one.
@@ -178,6 +184,7 @@ struct CalendarQuery {
     kind: Option<String>,
     show: Option<String>,
     fold: Option<String>,
+    pick: Option<String>,
     row: Option<String>,
 }
 
@@ -202,6 +209,7 @@ async fn calendar(ctx: PageCtx, query: Result<Query<CalendarQuery>, QueryRejecti
         kind: kind_asked(query.kind.as_deref()).map_err(|error| page.err(error))?,
         show: Show::asked(query.show.as_deref()).map_err(|error| page.err(error))?,
         folded: query.fold.is_some(),
+        picks: query.pick.is_some(),
         row: query.row,
     };
     if let Some(schedule) = query.schedule.as_deref().filter(|schedule| !schedule.is_empty()) {
@@ -311,7 +319,7 @@ fn entry_row(
                         @if let Some(why) = why(run) { " " span.muted { (why) } }
                     }
                     None if entry.at > now => { span.muted { "to come" } }
-                    None => { span.muted { "no record" } }
+                    None => { span.muted { "had no run" } }
                 }
             }
             td { @if let Some(run) = not_done { div.actions { (retry(run.run_id)) } } }
