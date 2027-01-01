@@ -15,6 +15,9 @@ use crate::registry::FollowOn;
 use crate::rpc::types::{RunStatus, ScheduleDayState};
 use crate::store::chains::RunBeside;
 
+/// What is counted of a pipeline's schedules, and of the tasks that start after one, beside what failed.
+const COUNTED: [RunStatus; 4] = [RunStatus::Running, RunStatus::Queued, RunStatus::Expired, RunStatus::Cancelled];
+
 /// A pipeline's schedules: those that run or a person turned off as rows, then those a rule turns off,
 /// folded, because on a weekend or holiday they would bury the day.
 pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &Ticked<'_>, view: &View) -> Html {
@@ -39,10 +42,11 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
                     (off_table(&off))
                 }
             } @else {
-                @if rows.iter().any(|line| day.can_turn_off(line)) {
+                @if rows.iter().any(|line| day.has_box(line)) {
                     input.tick type="checkbox" hidden data-ticks aria-label=(format!("Tick every schedule of {pipeline}"));
                 }
-                details open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
+                // Who turned it off has the room that its counts need.
+                details.single[total == 1 && rows.iter().all(|line| line.turned_off.is_none())] open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
                     summary {
                         span.name {
                             b { (pipeline) }
@@ -112,7 +116,7 @@ fn pipeline_now(rows: &[&Line<'_>], day: Day<'_>) -> Html {
     if failed > 0 {
         parts.push(status_badge(RunStatus::Failed, Some(failed)));
     }
-    for status in [RunStatus::Running, RunStatus::Queued, RunStatus::Expired, RunStatus::Cancelled] {
+    for status in COUNTED {
         let count = rows.iter().filter(|line| line.has(status)).count();
         if count > 0 {
             parts.push(status_badge(status, Some(count)));
@@ -138,7 +142,7 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
         tbody {
             tr id=(row_id(line.schedule)) data-test="entry" {
                 td.tick {
-                    @if day.can_turn_off(line) {
+                    @if day.has_box(line) {
                         input type="checkbox" form=(FORM) name=(SCHEDULE_FIELD) value=(line.schedule)
                             checked[ticked.schedules.contains(&line.schedule)] aria-label=(format!("Tick {}", line.schedule));
                     }
@@ -153,6 +157,10 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
                                     "starts " (line.follow_ons.len())
                                     @if line.follow_ons_failed() > 0 {
                                         " · " span.bad { (line.follow_ons_failed()) " failed" }
+                                    }
+                                    @for status in COUNTED {
+                                        @let count = line.follow_ons_in(status);
+                                        @if count > 0 { " · " (count) " " (status.as_str()) }
                                     }
                                 }
                             }
@@ -215,11 +223,11 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             }
         }
         if *no_run > 0 {
-            parts.push(html! { span.muted { @if *occurrences > 1 { (no_run) " " } "no record" } });
+            parts.push(html! { span.muted.nowrap { @if *occurrences > 1 { (no_run) " " } "had no run" } });
         }
         if *upcoming > 0 && day.date == day.today {
             parts.push(html! {
-                span.muted {
+                span.muted.nowrap {
                     @if *occurrences == 1 { "in " (duration((*first - day.now).as_secs())) } @else { (upcoming) " to come" }
                 }
             });
@@ -240,8 +248,8 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
                 button form=(FORM) formaction=(format!("/calendar/overrides/{}/remove", turned_off.override_id))
                     data-test="remove-override" aria-label=(format!("Turn back on {}…", line.schedule)) { "Turn back on…" }
             }
-        } @else if day.can_retry_main(line) && let Some(failed) = latest(&line.day) {
-            (retry_button(failed.run_id, line.schedule, line.schedule))
+        } @else if day.can_retry_main(line) && let Some(run) = latest(&line.day) {
+            (retry_button(run.run_id, line.schedule, line.schedule))
         }
     }
 }
@@ -279,8 +287,8 @@ fn follow_on_row(schedule: &str, follow_on: &FollowOn<'_>, run: Option<&RunBesid
                             None => { span.muted { "not started" } }
                         }
                     }
-                    @if day.can_retry_follow_on(follow_on, run) && let Some(failed) = run {
-                        (retry_button(failed.run_id, schedule, follow_on.task))
+                    @if day.can_retry_follow_on(follow_on, run) && let Some(run) = run {
+                        (retry_button(run.run_id, schedule, follow_on.task))
                     }
                 }
             }

@@ -54,18 +54,28 @@
     });
   }
 
+  // What the reader ticked and unfolded in `root`, each by its id.
+  function choices(root) {
+    const boxes = [...root.querySelectorAll("input[type=checkbox][id]")].map((box) => [box.id, box, "checked"]);
+    const folds = [...root.querySelectorAll("details > summary[id]")].map((head) => [head.id, head.parentElement, "open"]);
+    return [...boxes, ...folds];
+  }
+
   // Puts `next` in the place of `section`, leaving the reader where they are: the focus, without
-  // scrolling to it, and how far each box inside is scrolled.
+  // scrolling to it, how far each box inside is scrolled, and what is ticked and unfolded.
   function swap(section, next) {
     const active = document.activeElement;
     const focusedId = active && section.contains(active) ? active.id : "";
     const scrolled = new Map(scrollers(section).map(([key, box]) => [key, [box.scrollLeft, box.scrollTop]]));
+    const chosen = new Map(choices(section).map(([id, element, what]) => [id, element[what]]));
+    for (const [id, element, what] of choices(next)) if (chosen.has(id)) element[what] = chosen.get(id);
     section.replaceWith(next);
     if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
     for (const [key, box] of scrollers(next)) {
       const at = scrolled.get(key);
       if (at) [box.scrollLeft, box.scrollTop] = at;
     }
+    document.dispatchEvent(new Event("downbeat:swapped"));
   }
 
   // Asks for the page again and swaps in the section's new copy; what to say of it.

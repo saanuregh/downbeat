@@ -4,7 +4,7 @@
 
 use axum::http::StatusCode;
 use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use maud::{DOCTYPE, Html, ToHtml, html};
 use url::form_urlencoded;
 
@@ -243,9 +243,18 @@ impl<'a> Clock<'a> {
         Clock { zone }
     }
 
+    pub(crate) fn zone(self) -> &'a IanaZone {
+        self.zone
+    }
+
     /// The date `at` falls on in the zone.
     pub(crate) fn date(self, at: Timestamp) -> Date {
         self.zone.date(at)
+    }
+
+    /// `at` as the zone's clocks show it.
+    pub(crate) fn local(self, at: Timestamp) -> DateTime {
+        self.zone.local(at)
     }
 
     /// Date and time to the second, such as "2026-12-04 10:01:05".
@@ -274,6 +283,15 @@ impl<'a> Clock<'a> {
     }
 }
 
+/// A day by its name: "Today", "Wed 30" within two weeks either way, else "2026-11-20".
+pub(crate) fn day_name(date: Date, today: Date) -> String {
+    match (date - today).get_days().abs() {
+        0 => "Today".to_owned(),
+        1..=14 => date.strftime("%a %-d").to_string(),
+        _ => date.to_string(),
+    }
+}
+
 /// A length of time as people read it: "45s", "6m 12s", "2h 5m", "3d 4h".
 pub(crate) fn duration(seconds: i64) -> String {
     let seconds = seconds.max(0);
@@ -284,6 +302,13 @@ pub(crate) fn duration(seconds: i64) -> String {
         (0, _, _) => format!("{hours}h {minutes}m"),
         _ => format!("{days}d {hours}h"),
     }
+}
+
+/// A length of time that a page counted or averaged, as people read it: "27m", "8m 40s".
+pub(crate) fn about(seconds: f64) -> String {
+    #[expect(clippy::cast_possible_truncation, reason = "a run's length in seconds fits an i64")]
+    let whole = duration(seconds.round() as i64);
+    whole.strip_suffix(" 0s").map_or_else(|| whole.clone(), str::to_owned)
 }
 
 /// How long a run took, or has taken so far while it runs; "–" before it starts.
@@ -323,12 +348,21 @@ mod tests {
     }
 
     #[test]
+    fn a_day_far_from_today_is_a_whole_date() {
+        let day = |day| jiff::civil::date(2026, 12, day);
+        assert_eq!(day_name(day(31), day(31)), "Today");
+        assert_eq!([day_name(day(17), day(31)), day_name(day(31), day(17))], ["Thu 17", "Thu 31"]);
+        assert_eq!(day_name(day(16), day(31)), "2026-12-16");
+    }
+
+    #[test]
     fn durations_read_as_people_say_them() {
         assert_eq!(duration(45), "45s");
         assert_eq!(duration(372), "6m 12s");
         assert_eq!(duration(7500), "2h 5m");
         assert_eq!(duration(3 * 86_400 + 4 * 3600 + 5), "3d 4h");
         assert_eq!(duration(-3), "0s");
+        assert_eq!([about(1620.2), about(519.6), about(0.2), about(7200.0)], ["27m", "8m 40s", "0s", "2h 0m"]);
     }
 
     #[test]

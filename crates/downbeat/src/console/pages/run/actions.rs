@@ -11,12 +11,12 @@ use uuid::Uuid;
 
 use crate::access::Action as AccessAction;
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act, confirmed};
+use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act, confirmed, goes_back};
 use crate::console::pages::run_facts;
 use crate::console::session::random_token;
-use crate::console::{Console, Page, PageCtx, PageResult, Section};
+use crate::console::{Console, Page, PageCtx, PageError, PageResult, Section};
 use crate::operations::start::start;
-use crate::operations::{Error, runs};
+use crate::operations::{Error, Permit, runs};
 use crate::rpc::types::StartRequest;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -88,7 +88,7 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
     let run: Uuid = page.parse_path(&raw)?;
     let back = format!("/runs/{run}");
     let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
-    let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
+    let title = retry_title(run);
     let action = retry_action(&title, &facts);
     let stay = back.clone();
     let done = move |done: crate::rpc::types::Done| done.run_id.map_or(stay, |new| format!("/runs/{new}"));
@@ -128,6 +128,35 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     let done = |started: crate::rpc::types::Started| format!("/runs/{}", started.run_id());
     let restart = move |mode| async move { start(ops, permit, mode, &task, &request, idempotency_key).await };
     Ok(act(&page, &action, &back, &fields, restart, done).await)
+}
+
+/// The title of a retry, and what it is of, for a page that comes back when it is refused: a run that is gone is
+/// refused as the retry refuses it.
+pub(in crate::console::pages) async fn retry_of(
+    page: &Page,
+    permit: &Permit,
+    run: Uuid,
+    fields: &Fields,
+) -> Result<(String, Vec<String>), PageError> {
+    let ops = page.ops();
+    let facts = if confirmed(fields) && !goes_back(fields) {
+        Vec::new()
+    } else {
+        match runs::run(ops, run).await {
+            Ok(view) => {
+                let allowed = permit.allowed_on_task(ops.registry(), AccessAction::Retry, &view.task);
+                allowed.map_err(|error| page.err(error))?;
+                run_facts(&view)
+            }
+            Err(Error::NotFound(_)) => Vec::new(),
+            Err(error) => return Err(page.err(error)),
+        }
+    };
+    Ok((retry_title(run), facts))
+}
+
+fn retry_title(run: Uuid) -> String {
+    format!("Retry run {} in its chain?", crate::reasons::short(run))
 }
 
 /// What retrying a run asks, wherever it is asked.

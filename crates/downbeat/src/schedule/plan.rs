@@ -134,11 +134,15 @@ pub(crate) fn ask_date(
     if let Some(reason) = own_rules_off(schedule, date)? {
         return Ok(Err(reason));
     }
-    let for_date = match schedule.date_picker {
-        Some(picker) => picker.pick(date, |d| task.has_date(d, Some(&schedule.input)))?,
-        None => date,
-    };
-    Ok(Ok(for_date))
+    date_worked_for(schedule, task, date).map(Ok)
+}
+
+/// The date the run of an occurrence on `date` is for, by the schedule's own choice of it.
+pub(crate) fn date_worked_for(schedule: &CompiledSchedule, task: &RegisteredTask, date: Date) -> Result<Date, String> {
+    match schedule.date_picker {
+        Some(picker) => picker.pick(date, |d| task.has_date(d, Some(&schedule.input))),
+        None => Ok(date),
+    }
 }
 
 /// How far ahead a walk for a schedule's next runs looks.
@@ -170,7 +174,7 @@ struct ForwardWalk<'a> {
     days_left: usize,
     /// `next_after` unconditionally checks two local dates past the first active date (the
     /// lookahead contract for rules that fail on upcoming dates). `next_runs` and
-    /// `occurrences_between` only load subsequent dates whose local midnight is at or before the
+    /// `runs_between` only load subsequent dates whose local midnight is at or before the
     /// earliest active occurrence, avoiding needless rule calls past calendar boundaries.
     look_ahead_two_days: bool,
     active: Vec<ActiveDay>,
@@ -262,14 +266,15 @@ impl<'a> ForwardWalk<'a> {
     }
 }
 
-/// Every occurrence after `after` and at or before `until`, in chronological `Timestamp` order.
-pub(crate) fn occurrences_between(
+/// Every occurrence after `after` and at or before `until` with the date its run is for, in chronological
+/// `Timestamp` order.
+pub(crate) fn runs_between(
     registry: &Registry,
     schedule: &CompiledSchedule,
     overrides: &[ScheduleOverride],
     after: Timestamp,
     until: Timestamp,
-) -> Result<Vec<Occurrence>, String> {
+) -> Result<Vec<NextRun>, String> {
     if until <= after || registry.task_of(schedule)?.off().is_some() {
         return Ok(Vec::new());
     }
@@ -278,10 +283,22 @@ pub(crate) fn occurrences_between(
     let days = usize::try_from(first.until(last).map_or(0, |span| span.get_days().max(0)) + 1).unwrap_or(0);
     let mut walk = ForwardWalk::new(registry, schedule, overrides, after, Some(until), days, false);
     let mut found = Vec::new();
-    while let Some((occurrence, _)) = walk.next_run()? {
-        found.push(occurrence);
+    while let Some(run) = walk.next_run()? {
+        found.push(run);
     }
     Ok(found)
+}
+
+/// As [`runs_between`], without the dates.
+pub(crate) fn occurrences_between(
+    registry: &Registry,
+    schedule: &CompiledSchedule,
+    overrides: &[ScheduleOverride],
+    after: Timestamp,
+    until: Timestamp,
+) -> Result<Vec<Occurrence>, String> {
+    let runs = runs_between(registry, schedule, overrides, after, until)?;
+    Ok(runs.into_iter().map(|(occurrence, _)| occurrence).collect())
 }
 
 /// The first runnable occurrence after `after`, looking ahead at most a year and a few days.

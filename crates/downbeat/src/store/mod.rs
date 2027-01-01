@@ -171,6 +171,8 @@ pub(crate) mod run_lists;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod sweeps;
+#[cfg(feature = "console")]
+pub(crate) mod task_days;
 pub(crate) mod unknown_names;
 pub(crate) mod workers;
 

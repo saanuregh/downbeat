@@ -39,7 +39,7 @@ async fn the_tasks_page_shows_only_the_kind_asked_for() {
     assert_eq!(kinds, all.texts("task-name").len(), "each task is of one kind");
     assert!(next_of("starts_by_midnight").ends_with(" every 10m"), "{}", next_of("starts_by_midnight"));
     assert_eq!((next_of("shout"), next_of("echo")), ("after a task".to_owned(), "on demand".to_owned()));
-    assert_eq!(next_of("switched_off"), "Never: off");
+    assert_eq!(next_of("switched_off"), "–", "its state says that it is off");
 
     let both = console.page("/tasks?find=weekdays&kind=set_times").await;
     assert_eq!(both.texts("task-name"), ["dated"], "found by the rule for its dates, and of the kind");
@@ -156,8 +156,13 @@ async fn a_time_that_left_no_record_is_found() {
     let missing = console.page(&format!("/calendar?date={date}&show=no_record")).await;
     let found = missing.texts("schedule");
     assert!(found.contains(&"report".to_owned()) && !found.contains(&"dated".to_owned()), "{found:?}");
-    assert_eq!(tally(&missing)[1], format!("{} no record", found.len()));
+    assert_eq!(tally(&missing)[1], format!("{} had times with no run", found.len()));
+    assert!(
+        missing.texts("counts").iter().all(|counts| counts.contains("had no run")),
+        "{:?}",
+        missing.texts("counts")
+    );
     let ahead = console.page(&format!("{DAY}&show=no_record")).await;
     assert_eq!(ahead.text("entries").as_deref(), Some("No schedule matches."));
-    assert_eq!(tally(&ahead)[1], "0 no record", "a zero is still said");
+    assert!(tally(&ahead).iter().all(|count| !count.contains("no run")), "{:?}", tally(&ahead));
 }

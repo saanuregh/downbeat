@@ -1,6 +1,8 @@
 //! Runs: the one list of runs and a single run, and acting on a run: cancel, retry this step, mark
 //! as succeeded, check now.
 
+#[cfg(feature = "console")]
+use crate::rpc::types::SkippedBecause;
 use crate::rpc::types::{Done, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
 use jiff::Timestamp;
 use serde_json::json;
@@ -236,6 +238,12 @@ pub(crate) async fn cancel_run(ops: &Operations, by: &Permit, mode: Mode, id: Uu
         }
         Cancelled::Gone => unreachable!("returned before auditing"),
     }
+}
+
+/// Whether the console offers to retry a run that ended so: it left its work not done, and no person chose that.
+#[cfg(feature = "console")]
+pub(crate) fn may_retry(status: RunStatus, skipped_because: Option<SkippedBecause>) -> bool {
+    status != RunStatus::Cancelled && crate::backfill::leaves_not_done(status, skipped_because)
 }
 
 /// Runs a finished run's task again with the same input, in the same chain, which then continues.

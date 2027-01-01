@@ -166,6 +166,9 @@ pub struct RunSummary {
     pub run_id: Uuid,
     /// Where the run is.
     pub status: RunStatus,
+    /// Why it was skipped, for a run that was; null for any other, and for a start that made no run and joined
+    /// none that was. Absent from servers before it was added, which read as null.
+    pub skipped_because: Option<SkippedBecause>,
     /// What is happening or happened, and why, in one sentence.
     pub reason: String,
     /// When it finished; for an unfinished run, when it was created; for a scheduled start that

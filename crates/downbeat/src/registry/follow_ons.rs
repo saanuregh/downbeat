@@ -50,6 +50,33 @@ impl Registry {
         walk(self, task, dry_run, 1, &mut found);
         found
     }
+
+    /// Every task a run of `task` may come after, through links, and `task` itself.
+    #[cfg(feature = "console")]
+    pub(crate) fn led_to_by(&self, task: &'static str) -> Vec<&'static str> {
+        let mut found = vec![task];
+        let mut next = 0;
+        while let Some(name) = found.get(next).copied() {
+            next += 1;
+            for parent in self.task(name).into_iter().flat_map(super::RegisteredTask::parents) {
+                if !found.contains(&parent) {
+                    found.push(parent);
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether a success for a later date settles an earlier one that is not done: the task only ever works for
+    /// its latest date, or no task of its chains, before or after it, takes the date.
+    #[cfg(feature = "console")]
+    pub(crate) fn only_the_newest_date_matters(&self, task: &'static str) -> bool {
+        let latest_only = |name: &str| self.task(name).is_some_and(|task| task.spec.latest_date_only);
+        // One that only works for its latest date has nothing to do for an earlier one, whatever leads to it.
+        let works_for_each =
+            |name: &&'static str| !latest_only(name) && self.task(name).is_some_and(|task| task.spec.reads_date);
+        latest_only(task) || !self.led_to_by(task).iter().chain(&self.reachable_from(task)).any(works_for_each)
+    }
 }
 
 #[cfg(test)]
@@ -78,5 +105,31 @@ mod tests {
             registry.follow_ons("first").iter().map(|found| (found.task, found.depth, found.parent)).collect();
         assert_eq!(listed, [("left", 1, "first"), ("both", 2, "left"), ("last", 3, "both"), ("right", 1, "first")]);
         assert!(registry.follow_ons("last").is_empty());
+    }
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn a_date_taken_anywhere_in_a_chain_makes_every_date_of_it_matter() {
+        let definition = Definition::new("UTC").pipeline("p", |p| {
+            p.task(first);
+            p.task(left).after(first);
+            p.task(last).after(left);
+            p.task(right);
+        });
+        let mut registry = Registry::build(definition).unwrap();
+        assert!(["first", "left", "last", "right"].iter().all(|task| registry.only_the_newest_date_matters(task)));
+        for taker in ["first", "left", "last"] {
+            registry.tasks.get_mut(taker).unwrap().spec.reads_date = true;
+            for task in ["first", "left", "last"] {
+                assert!(!registry.only_the_newest_date_matters(task), "{taker} takes the date, {task} is in its chain");
+            }
+            assert!(registry.only_the_newest_date_matters("right"), "in no chain with it");
+            registry.tasks.get_mut(taker).unwrap().spec.reads_date = false;
+        }
+        registry.tasks.get_mut("last").unwrap().spec.reads_date = true;
+        registry.tasks.get_mut("last").unwrap().spec.latest_date_only = true;
+        for task in ["first", "last"] {
+            assert!(registry.only_the_newest_date_matters(task), "{task}: `last` skips an older date anyway");
+        }
     }
 }

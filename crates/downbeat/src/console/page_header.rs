@@ -12,6 +12,8 @@ use super::components::breakable;
 #[derive(Default)]
 pub(crate) struct Header {
     title: String,
+    /// The tone of a title that is an answer, and what is said beside it.
+    verdict: Option<(&'static str, Option<String>)>,
     about: Option<String>,
     facts: Vec<Html>,
     states: Vec<Html>,
@@ -24,6 +26,12 @@ pub(crate) struct Header {
 impl Header {
     pub(crate) fn new(title: impl Into<String>) -> Header {
         Header { title: title.into(), ..Header::default() }
+    }
+
+    /// A title that says how things are, such as "5 of 134 tasks are not done". `tone` colours its mark, as a
+    /// badge's does, and `said` stands beside it.
+    pub(crate) fn verdict(title: impl Into<String>, tone: &'static str, said: Option<String>) -> Header {
+        Header { verdict: Some((tone, said)), ..Header::new(title) }
     }
 
     /// What the thing is, in its author's words.
@@ -50,6 +58,11 @@ impl Header {
         self
     }
 
+    /// Whether anything is said of its state yet.
+    pub(crate) fn has_state(&self) -> bool {
+        !self.states.is_empty()
+    }
+
     /// One more count, such as "2 succeeded"; the counts share a line.
     pub(crate) fn count(mut self, badge: impl ToHtml) -> Header {
         self.counts.push(badge.to_html());
@@ -70,10 +83,17 @@ impl Header {
 
 impl ToHtml for Header {
     fn append_html_to(&self, output: &mut Output) {
-        let Header { title, about, facts, states, counts, actions, over_filters } = self;
+        let Header { title, verdict, about, facts, states, counts, actions, over_filters } = self;
         output.push(html! {
             header.head.over-filters[*over_filters] {
-                h1 data-test="heading" { (breakable(title)) }
+                @match verdict {
+                    Some((tone, said)) => {
+                        h1 class=(format!("verdict {tone}")) data-test="heading" {
+                            (title) @if let Some(said) = said { " " span.said data-test="said" { (said) } }
+                        }
+                    }
+                    None => h1 data-test="heading" { (breakable(title)) },
+                }
                 @if let Some(about) = about { p.about data-test="description" { (about) } }
                 (facts_line(facts))
                 @if !states.is_empty() || !counts.is_empty() {

@@ -138,6 +138,15 @@ async fn without_a_session_a_live_refresh_sends_a_whole_page_redirect_to_sign_in
 }
 
 #[tokio::test]
+async fn the_search_needs_a_signed_in_person() {
+    let database = Database::fresh().await;
+    let (_provider, console) = setup(&database, BY_DOMAIN).await;
+    let answer = Console::new(&console.base).refresh("/search").await;
+    assert!(answer.headers().contains_key("x-downbeat-redirect"));
+    assert_eq!(answer.text().await.unwrap(), "", "it says nothing of the tasks");
+}
+
+#[tokio::test]
 async fn a_session_ends_when_idle_too_long_or_too_old() {
     let database = Database::fresh().await;
     let (provider, console) = setup(&database, BY_DOMAIN).await;

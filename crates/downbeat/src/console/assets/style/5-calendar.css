@@ -4,8 +4,8 @@
    are the same widths everywhere, so they line up from one pipeline to the next. */
 .board {
   --tick: 40px;
-  --when: 164px;
-  --now: 40%;
+  --when: 152px;
+  --now: 45%;
 
   overflow: clip;
 }
@@ -62,7 +62,7 @@
 
 .board-head .name {
   display: flex;
-  justify-content: space-between;
+  gap: var(--space-3);
 }
 
 .board-head a {
@@ -108,6 +108,11 @@
 
 .board .pipeline > details:not(.none) > summary .now {
   grid-column: 4;
+}
+
+/* What became of a single schedule, and of the tasks after it, is on its row. */
+.board .pipeline > details.single[open] > summary .now {
+  display: none;
 }
 
 .board summary {
@@ -243,12 +248,18 @@
   display: none;
 }
 
+/* What the tasks after a schedule became goes under its name when there is no room beside it. */
+.board tr:not(.follow-on) td.name .cell {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
 /* What stands on one line is 8px apart, with the spaces between; two counts 12px, as in a header. */
 .board summary .badge {
   margin-right: var(--space-1);
 }
 
-.board .became > * + .muted {
+.board .became > * + :is(.muted, .badge, a:has(.badge)) {
   margin-left: var(--space-1);
 }
 
@@ -314,6 +325,25 @@
 .board tr:has(> .tick > input:checked) {
   background: var(--row-focus);
   box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* What became of a schedule of many times takes a second line here instead of being cut off. */
+@media (max-width: 1360px) {
+  .board {
+    --now: 40%;
+  }
+
+  .board td.now .became {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--space-2);
+    padding: 6px 0;
+    white-space: normal;
+  }
+
+  .board td.now .became > * {
+    margin: 0;
+  }
 }
 
 /* A turned-off row takes a second line here, as on a narrow screen, instead of losing its button. */
@@ -388,9 +418,8 @@
     padding: 0;
   }
 
-  /* Text takes more lines, so that the button stays on the status's and nothing said is cut off. */
   .board .rows td.now .became {
-    white-space: normal;
+    padding: 0;
   }
 
   /* A follow-on task's condition gives way to what it became. */

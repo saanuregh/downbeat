@@ -1,4 +1,4 @@
-/* What pages show: boxes, tables, statuses, facts, stats, detail pages, panels and messages. */
+/* What pages show: boxes, tables, statuses, facts, detail pages, panels and messages. */
 
 /* Program output and big inputs scroll inside a box of at most about 24 lines, instead of
    widening the page. */
@@ -13,11 +13,10 @@ pre {
   line-height: 20px;
 }
 
-/* The look of a card: tables, facts, side lists, stats, panels and the calendar's board. */
+/* The look of a card: tables, facts, side lists, panels and the calendar's board. */
 table,
 .facts,
 .lines,
-.stats,
 .panel,
 .board {
   background: var(--surface);
@@ -205,8 +204,6 @@ td .badge + .badge {
 .badge.skip,
 .badge.neutral { --tone: var(--skip); }
 .badge.neutral::before { height: 3px; border-radius: 1px; }
-/* A count of nothing. */
-.badge.zero { --tone: var(--line-strong); color: var(--muted); }
 
 /* A flag on a row, such as "paused", "off", "slow" or "overdue": quiet text in a thin outline. */
 .tag {
@@ -275,43 +272,6 @@ td .badge + .badge {
   text-decoration-color: currentColor;
 }
 
-/* The stat row: how much is running, queued, needs attention and is paused. */
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.stat {
-  padding: var(--space-4) var(--space-5);
-  min-width: 0;
-}
-
-.stat + .stat {
-  border-left: 1px solid var(--line);
-}
-
-.stat .k {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.stat .v {
-  margin-top: var(--space-1);
-  font-size: 24px;
-  line-height: 32px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.stat .v a.count {
-  color: var(--text);
-}
-
-.stat.alert .v a.count {
-  color: var(--bad-text);
-}
-
 /* A detail page: the main column, and its facts in a side column on wide screens. */
 .detail {
   display: grid;
@@ -320,7 +280,8 @@ td .badge + .badge {
   align-items: start;
 }
 
-.detail-main > :first-child {
+.detail-main > :first-child,
+.detail-side > h2:first-child {
   margin-top: 0;
 }
 
@@ -329,6 +290,14 @@ td .badge + .badge {
   line-height: 16px;
   color: var(--muted);
   margin: var(--space-5) 0 var(--space-2);
+}
+
+.detail-side .fold {
+  margin: var(--space-4) 0 0;
+}
+
+.detail-side .fold h2 {
+  margin-top: var(--space-3);
 }
 
 /* An empty list says so in a quiet line where the table would be. */
@@ -448,18 +417,6 @@ td .badge + .badge {
 }
 
 @media (max-width: 900px) {
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .stat:nth-child(3) {
-    border-left: 0;
-  }
-
-  .stat:nth-child(n + 3) {
-    border-top: 1px solid var(--line);
-  }
-
   /* A table scrolls sideways: short cells stay on one line, and text cells wrap at a readable
      width instead of growing each row tall. */
   .table-wrap td {
@@ -476,11 +433,7 @@ td .badge + .badge {
   }
 }
 
-/* So that the report's two tables line up. */
-th.report-task { width: 22%; }
-th.report-days { width: 32%; }
-
-/* The report's days, a mark each, oldest first, told apart by shape as badges are: a dot for a day that
+/* A backfill's days, a mark each, oldest first, told apart by shape as badges are: a dot for a day that
    went well, a square for failures, a ring for expiries and warnings, a small grey ring when every run was
    skipped, cancelled or quietly expired, and a bar for no runs. */
 .day-marks {
@@ -532,10 +485,5 @@ th.report-days { width: 32%; }
     --dot: 7px;
 
     gap: 2px;
-  }
-
-  .table-wrap td.name:has(+ td > .day-marks) {
-    min-width: 8.5rem;
-    white-space: normal;
   }
 }

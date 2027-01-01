@@ -16,9 +16,7 @@ use serde_json::Value;
 
 use crate::reasons;
 use crate::registry::Registry;
-use crate::rpc::types::BackfillState;
-#[cfg(any(doc, feature = "testing", feature = "console"))]
-use crate::rpc::types::{RunStatus, SkippedBecause};
+use crate::rpc::types::{BackfillState, RunStatus, SkippedBecause};
 
 /// The input every date's run of a backfill takes: its own, else the one its schedule supplies, else none.
 pub(crate) fn input_of(registry: &Registry, own: Option<&Value>, schedule: Option<&str>) -> Result<Value, String> {
@@ -35,7 +33,6 @@ pub(crate) fn input_of(registry: &Registry, own: Option<&Value>, schedule: Optio
 
 /// Whether a task whose latest run for a date ended so leaves the date not done.
 /// `store::backfill_results`' `not_done!` is the same rule in SQL; change them together.
-#[cfg(any(doc, feature = "testing", feature = "console"))]
 pub(crate) fn leaves_not_done(status: RunStatus, skipped_because: Option<SkippedBecause>) -> bool {
     match status {
         RunStatus::Failed | RunStatus::Expired | RunStatus::Cancelled => true,

@@ -1,5 +1,5 @@
 //! The frame around every console page: the document head, the sidebar with the search, the
-//! sections and the signed-in person, and the error and not-found pages.
+//! sections and the signed-in person, which a phone has behind a button, and the error and not-found pages.
 //!
 //! A live-section refresh (`X-Downbeat-Partial: 1`) is answered with the page alone, without the
 //! frame: `live.js` picks its section's new copy out of it by `id` (see
@@ -45,33 +45,37 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                             span { "Search" }
                             kbd { "Ctrl K" }
                         }
-                        nav data-test="sections" aria-label="Sections" {
-                            (section_link(Section::Overview, current))
-                            @for (group, sections) in Section::GROUPS {
-                                div.group role="group" aria-label=(group) {
-                                    div.group-name aria-hidden="true" { (group) }
-                                    @for section in sections {
-                                        (section_link(*section, current))
+                        // Only a narrow screen has the button: a wide one always shows what it opens.
+                        button.menu type="button" popovertarget="menu" { "Menu" }
+                        div id="menu" popover {
+                            nav data-test="sections" aria-label="Sections" {
+                                (section_link(Section::Overview, current))
+                                @for (group, sections) in Section::GROUPS {
+                                    div.group role="group" aria-label=(group) {
+                                        div.group-name aria-hidden="true" { (group) }
+                                        @for section in sections {
+                                            (section_link(*section, current))
+                                        }
                                     }
                                 }
                             }
-                        }
-                        (ctx.refresh.control(&ctx.console.zone))
-                        div.me {
-                            span data-test="person" {
-                                (person.email.as_str())
-                                @if !matches!(*ctx.console.authority, Authority::Unrestricted) {
-                                    " · "
-                                    span data-test="role" title=(person.access().to_string()) { (role_label(person.access())) }
-                                }
-                                @if person.signed_in {
-                                    " · "
-                                    form.inline method="post" action="/auth/sign-out" {
-                                        (csrf_field(person))
-                                        button.link data-test="sign-out" { "Sign out" }
+                            (ctx.refresh.control(&ctx.console.zone))
+                            div.me {
+                                span data-test="person" {
+                                    (person.email.as_str())
+                                    @if !matches!(*ctx.console.authority, Authority::Unrestricted) {
+                                        " · "
+                                        span data-test="role" title=(person.access().to_string()) { (role_label(person.access())) }
                                     }
-                                } @else {
-                                    " · local mode"
+                                    @if person.signed_in {
+                                        " · "
+                                        form.inline method="post" action="/auth/sign-out" {
+                                            (csrf_field(person))
+                                            button.link data-test="sign-out" { "Sign out" }
+                                        }
+                                    } @else {
+                                        " · local mode"
+                                    }
                                 }
                             }
                         }

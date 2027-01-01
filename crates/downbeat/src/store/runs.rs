@@ -93,6 +93,7 @@ pub(crate) struct RunSummaryRow {
     pub(crate) run_id: Uuid,
     pub(crate) task_name: String,
     pub(crate) status: RunStatus,
+    pub(crate) skipped_because: Option<SkippedBecause>,
     pub(crate) schedule: Option<String>,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) due_at: Timestamp,
@@ -120,6 +121,8 @@ macro_rules! summary_columns {
             "task_name, ",
             $alias,
             "status, ",
+            $alias,
+            "skipped_because, ",
             $alias,
             "schedule, ",
             $alias,

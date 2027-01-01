@@ -1,4 +1,4 @@
-//! Retrying a failed run from the calendar, which comes back to where it was pressed: a row of the
+//! Retrying a run that left its work not done from the calendar, which comes back to where it was pressed: a row of the
 //! board, whose button joins the board's form as turning a date off does, or an occurrence of one
 //! schedule's list. Where to come back to is built from the fields, never taken as an address.
 
@@ -15,12 +15,12 @@ use super::overrides::board_again;
 use super::{DATE_FIELD, ROW_FIELD, SCHEDULE_FIELD, View, list_address, row_id, today};
 use crate::access::Action as AccessAction;
 use crate::console::components::{CURSOR, csrf_field, path_segment, with_query};
-use crate::console::forms::action::{act, act_or_form, confirmed, goes_back};
+use crate::console::forms::action::{act, act_or_form};
 use crate::console::forms::{Fields, parse_date};
-use crate::console::pages::run::actions::retry_action;
-use crate::console::pages::run_facts;
+use crate::console::pages::run::actions::{retry_action, retry_of};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::{Error, runs};
+use crate::operations::runs;
+use crate::rpc::types::{RunStatus, RunSummary};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     router.route("/calendar/runs/{id}/retry", post(retry))
@@ -31,22 +31,7 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
     let (ops, permit) = (page.ops(), page.session().permit());
     permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let facts = if confirmed(&fields) && !goes_back(&fields) {
-        Vec::new()
-    } else {
-        match runs::run(ops, run).await {
-            Ok(view) => {
-                permit
-                    .allowed_on_task(ops.registry(), AccessAction::Retry, &view.task)
-                    .map_err(|error| page.err(error))?;
-                run_facts(&view)
-            }
-            // One that is gone is refused as the retry refuses it, so the board comes back with its ticks.
-            Err(Error::NotFound(_)) => Vec::new(),
-            Err(error) => return Err(page.err(error)),
-        }
-    };
-    let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
+    let (title, facts) = retry_of(&page, permit, run, &fields).await?;
     let action = retry_action(&title, &facts);
     let again = move |mode| async move { runs::retry(ops, permit, mode, run).await };
     let view = View::posted(&fields);
@@ -87,6 +72,12 @@ pub(super) fn listed_button(
             button data-test="retry" { "Retry…" }
         }
     }
+}
+
+/// Whether the calendar offers to retry a run: not one whose expiry the product called routine.
+pub(super) fn is_offered(run: &RunSummary) -> bool {
+    let is_routine = run.status == RunStatus::Expired && !run.needs_attention;
+    runs::may_retry(run.status, run.skipped_because) && !is_routine
 }
 
 /// Where a retry of this run from the calendar is posted.

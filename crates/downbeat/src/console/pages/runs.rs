@@ -62,21 +62,33 @@ async fn list(ctx: PageCtx) -> PageResult {
 
 /// The address of this page for a task's runs in `status` that finished on `date`.
 pub(super) fn runs_of_day(zone: &IanaZone, task: &str, status: RunStatus, date: Date) -> String {
-    let start_of = |date: Date| {
-        let start = zone.resolve(date.to_datetime(Time::MIN));
-        zone.local(start).strftime("%Y-%m-%dT%H:%M").to_string()
-    };
+    let start_of = |date: Date| zone.resolve(date.to_datetime(Time::MIN));
     let path = with_query("/runs", "task", Some(task));
     let path = with_query(&path, "status", Some(status.as_str()));
-    let path = with_query(&path, "from", Some(&start_of(date)));
-    let next = date.tomorrow().ok().map(start_of);
-    with_query(&path, "to", next.as_deref())
+    ended_between(&path, zone, start_of(date), date.tomorrow().ok().map(start_of))
+}
+
+/// `path`, which leads to this page, for the runs that ended from `from` until `to`.
+pub(super) fn ended_between(path: &str, zone: &IanaZone, from: Timestamp, to: Option<Timestamp>) -> String {
+    let field = |at: Timestamp| zone.local(at).strftime("%Y-%m-%dT%H:%M").to_string();
+    let path = with_query(path, "from", Some(&field(from)));
+    with_query(&path, "to", to.map(field).as_deref())
 }
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for. With the task
 /// of each it is the long list, of one line a run. `empty` is the text shown when there are none.
 pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, empty: &str) -> Html {
     let now = Timestamp::now();
+    // On a task's page the newest few stand in a narrower column: why they ended so only when one says it, and
+    // the run's id, which says the least, last.
+    let show_reason = show_task || runs.iter().any(|run| !reason(run).is_empty());
+    let run_link = |run: &RunView| {
+        html! {
+            td.mono {
+                a href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-link" { (reasons::short(run.run_id)) }
+            }
+        }
+    };
     data_table(
         "runs-table",
         runs.len(),
@@ -84,23 +96,22 @@ pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, emp
         html! {
             thead {
                 tr {
-                    th { "Run" }
+                    @if show_task { th { "Run" } }
                     th { "Status" }
                     @if show_task { th { "Task" } }
                     th.wide[show_task] { "For date" }
                     th.wide[show_task] { "Started by" }
                     th { "Created" }
                     th { "Took" }
-                    th { "Reason" }
+                    @if show_reason { th { "Reason" } }
+                    @if !show_task { th { "Run" } }
                 }
             }
             tbody {
                 @for run in runs {
                     @let reason = reason(run);
                     tr data-test="run-row" {
-                        td.mono {
-                            a href=(format!("/runs/{}", run.run_id)) id=(format!("run-{}", run.run_id)) data-test="run-link" { (reasons::short(run.run_id)) }
-                        }
+                        @if show_task { (run_link(run)) }
                         td { (status_badge(run.status, None)) }
                         @if show_task {
                             td.name {
@@ -113,7 +124,8 @@ pub(super) fn run_table(clock: Clock<'_>, runs: &[RunView], show_task: bool, emp
                         td.wide[show_task] data-test="started-by" { (run.actor.as_deref().unwrap_or(run.started_by.as_str())) }
                         td.nowrap title=(clock.full(run.created_at)) { (clock.short(run.created_at, now)) }
                         td.nowrap { (took(run.started_at, run.finished_at, now)) }
-                        td.rest[show_task].text[!show_task] title=[show_task.then_some(&reason)] { (reason) }
+                        @if show_reason { td.rest[show_task].text[!show_task] title=[show_task.then_some(&reason)] { (reason) } }
+                        @if !show_task { (run_link(run)) }
                     }
                 }
             }

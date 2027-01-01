@@ -2,7 +2,7 @@
 //! views. Creating a chain is part of creating its first run ([`super::runs::create`]); cancelling
 //! one is in [`super::cancel`].
 
-use crate::rpc::types::RunStatus;
+use crate::rpc::types::{RunStatus, SkippedBecause};
 use jiff::Timestamp;
 #[cfg(feature = "console")]
 use jiff::civil::Date;
@@ -108,6 +108,8 @@ pub(crate) struct RunBeside {
     pub(crate) task_name: String,
     pub(crate) run_id: Uuid,
     pub(crate) status: RunStatus,
+    pub(crate) skipped_because: Option<SkippedBecause>,
+    pub(crate) expired_quietly: bool,
     /// When it finished, or when it was created while it has not.
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub(crate) at: Timestamp,
@@ -119,7 +121,8 @@ pub(crate) struct RunBeside {
 pub(crate) async fn runs_beside(executor: impl sqlx::PgExecutor<'_>, run_ids: &[Uuid]) -> sqlx::Result<Vec<RunBeside>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (asked.run_id, r.task_name)
-                asked.run_id AS beside, r.task_name, r.run_id, r.status, coalesce(r.finished_at, r.created_at) AS at
+                asked.run_id AS beside, r.task_name, r.run_id, r.status, r.skipped_because,
+                r.expired_quietly, coalesce(r.finished_at, r.created_at) AS at
            FROM downbeat.run asked JOIN downbeat.run r ON r.chain_id = asked.chain_id
           WHERE asked.run_id = ANY($1)
           ORDER BY asked.run_id, r.task_name, r.status IN ('skipped', 'cancelled', 'expired'), r.finished_at IS NULL DESC,
@@ -154,6 +157,7 @@ pub(crate) struct RunInChain {
     pub(crate) task_name: String,
     /// A state for an unfinished run.
     pub(crate) status: RunStatus,
+    pub(crate) skipped_because: Option<SkippedBecause>,
     pub(crate) unfinished: bool,
     /// Why an unfinished run waits, if that was stored, or how a finished one ended.
     pub(crate) reason: String,
@@ -176,10 +180,10 @@ pub(crate) async fn runs_in(
     per_task: i64,
 ) -> sqlx::Result<Vec<RunInChain>> {
     sqlx::query_as(
-        "SELECT run_id, task_name, status, unfinished, reason, at, started_at, dry_run, without_children, warnings,
-                marked_by, expired_quietly
+        "SELECT run_id, task_name, status, skipped_because, unfinished, reason, at, started_at, dry_run,
+                without_children, warnings, marked_by, expired_quietly
            FROM (SELECT runs.*, row_number() OVER (PARTITION BY task_name ORDER BY unfinished DESC, at DESC) AS nth
-                   FROM (SELECT run_id, task_name, status, finished_at IS NULL AS unfinished,
+                   FROM (SELECT run_id, task_name, status, skipped_because, finished_at IS NULL AS unfinished,
                                 COALESCE(reason, '') AS reason, COALESCE(finished_at, created_at) AS at, started_at,
                                 dry_run, without_children, warnings, marked_by, expired_quietly
                            FROM downbeat.run WHERE chain_id = $1) runs) numbered
