@@ -8,7 +8,6 @@
 //! (`DOWNBEAT_ALLOWED_*`) and resolves to at least view access under the active authority before a
 //! session cookie is issued; the cookie stores only the groups required by the active authority.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -23,13 +22,13 @@ use openidconnect::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::admission::{self, SignInDenial};
 use super::components::with_query;
-use super::config::SignIn;
 use super::forms::Fields;
 use super::oidc::{ACCEPTED_ALGORITHMS, Provider, groups_of};
 use super::session::{self, ActiveSession, CSRF_FIELD, SESSION, SIGN_IN, SessionCookie, now, random_token};
 use super::{Console, SignInMode, components};
-use crate::access::{Authority, Who};
+use crate::access::Authority;
 
 /// How long a sign-in may take, in seconds.
 const SIGN_IN_LIFETIME: i64 = 600;
@@ -98,6 +97,18 @@ impl Refusal {
         Refusal {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: "could not verify your access; try again".to_owned(),
+        }
+    }
+
+    fn from_denial(actor: &str, denial: SignInDenial) -> Refusal {
+        match denial {
+            SignInDenial::Forbidden { reason } => Refusal::logged(
+                StatusCode::FORBIDDEN,
+                Some(actor),
+                reason,
+                "you may not sign in to this console; ask its administrators",
+            ),
+            SignInDenial::Unavailable(detail) => Refusal::unavailable(actor, &detail),
         }
     }
 }
@@ -373,8 +384,9 @@ async fn sign_in(
     }
     let raw_groups = groups_of(&id_token.to_string(), &config.sign_in.groups_claim);
     let subject = claims.subject().as_str().to_owned();
-    let (cookie_subject, cookie_groups) =
-        admit_and_resolve(&config.sign_in, authority, &email, &subject, raw_groups).await?;
+    let admitted = admission::admit_sign_in(&config.sign_in, authority, &email, &subject, raw_groups)
+        .await
+        .map_err(|denial| Refusal::from_denial(&email, denial))?;
     let started = now();
     // Preserve the token only when a second unauthenticated window signed in while this sign-in was
     // already in flight; explicit re-authentication always rotates the CSRF token.
@@ -391,60 +403,13 @@ async fn sign_in(
         csrf_token,
         issued_at: started,
         last_used_at: started,
-        subject: cookie_subject,
-        groups: cookie_groups,
+        subject: admitted.subject,
+        groups: admitted.groups,
     };
     let header = session::send_header(config, &cookie)
         .map_err(|msg| Refusal::logged(StatusCode::INTERNAL_SERVER_ERROR, Some(&cookie.email), &msg, msg.clone()))?;
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
     Ok((pending.return_to, header))
-}
-
-/// Checks outer allowlists (`DOWNBEAT_ALLOWED_*`), filters groups to store in the session cookie,
-/// and verifies that `authority` grants at least view access before a cookie is issued.
-async fn admit_and_resolve(
-    sign_in: &SignIn,
-    authority: &Authority,
-    email: &str,
-    subject: &str,
-    raw_groups: Vec<String>,
-) -> Result<(Option<String>, Vec<String>), Refusal> {
-    let has_outer_allowlist =
-        !sign_in.allowed_domains.is_empty() || !sign_in.allowed_emails.is_empty() || !sign_in.allowed_groups.is_empty();
-    if has_outer_allowlist {
-        let matched = allowed_groups(sign_in, raw_groups.clone());
-        if !may_sign_in(sign_in, email, &matched) {
-            let reason = if sign_in.allowed_emails.is_empty() {
-                "not in an allowed domain or group"
-            } else {
-                "not in an allowed email, domain or group"
-            };
-            return Err(Refusal::logged(
-                StatusCode::FORBIDDEN,
-                Some(email),
-                reason,
-                "you may not sign in to this console; ask its administrators",
-            ));
-        }
-    }
-    let cookie_groups = cookie_groups_for(sign_in, authority, raw_groups)
-        .await
-        .map_err(|err| Refusal::unavailable(email, &err.to_string()))?;
-    let cookie_subject = match authority {
-        Authority::Unrestricted | Authority::Local(_) => None,
-        Authority::Env(_) | Authority::Database(_) | Authority::Custom { .. } => Some(subject.to_owned()),
-    };
-    let who = Who::person(email, subject).with_groups(cookie_groups.clone());
-    match authority.resolve(&who).await {
-        Ok(access) if access.can_view() => Ok((cookie_subject, cookie_groups)),
-        Ok(_) => Err(Refusal::logged(
-            StatusCode::FORBIDDEN,
-            Some(email),
-            "not assigned a console role",
-            "you may not sign in to this console; ask its administrators",
-        )),
-        Err(detail) => Err(Refusal::unavailable(email, &detail)),
-    }
 }
 
 /// Checks the identity token's signature, issuer, audience, expiry and nonce. On a signature
@@ -509,74 +474,6 @@ fn code_of(query: &CallbackQuery) -> Result<String, Refusal> {
             "the identity provider's answer could not be read; try again",
         )),
     }
-}
-
-/// Whether `email` satisfies the configured email/domain allowlist. When neither `allowed_domains`
-/// nor `allowed_emails` is configured, any address passes; otherwise the email must match either
-/// list (ASCII case-insensitive).
-pub(super) fn address_allowed(sign_in: &SignIn, email: &str) -> bool {
-    if sign_in.allowed_domains.is_empty() && sign_in.allowed_emails.is_empty() {
-        return true;
-    }
-    let domain_ok = email
-        .rsplit_once('@')
-        .is_some_and(|(_, domain)| sign_in.allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain)));
-    let email_ok = sign_in.allowed_emails.iter().any(|allowed| allowed.eq_ignore_ascii_case(email));
-    domain_ok || email_ok
-}
-
-/// Whether the provider vouches for someone the console admits. Address rules (`allowed_domains`
-/// OR `allowed_emails`) are intersected with `allowed_groups` when groups are configured.
-fn may_sign_in(sign_in: &SignIn, email: &str, allowed_groups: &[String]) -> bool {
-    if sign_in.allowed_domains.is_empty() && sign_in.allowed_emails.is_empty() && sign_in.allowed_groups.is_empty() {
-        return false;
-    }
-    let group_ok = sign_in.allowed_groups.is_empty() || !allowed_groups.is_empty();
-    address_allowed(sign_in, email) && group_ok
-}
-
-/// The person's groups that the console's `allowed_groups` lists.
-fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
-    groups.into_iter().filter(|group| sign_in.allowed_groups.contains(group)).collect()
-}
-
-/// The groups to store in the session cookie: empty when unconfigured (preserving the 4-field 0.9
-/// cookie), the sorted, deduplicated intersection with `allowed_groups` plus referenced role
-/// groups under Tier 1 or database roles, or under Tier 2 all groups when `DOWNBEAT_GROUPS_CLAIM`
-/// was explicitly set, filtered to `allowed_groups` when set, and otherwise empty.
-async fn cookie_groups_for(
-    sign_in: &SignIn,
-    authority: &Authority,
-    raw_groups: Vec<String>,
-) -> sqlx::Result<Vec<String>> {
-    let groups = match authority {
-        Authority::Unrestricted | Authority::Local(_) => Vec::new(),
-        Authority::Env(roles) => {
-            let mut keep = roles.referenced_groups();
-            keep.extend(sign_in.allowed_groups.iter().cloned());
-            raw_groups.into_iter().filter(|group| keep.contains(group)).collect::<BTreeSet<_>>().into_iter().collect()
-        }
-        Authority::Database(pool) => {
-            let mut keep = crate::store::access_grants::matching_groups(pool, &raw_groups).await?;
-            keep.extend(sign_in.allowed_groups.iter().cloned());
-            raw_groups.into_iter().filter(|group| keep.contains(group)).collect::<BTreeSet<_>>().into_iter().collect()
-        }
-        Authority::Custom { .. } => {
-            if sign_in.groups_claim_explicit {
-                raw_groups.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
-            } else if !sign_in.allowed_groups.is_empty() {
-                raw_groups
-                    .into_iter()
-                    .filter(|group| sign_in.allowed_groups.contains(group))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
-    };
-    Ok(groups)
 }
 
 /// The page that says why a sign-in was refused, with its status.

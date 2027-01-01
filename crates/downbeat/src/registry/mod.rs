@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::zone::IanaZone;
 
-use crate::access::AccessArea;
+use crate::access::{Access, AccessArea};
 use crate::definition::{AccessHook, Definition, Migrations, OnEvent, Settings};
 use crate::pipeline::{EntrySpec, FactSpec, FactTest, LinkInput, LinkSpec, Pipeline, unnamed};
 use crate::schedule::{CompiledSchedule, Times};
@@ -113,6 +113,7 @@ pub(crate) struct Registry {
     /// definition reads as it is written.
     pipeline_order: Vec<String>,
     pub(crate) access_for: Option<AccessHook>,
+    pub(crate) roles: BTreeMap<String, Access>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -221,6 +222,7 @@ impl Registry {
         if definition.access_for_twice {
             problems.add("access_for", "access_for is given twice; keep one");
         }
+        let roles = checks::register_roles(definition.roles, definition.access_for.is_some(), &mut problems);
         if let Some(link) = &definition.log_link
             && !link.starts_with("http://")
             && !link.starts_with("https://")
@@ -243,6 +245,7 @@ impl Registry {
             pipeline_areas,
             pipeline_order,
             access_for: definition.access_for,
+            roles,
             on_event: definition.on_event,
             log_link: definition.log_link,
             program_env: definition.program_env,

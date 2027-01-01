@@ -17,8 +17,8 @@ pub(crate) const LISTEN: &str = "DOWNBEAT_LISTEN";
 /// `true` to try downbeat out on this machine: the server trusts the development key and `start`
 /// calls it with that key.
 pub(crate) const LOCAL: &str = "DOWNBEAT_LOCAL";
-/// `viewer` or `operator` to preview access control in `DOWNBEAT_LOCAL=true` mode across both the
-/// local console and local RPC.
+/// `viewer`, `operator`, or a `Definition::role` name to preview access control in
+/// `DOWNBEAT_LOCAL=true` mode across both the local console and local RPC.
 pub(crate) const LOCAL_ROLE: &str = "DOWNBEAT_LOCAL_ROLE";
 /// The API keys the RPC trusts: `name=<sha256>,…`.
 pub(crate) const API_KEYS: &str = "DOWNBEAT_API_KEYS";
@@ -46,7 +46,7 @@ pub(crate) const ALLOWED_GROUPS: &str = "DOWNBEAT_ALLOWED_GROUPS";
 pub(crate) const ROLE_VIEWER: &str = "DOWNBEAT_ROLE_VIEWER";
 /// People and API keys granted full operator access, comma- or newline-separated.
 pub(crate) const ROLE_OPERATOR: &str = "DOWNBEAT_ROLE_OPERATOR";
-/// `true` to read viewer and operator role grants from `downbeat.access_grant` in Postgres.
+/// `true` to read multi-role and admin grants from `downbeat.access_grant` in Postgres.
 pub(crate) const DATABASE_ROLES: &str = "DOWNBEAT_DATABASE_ROLES";
 /// The identity token's claim that lists a person's groups.
 pub(crate) const GROUPS_CLAIM: &str = "DOWNBEAT_GROUPS_CLAIM";

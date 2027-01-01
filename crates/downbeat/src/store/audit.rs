@@ -37,6 +37,29 @@ pub(crate) async fn record_start_joined(
     insert(connection, permission.audit_name(), AuditAction::StartJoined, task, run_id, schedule, detail).await
 }
 
+/// Who performed an access-grant change recorded in `downbeat.audit`.
+pub(crate) enum AccessAuditActor<'a> {
+    /// `<binary> access grant` or `<binary> access revoke` on the command line.
+    Cli,
+    /// A signed-in console admin who passed [`crate::operations::Permit::allowed_manage_access`].
+    Console(&'a crate::operations::AdminPermission),
+}
+
+/// Records an access grant or revocation in `downbeat.audit`.
+pub(crate) async fn record_access_change(
+    connection: &mut PgConnection,
+    actor: AccessAuditActor<'_>,
+    action: AuditAction,
+    detail: Value,
+) -> sqlx::Result<()> {
+    debug_assert!(matches!(action, AuditAction::GrantAccess | AuditAction::RevokeAccess));
+    let actor_name = match actor {
+        AccessAuditActor::Cli => "cli",
+        AccessAuditActor::Console(admin) => admin.actor_email(),
+    };
+    insert(connection, actor_name, action, None, None, None, detail).await
+}
+
 async fn insert(
     connection: &mut PgConnection,
     actor: &str,
@@ -263,7 +286,8 @@ pub(crate) struct AuditFilters {
     pub(crate) actor: Option<String>,
     pub(crate) action: Option<AuditAction>,
     pub(crate) task: Option<String>,
-    /// Part of the name of who did it, or of the task or schedule it is about, ignoring case.
+    /// Part of the name of who did it, or of the task, schedule, or access-grant subject it is
+    /// about, ignoring case.
     pub(crate) find: Option<String>,
 }
 
@@ -275,13 +299,7 @@ pub(crate) enum AuditCursor {
     LegacyId(i64),
 }
 
-/// One page of the audit trail, newest first, after `before`; `limit` rows at most.
-pub(crate) async fn page(
-    executor: impl sqlx::PgExecutor<'_>,
-    filters: &AuditFilters,
-    before: Option<AuditCursor>,
-    limit: i64,
-) -> sqlx::Result<Vec<AuditRow>> {
+fn build_page_query(filters: &AuditFilters, before: Option<AuditCursor>, limit: i64) -> QueryBuilder<Postgres> {
     let AuditFilters { from, to, actor, action, task, find } = filters;
     let mut sql = QueryBuilder::<Postgres>::new(
         "SELECT audit_id, at, actor, action, task_name, run_id, schedule, detail FROM downbeat.audit WHERE true",
@@ -293,17 +311,17 @@ pub(crate) async fn page(
         sql.push(" AND at < ").push_bind(to.to_sqlx());
     }
     if let Some(actor) = actor {
-        sql.push(" AND strpos(lower(actor), lower(").push_bind(actor.as_str()).push(")) > 0");
+        sql.push(" AND strpos(lower(actor), lower(").push_bind(actor.clone()).push(")) > 0");
     }
     if let Some(action) = action {
         sql.push(" AND action = ").push_bind(*action);
     }
     if let Some(task) = task {
-        sql.push(" AND task_name = ").push_bind(task.as_str());
+        sql.push(" AND task_name = ").push_bind(task.clone());
     }
     if let Some(find) = find {
-        sql.push(" AND EXISTS (SELECT 1 FROM (VALUES (actor), (task_name), (schedule)) AS names (name)");
-        sql.push(" WHERE strpos(lower(name), lower(").push_bind(find.as_str()).push(")) > 0)");
+        sql.push(" AND EXISTS (SELECT 1 FROM (VALUES (actor), (task_name), (schedule), (detail->>'subject')) AS names (name)");
+        sql.push(" WHERE strpos(lower(name), lower(").push_bind(find.clone()).push(")) > 0)");
     }
     match before {
         Some(AuditCursor::AtId(at, id)) => {
@@ -325,7 +343,17 @@ pub(crate) async fn page(
     }
     // By time, so `audit_at_id` serves date ranges and keyset pages without sorting.
     sql.push(" ORDER BY at DESC, audit_id DESC LIMIT ").push_bind(limit);
-    sql.build_query_as().fetch_all(executor).await
+    sql
+}
+
+/// One page of the audit trail, newest first, after `before`; `limit` rows at most.
+pub(crate) async fn page(
+    executor: impl sqlx::PgExecutor<'_>,
+    filters: &AuditFilters,
+    before: Option<AuditCursor>,
+    limit: i64,
+) -> sqlx::Result<Vec<AuditRow>> {
+    build_page_query(filters, before, limit).build_query_as().fetch_all(executor).await
 }
 
 #[cfg(test)]
@@ -424,5 +452,22 @@ mod tests {
 
         assert!(serde_json::from_value::<StoredEvent>(json!({ "event": "finished" })).is_err());
         assert!(serde_json::from_value::<StoredEvent>(json!({ "event": "request_refused" })).is_err());
+    }
+
+    #[test]
+    fn audit_page_find_filter_matches_access_grant_subject() {
+        let with_find = AuditFilters { find: Some("bob@example.com".to_owned()), ..AuditFilters::default() };
+        let sql = build_page_query(&with_find, None, 50);
+        let text = sql.sql();
+        assert!(
+            text.as_str().contains("(VALUES (actor), (task_name), (schedule), (detail->>'subject'))"),
+            "{}",
+            text.as_str()
+        );
+
+        let without_find = AuditFilters::default();
+        let sql = build_page_query(&without_find, None, 50);
+        let text = sql.sql();
+        assert!(!text.as_str().contains("detail->>'subject'"), "{}", text.as_str());
     }
 }

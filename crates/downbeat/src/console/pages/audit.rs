@@ -117,8 +117,11 @@ async fn audit(ctx: PageCtx, query: Result<Query<AuditQuery>, QueryRejection>) -
                         @if let Some(run) = entry.run_id {
                             a.mono.nowrap href=(format!("/runs/{run}")) { "run " (crate::reasons::short(run)) }
                         }
+                        @if let Some((kind, subject)) = access_target(entry.action, &entry.detail) {
+                            span.muted { (kind) } " " span data-test="audit-subject" { (subject) }
+                        }
                     }
-                    td data-test="detail" { (detail_text(&entry.detail, clock)) }
+                    td data-test="detail" { (detail_text(entry.action, &entry.detail, clock)) }
                 }
             }
         }))
@@ -134,7 +137,7 @@ fn filter_bar(query: &AuditQuery, today: Date) -> FilterBar {
     let task = text(query.task.as_ref());
     FilterBar::new("/audit")
         .clear("/audit")
-        .find("person, task or schedule", text(query.find.as_ref()))
+        .find("person, subject, task or schedule", text(query.find.as_ref()))
         .field(Field::select("action", "Action", text(query.action.as_ref()), actions))
         .field(Field::date("from", "From", text(query.from.as_ref())).usual(first.to_string()))
         .field(Field::date("to", "To", text(query.to.as_ref())).usual(last.to_string()))
@@ -142,19 +145,36 @@ fn filter_bar(query: &AuditQuery, today: Date) -> FilterBar {
         .linked(Field::text("actor", "Who", text(query.actor.as_ref()), ""))
 }
 
+/// The `(kind, subject)` pair an access-grant audit entry acted on, for the `On` column.
+fn access_target(action: AuditAction, detail: &Value) -> Option<(&str, &str)> {
+    if !matches!(action, AuditAction::GrantAccess | AuditAction::RevokeAccess) {
+        return None;
+    }
+    let pairs = detail.as_object()?;
+    let kind = pairs.get("kind")?.as_str()?;
+    let subject = pairs.get("subject")?.as_str()?;
+    Some((kind, subject))
+}
+
 /// An entry's detail as short text: `key: value` pairs for an object, a pause's end in the page's
-/// zone; its JSON otherwise.
-fn detail_text(detail: &Value, clock: Clock<'_>) -> String {
+/// zone, string arrays joined with `, `; its JSON otherwise. Access entries omit `kind` and
+/// `subject`, which the `On` column already shows.
+fn detail_text(action: AuditAction, detail: &Value, clock: Clock<'_>) -> String {
+    let omit_target = matches!(action, AuditAction::GrantAccess | AuditAction::RevokeAccess);
     match detail {
         Value::Null => String::new(),
         Value::Object(pairs) => pairs
             .iter()
-            .filter(|(_, value)| !value.is_null())
+            .filter(|(key, value)| !(value.is_null() || omit_target && matches!(key.as_str(), "kind" | "subject")))
             .map(|(key, value)| match value {
                 Value::String(text) => match text.parse() {
                     Ok(until) if key == "until" => format!("until: {}", clock.full(until)),
                     _ => format!("{}: {text}", humanize(key)),
                 },
+                Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) => {
+                    let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                    format!("{}: {}", humanize(key), words.join(", "))
+                }
                 other => format!("{}: {other}", humanize(key)),
             })
             .collect::<Vec<_>>()
@@ -167,7 +187,7 @@ fn detail_text(detail: &Value, clock: Clock<'_>) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{AuditQuery, Clock, Value};
+    use super::{AuditAction, AuditQuery, Clock, Value};
     use crate::zone::IanaZone;
 
     #[test]
@@ -187,11 +207,43 @@ mod tests {
     #[test]
     fn a_detail_reads_as_its_pairs() {
         let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
-        let detail_text = |detail: &Value| super::detail_text(detail, Clock::new(&kolkata));
+        let detail_text = |detail: &Value| super::detail_text(AuditAction::Start, detail, Clock::new(&kolkata));
         assert_eq!(detail_text(&json!({ "note": "holiday", "until": null })), "note: holiday");
         assert_eq!(detail_text(&json!({ "until": "2030-01-07T04:30:00Z" })), "until: 2030-01-07 10:00:00");
         assert_eq!(detail_text(&json!({ "date": "2030-01-07", "count": 2 })), "count: 2 · date: 2030-01-07");
         assert_eq!(detail_text(&json!(null)), "");
         assert_eq!(detail_text(&json!([1])), "[1]");
+    }
+
+    #[test]
+    fn access_audit_entries_show_target_in_on_and_join_role_arrays() {
+        let kolkata = IanaZone::parse("Asia/Kolkata").unwrap();
+        let clock = Clock::new(&kolkata);
+        let grant_detail = json!({
+            "kind": "email",
+            "subject": "bob@example.com",
+            "outcome": "updated",
+            "roles": ["payments_ops", "billing_ops"],
+            "previous_roles": ["payments_ops"],
+            "note": "on-call"
+        });
+        assert_eq!(super::access_target(AuditAction::GrantAccess, &grant_detail), Some(("email", "bob@example.com")));
+        assert_eq!(super::access_target(AuditAction::Start, &grant_detail), None);
+        assert_eq!(
+            super::detail_text(AuditAction::GrantAccess, &grant_detail, clock),
+            "note: on-call · outcome: updated · previous roles: payments_ops · roles: payments_ops, billing_ops"
+        );
+
+        let revoke_detail = json!({
+            "kind": "group",
+            "subject": "sre-oncall",
+            "previous_roles": ["admin", "payments_ops"],
+            "note": "rotated"
+        });
+        assert_eq!(super::access_target(AuditAction::RevokeAccess, &revoke_detail), Some(("group", "sre-oncall")));
+        assert_eq!(
+            super::detail_text(AuditAction::RevokeAccess, &revoke_detail, clock),
+            "note: rotated · previous roles: admin, payments_ops"
+        );
     }
 }

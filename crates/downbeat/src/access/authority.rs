@@ -7,62 +7,99 @@
 //! `DOWNBEAT_DATABASE_ROLES=true`, or [`Authority::Custom`] for a product's
 //! [`crate::Definition::access_for`] hook.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::roles::{EnvRoles, RolesContext};
+use super::env_roles::{EnvRoles, RolesContext};
 use super::{Access, AccessArea, Who};
 use crate::Queue;
 use crate::definition::AccessHook;
+use crate::registry::Registry;
 
-/// Refusal reported by `check` and `server` startup when access areas are declared without a hook.
-pub(crate) const MISSING_ACCESS_FOR: &str = "tasks declare access areas, but Definition::access_for is not set; add .access_for(...) or remove the access areas";
+#[cfg(test)]
+mod tests;
+
+/// Refusal reported by `check` and `server` startup when access areas are declared without an
+/// access hook or any [`crate::Definition::role`].
+pub(crate) const MISSING_ACCESS_FOR: &str = "tasks declare access areas, but Definition::access_for is not set and no Definition::role is defined; add .access_for(...), add .role(...) with DOWNBEAT_DATABASE_ROLES=true, or remove the access areas";
 
 /// How long one `Definition::access_for` call may take before failing closed.
 const ACCESS_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Built-in role previewed in `DOWNBEAT_LOCAL=true` mode via `DOWNBEAT_LOCAL_ROLE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LocalRole {
-    Viewer,
-    Operator,
+/// Resolves `DOWNBEAT_LOCAL_ROLE` against `"viewer"`, `"operator"`, and custom roles defined via
+/// [`crate::Definition::role`], refusing `"admin"` and unknown names without echoing raw input.
+fn resolve_local_role(text: &str, defined: &BTreeMap<String, Access>) -> Result<(String, Access), String> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("viewer") {
+        return Ok(("viewer".to_owned(), Access::viewer()));
+    }
+    if trimmed.eq_ignore_ascii_case("operator") {
+        return Ok(("operator".to_owned(), Access::operator()));
+    }
+    if let Some(access) = defined.get(trimmed) {
+        return Ok((trimmed.to_owned(), access.clone()));
+    }
+    if defined.is_empty() {
+        Err(format!("{} should be `viewer` or `operator`", crate::env::LOCAL_ROLE))
+    } else {
+        let valid: Vec<String> = ["viewer", "operator"]
+            .into_iter()
+            .chain(defined.keys().map(String::as_str))
+            .map(|name| format!("`{name}`"))
+            .collect();
+        Err(format!("{} should be one of {}", crate::env::LOCAL_ROLE, valid.join(", ")))
+    }
 }
 
-impl LocalRole {
-    /// Reads `DOWNBEAT_LOCAL_ROLE` from the process environment, refusing present-but-empty values.
-    pub(crate) fn from_env() -> Result<Option<LocalRole>, String> {
-        crate::env::present_text(crate::env::LOCAL_ROLE)?.map(|text| Self::parse(&text)).transpose()
+/// Access-control environment settings read once at server startup.
+#[derive(Debug)]
+pub(crate) struct AccessSettings {
+    pub(crate) roles: Option<EnvRoles>,
+    pub(crate) database_roles: bool,
+    pub(crate) local_role: Option<String>,
+}
+
+impl AccessSettings {
+    /// Reads `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES`, and `DOWNBEAT_LOCAL_ROLE` from the
+    /// process environment.
+    pub(crate) fn from_env() -> Result<AccessSettings, String> {
+        let roles = EnvRoles::from_env()?;
+        let database_roles = crate::env::switch(crate::env::DATABASE_ROLES)?;
+        let local_role = crate::env::present_text(crate::env::LOCAL_ROLE)?.map(|text| text.trim().to_owned());
+        Ok(AccessSettings { roles, database_roles, local_role })
     }
 
-    /// Parses `"viewer"` or `"operator"` (trimmed, ASCII case-insensitive) without echoing raw
-    /// input on refusal.
-    pub(crate) fn parse(text: &str) -> Result<LocalRole, String> {
-        let trimmed = text.trim();
-        if trimmed.eq_ignore_ascii_case("viewer") {
-            Ok(LocalRole::Viewer)
-        } else if trimmed.eq_ignore_ascii_case("operator") {
-            Ok(LocalRole::Operator)
-        } else {
-            Err(format!("{} should be `viewer` or `operator`", crate::env::LOCAL_ROLE))
-        }
+    /// Whether an active role authority (other than `DOWNBEAT_ALLOWED_*`) can admit console users.
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn has_external_console_admission(&self, has_custom_hook: bool) -> bool {
+        self.roles.as_ref().is_some_and(EnvRoles::has_person_rules) || has_custom_hook || self.database_roles
     }
 
-    /// The [`Access`] granted for this local role.
-    pub(crate) fn access(self) -> Access {
-        match self {
-            LocalRole::Viewer => Access::viewer(),
-            LocalRole::Operator => Access::operator(),
-        }
-    }
-
-    /// The role's lowercase name, for logs.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            LocalRole::Viewer => "viewer",
-            LocalRole::Operator => "operator",
-        }
+    /// Validates and selects the server's authority given listener, registry, and console context.
+    pub(crate) fn select(
+        self,
+        registry: &Registry,
+        has_listen: bool,
+        local_mode: bool,
+        has_console: bool,
+        client_names: &[&str],
+    ) -> Result<SelectedAuthority, String> {
+        select_authority(AuthorityChoice {
+            roles: self.roles,
+            database_roles: self.database_roles,
+            local_role: self.local_role,
+            access_for: registry.access_for.clone(),
+            defined_roles: &registry.roles,
+            has_access_areas: registry.has_access_areas(),
+            known_areas: registry.access_areas(),
+            known_queues: registry.queues(),
+            has_listen,
+            local_mode,
+            has_console,
+            client_names,
+        })
     }
 }
 
@@ -71,13 +108,13 @@ pub(crate) enum Authority {
     /// Unconfigured mode or `DOWNBEAT_LOCAL=true` without `DOWNBEAT_LOCAL_ROLE`: every
     /// authenticated caller is a full operator.
     Unrestricted,
-    /// `DOWNBEAT_LOCAL=true` with `DOWNBEAT_LOCAL_ROLE` set to `viewer` or `operator`.
-    Local(LocalRole),
+    /// `DOWNBEAT_LOCAL=true` with `DOWNBEAT_LOCAL_ROLE` set to `viewer`, `operator`, or a
+    /// [`crate::Definition::role`] name.
+    Local { name: String, access: Access },
     /// Tier 1 role assignments from `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR`.
     Env(EnvRoles),
-    /// Database-backed viewer/operator role grants in `downbeat.access_grant` when
-    /// `DOWNBEAT_DATABASE_ROLES=true`.
-    Database(sqlx::PgPool),
+    /// Database-backed role grants in `downbeat.access_grant` when `DOWNBEAT_DATABASE_ROLES=true`.
+    Database { pool: sqlx::PgPool, roles: Arc<BTreeMap<String, Access>> },
     /// Tier 2 product hook configured via [`crate::Definition::access_for`].
     Custom {
         hook: AccessHook,
@@ -93,9 +130,11 @@ impl fmt::Debug for Authority {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Authority::Unrestricted => f.write_str("Authority::Unrestricted"),
-            Authority::Local(role) => f.debug_tuple("Authority::Local").field(role).finish(),
+            Authority::Local { name, access } => {
+                f.debug_struct("Authority::Local").field("name", name).field("access", access).finish()
+            }
             Authority::Env(roles) => f.debug_tuple("Authority::Env").field(roles).finish(),
-            Authority::Database(_) => f.write_str("Authority::Database"),
+            Authority::Database { .. } => f.write_str("Authority::Database"),
             Authority::Custom { timeout, known_areas, known_queues, .. } => f
                 .debug_struct("Authority::Custom")
                 .field("timeout", timeout)
@@ -141,19 +180,101 @@ impl Authority {
         }
     }
 
-    /// Whether this authority is backed by [`crate::Definition::access_for`].
+    /// Emits the `"access control active"` startup info log for non-unrestricted authorities.
+    pub(crate) fn log_active(&self) {
+        match self {
+            Authority::Unrestricted => {}
+            Authority::Local { name, .. } => {
+                tracing::info!(authority = "local_role", role = name.as_str(), "access control active");
+            }
+            Authority::Env(_) => tracing::info!(authority = "env_roles", "access control active"),
+            Authority::Database { .. } => tracing::info!(authority = "database_roles", "access control active"),
+            Authority::Custom { .. } => tracing::info!(authority = "access_for", "access control active"),
+        }
+    }
+
+    /// Whether this authority is Postgres-backed (`DOWNBEAT_DATABASE_ROLES=true`).
     #[cfg(any(feature = "console", test))]
-    pub(crate) fn is_custom(&self) -> bool {
+    pub(crate) fn is_database(&self) -> bool {
+        matches!(self, Authority::Database { .. })
+    }
+
+    /// The custom roles registered for [`Authority::Database`], or `None` for other authorities.
+    #[cfg(test)]
+    pub(crate) fn database_roles(&self) -> Option<&BTreeMap<String, Access>> {
+        match self {
+            Authority::Database { roles, .. } => Some(roles.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Whether this authority restricts access (`false` only for [`Authority::Unrestricted`]).
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn enforces_access(&self) -> bool {
+        !matches!(self, Authority::Unrestricted)
+    }
+
+    /// Whether existing sessions must carry an OIDC `sub` claim ([`Authority::Custom`]).
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn requires_cookie_subject(&self) -> bool {
         matches!(self, Authority::Custom { .. })
+    }
+
+    /// The `subject` value to store in a console session cookie (`None` for
+    /// [`Authority::Unrestricted`] and [`Authority::Local`]).
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn cookie_subject(&self, subject: &str) -> Option<String> {
+        match self {
+            Authority::Unrestricted | Authority::Local { .. } => None,
+            Authority::Env(_) | Authority::Database { .. } | Authority::Custom { .. } => Some(subject.to_owned()),
+        }
+    }
+
+    /// Filters raw OIDC groups into the sorted, deduplicated list kept in the session cookie:
+    /// empty when unconfigured or local (preserving the 4-field 0.9 cookie), the intersection with
+    /// `allowed_groups` plus referenced role groups under Tier 1 or database roles, or under Tier 2
+    /// all groups when `groups_claim_explicit` is set, filtered to `allowed_groups` when non-empty,
+    /// and otherwise empty.
+    #[cfg(any(feature = "console", test))]
+    pub(crate) async fn filter_cookie_groups(
+        &self,
+        allowed_groups: &[String],
+        groups_claim_explicit: bool,
+        raw_groups: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        let groups = match self {
+            Authority::Unrestricted | Authority::Local { .. } => Vec::new(),
+            Authority::Env(roles) => {
+                let mut keep = roles.referenced_groups();
+                keep.extend(allowed_groups.iter().cloned());
+                filter_sorted_unique(raw_groups, |group| keep.contains(group))
+            }
+            Authority::Database { pool, .. } => {
+                let mut keep =
+                    crate::store::access_grants::matching_groups(pool, &raw_groups).await.map_err(|e| e.to_string())?;
+                keep.extend(allowed_groups.iter().cloned());
+                filter_sorted_unique(raw_groups, |group| keep.contains(group))
+            }
+            Authority::Custom { .. } => {
+                if groups_claim_explicit {
+                    filter_sorted_unique(raw_groups, |_| true)
+                } else if !allowed_groups.is_empty() {
+                    filter_sorted_unique(raw_groups, |group| allowed_groups.contains(group))
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        Ok(groups)
     }
 
     /// The [`Access`] granted to the local console session in `DOWNBEAT_LOCAL=true` mode.
     #[cfg(any(feature = "console", test))]
     pub(crate) fn local_access(&self) -> Access {
         match self {
-            Authority::Local(role) => role.access(),
+            Authority::Local { access, .. } => access.clone(),
             Authority::Unrestricted => Access::operator(),
-            Authority::Env(_) | Authority::Database(_) | Authority::Custom { .. } => {
+            Authority::Env(_) | Authority::Database { .. } | Authority::Custom { .. } => {
                 unreachable!("local mode never selects Env, Database, or Custom authority")
             }
         }
@@ -163,10 +284,10 @@ impl Authority {
     pub(crate) async fn resolve(&self, who: &Who) -> Result<Access, String> {
         match self {
             Authority::Unrestricted => Ok(Access::operator()),
-            Authority::Local(role) => Ok(role.access()),
+            Authority::Local { access, .. } => Ok(access.clone()),
             Authority::Env(roles) => Ok(roles.access_for(who)),
-            Authority::Database(pool) => {
-                crate::store::access_grants::resolve(pool, who).await.map_err(|err| err.to_string())
+            Authority::Database { pool, roles } => {
+                crate::store::access_grants::resolve(pool, who, roles).await.map_err(|err| err.to_string())
             }
             Authority::Custom {
                 hook,
@@ -220,7 +341,7 @@ pub(crate) enum SelectedAuthority {
     Ready(Authority),
     /// `DOWNBEAT_DATABASE_ROLES=true`: attaches the listener's [`sqlx::PgPool`] in
     /// [`Self::into_authority`].
-    Database,
+    Database(Arc<BTreeMap<String, Access>>),
 }
 
 impl SelectedAuthority {
@@ -229,44 +350,55 @@ impl SelectedAuthority {
     pub(crate) fn into_authority(self, pool: sqlx::PgPool) -> Authority {
         match self {
             SelectedAuthority::Ready(authority) => authority,
-            SelectedAuthority::Database => Authority::Database(pool),
+            SelectedAuthority::Database(roles) => Authority::Database { pool, roles },
         }
     }
 
-    /// Whether this selection is backed by [`crate::Definition::access_for`].
-    #[cfg(any(feature = "console", test))]
-    pub(crate) fn is_custom(&self) -> bool {
-        matches!(self, SelectedAuthority::Ready(authority) if authority.is_custom())
-    }
-
-    /// Whether this selection reads grants from `downbeat.access_grant`
-    /// (`DOWNBEAT_DATABASE_ROLES=true`).
-    #[cfg(any(feature = "console", test))]
-    pub(crate) fn is_database(&self) -> bool {
-        matches!(self, SelectedAuthority::Database)
+    /// Logs console-specific startup advisories when an authority alone gates sign-in or when
+    /// `DOWNBEAT_GROUPS_CLAIM` is unset under [`crate::Definition::access_for`].
+    #[cfg(feature = "console")]
+    pub(crate) fn log_console_startup(&self, has_allowlist: bool, passes_groups: bool) {
+        match self {
+            SelectedAuthority::Ready(Authority::Custom { .. }) => {
+                if !has_allowlist {
+                    tracing::info!("Definition::access_for alone gates console sign-in");
+                }
+                if !passes_groups {
+                    tracing::info!(
+                        "OIDC groups will not be passed to Definition::access_for; set {} to include them",
+                        crate::env::GROUPS_CLAIM
+                    );
+                }
+            }
+            SelectedAuthority::Database(_) if !has_allowlist => {
+                tracing::info!("DOWNBEAT_DATABASE_ROLES=true alone gates console sign-in");
+            }
+            SelectedAuthority::Ready(_) | SelectedAuthority::Database(_) => {}
+        }
     }
 }
 
 /// Inputs for selecting the server's active [`Authority`].
 #[allow(clippy::struct_excessive_bools)]
-pub(crate) struct AuthorityChoice<'a> {
-    pub(crate) roles: Option<EnvRoles>,
-    pub(crate) database_roles: bool,
-    pub(crate) local_role: Option<LocalRole>,
-    pub(crate) access_for: Option<AccessHook>,
-    pub(crate) has_access_areas: bool,
-    pub(crate) known_areas: BTreeSet<AccessArea>,
-    pub(crate) known_queues: BTreeSet<Queue>,
-    pub(crate) has_listen: bool,
-    pub(crate) local_mode: bool,
-    pub(crate) has_console: bool,
-    pub(crate) client_names: &'a [&'a str],
+struct AuthorityChoice<'a> {
+    roles: Option<EnvRoles>,
+    database_roles: bool,
+    local_role: Option<String>,
+    access_for: Option<AccessHook>,
+    defined_roles: &'a BTreeMap<String, Access>,
+    has_access_areas: bool,
+    known_areas: BTreeSet<AccessArea>,
+    known_queues: BTreeSet<Queue>,
+    has_listen: bool,
+    local_mode: bool,
+    has_console: bool,
+    client_names: &'a [&'a str],
 }
 
 /// Selects the server's access authority from the parsed role variables, `DOWNBEAT_DATABASE_ROLES`,
-/// `Definition::access_for`, declared access areas, and listener configuration.
-pub(crate) fn select_authority(choice: AuthorityChoice<'_>) -> Result<SelectedAuthority, String> {
-    if choice.has_access_areas && choice.access_for.is_none() {
+/// `Definition::access_for`, `Definition::role`, declared access areas, and listener configuration.
+fn select_authority(choice: AuthorityChoice<'_>) -> Result<SelectedAuthority, String> {
+    if choice.has_access_areas && choice.access_for.is_none() && choice.defined_roles.is_empty() {
         return Err(MISSING_ACCESS_FOR.to_owned());
     }
     if choice.local_role.is_some() && !choice.local_mode {
@@ -299,9 +431,17 @@ pub(crate) fn select_authority(choice: AuthorityChoice<'_>) -> Result<SelectedAu
         if !choice.has_listen {
             return Err(format!("{}=true requires {} to be set", crate::env::DATABASE_ROLES, crate::env::LISTEN));
         }
-        return Ok(SelectedAuthority::Database);
+        return Ok(SelectedAuthority::Database(Arc::new(choice.defined_roles.clone())));
     }
     if let Some(roles) = choice.roles {
+        if !choice.defined_roles.is_empty() {
+            return Err(format!(
+                "{} and {} cannot be used when Definition::role is set; set {}=true or remove Definition::role",
+                crate::env::ROLE_VIEWER,
+                crate::env::ROLE_OPERATOR,
+                crate::env::DATABASE_ROLES
+            ));
+        }
         roles.validate(&RolesContext {
             has_listen: choice.has_listen,
             local_mode: choice.local_mode,
@@ -311,16 +451,39 @@ pub(crate) fn select_authority(choice: AuthorityChoice<'_>) -> Result<SelectedAu
         })?;
         return Ok(SelectedAuthority::Ready(Authority::Env(roles)));
     }
+    if !choice.defined_roles.is_empty() && choice.has_listen && !choice.local_mode {
+        return Err(format!(
+            "Definition::role requires {}=true when {} is set; set {}=true or remove Definition::role",
+            crate::env::DATABASE_ROLES,
+            crate::env::LISTEN,
+            crate::env::DATABASE_ROLES
+        ));
+    }
     if choice.local_mode
-        && let Some(role) = choice.local_role
+        && let Some(raw_role) = choice.local_role
     {
+        let (name, access) = resolve_local_role(&raw_role, choice.defined_roles)?;
         if choice.access_for.is_some() {
             tracing::info!(
-                role = role.as_str(),
+                role = name.as_str(),
                 "DOWNBEAT_LOCAL=true with DOWNBEAT_LOCAL_ROLE: bypassing Definition::access_for"
             );
+        } else if choice.defined_roles.contains_key(&name) {
+            tracing::info!(
+                role = name.as_str(),
+                "DOWNBEAT_LOCAL=true with DOWNBEAT_LOCAL_ROLE: using Definition::role"
+            );
+        } else if !choice.defined_roles.is_empty() {
+            tracing::info!(
+                role = name.as_str(),
+                "DOWNBEAT_LOCAL=true with DOWNBEAT_LOCAL_ROLE: bypassing Definition::role"
+            );
         }
-        return Ok(SelectedAuthority::Ready(Authority::Local(role)));
+        return Ok(SelectedAuthority::Ready(Authority::Local { name, access }));
+    }
+    if choice.local_mode && !choice.defined_roles.is_empty() {
+        tracing::info!("DOWNBEAT_LOCAL=true: bypassing Definition::role");
+        return Ok(SelectedAuthority::Ready(Authority::Unrestricted));
     }
     match choice.access_for {
         Some(_) if choice.local_mode => {
@@ -330,4 +493,9 @@ pub(crate) fn select_authority(choice: AuthorityChoice<'_>) -> Result<SelectedAu
         Some(hook) => Ok(SelectedAuthority::Ready(Authority::custom(hook, choice.known_areas, choice.known_queues))),
         None => Ok(SelectedAuthority::Ready(Authority::Unrestricted)),
     }
+}
+
+#[cfg(any(feature = "console", test))]
+fn filter_sorted_unique(raw_groups: Vec<String>, keep: impl Fn(&String) -> bool) -> Vec<String> {
+    raw_groups.into_iter().filter(keep).collect::<BTreeSet<_>>().into_iter().collect()
 }

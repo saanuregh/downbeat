@@ -386,6 +386,55 @@
   document.addEventListener("downbeat:swapped", () => {
     countTicks();
     oneStopEach();
+    hideTip();
+  });
+
+  // --- Floating tooltips for [data-tip] (hover + keyboard focus) ---
+
+  let tip = null;
+
+  function showTip(target) {
+    const text = target.getAttribute("data-tip");
+    if (!text) return;
+    if (target.hasAttribute("title")) target.removeAttribute("title");
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.className = "tip-popup";
+      tip.setAttribute("role", "tooltip");
+      tip.setAttribute("aria-hidden", "true");
+      document.body.append(tip);
+    }
+    tip.textContent = text;
+    tip.classList.add("visible");
+    tip.setAttribute("aria-hidden", "false");
+    const rect = target.getBoundingClientRect();
+    const box = tip.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - box.width / 2, window.innerWidth - box.width - 8));
+    const top = rect.top - box.height - 6 < 8 ? rect.bottom + 6 : rect.top - box.height - 6;
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  }
+
+  function hideTip() {
+    if (!tip) return;
+    tip.classList.remove("visible");
+    tip.setAttribute("aria-hidden", "true");
+  }
+
+  for (const name of ["mouseover", "focusin"]) {
+    document.addEventListener(name, (event) => {
+      const target = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
+      if (target) showTip(target);
+    });
+  }
+  for (const name of ["mouseout", "focusout"]) {
+    document.addEventListener(name, (event) => {
+      const target = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
+      if (target) hideTip();
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") hideTip();
   });
 
   // --- The keys ---

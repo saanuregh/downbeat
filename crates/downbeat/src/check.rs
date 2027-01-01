@@ -52,7 +52,7 @@ pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::
 /// every warning, or the year-ahead pass's problems ([`crate::year_ahead`]).
 pub(crate) fn look_ahead_from(registry: &Registry, today: Date) -> Result<Vec<String>, Vec<crate::registry::Problem>> {
     let mut found = crate::year_ahead::check(registry, today);
-    if registry.has_access_areas() && registry.access_for.is_none() {
+    if registry.has_access_areas() && registry.access_for.is_none() && registry.roles.is_empty() {
         found.problems.push(crate::registry::Problem {
             subject: "access_for".to_owned(),
             message: crate::access::MISSING_ACCESS_FOR.to_owned(),
@@ -118,7 +118,22 @@ fn warnings(registry: &Registry) -> Vec<String> {
                 )
             })
         });
-    cut_short.chain(registry.waits_worth_a_look()).chain(registry.latest_dates_worth_a_look()).collect()
+    let known_areas = registry.access_areas();
+    let known_queues = registry.queues();
+    let role_warnings = registry.roles.iter().flat_map(move |(name, access)| {
+        let unused_areas = access.areas().filter(|area| !known_areas.contains(area)).map(move |area| {
+            format!("role '{name}': grants access area `{area}`, which is not attached to any task in this definition")
+        });
+        let unused_queues = access.pause_queues().filter(|queue| !known_queues.contains(queue)).map(move |queue| {
+            format!("role '{name}': grants pause access on queue `{queue}`, which no task in this definition uses")
+        });
+        unused_areas.chain(unused_queues).collect::<Vec<_>>()
+    });
+    cut_short
+        .chain(registry.waits_worth_a_look())
+        .chain(registry.latest_dates_worth_a_look())
+        .chain(role_warnings)
+        .collect()
 }
 
 /// Calls one task's function here, in the foreground.
@@ -178,5 +193,84 @@ fn stopped_by_task_rules(
         Ok(false) => Some(Outcome::Skipped(reasons::not_accepted(rule.name))),
         Err(NotEvaluated::Panic(message)) => Some(Outcome::Failed(reasons::code_panicked(&message))),
         Err(NotEvaluated::BadInput(error)) => Some(Outcome::Failed(reasons::bad_input(&error))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::Queue;
+    use crate::access::{Access, AccessArea, Action};
+    use crate::definition::Definition;
+    use crate::registry::Registry;
+
+    const PAYMENTS: AccessArea = AccessArea::named("payments");
+    const UNUSED_AREA: AccessArea = AccessArea::named("ghost_area");
+    const HEAVY: Queue = Queue::named("heavy");
+    const UNUSED_QUEUE: Queue = Queue::named("ghost_queue");
+
+    stub_tasks! {
+        charge: () => (),
+    }
+
+    #[test]
+    fn definition_roles_validate_names_uniqueness_non_empty_access_and_mutual_exclusion() {
+        let valid = Definition::new("UTC")
+            .pipeline("billing", |p| {
+                p.access_area(PAYMENTS);
+                p.task(charge).queue(HEAVY);
+            })
+            .role("payments_ops", Access::viewer().allow_in(PAYMENTS, Action::Start))
+            .role("queue_ops", Access::viewer().allow_pause_queue(HEAVY));
+        let checked = crate::testing::check(valid).expect("valid roles pass check");
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+        assert_eq!(
+            checked.roles(),
+            &BTreeMap::from([
+                ("payments_ops".to_owned(), Access::viewer().allow_in(PAYMENTS, Action::Start)),
+                ("queue_ops".to_owned(), Access::viewer().allow_pause_queue(HEAVY)),
+            ])
+        );
+
+        // Empty name, bad chars, reserved (case-insensitive), duplicate, Access::none(), and access_for combo.
+        let invalid = Definition::new("UTC")
+            .pipeline("billing", |p| {
+                p.task(charge);
+            })
+            .access_for(|_| async { Access::operator() })
+            .role("", Access::viewer())
+            .role("bad name", Access::viewer())
+            .role("Viewer", Access::viewer())
+            .role("OPERATOR", Access::viewer())
+            .role("admin", Access::viewer())
+            .role("dup", Access::viewer())
+            .role("dup", Access::operator())
+            .role("empty_access", Access::none());
+        let problems = Registry::build(invalid).unwrap_err();
+        let rendered: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        let joined = rendered.join("\n");
+        assert!(joined.contains("Definition::role cannot be combined with Definition::access_for"), "{joined}");
+        assert!(joined.contains("role: a role's name has only"), "{joined}");
+        assert!(joined.contains("role 'bad name': a role's name has only"), "{joined}");
+        assert!(joined.contains("role 'Viewer': reserved role name"), "{joined}");
+        assert!(joined.contains("role 'OPERATOR': reserved role name"), "{joined}");
+        assert!(joined.contains("role 'admin': reserved role name"), "{joined}");
+        assert!(joined.contains("role 'dup': two roles have this name"), "{joined}");
+        assert!(joined.contains("role 'empty_access': a role must grant"), "{joined}");
+    }
+
+    #[test]
+    fn check_warns_for_unused_areas_and_queues_in_defined_roles() {
+        let def = Definition::new("UTC")
+            .pipeline("billing", |p| {
+                p.access_area(PAYMENTS);
+                p.task(charge).queue(HEAVY);
+            })
+            .role("ops_typo", Access::viewer().allow_in(UNUSED_AREA, Action::Start).allow_pause_queue(UNUSED_QUEUE));
+        let checked = crate::testing::check(def).expect("unused role area/queue is warning, not error");
+        assert_eq!(checked.warnings.len(), 2, "{:?}", checked.warnings);
+        assert!(checked.warnings[0].contains("ops_typo") && checked.warnings[0].contains("ghost_area"));
+        assert!(checked.warnings[1].contains("ops_typo") && checked.warnings[1].contains("ghost_queue"));
     }
 }

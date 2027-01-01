@@ -223,6 +223,69 @@ td .badge + .badge {
 .tag.wait { color: var(--wait-text); }
 .tag.bad { color: var(--bad-text); }
 
+.role-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.role-tags .tag {
+  gap: 5px;
+  cursor: help;
+}
+
+.tag.admin {
+  color: var(--text);
+  border-color: var(--control-edge);
+  font-weight: 500;
+}
+
+.tag.admin::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.role-tags .tag.wait {
+  border-color: var(--wait);
+}
+
+.role-tags .tag.wait::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--wait);
+}
+
+.tag.more-count {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+/* Floating tooltip for [data-tip] (keys.js), never clipped by .table-wrap overflow. */
+.tip-popup {
+  position: fixed;
+  z-index: 50;
+  max-width: 300px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow-float);
+  font: 400 12px/16px var(--font);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 100ms var(--ease);
+}
+
+.tip-popup.visible {
+  opacity: 1;
+}
+
 /* Facts and side lists: cards with one labelled value or item a line, in a detail page's side column. */
 .facts,
 .lines {

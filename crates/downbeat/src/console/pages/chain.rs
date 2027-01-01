@@ -222,8 +222,8 @@ fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited
 /// Cancels everything queued or running in the chain; nothing more is created in it.
 async fn cancel(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::CancelChain).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::CancelChain)?;
     let chain_id: Uuid = page.parse_path(&raw_id)?;
     let back = format!("/chains/{chain_id}");
     let title = format!("Cancel chain {}?", reasons::short(chain_id));

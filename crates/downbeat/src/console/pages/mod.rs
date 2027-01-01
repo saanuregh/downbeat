@@ -1,6 +1,7 @@
 //! The console's screens, one file each. Each file registers its own routes in its `register`,
 //! so a screen grows without touching this file or `console/mod.rs`.
 
+mod access;
 mod audit;
 mod backfill;
 mod calendar;
@@ -32,7 +33,7 @@ use crate::registry::{RegisteredTask, Registry, TaskKind};
 use crate::rpc::types::{RunStatus, RunView};
 use crate::units::format_duration;
 
-pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
+pub(super) fn register(router: Router<Arc<Console>>, database_roles: bool) -> Router<Arc<Console>> {
     let router = overview::register(router);
     let router = tasks::register(router);
     let router = palette::register(router);
@@ -46,6 +47,7 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = queues::register(router);
     let router = pause::register(router);
     let router = calendar::register(router);
+    let router = if database_roles { access::register(router) } else { router };
     audit::register(router)
 }
 

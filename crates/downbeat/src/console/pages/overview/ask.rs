@@ -281,10 +281,10 @@ fn becomes(page: &Page, task: &NotDone) -> Html {
 
 async fn retry_one(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Overview);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::Retry)?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (title, facts) = retry_of(&page, permit, run, &fields).await?;
+    let (title, facts) = retry_of(&page, run, &fields).await?;
     let action = retry_action(&title, &facts);
     let retry = move |mode| async move { runs::retry(ops, permit, mode, run).await };
     let shown = async |status, refused: Option<String>| match refused {
@@ -301,8 +301,8 @@ async fn retry_one(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
 /// stop the rest: the overview then says which, and why.
 async fn retry_many(ctx: PageCtx, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Overview);
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
+    let permit = page.permit();
+    page.require_any(AccessAction::Retry)?;
     let mut seen = HashSet::new();
     let mut asked = Vec::new();
     for raw in fields.all(RUN_FIELD) {

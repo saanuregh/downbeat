@@ -60,6 +60,30 @@ impl Permission {
     }
 }
 
+/// Proof that a signed-in console person was authorized as an admin to manage database access
+/// grants.
+///
+/// Can only be constructed by [`Permit::allowed_manage_access`], binding access-grant mutations
+/// and console access-audit rows to a live admin check.
+#[derive(Debug, Clone)]
+pub(crate) struct AdminPermission {
+    email: String,
+    groups: Vec<String>,
+}
+
+impl AdminPermission {
+    /// The acting admin's email address, as recorded in `downbeat.audit.actor`.
+    pub(crate) fn actor_email(&self) -> &str {
+        &self.email
+    }
+
+    /// The acting admin's [`crate::access::Who`], including OIDC groups for live in-transaction
+    /// re-checks.
+    pub(crate) fn who(&self) -> crate::access::Who {
+        crate::access::Who::person(&self.email, "").with_groups(self.groups.iter().cloned())
+    }
+}
+
 impl Permit {
     /// A permit with the given actor and resolved access.
     pub(crate) fn new(actor: Actor, access: Access) -> Permit {
@@ -253,6 +277,22 @@ impl Permit {
             PauseKind::Schedule => self.allowed_on_schedule(registry, action, name),
             PauseKind::Queue => self.allowed_on_queue(registry, action, name),
             PauseKind::All | PauseKind::Unknown => self.allowed_everywhere(action),
+        }
+    }
+
+    /// Requires admin access (`can_manage_access()`) held by a signed-in console person.
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn allowed_manage_access(&self, groups: &[String]) -> Result<AdminPermission, Error> {
+        if !self.access.can_manage_access() {
+            return Err(Error::Forbidden("not allowed: requires admin access".to_owned()));
+        }
+        match &self.actor {
+            #[cfg(feature = "console")]
+            Actor::Person { email } => Ok(AdminPermission { email: email.clone(), groups: groups.to_vec() }),
+            Actor::Client { .. } | Actor::InApp { .. } => {
+                let _ = groups;
+                Err(Error::Forbidden("not allowed: access grants can only be managed by a signed-in admin".to_owned()))
+            }
         }
     }
 

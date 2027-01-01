@@ -12,8 +12,8 @@ downbeat as a library in your binary, and run everything against your existing P
 - **Child-process isolation.** Workers run each task in a child process with leases and fencing, so
   a panic, leak, or hang affects only that run.
 - **Built-in console and JSON-RPC API.** The server serves both, with OIDC sign-in for the console,
-  bearer API keys for services, optional email allowlists and viewer/operator roles, and a custom
-  `Definition::access_for` hook for product-specific access control.
+  bearer API keys for services, optional email allowlists, environment or Postgres-backed roles
+  (with `/access` UI and `Definition::role`), and a custom `Definition::access_for` hook.
 
 ## Example
 

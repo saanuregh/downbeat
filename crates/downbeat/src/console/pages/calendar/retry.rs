@@ -28,10 +28,10 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 
 async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::Retry)?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (title, facts) = retry_of(&page, permit, run, &fields).await?;
+    let (title, facts) = retry_of(&page, run, &fields).await?;
     let action = retry_action(&title, &facts);
     let again = move |mode| async move { runs::retry(ops, permit, mode, run).await };
     let view = View::posted(&fields);

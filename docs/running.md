@@ -33,9 +33,9 @@ for all CLI commands and flags. The source of truth for environment variables is
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
-| `DOWNBEAT_DATABASE_ROLES` | `server` | `false` | `true` to read `viewer` and `operator` role grants from `downbeat.access_grant` in Postgres, managed via `<binary> access grant \| revoke \| list`. Mutually exclusive with `DOWNBEAT_ROLE_*`, `Definition::access_for`, and `DOWNBEAT_LOCAL=true`; requires `DOWNBEAT_LISTEN`. |
+| `DOWNBEAT_DATABASE_ROLES` | `server` | `false` | `true` to read `viewer`, `operator`, hybrid `admin`, and custom `Definition::role` multi-role grants from `downbeat.access_grant` in Postgres, managed via `<binary> access grant \| revoke \| list` and the console `/access` page. Mutually exclusive with `DOWNBEAT_ROLE_*`, `Definition::access_for`, and `DOWNBEAT_LOCAL=true`; requires `DOWNBEAT_LISTEN`. |
 | `DOWNBEAT_LOCAL` | `server`, `start`, `backfill` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL` on `server`, and with `DOWNBEAT_API_KEY` or a non-loopback `DOWNBEAT_SERVER_URL` on `start` and `backfill`. |
-| `DOWNBEAT_LOCAL_ROLE` | `server` | None | Local development only: `viewer` or `operator` to preview restricted console and local RPC access when `DOWNBEAT_LOCAL=true`. Refused without `DOWNBEAT_LOCAL=true`. |
+| `DOWNBEAT_LOCAL_ROLE` | `server` | None | Local development only: `viewer`, `operator`, or a `Definition::role` name to preview restricted console and local RPC access when `DOWNBEAT_LOCAL=true` (`admin` is refused). Refused without `DOWNBEAT_LOCAL=true`. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 8 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
 | `DOWNBEAT_LOG_FORMAT` | all | `text` | `text` or `json` for logs on stderr (filter with `RUST_LOG`, by default `info,sqlx=warn`). |
 | `DOWNBEAT_BUILD` | `server`, `worker` | Binary name and content digest | Names the build in the call log and tells servers when a new build takes over. Set it to your release's version or commit for a readable label. |
@@ -105,15 +105,16 @@ downbeat supports three progressive layers:
 - **Console email allowlists** (`DOWNBEAT_ALLOWED_EMAILS`, standalone for `@gmail.com` or paired
   with `DOWNBEAT_GROUPS_CLAIM=hd` and `DOWNBEAT_ALLOWED_GROUPS` for Google Workspace), without
   affecting `DOWNBEAT_API_KEYS`.
-- **Built-in viewer and operator roles** via environment variables (`DOWNBEAT_ROLE_VIEWER`,
-  `DOWNBEAT_ROLE_OPERATOR`) or live Postgres grants (`DOWNBEAT_DATABASE_ROLES=true` managed with
-  `<binary> access grant | revoke | list`) across both the console and `DOWNBEAT_API_KEYS`, with
-  RFC 6901 JSON Pointer group claims (`DOWNBEAT_GROUPS_CLAIM`) and extra OIDC scopes
-  (`DOWNBEAT_OIDC_SCOPES`).
+- **Role-based access** via environment variables (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`)
+  or live Postgres multi-role grants (`DOWNBEAT_DATABASE_ROLES=true` supporting `viewer`,
+  `operator`, hybrid `admin`, and custom `Definition::role` roles, managed with
+  `<binary> access grant | revoke | list` and the console `/access` page) across both the console
+  and `DOWNBEAT_API_KEYS`, with RFC 6901 JSON Pointer group claims (`DOWNBEAT_GROUPS_CLAIM`) and
+  extra OIDC scopes (`DOWNBEAT_OIDC_SCOPES`).
 - **Custom access control** (`AccessArea`, `Access::allow_pause_queue`, and
   `Definition::access_for`) for per-area or per-queue permissions, write-only API keys, or external
-  role stores (Postgres, Casbin, OpenID AuthZEN), plus `DOWNBEAT_LOCAL_ROLE=viewer|operator` for
-  local previews.
+  role stores (Postgres, Casbin, OpenID AuthZEN), plus `DOWNBEAT_LOCAL_ROLE` (`viewer`, `operator`,
+  or a `Definition::role` name) for local previews.
 
 See [Access control](access-control.md) for complete setup guides, OIDC provider recipes (Google
 Workspace, Keycloak, Okta/Authentik, Auth0), Rust examples, testing, and upgrade notes.
