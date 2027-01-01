@@ -62,6 +62,7 @@ pub struct Provider {
     pub token_hits: Arc<AtomicUsize>,
     pub next_email: Arc<Mutex<String>>,
     pub next_spoil: Arc<Mutex<Option<Spoil>>>,
+    extra_claims: Arc<Mutex<serde_json::Map<String, Value>>>,
     /// The signature algorithms the discovery document lists.
     listed: Vec<String>,
     pending: Arc<Mutex<HashMap<String, (String, String)>>>,
@@ -76,6 +77,11 @@ impl Provider {
     /// Signs in this person at the next sign-in.
     pub fn next(&self, email: &str) {
         *self.next_email.lock().unwrap() = email.into();
+    }
+
+    /// Attaches an extra claim to identity tokens issued by this provider.
+    pub fn set_claim(&self, key: &str, value: Value) {
+        self.extra_claims.lock().unwrap().insert(key.to_owned(), value);
     }
 }
 
@@ -158,6 +164,9 @@ async fn token(
         "iss": provider.base, "sub": format!("subject-{email}"), "aud": "console", "iat": now, "exp": now + 300,
         "nonce": nonce, "email": email, "email_verified": verified, "name": "Test Person", "groups": ["operators"],
     });
+    for (key, value) in provider.extra_claims.lock().unwrap().clone() {
+        claims.as_object_mut().unwrap().insert(key, value);
+    }
     let mut algorithm = "RS256";
     match spoil {
         None | Some(Spoil::OtherKey) => {}
@@ -204,6 +213,7 @@ async fn start_provider(listed: &[&str]) -> Provider {
         token_hits: Arc::default(),
         next_email: Arc::new(Mutex::new(String::new())),
         next_spoil: Arc::default(),
+        extra_claims: Arc::default(),
         listed: listed.iter().map(|algorithm| (*algorithm).to_owned()).collect(),
         pending: Arc::default(),
     };
@@ -277,6 +287,51 @@ pub async fn refusal_listing(database: &Database, listed: &[&str]) -> String {
     let database_url = database.url.clone();
     // The server discovers the provider, which answers on this runtime, so wait elsewhere.
     tokio::task::spawn_blocking(move || refused_start(&variables, &database_url, Some(&key))).await.unwrap()
+}
+
+/// Starts a server with these console settings, expecting it to refuse to start; returns what it
+/// wrote.
+pub async fn refusal_with(database: &Database, who_may_sign_in: &[(&str, &str)]) -> String {
+    let provider = start_provider(&["RS256"]).await;
+    let public_url = format!("http://127.0.0.1:{}", support::free_port());
+    let variables = console_variables(&provider, &public_url, who_may_sign_in);
+    let key = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
+    let database_url = database.url.clone();
+    tokio::task::spawn_blocking(move || refused_start(&variables, &database_url, Some(&key))).await.unwrap()
+}
+
+/// Starts another server against the same `provider` and `database`, optionally reusing a
+/// `cookie_key` and passing extra environment variables.
+pub async fn start_with(
+    database: &Database,
+    provider: &Provider,
+    who_may_sign_in: &[(&str, &str)],
+    extra_env: &[(&str, &str)],
+    cookie_key: Option<&[u8]>,
+) -> ConsoleUnderTest {
+    let port = support::free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let variables = console_variables(provider, &base, who_may_sign_in);
+    let cookie_key: Vec<u8> = match cookie_key {
+        Some(existing) => existing.to_vec(),
+        None => (0..4).flat_map(|_| *uuid::Uuid::new_v4().as_bytes()).collect(),
+    };
+    let key = base64::engine::general_purpose::STANDARD.encode(&cookie_key);
+    let address = format!("127.0.0.1:{port}");
+    let mut env: Vec<(&str, &str)> = variables.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+    env.extend([
+        ("DOWNBEAT_COOKIE_KEY", key.as_str()),
+        ("DOWNBEAT_QUEUES", "default=2"),
+        ("DOWNBEAT_LISTEN", &address),
+    ]);
+    env.extend_from_slice(extra_env);
+    let app = support::App::logging_with_env(database, &["server", "worker"], ScheduleGroup::Base, &env);
+    let deadline = tokio::time::Instant::now() + SOON;
+    while reqwest::get(format!("{base}/healthz")).await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "the server did not come up:\n{}", app.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    ConsoleUnderTest { app, base, database_url: database.url.clone(), variables, cookie_key }
 }
 
 /// The console's variables for a server at `public_url` signing in through this provider, all

@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::run::follows::ways_out;
 use super::task::task_path;
 use super::{in_pipeline, reason_beside};
+use crate::access::Action as AccessAction;
 use crate::console::components::{badge, csrf_field, data_table, duration, live, path_segment, status_badge, took};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, Note, Tone, act};
@@ -82,13 +83,18 @@ struct Step<'a> {
 }
 
 /// The table's rows: each task's runs, or why it has none.
-fn steps(view: &ChainView) -> Vec<Step<'_>> {
+fn steps<'a>(page: &Page, view: &'a ChainView) -> Vec<Step<'a>> {
+    let permit = page.session().permit();
+    let registry = page.ops().registry();
     let mut steps = Vec::new();
     for node in &view.nodes {
         let task_href = format!("/tasks/{}", path_segment(&node.task));
         let after = node.parents.join(", ");
-        let newest_failed =
-            node.runs.first().filter(|run| run.status == RunStatus::Failed && view.cancelled_at.is_none());
+        let newest_failed = node.runs.first().filter(|run| {
+            run.status == RunStatus::Failed
+                && view.cancelled_at.is_none()
+                && permit.may_on_task(registry, AccessAction::Retry, &node.task)
+        });
         let retry = newest_failed.map(|run| format!("/runs/{}/retry", run.run_id));
         if node.runs.is_empty() {
             let reason = node.reason.clone().unwrap_or_else(|| "Has not run.".to_owned());
@@ -142,7 +148,10 @@ fn header(page: &Page, view: &ChainView, now: Timestamp) -> Header {
     if not_run > 0 {
         header = header.count(badge("neutral", &format!("{not_run} not run")));
     }
-    if view.cancelled_at.is_none() && moving(view) {
+    if view.cancelled_at.is_none()
+        && moving(view)
+        && page.session().permit().may_on_task(page.ops().registry(), AccessAction::CancelChain, &view.first_task)
+    {
         header = header.actions(html! {
             form.inline method="post" action=(format!("/chains/{}/cancel", view.chain_id)) {
                 (csrf_field(page.session()))
@@ -156,7 +165,7 @@ fn header(page: &Page, view: &ChainView, now: Timestamp) -> Header {
 fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
     let clock = page.clock();
     let now = Timestamp::now();
-    let steps = steps(view);
+    let steps = steps(page, view);
     html! {
         (header(page, view, now))
         h2 { "Task by task" }
@@ -192,7 +201,7 @@ fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited
                         }
                         td {
                             (step.reason)
-                            @if let Some(run) = step.run { (ways_out(run.run_id, awaited)) }
+                            @if let Some(run) = step.run { (ways_out(page, run.run_id, awaited)) }
                         }
                         td {
                             @if let Some(retry) = step.retry {
@@ -214,14 +223,15 @@ fn chain_body(page: &Page, view: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited
 /// Cancels everything queued or running in the chain; nothing more is created in it.
 async fn cancel(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::CancelChain).map_err(|error| page.err(error))?;
     let chain_id: Uuid = page.parse_path(&raw_id)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/chains/{chain_id}");
     let title = format!("Cancel chain {}?", reasons::short(chain_id));
     let action =
         Action { title: &title, facts: &[], confirm: "Cancel the chain", tone: Tone::Danger, note: Note::Absent };
     let done = back.clone();
-    let cancel_chain = move |mode| async move { chains::cancel_chain(ops, &actor, mode, chain_id).await };
+    let cancel_chain = move |mode| async move { chains::cancel_chain(ops, permit, mode, chain_id).await };
     Ok(act(&page, &action, &back, &fields, cancel_chain, move |_| done).await)
 }
 

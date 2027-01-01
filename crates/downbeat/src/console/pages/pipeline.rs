@@ -1,6 +1,7 @@
 //! One pipeline: its tasks and their links (each `.after` and `.or_after`) as a table, each
 //! task's status in the newest chain that ran it, and its recent chains.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,6 +13,7 @@ use maud::html;
 use super::count;
 use super::pipelines::latest_statuses;
 use super::runs::NEEDS_ATTENTION;
+use crate::access::AccessArea;
 use crate::console::components::{data_table, live, path_segment, status_badge, with_query};
 use crate::console::page_header::Header;
 use crate::console::{Console, PageCtx, PageResult, Section};
@@ -34,8 +36,9 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
         steps
     };
     let runs = with_query("/runs", "pipeline", Some(&view.name));
+    let areas = page.ops().registry().pipeline_areas.get(&view.name);
     page.titled(view.name.as_str()).ok(html! {
-        (Header::new(view.name.as_str()).fact(count(view.tasks.len(), "task", "tasks")))
+        (pipeline_header(&view.name, view.tasks.len(), areas))
         (live(page.address(), "pipeline", html! {
             h2 { "Tasks and links" }
             (data_table("pipeline-tasks", view.tasks.len(), "No tasks.", html! {
@@ -97,4 +100,44 @@ async fn pipeline(ctx: PageCtx, Path(name): Path<String>) -> PageResult {
             }))
         }))
     })
+}
+
+fn pipeline_header(name: &str, task_count: usize, areas: Option<&BTreeSet<AccessArea>>) -> Header {
+    let mut header = Header::new(name).fact(count(task_count, "task", "tasks"));
+    if let Some(areas) = areas
+        && !areas.is_empty()
+    {
+        let names: Vec<&str> = areas.iter().map(|area| area.name()).collect();
+        let label = if names.len() == 1 { "access area" } else { "access areas" };
+        header = header.fact(html! { span data-test="access-areas" { (label) ": " (names.join(", ")) } });
+    }
+    header
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use maud::ToHtml;
+
+    use super::pipeline_header;
+    use crate::access::AccessArea;
+
+    const FINANCE: AccessArea = AccessArea::named("finance");
+    const PAYMENTS: AccessArea = AccessArea::named("payments");
+
+    #[test]
+    fn pipeline_header_renders_access_areas_only_when_present() {
+        let none = pipeline_header("basics", 2, None).to_html().into_string();
+        assert!(!none.contains("access-areas"), "{none}");
+
+        let empty = pipeline_header("basics", 2, Some(&BTreeSet::new())).to_html().into_string();
+        assert!(!empty.contains("access-areas"), "{empty}");
+
+        let one = pipeline_header("basics", 2, Some(&BTreeSet::from([PAYMENTS]))).to_html().into_string();
+        assert!(one.contains(r#"data-test="access-areas">access area: payments<"#), "{one}");
+
+        let two = pipeline_header("basics", 2, Some(&BTreeSet::from([PAYMENTS, FINANCE]))).to_html().into_string();
+        assert!(two.contains(r#"data-test="access-areas">access areas: finance, payments<"#), "{two}");
+    }
 }

@@ -4,10 +4,11 @@
 //! the callback must check waits for ten minutes in a cookie named `__Host-downbeat_sign_in_` and the
 //! sign-in's `state`, encrypted like the session cookie. Every sign-in asks for the provider's account chooser
 //! (`prompt=select_account`), because without it a provider signs in a browser's only account
-//! without asking. Whoever the provider vouches for, with a verified email matching the configured
-//! allowed domains and/or allowed groups (both must match when both are configured), may do
-//! everything in the console.
+//! without asking. Sign-in requires a verified email that satisfies any configured allowlists
+//! (`DOWNBEAT_ALLOWED_*`) and resolves to at least view access under the active authority before a
+//! session cookie is issued; the cookie stores only the groups required by the active authority.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -26,8 +27,9 @@ use super::components::with_query;
 use super::config::SignIn;
 use super::forms::Fields;
 use super::oidc::{ACCEPTED_ALGORITHMS, Provider, groups_of};
-use super::session::{self, CSRF_FIELD, SESSION, SIGN_IN, SessionCookie, now, random_token};
-use super::{Access, Console, components};
+use super::session::{self, ActiveSession, CSRF_FIELD, SESSION, SIGN_IN, SessionCookie, now, random_token};
+use super::{Console, SignInMode, components};
+use crate::access::{Authority, Who};
 
 /// How long a sign-in may take, in seconds.
 const SIGN_IN_LIFETIME: i64 = 600;
@@ -90,13 +92,21 @@ impl Refusal {
             message: "sign-in failed due to an internal configuration error; ask its administrators".to_owned(),
         }
     }
+
+    fn unavailable(actor: &str, detail: &str) -> Refusal {
+        tracing::error!(actor, %detail, "access resolution failed");
+        Refusal {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "could not verify your access; try again".to_owned(),
+        }
+    }
 }
 
 /// The provider, or `None` in `DOWNBEAT_LOCAL` mode, which signs nobody in.
 fn provider(console: &Console) -> Option<&Provider> {
-    match &console.access {
-        Access::SignIn(provider) => Some(provider),
-        Access::Local { .. } => None,
+    match &console.sign_in {
+        SignInMode::SignIn(provider) => Some(provider),
+        SignInMode::Local { .. } => None,
     }
 }
 
@@ -121,12 +131,21 @@ pub(super) async fn sign_in_page(
     let Some(provider) = provider(&console) else {
         return Redirect::to(&return_to).into_response();
     };
-    if session::current_session(&headers, provider.config(), false).is_some() {
-        return Redirect::to(&return_to).into_response();
-    }
+    let clear_cookie = match session::current_session(&headers, provider.config(), &console.authority, false).await {
+        ActiveSession::Valid(..) => return Redirect::to(&return_to).into_response(),
+        ActiveSession::Rejected { clear } => clear,
+        ActiveSession::Unavailable(detail) => {
+            tracing::error!(%detail, "access resolution failed");
+            false
+        }
+    };
     let message = format!("Use your {} account.", provider.issuer_host());
     let start = with_query(START, "return", Some(&return_to));
-    components::plain_page("Sign in", &message, (&start, "Sign in")).into_response()
+    let mut response = components::plain_page("Sign in", &message, (&start, "Sign in")).into_response();
+    if clear_cookie {
+        response.headers_mut().append(header::SET_COOKIE, session::remove_header(provider.config(), SESSION));
+    }
+    response
 }
 
 /// `GET /auth/start`: sends the browser to the identity provider, to come back to `return`.
@@ -148,16 +167,18 @@ pub(super) async fn login(
         Ok(client) => client,
         Err(detail) => return refused(&Refusal::internal(&detail)),
     };
+    let config = provider.config();
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-    let (url, csrf, nonce) = client
+    let mut auth = client
         .authorize_url(CoreAuthenticationFlow::AuthorizationCode, CsrfToken::new_random, Nonce::new_random)
         .add_scope(Scope::new("email".to_owned()))
-        .add_scope(Scope::new("profile".to_owned()))
-        .add_prompt(CoreAuthPrompt::SelectAccount)
-        .set_pkce_challenge(challenge)
-        .url();
-    let config = provider.config();
-    let had_session = session::current_session(&headers, config, false).is_some();
+        .add_scope(Scope::new("profile".to_owned()));
+    for scope in &config.sign_in.oidc_scopes {
+        auth = auth.add_scope(Scope::new(scope.clone()));
+    }
+    let (url, csrf, nonce) = auth.add_prompt(CoreAuthPrompt::SelectAccount).set_pkce_challenge(challenge).url();
+    let had_session =
+        matches!(session::current_session(&headers, config, &console.authority, false).await, ActiveSession::Valid(..));
     let pending = SignInCookie {
         state: csrf.secret().clone(),
         pkce_verifier: verifier.secret().clone(),
@@ -245,7 +266,7 @@ pub(super) async fn callback(
             let name = query.state.as_deref().map(sign_in_cookie);
             let pending = name.as_deref().and_then(|name| session::open(&headers, config, name));
             let used = name.filter(|_| pending.is_some());
-            (sign_in(&headers, provider, &query, pending).await, used)
+            (sign_in(&headers, provider, &console.authority, &query, pending).await, used)
         }
         Err(error) => {
             let refusal = Refusal::logged(
@@ -276,6 +297,7 @@ pub(super) async fn callback(
 async fn sign_in(
     headers: &HeaderMap,
     provider: &Provider,
+    authority: &Authority,
     query: &CallbackQuery,
     pending: Option<SignInCookie>,
 ) -> Result<(String, HeaderValue), Refusal> {
@@ -349,29 +371,78 @@ async fn sign_in(
             "the identity provider has not verified this email address",
         ));
     }
-    let groups = allowed_groups(&config.sign_in, groups_of(&id_token.to_string(), &config.sign_in.groups_claim));
-    if !may_sign_in(&config.sign_in, &email, &groups) {
-        return Err(Refusal::logged(
-            StatusCode::FORBIDDEN,
-            Some(&email),
-            "not in an allowed domain or group",
-            "you may not sign in to this console; ask its administrators",
-        ));
-    }
+    let raw_groups = groups_of(&id_token.to_string(), &config.sign_in.groups_claim);
+    let subject = claims.subject().as_str().to_owned();
+    let (cookie_subject, cookie_groups) =
+        admit_and_resolve(&config.sign_in, authority, &email, &subject, raw_groups).await?;
     let started = now();
     // Preserve the token only when a second unauthenticated window signed in while this sign-in was
     // already in flight; explicit re-authentication always rotates the CSRF token.
     let csrf_token = if pending.had_session {
         random_token()
     } else {
-        session::current_session(headers, config, false)
-            .filter(|(session, _)| session.email == email)
-            .map_or_else(random_token, |(session, _)| session.csrf_token)
+        match session::current_session(headers, config, authority, false).await {
+            ActiveSession::Valid(session, _) if session.email == email => session.csrf_token,
+            _ => random_token(),
+        }
     };
-    let cookie = SessionCookie { email, csrf_token, issued_at: started, last_used_at: started };
-    let header = session::send_header(config, &cookie);
+    let cookie = SessionCookie {
+        email,
+        csrf_token,
+        issued_at: started,
+        last_used_at: started,
+        subject: cookie_subject,
+        groups: cookie_groups,
+    };
+    let header = session::send_header(config, &cookie)
+        .map_err(|msg| Refusal::logged(StatusCode::INTERNAL_SERVER_ERROR, Some(&cookie.email), &msg, msg.clone()))?;
     tracing::info!(actor = cookie.email, action = "sign_in", "signed in");
     Ok((pending.return_to, header))
+}
+
+/// Checks outer allowlists (`DOWNBEAT_ALLOWED_*`), filters groups to store in the session cookie,
+/// and verifies that `authority` grants at least view access before a cookie is issued.
+async fn admit_and_resolve(
+    sign_in: &SignIn,
+    authority: &Authority,
+    email: &str,
+    subject: &str,
+    raw_groups: Vec<String>,
+) -> Result<(Option<String>, Vec<String>), Refusal> {
+    let has_outer_allowlist =
+        !sign_in.allowed_domains.is_empty() || !sign_in.allowed_emails.is_empty() || !sign_in.allowed_groups.is_empty();
+    if has_outer_allowlist {
+        let matched = allowed_groups(sign_in, raw_groups.clone());
+        if !may_sign_in(sign_in, email, &matched) {
+            let reason = if sign_in.allowed_emails.is_empty() {
+                "not in an allowed domain or group"
+            } else {
+                "not in an allowed email, domain or group"
+            };
+            return Err(Refusal::logged(
+                StatusCode::FORBIDDEN,
+                Some(email),
+                reason,
+                "you may not sign in to this console; ask its administrators",
+            ));
+        }
+    }
+    let cookie_groups = cookie_groups_for(sign_in, authority, raw_groups);
+    let cookie_subject = match authority {
+        Authority::Unrestricted => None,
+        Authority::Env(_) | Authority::Custom { .. } => Some(subject.to_owned()),
+    };
+    let who = Who::person(email, subject).with_groups(cookie_groups.clone());
+    match authority.resolve(&who).await {
+        Ok(access) if access.can_view() => Ok((cookie_subject, cookie_groups)),
+        Ok(_) => Err(Refusal::logged(
+            StatusCode::FORBIDDEN,
+            Some(email),
+            "not assigned a console role",
+            "you may not sign in to this console; ask its administrators",
+        )),
+        Err(detail) => Err(Refusal::unavailable(email, &detail)),
+    }
 }
 
 /// Checks the identity token's signature, issuer, audience, expiry and nonce. On a signature
@@ -438,24 +509,62 @@ fn code_of(query: &CallbackQuery) -> Result<String, Refusal> {
     }
 }
 
-/// Whether the provider vouches for someone the console admits. Each configured restriction must
-/// hold (fail-closed intersection): when only domains are configured, the email domain must match;
-/// when only groups are configured, a group must match; when both are configured, both must match.
+/// Whether `email` satisfies the configured email/domain allowlist. When neither `allowed_domains`
+/// nor `allowed_emails` is configured, any address passes; otherwise the email must match either
+/// list (ASCII case-insensitive).
+pub(super) fn address_allowed(sign_in: &SignIn, email: &str) -> bool {
+    if sign_in.allowed_domains.is_empty() && sign_in.allowed_emails.is_empty() {
+        return true;
+    }
+    let domain_ok = email
+        .rsplit_once('@')
+        .is_some_and(|(_, domain)| sign_in.allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain)));
+    let email_ok = sign_in.allowed_emails.iter().any(|allowed| allowed.eq_ignore_ascii_case(email));
+    domain_ok || email_ok
+}
+
+/// Whether the provider vouches for someone the console admits. Address rules (`allowed_domains`
+/// OR `allowed_emails`) are intersected with `allowed_groups` when groups are configured.
 fn may_sign_in(sign_in: &SignIn, email: &str, allowed_groups: &[String]) -> bool {
-    if sign_in.allowed_domains.is_empty() && sign_in.allowed_groups.is_empty() {
+    if sign_in.allowed_domains.is_empty() && sign_in.allowed_emails.is_empty() && sign_in.allowed_groups.is_empty() {
         return false;
     }
-    let domain_ok = sign_in.allowed_domains.is_empty()
-        || email.rsplit_once('@').is_some_and(|(_, domain)| {
-            sign_in.allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain))
-        });
     let group_ok = sign_in.allowed_groups.is_empty() || !allowed_groups.is_empty();
-    domain_ok && group_ok
+    address_allowed(sign_in, email) && group_ok
 }
 
 /// The person's groups that the console's `allowed_groups` lists.
 fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
     groups.into_iter().filter(|group| sign_in.allowed_groups.contains(group)).collect()
+}
+
+/// The groups to store in the session cookie: empty when unconfigured (preserving the 4-field 0.9
+/// cookie), the sorted, deduplicated intersection with `allowed_groups ∪ roles.referenced_groups()`
+/// under Tier 1, or under Tier 2 all groups when `DOWNBEAT_GROUPS_CLAIM` was explicitly set,
+/// filtered to `allowed_groups` when set, and otherwise empty.
+fn cookie_groups_for(sign_in: &SignIn, authority: &Authority, raw_groups: Vec<String>) -> Vec<String> {
+    match authority {
+        Authority::Unrestricted => Vec::new(),
+        Authority::Env(roles) => {
+            let mut keep = roles.referenced_groups();
+            keep.extend(sign_in.allowed_groups.iter().cloned());
+            raw_groups.into_iter().filter(|group| keep.contains(group)).collect::<BTreeSet<_>>().into_iter().collect()
+        }
+        Authority::Custom { .. } => {
+            if sign_in.groups_claim_explicit {
+                raw_groups.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
+            } else if !sign_in.allowed_groups.is_empty() {
+                raw_groups
+                    .into_iter()
+                    .filter(|group| sign_in.allowed_groups.contains(group))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+    }
 }
 
 /// The page that says why a sign-in was refused, with its status.
@@ -501,64 +610,4 @@ pub(super) async fn signed_out() -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_return_address_stays_on_this_console() {
-        assert_eq!(safe_return(Some("/runs?status=failed")), "/runs?status=failed");
-        assert_eq!(safe_return(Some("/authors")), "/authors");
-        assert_eq!(safe_return(Some("https://evil.example")), "/");
-        assert_eq!(safe_return(Some("//evil.example")), "/");
-        assert_eq!(safe_return(Some("/\t/evil.example")), "/");
-        assert_eq!(safe_return(Some("/\n/evil.example")), "/");
-        assert_eq!(safe_return(Some("/\\evil.example")), "/");
-        assert_eq!(safe_return(Some("/runs/café")), "/", "non-ASCII bytes stay out of Location");
-        assert_eq!(safe_return(Some("/runs with space")), "/");
-        assert_eq!(safe_return(Some("/auth/start")), "/", "no auth redirect loop");
-        assert_eq!(safe_return(Some("/auth/sign-in?return=/")), "/");
-        assert_eq!(safe_return(Some("/auth")), "/");
-        assert_eq!(safe_return(None), "/");
-        let long = format!("/runs?input={}", "x".repeat(MAX_RETURN_PATH));
-        assert_eq!(safe_return(Some(&long)), "/", "a return path longer than the cap");
-    }
-
-    #[test]
-    fn configured_domain_and_group_restrictions_both_apply() {
-        let with = |domains: &[&str], groups: &[&str]| SignIn {
-            issuer: "https://id.example.com".to_owned(),
-            issuer_loopback_http: false,
-            client_id: "console".to_owned(),
-            allowed_domains: domains.iter().map(|s| (*s).to_owned()).collect(),
-            allowed_groups: groups.iter().map(|s| (*s).to_owned()).collect(),
-            groups_claim: "groups".to_owned(),
-        };
-        let domain_only = with(&["Example.com"], &[]);
-        assert!(may_sign_in(&domain_only, "asha@example.COM", &[]));
-        assert!(!may_sign_in(&domain_only, "mallory@elsewhere.org", &[]));
-
-        let group_only = with(&[], &["operators"]);
-        let ops = allowed_groups(&group_only, vec!["operators".to_owned(), "everyone".to_owned()]);
-        assert_eq!(ops, ["operators"], "only the groups the console lists are kept");
-        assert!(may_sign_in(&group_only, "contractor@elsewhere.org", &ops));
-        assert!(!may_sign_in(&group_only, "contractor@elsewhere.org", &[]));
-
-        let both = with(&["Example.com"], &["operators"]);
-        assert!(may_sign_in(&both, "asha@example.COM", &ops));
-        assert!(!may_sign_in(&both, "asha@example.COM", &[]), "domain alone is not enough when groups are set");
-        assert!(
-            !may_sign_in(&both, "contractor@elsewhere.org", &ops),
-            "group alone is not enough when domains are set"
-        );
-        assert!(!may_sign_in(&with(&[], &[]), "asha@example.com", &ops), "empty config admits no one");
-    }
-
-    #[test]
-    fn sign_in_cookie_name_validation_rejects_arbitrary_names() {
-        assert!(valid_sign_in_cookie("downbeat_sign_in_abcDEF0123_-"));
-        assert!(!valid_sign_in_cookie("downbeat_sign_in_"));
-        assert!(!valid_sign_in_cookie("downbeat_sign_in_bad;value"));
-        assert!(!valid_sign_in_cookie("downbeat_sign_in_bad space"));
-        assert!(!valid_sign_in_cookie(&format!("downbeat_sign_in_{}", "a".repeat(MAX_STATE_LEN + 1))));
-    }
-}
+mod tests;

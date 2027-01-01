@@ -1,12 +1,13 @@
 //! Runs: the one list of runs and a single run, and acting on a run: cancel, retry this step, mark
 //! as succeeded, check now.
 
-use crate::rpc::types::{AuditAction, Done, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
+use crate::rpc::types::{Done, MarkSucceededRequest, Page, RunStatus, RunView, RunsQuery, StartedBy};
 use jiff::Timestamp;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, page_size, task};
+use super::{Acted, Error, Mode, Operations, Permit, bad_cursor, done, page_size, task};
+use crate::access::Action;
 use crate::reasons;
 use crate::starting;
 use crate::store::cancel::{self, Cancelled};
@@ -190,8 +191,11 @@ pub(crate) async fn run_by_short_id(ops: &Operations, short: &str) -> Result<Uui
 }
 
 /// Cancels an unfinished run; its `.after` children do not run.
-pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
-    let ReadRun { row: run, read_at } = run_lists::one(&ops.pool, id).await?.ok_or_else(|| no_run(id))?;
+pub(crate) async fn cancel_run(ops: &Operations, by: &Permit, mode: Mode, id: Uuid) -> Result<Acted, Error> {
+    by.require_any(Action::CancelRun)?;
+    let ReadRun { row: run, read_at } =
+        run_lists::one(&ops.pool, id).await?.ok_or_else(|| by.missing_target(Action::CancelRun, || no_run(id)))?;
+    let permission = by.allowed_on_task(&ops.registry, Action::CancelRun, &run.task_name)?;
     if !run.status.is_unfinished() {
         return Err(Error::Conflict("the run has already finished".to_owned()));
     }
@@ -210,28 +214,20 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
         };
         return Ok(Acted::preview(vec![effect, "Its .after children would not run.".to_owned()], Vec::new()));
     }
-    let by = actor.audit_name();
+    let actor = permission.audit_name();
     let mut transaction = ops.pool.begin().await?;
     // The run keeps its chain while it is unfinished, so a chain that is gone means the run is too.
     let cancelled = match lock_chain(&mut transaction, run.chain_id).await? {
         Some(chain) => {
-            cancel::cancel_run(&mut transaction, &ops.registry, run.run_id, &reasons::cancelled(by), by, &chain).await?
+            cancel::cancel_run(&mut transaction, &ops.registry, run.run_id, &reasons::cancelled(actor), actor, &chain)
+                .await?
         }
         None => Cancelled::Gone,
     };
     if cancelled == Cancelled::Gone {
         return Err(Error::Conflict("the run finished before it could be cancelled".to_owned()));
     }
-    audit::record(
-        &mut transaction,
-        by,
-        AuditAction::CancelRun,
-        Some(&run.task_name),
-        Some(run.run_id),
-        None,
-        json!({}),
-    )
-    .await?;
+    audit::record(&mut transaction, &permission, Some(&run.task_name), Some(run.run_id), None, json!({})).await?;
     transaction.commit().await?;
     match cancelled {
         Cancelled::Ended => Ok(Acted::done("Cancelled.", Some(run.run_id), None)),
@@ -243,8 +239,10 @@ pub(crate) async fn cancel_run(ops: &Operations, actor: &Actor, mode: Mode, id: 
 }
 
 /// Runs a finished run's task again with the same input, in the same chain, which then continues.
-pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
-    let row = find_run(ops, id).await?;
+pub(crate) async fn retry(ops: &Operations, by: &Permit, mode: Mode, id: Uuid) -> Result<Acted, Error> {
+    by.require_any(Action::Retry)?;
+    let row = runs::get(&ops.pool, id).await?.ok_or_else(|| by.missing_target(Action::Retry, || no_run(id)))?;
+    let permission = by.allowed_on_task(&ops.registry, Action::Retry, &row.task_name)?;
     if row.status.is_unfinished() {
         return Err(Error::Conflict("the run has not finished; cancel it first or wait".to_owned()));
     }
@@ -278,12 +276,15 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         }
         return Ok(Acted::preview(effects, Vec::new()));
     }
-    let by = actor.audit_name();
+    let actor = permission.audit_name();
     let limits = &found.spec.limits;
     // A linked run that ended before it was prepared has no input of its own; as a link run
     // again, it builds its input from what its parents handed over.
-    let run_started_by =
-        if row.input.is_none() && row.started_by == StartedBy::Link { StartedBy::Link } else { actor.started_by() };
+    let run_started_by = if row.input.is_none() && row.started_by == StartedBy::Link {
+        StartedBy::Link
+    } else {
+        permission.started_by()
+    };
     let mut transaction = ops.pool.begin().await?;
     let chain = lock_chain(&mut transaction, row.chain_id).await?;
     let chain = chain.ok_or_else(|| no_run(id))?;
@@ -300,7 +301,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
         without_children: row.without_children,
         // Asked for by the backfill that made the chain, for every run of the task in it.
         ignore_conditions: chain.choices.ignores_conditions_of(&row.task_name),
-        actor: Some(by.to_owned()),
+        actor: Some(actor.to_owned()),
         ..NewRun::new(
             &row.task_name,
             limits,
@@ -312,8 +313,7 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
     let created = runs::create(&mut transaction, &run).await?;
     audit::record(
         &mut transaction,
-        by,
-        AuditAction::Retry,
+        &permission,
         Some(&row.task_name),
         Some(created.run_id()),
         None,
@@ -328,15 +328,19 @@ pub(crate) async fn retry(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid)
 /// runs that wait for it, and starts what follows it.
 pub(crate) async fn mark_succeeded(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     id: Uuid,
     request: MarkSucceededRequest,
 ) -> Result<Acted, Error> {
-    if request.note.trim().is_empty() {
-        return Err(Error::BadRequest("marking a run as succeeded needs a note saying why".to_owned()));
-    }
-    let row = find_run(ops, id).await?;
+    by.require_any(Action::MarkSucceeded)?;
+    let Some(row) = runs::get(&ops.pool, id).await? else {
+        return Err(by.missing_target(Action::MarkSucceeded, || {
+            require_mark_note(&request.note).err().unwrap_or_else(|| no_run(id))
+        }));
+    };
+    let permission = by.allowed_on_task(&ops.registry, Action::MarkSucceeded, &row.task_name)?;
+    require_mark_note(&request.note)?;
     if row.status.is_unfinished() {
         return Err(Error::Conflict("only a failed run can be marked as succeeded".to_owned()));
     }
@@ -379,17 +383,17 @@ pub(crate) async fn mark_succeeded(
         }
         return Ok(Acted::preview(effects, Vec::new()));
     }
-    let by = actor.audit_name();
+    let actor = permission.audit_name();
     let mut transaction = ops.pool.begin().await?;
     let chain = lock_chain(&mut transaction, row.chain_id).await?;
     let chain = chain.ok_or_else(|| no_run(id))?;
-    let reason = reasons::marked_succeeded(by, &request.note);
+    let reason = reasons::marked_succeeded(actor, &request.note);
     let updated = ending::mark_succeeded(
         &mut transaction,
         id,
         &output,
         &reason,
-        by,
+        actor,
         &request.note,
         ops.registry.on_event.is_some(),
         waiters,
@@ -401,16 +405,8 @@ pub(crate) async fn mark_succeeded(
     } else {
         ending::create_children(&mut transaction, &ops.registry, &updated, &chain).await?
     };
-    audit::record(
-        &mut transaction,
-        by,
-        AuditAction::MarkSucceeded,
-        Some(&row.task_name),
-        Some(id),
-        None,
-        json!({ "note": request.note }),
-    )
-    .await?;
+    audit::record(&mut transaction, &permission, Some(&row.task_name), Some(id), None, json!({ "note": request.note }))
+        .await?;
     transaction.commit().await?;
     let said = match (children.len(), created) {
         (0, _) => "Marked as succeeded; nothing follows it.",
@@ -428,8 +424,10 @@ pub(crate) async fn mark_succeeded(
 }
 
 /// Makes a run that waits on a check due at once, so it is looked at again now.
-pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Result<Done, Error> {
-    let run = find_run(ops, id).await?;
+pub(crate) async fn check_now(ops: &Operations, by: &Permit, id: Uuid) -> Result<Done, Error> {
+    by.require_any(Action::CheckNow)?;
+    let run = runs::get(&ops.pool, id).await?.ok_or_else(|| by.missing_target(Action::CheckNow, || no_run(id)))?;
+    let permission = by.allowed_on_task(&ops.registry, Action::CheckNow, &run.task_name)?;
     if !run.status.is_unfinished() {
         return Err(Error::Conflict("the run has already finished".to_owned()));
     }
@@ -439,22 +437,9 @@ pub(crate) async fn check_now(ops: &Operations, actor: &Actor, id: Uuid) -> Resu
             "the run is not waiting on a check: it is running, or queued for another reason".to_owned(),
         ));
     }
-    audit::record(
-        &mut transaction,
-        actor.audit_name(),
-        AuditAction::CheckNow,
-        Some(&run.task_name),
-        Some(id),
-        None,
-        json!({}),
-    )
-    .await?;
+    audit::record(&mut transaction, &permission, Some(&run.task_name), Some(id), None, json!({})).await?;
     transaction.commit().await?;
     Ok(done("The run is due now.", Some(id), None))
-}
-
-async fn find_run(ops: &Operations, id: Uuid) -> Result<RunRow, Error> {
-    runs::get(&ops.pool, id).await?.ok_or_else(|| no_run(id))
 }
 
 /// Refuses a retry while the run's task has an unfinished run in its chain, such as an earlier retry.
@@ -465,6 +450,13 @@ async fn refuse_unfinished_in_chain(executor: impl sqlx::PgExecutor<'_>, row: &R
             "{} already has an unfinished run in this chain; wait for it or cancel it first",
             row.task_name
         )));
+    }
+    Ok(())
+}
+
+fn require_mark_note(note: &str) -> Result<(), Error> {
+    if note.trim().is_empty() {
+        return Err(Error::BadRequest("marking a run as succeeded needs a note saying why".to_owned()));
     }
     Ok(())
 }

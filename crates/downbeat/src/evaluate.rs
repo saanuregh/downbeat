@@ -179,6 +179,7 @@ mod tests {
             needs: Vec::new(),
             waits: Vec::new(),
             schedules: Vec::new(),
+            areas: std::collections::BTreeSet::new(),
         }
     }
 

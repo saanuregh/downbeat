@@ -9,12 +9,13 @@ use axum::extract::Path;
 use axum::routing::post;
 use uuid::Uuid;
 
+use crate::access::Action as AccessAction;
 use crate::console::forms::Fields;
-use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act};
+use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act, confirmed};
 use crate::console::pages::run_facts;
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::start::{Idempotency, start};
+use crate::operations::start::start;
 use crate::operations::{Error, runs};
 use crate::rpc::types::StartRequest;
 
@@ -31,8 +32,9 @@ pub(super) const RESTART_KEY: &str = "restart_key";
 
 async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::CancelRun).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/runs/{run}");
     let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Cancel run {}?", crate::reasons::short(run));
@@ -44,7 +46,7 @@ async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRe
         &action,
         &back,
         &fields,
-        move |mode| async move { runs::cancel_run(ops, &actor, mode, run).await },
+        move |mode| async move { runs::cancel_run(ops, permit, mode, run).await },
         move |_| done,
     )
     .await)
@@ -52,10 +54,17 @@ async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRe
 
 async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::CheckNow).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
+    let facts = if confirmed(&fields) {
+        Vec::new()
+    } else {
+        let view = runs::run(ops, run).await.map_err(|error| page.err(error))?;
+        permit.allowed_on_task(ops.registry(), AccessAction::CheckNow, &view.task).map_err(|error| page.err(error))?;
+        run_facts(&view)
+    };
     let back = format!("/runs/{run}");
-    let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Check run {} now?", crate::reasons::short(run));
     let action = Action { title: &title, facts: &facts, confirm: "Check now", tone: Tone::Primary, note: Note::Absent };
     let done = back.clone();
@@ -66,7 +75,7 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
         &back,
         &fields,
         effect,
-        move || async move { runs::check_now(ops, &actor, run).await },
+        move || async move { runs::check_now(ops, permit, run).await },
         move |_| done,
     )
     .await)
@@ -74,15 +83,16 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
 
 async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/runs/{run}");
     let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
     let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
     let action = retry_action(&title, &facts);
     let stay = back.clone();
     let done = move |done: crate::rpc::types::Done| done.run_id.map_or(stay, |new| format!("/runs/{new}"));
-    Ok(act(&page, &action, &back, &fields, move |mode| async move { runs::retry(ops, &actor, mode, run).await }, done)
+    Ok(act(&page, &action, &back, &fields, move |mode| async move { runs::retry(ops, permit, mode, run).await }, done)
         .await)
 }
 
@@ -90,10 +100,12 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
 /// work is queued; a dry run again as a dry run.
 async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let run_id: Uuid = page.parse_path(&raw)?;
     let ops = page.ops();
-    let actor = page.session().actor();
+    let permit = page.session().permit();
+    permit.require_any(AccessAction::Start).map_err(|error| page.err(error))?;
+    let run_id: Uuid = page.parse_path(&raw)?;
     let run = runs::run(ops, run_id).await.map_err(|error| page.err(error))?;
+    permit.allowed_on_task(ops.registry(), AccessAction::Start, &run.task).map_err(|error| page.err(error))?;
     let back = format!("/runs/{run_id}");
     let facts = run_facts(&run);
     let title = format!("Restart a new chain from run {}?", crate::reasons::short(run_id));
@@ -104,7 +116,7 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     // Mint an idempotency key on the preview so confirming twice starts one run, without putting
     // random tokens inside the run page's live section.
     let fields = fields.with_default(RESTART_KEY, random_token);
-    let idempotency = fields.get(RESTART_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
+    let idempotency_key = fields.get(RESTART_KEY).map(str::to_owned);
     let task = run.task.clone();
     let action = Action {
         title: &title,
@@ -114,7 +126,7 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
         note: Note::Absent,
     };
     let done = |started: crate::rpc::types::Started| format!("/runs/{}", started.run_id());
-    let restart = move |mode| async move { start(ops, &actor, mode, &task, &request, idempotency).await };
+    let restart = move |mode| async move { start(ops, permit, mode, &task, &request, idempotency_key).await };
     Ok(act(&page, &action, &back, &fields, restart, done).await)
 }
 
@@ -124,7 +136,7 @@ pub(in crate::console::pages) fn retry_action<'a>(title: &'a str, facts: &'a [St
 }
 
 /// For a preview, what the run is; a confirm goes straight on.
-pub(in crate::console::pages) async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Vec<String>, Error> {
+async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Vec<String>, Error> {
     if fields.get(CONFIRM_FIELD) == Some("yes") {
         return Ok(Vec::new());
     }

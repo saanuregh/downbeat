@@ -18,12 +18,13 @@ use uuid::Uuid;
 use rows::group;
 
 use super::{DATE_FIELD, SCHEDULE_FIELD, SHOW_FIELD, Show, View};
+use crate::access::Action as AccessAction;
 use crate::console::Page;
 use crate::console::components::{CURSOR, Clock, badge, csrf_field, pager, with_query};
 use crate::console::filters::{Field, FilterBar};
 use crate::console::forms::action::NOTE_FIELD;
 use crate::console::pages::kind_filter;
-use crate::operations::{Error, Operations, calendar, chains};
+use crate::operations::{Error, Operations, Permit, calendar, chains};
 use crate::registry::{FollowOn, RegisteredTask, Registry, TaskKind};
 use crate::rpc::types::{OverrideView, PageRequest, RunStatus, RunSummary, ScheduleDay, ScheduleDayState};
 use crate::schedule::Times;
@@ -128,12 +129,8 @@ impl<'a> Board<'a> {
             })
             .filter(|(_, lines): &(_, Vec<_>)| !lines.is_empty())
             .collect();
-        let shown: Vec<&str> = groups
-            .iter()
-            .flat_map(|(_, lines)| lines)
-            .filter(|line| line.can_turn_off())
-            .map(|line| line.schedule)
-            .collect();
+        let permit = page.session().permit();
+        let registry = page.ops().registry();
         let day = Day {
             date: self.date,
             today: page.clock().date(self.read_at),
@@ -141,10 +138,29 @@ impl<'a> Board<'a> {
             clock: page.clock(),
             address: &view.address(Some(self.date)),
             zone: page.zone(),
+            permit,
+            registry,
         };
+        let shown: Vec<&str> = groups
+            .iter()
+            .flat_map(|(_, lines)| lines)
+            .filter(|line| day.can_turn_off(line))
+            .map(|line| line.schedule)
+            .collect();
+        let any_ticks = permit.may_everywhere(AccessAction::AddOverride)
+            || !shown.is_empty()
+            || (!ticked.schedules.is_empty() && permit.has_any(AccessAction::AddOverride));
+        let needs_form = any_ticks
+            || groups.iter().flat_map(|(_, lines)| lines).any(|line| {
+                day.can_remove_override(line)
+                    || day.can_retry_main(line)
+                    || line.follow_ons.iter().any(|(follow_on, run)| day.can_retry_follow_on(follow_on, run.as_ref()))
+            });
         html! {
-            (self.bar(view))
-            (turn_off_form(page, self.date, view, self.cursor.as_deref(), ticked, &shown))
+            (self.bar(view, any_ticks))
+            @if needs_form {
+                (turn_off_form(page, self.date, view, self.cursor.as_deref(), ticked, &shown))
+            }
             @if groups.is_empty() {
                 p.empty data-test="entries" {
                     @if self.pipelines.is_none() { "The schedules could not be read. Try again." }
@@ -154,9 +170,13 @@ impl<'a> Board<'a> {
                     @else { "No schedules on this date." }
                 }
             } @else {
-                div.board data-test="entries" {
+                div.board.no-ticks[!any_ticks] data-test="entries" {
                     div.board-head {
-                        span.tick { input type="checkbox" hidden data-ticks aria-label="Tick every schedule shown"; }
+                        span.tick {
+                            @if any_ticks {
+                                input type="checkbox" hidden data-ticks aria-label="Tick every schedule shown";
+                            }
+                        }
                         span.name {
                             "Schedule"
                             // What was looked for stays open.
@@ -203,20 +223,23 @@ impl<'a> Board<'a> {
 
     /// The filters over the board, and the button that turns the ticked schedules off, which says how many
     /// they are (`keys.js`).
-    fn bar(&self, view: &View) -> FilterBar {
+    fn bar(&self, view: &View, any_ticks: bool) -> FilterBar {
         let cleared = View { folded: view.folded, ..View::default() };
         let statuses = Show::SOME.map(|show| (show.word(), show.label()));
-        FilterBar::new("/calendar")
+        let mut bar = FilterBar::new("/calendar")
             .clear(cleared.address(Some(self.date)))
             .hidden(cleared.hidden())
             .find("schedule, task, pipeline or dates rule", &view.find)
             .field(kind_filter(view.kind, &[TaskKind::Periodic, TaskKind::SetTimes]))
-            .field(Field::select(SHOW_FIELD, "Status", view.show.word(), statuses))
-            .action(html! {
+            .field(Field::select(SHOW_FIELD, "Status", view.show.word(), statuses));
+        if any_ticks {
+            bar = bar.action(html! {
                 button form=(FORM) { span { "Turn off" span data-ticked {} "…" } }
                 // A screen reader says nothing of what changes inside a button.
                 span.unseen data-ticked-said aria-live="polite" {}
-            })
+            });
+        }
+        bar
     }
 }
 
@@ -274,9 +297,30 @@ struct Day<'a> {
     /// Its board as it is seen now.
     address: &'a str,
     zone: &'a IanaZone,
+    permit: &'a Permit,
+    registry: &'a Registry,
 }
 
 impl Day<'_> {
+    fn can_turn_off(self, line: &Line<'_>) -> bool {
+        line.can_turn_off() && self.permit.may_on_schedule(self.registry, AccessAction::AddOverride, line.schedule)
+    }
+
+    fn can_remove_override(self, line: &Line<'_>) -> bool {
+        line.turned_off.is_some()
+            && self.permit.may_on_schedule(self.registry, AccessAction::RemoveOverride, line.schedule)
+    }
+
+    fn can_retry_main(self, line: &Line<'_>) -> bool {
+        line.turned_off.is_none()
+            && latest(&line.day).is_some_and(|run| run.status == RunStatus::Failed)
+            && self.permit.may_on_task(self.registry, AccessAction::Retry, &line.day.task)
+    }
+
+    fn can_retry_follow_on(self, follow_on: &FollowOn<'_>, run: Option<&RunBeside>) -> bool {
+        run.is_some_and(|run| run.status == RunStatus::Failed)
+            && self.permit.may_on_task(self.registry, AccessAction::Retry, follow_on.task)
+    }
     /// The heading of what the rows became. The page does not refresh itself, so today's says when it
     /// was read.
     fn result_heading(self) -> String {

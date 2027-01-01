@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::zone::IanaZone;
 
-use crate::definition::{Definition, Migrations, OnEvent, Settings};
+use crate::access::AccessArea;
+use crate::definition::{AccessHook, Definition, Migrations, OnEvent, Settings};
 use crate::pipeline::{EntrySpec, FactSpec, FactTest, LinkInput, LinkSpec, Pipeline, unnamed};
 use crate::schedule::{CompiledSchedule, Times};
 use crate::store::history::Watched;
@@ -38,6 +39,8 @@ pub(crate) struct RegisteredTask {
     pub(crate) waits: Vec<FactSpec>,
     /// The names of its schedules.
     pub(crate) schedules: Vec<String>,
+    /// Access areas attached to this task (union of its pipeline's areas and its entry's areas).
+    pub(crate) areas: BTreeSet<AccessArea>,
 }
 
 impl RegisteredTask {
@@ -103,9 +106,13 @@ pub(crate) struct Registry {
     waiters: HashMap<&'static str, Vec<&'static str>>,
     /// Each pipeline's tasks, in the order its function names them.
     pub(crate) pipelines: BTreeMap<String, Vec<&'static str>>,
+    /// Each pipeline's own access areas, from `pipeline.access_area(…)`.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    pub(crate) pipeline_areas: BTreeMap<String, BTreeSet<AccessArea>>,
     /// The pipelines' names in the order the definition adds them, so what prints the whole
     /// definition reads as it is written.
     pipeline_order: Vec<String>,
+    pub(crate) access_for: Option<AccessHook>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -160,6 +167,7 @@ impl Registry {
         let mut tasks: BTreeMap<&'static str, RegisteredTask> = BTreeMap::new();
         let mut handles: HashMap<&'static str, std::any::TypeId> = HashMap::new();
         let mut pipelines = BTreeMap::new();
+        let mut pipeline_areas = BTreeMap::new();
         let mut pipeline_order = Vec::new();
         let mut schedules = BTreeMap::new();
         for (name, describe) in &definition.pipelines {
@@ -193,10 +201,11 @@ impl Registry {
                     );
                     continue;
                 }
-                let registered = register(entry, name, &zone, &mut schedules, &mut problems);
+                let registered = register(entry, name, &pipeline.areas, &zone, &mut schedules, &mut problems);
                 tasks.insert(task_name, registered);
             }
             if pipelines.insert(name.clone(), names).is_none() {
+                pipeline_areas.insert(name.clone(), pipeline.areas);
                 pipeline_order.push(name.clone());
             }
         }
@@ -208,6 +217,9 @@ impl Registry {
         }
         for problem in definition.settings.timing_problems() {
             problems.add("settings", problem);
+        }
+        if definition.access_for_twice {
+            problems.add("access_for", "access_for is given twice; keep one");
         }
         if let Some(link) = &definition.log_link
             && !link.starts_with("http://")
@@ -228,7 +240,9 @@ impl Registry {
             children,
             waiters,
             pipelines,
+            pipeline_areas,
             pipeline_order,
+            access_for: definition.access_for,
             on_event: definition.on_event,
             log_link: definition.log_link,
             program_env: definition.program_env,
@@ -255,6 +269,22 @@ impl Registry {
     /// Whether a task in this build runs in this queue.
     pub(crate) fn uses_queue(&self, name: &str) -> bool {
         self.tasks.values().any(|task| task.spec.limits.queue.name() == name)
+    }
+
+    /// Whether any pipeline or task in this definition declares an [`AccessArea`].
+    pub(crate) fn has_access_areas(&self) -> bool {
+        self.tasks.values().any(|task| !task.areas.is_empty())
+            || self.pipeline_areas.values().any(|areas| !areas.is_empty())
+    }
+
+    /// Every [`AccessArea`] attached to at least one task in this definition.
+    pub(crate) fn access_areas(&self) -> BTreeSet<AccessArea> {
+        self.tasks.values().flat_map(|task| task.areas.iter().copied()).collect()
+    }
+
+    /// Whether `area` is attached to at least one task in this definition.
+    pub(crate) fn has_area(&self, area: AccessArea) -> bool {
+        self.tasks.values().any(|task| task.areas.contains(&area))
     }
 
     /// Each pipeline with its tasks, both in the order written.
@@ -377,6 +407,7 @@ impl Problems {
 fn register(
     entry: EntrySpec,
     pipeline: &str,
+    pipeline_areas: &BTreeSet<AccessArea>,
     zone: &IanaZone,
     schedules: &mut BTreeMap<String, CompiledSchedule>,
     problems: &mut Problems,
@@ -463,6 +494,8 @@ fn register(
             }
         }
     }
+    let mut areas = pipeline_areas.clone();
+    areas.extend(entry.areas);
     RegisteredTask {
         spec: entry.task,
         pipeline: pipeline.to_owned(),
@@ -470,6 +503,7 @@ fn register(
         needs: entry.needs,
         waits: entry.waits,
         schedules: names,
+        areas,
     }
 }
 

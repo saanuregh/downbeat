@@ -8,6 +8,7 @@ use maud::{Html, html};
 use super::super::step;
 use super::answers::{Answer, Answers, choice_field, lacks_field, previewed};
 use super::explained;
+use crate::access::Action as AccessAction;
 use crate::backfill::choices::{Choices, can_run_first};
 use crate::backfill::plan::{Plan, PlanRow};
 use crate::chain_plan::{DependsOn, Verdict};
@@ -114,6 +115,8 @@ impl Preview<'_> {
     }
 
     fn questions(&self) -> Vec<Question<'_>> {
+        let registry = self.page.ops().registry();
+        let permit = self.page.session().permit();
         let mut questions: Vec<Question<'_>> = Vec::new();
         for row in &self.plan.rows {
             let blocked = row.verdicts.iter();
@@ -129,7 +132,9 @@ impl Preview<'_> {
             if !lacks.is_empty() && lacks.iter().all(|other| can_run_first(other)) {
                 offered.push(Answer::RunFirst);
             }
-            offered.push(Answer::IgnoreConditions);
+            if permit.may_on_task(registry, AccessAction::StartBackfill, row.task) {
+                offered.push(Answer::IgnoreConditions);
+            }
             if row.depth > 0 {
                 offered.push(Answer::LeaveOut);
             }
@@ -142,14 +147,17 @@ impl Preview<'_> {
         questions
     }
 
-    /// Whether running `other` first would give `task` what it needs or waits for.
+    /// Whether running `other` first would give `task` what it needs or waits for, and the caller
+    /// is allowed to backfill `other`.
     fn can_run_first(&self, task: &str, other: &str) -> bool {
         let registry = self.page.ops().registry();
         let on_same_date = registry.task(task).is_some_and(|task| {
             let mut facts = task.needs.iter().chain(&task.waits);
             facts.all(|fact| fact.task != other || fact.test == FactTest::DoneOnSameDate)
         });
-        on_same_date && can_run_first(registry, self.task, other)
+        on_same_date
+            && can_run_first(registry, self.task, other)
+            && self.page.session().permit().may_on_task(registry, AccessAction::StartBackfill, other)
     }
 
     fn ask(&self, question: &Question<'_>) -> Html {
@@ -270,10 +278,16 @@ impl Preview<'_> {
     fn select(&self, row: &PlanRow) -> Html {
         let answer = self.answers.of(row.task);
         let by_itself = if row.has_conditions { "By its rules" } else { "Run" };
+        let can_ignore = row.has_conditions
+            && self.page.session().permit().may_on_task(
+                self.page.ops().registry(),
+                AccessAction::StartBackfill,
+                row.task,
+            );
         html! {
             select name=(choice_field(row.task)) aria-label=(format!("What to do with {}", row.task)) data-test="do" {
                 option value="" { (by_itself) }
-                @if row.has_conditions {
+                @if can_ignore {
                     option value=(Answer::IgnoreConditions.value()) selected[answer == Some(Answer::IgnoreConditions)] {
                         "Run anyway"
                     }

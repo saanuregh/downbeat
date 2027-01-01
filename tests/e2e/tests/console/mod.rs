@@ -1,5 +1,6 @@
 //! The console, read and used as a person does, with no browser.
 
+mod access_hook;
 mod backfills;
 mod calendar;
 mod filters;
@@ -7,6 +8,7 @@ mod forms;
 mod pages;
 mod queues_calendar_report;
 mod retries;
+mod roles;
 mod runs;
 mod sessions;
 mod start_form;

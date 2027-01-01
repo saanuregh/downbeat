@@ -270,7 +270,7 @@ pub async fn applies_the_newest(_run: Run, input: Text) -> TaskResult<Text> {
     Ok(input)
 }
 
-pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
+pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup, custom_access: bool) {
     const RULES: &[ScheduleGroup] = &[ScheduleGroup::Rules];
     pipeline.task(done_recently);
     pipeline.task(needs_recent_success).needs(done_recently.done_within(4.seconds()));
@@ -290,8 +290,14 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
         .after(reads_source.with_input(Text { text: "rebuild".into() }).when_changed())
         .or_after(reads_other_source.with_input(Text { text: "rebuild".into() }));
     pipeline.task(shows_what_it_gets);
-    pipeline.task(awaited_by_a_waiter);
-    pipeline.task(waits_for_awaited).waits_for(awaited_by_a_waiter.done_on_same_date());
+    let awaited = pipeline.task(awaited_by_a_waiter);
+    if custom_access {
+        let _ = awaited.access_area(crate::DOWNSTREAM_AREA);
+    }
+    let waiter = pipeline.task(waits_for_awaited).waits_for(awaited_by_a_waiter.done_on_same_date());
+    if custom_access {
+        let _ = waiter.access_area(crate::UPSTREAM_AREA);
+    }
     pipeline.task(waits_for_a_waiter).waits_for(waits_for_awaited.done_on_same_date());
     pipeline.task(also_awaited);
     pipeline
@@ -301,8 +307,17 @@ pub(crate) fn condition_rules_tasks(pipeline: &mut Pipeline<AppState>, schedules
     pipeline.task(awaited_parent);
     pipeline.task(follows_an_awaited_parent).after(awaited_parent);
     pipeline.task(waits_for_a_parent).waits_for(awaited_parent.done_on_same_date());
-    pipeline.task(starts_two_waiters);
-    pipeline.task(first_chained_waiter).after(starts_two_waiters).waits_for(awaited_by_a_waiter.done_on_same_date());
+    let two = pipeline.task(starts_two_waiters);
+    if custom_access {
+        let _ = two.access_area(crate::UPSTREAM_AREA);
+    }
+    let first_waiter = pipeline
+        .task(first_chained_waiter)
+        .after(starts_two_waiters)
+        .waits_for(awaited_by_a_waiter.done_on_same_date());
+    if custom_access {
+        let _ = first_waiter.access_area(crate::DOWNSTREAM_AREA);
+    }
     pipeline.task(second_chained_waiter).after(starts_two_waiters).waits_for(awaited_by_a_waiter.done_on_same_date());
     pipeline.task(hands_over_its_id);
     pipeline.task(awaited_by_the_newest);

@@ -46,6 +46,11 @@ impl ApiKeys {
         self.0.is_empty()
     }
 
+    /// The names of all configured API keys.
+    pub(crate) fn names(&self) -> Vec<&str> {
+        self.0.iter().map(|key| key.name.as_str()).collect()
+    }
+
     /// The name of the API key this is. Every hash is compared in full, so how long the check
     /// takes says nothing about which bytes matched.
     pub(crate) fn named_by_key(&self, key: &str) -> Option<&str> {

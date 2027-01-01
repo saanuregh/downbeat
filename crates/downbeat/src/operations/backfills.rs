@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use jiff::civil::Date;
 
-use crate::rpc::types::{AuditAction, BackfillRequest, BackfillView, Done, Page, PageRequest};
+use crate::rpc::types::{BackfillRequest, BackfillView, Done, Page, PageRequest};
 use serde_json::{Value, json};
 
-use super::{Acted, Actor, Error, Mode, Operations, done, id_cursor, page_of, page_size, task};
+use super::{Acted, Error, Mode, Operations, Permission, Permit, done, id_cursor, no_task, page_of, page_size, task};
+use crate::access::Action;
 use crate::backfill::asked::Asked;
 use crate::backfill::choices::Choices;
 use crate::backfill::input_of;
@@ -152,10 +153,29 @@ fn already_running(BackfillRequest { task, from, to, .. }: &BackfillRequest) -> 
     Error::Conflict(format!("the same backfill of {task} from {from} to {to} is already running"))
 }
 
+/// Authorizes starting or planning a backfill before any input/range/choice validation runs.
+///
+/// Checks `request.task`, every task in `request.run_first`, and every task in
+/// `request.ignore_conditions_of` (leaving out `request.leave_out`, which only skips downstream
+/// tasks).
+fn authorize_backfill_start(ops: &Operations, by: &Permit, request: &BackfillRequest) -> Result<Permission, Error> {
+    by.require_any(Action::StartBackfill)?;
+    let found = ops
+        .registry
+        .task(&request.task)
+        .ok_or_else(|| by.missing_target(Action::StartBackfill, || no_task(&request.task)))?;
+    let permission = by.allowed_on_task(&ops.registry, Action::StartBackfill, found.spec.name)?;
+    for extra in request.run_first.iter().chain(&request.ignore_conditions_of) {
+        by.allowed_on_task(&ops.registry, Action::StartBackfill, extra)?;
+    }
+    Ok(permission)
+}
+
 /// What a backfill would do on each date, or why it would be refused. It changes nothing.
-pub(crate) async fn plan_backfill(ops: &Operations, actor: &Actor, request: &BackfillRequest) -> Result<Plan, Error> {
+pub(crate) async fn plan_backfill(ops: &Operations, by: &Permit, request: &BackfillRequest) -> Result<Plan, Error> {
+    let permission = authorize_backfill_start(ops, by, request)?;
     let checked = checked(ops, request)?;
-    if backfills::running_same(&ops.pool, &new_backfill(request, &checked, actor.audit_name())).await?.is_some() {
+    if backfills::running_same(&ops.pool, &new_backfill(request, &checked, permission.audit_name())).await?.is_some() {
         return Err(already_running(request));
     }
     let (input, choices) = checked;
@@ -181,20 +201,21 @@ impl From<NotAnswered> for Error {
 /// Starts a backfill of a task over a date range. Applied, it answers the backfill's id.
 pub(crate) async fn start_backfill(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     request: BackfillRequest,
 ) -> Result<Acted, Error> {
     let name = &request.task;
     if mode == Mode::Preview {
-        let plan = plan_backfill(ops, actor, &request).await?;
+        let plan = plan_backfill(ops, by, &request).await?;
         let range = (request.from, request.to);
         let effects = reasons::would_backfill(name, range, &plan, request.continue_on_failure, &ops.registry.zone);
         return Ok(Acted::preview(effects, Vec::new()));
     }
+    let permission = authorize_backfill_start(ops, by, &request)?;
     let checked = checked(ops, &request)?;
-    let by = actor.audit_name();
-    let backfill = new_backfill(&request, &checked, by);
+    let actor = permission.audit_name();
+    let backfill = new_backfill(&request, &checked, actor);
     let mut transaction = ops.pool.begin().await?;
     let id = backfills::create(&mut transaction, &backfill).await.map_err(|error| match &error {
         sqlx::Error::Database(database) if database.constraint() == Some("backfill_once") => already_running(&request),
@@ -202,8 +223,7 @@ pub(crate) async fn start_backfill(
     })?;
     audit::record(
         &mut transaction,
-        by,
-        AuditAction::StartBackfill,
+        &permission,
         Some(name),
         None,
         request.schedule.as_deref(),
@@ -215,30 +235,24 @@ pub(crate) async fn start_backfill(
 }
 
 /// Stops a backfill and cancels the date it is running now.
-pub(crate) async fn cancel_backfill(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
-    let task = backfills::task_of(&ops.pool, id)
-        .await?
-        .ok_or_else(|| Error::NotFound(format!("there is no backfill {id}")))?;
-    let by = actor.audit_name();
+pub(crate) async fn cancel_backfill(ops: &Operations, by: &Permit, id: i64) -> Result<Done, Error> {
+    by.require_any(Action::CancelBackfill)?;
+    let task = backfills::task_of(&ops.pool, id).await?.ok_or_else(|| {
+        by.missing_target(Action::CancelBackfill, || Error::NotFound(format!("there is no backfill {id}")))
+    })?;
+    let permission = by.allowed_on_task(&ops.registry, Action::CancelBackfill, &task)?;
+    let actor = permission.audit_name();
     let mut transaction = ops.pool.begin().await?;
-    let chain = backfills::cancel(&mut transaction, id, &reasons::cancelled(by)).await?;
+    let chain = backfills::cancel(&mut transaction, id, &reasons::cancelled(actor)).await?;
     let Some(chain) = chain else { return Err(Error::Conflict("the backfill is not running".to_owned())) };
     // A chain that pruning removed has nothing left to cancel.
     if let Some(chain) = chain
         && lock_chain(&mut transaction, chain).await?.is_some()
     {
-        cancel::cancel_chain(&mut transaction, &ops.registry, chain, &reasons::cancelled_with_backfill(by), by).await?;
+        cancel::cancel_chain(&mut transaction, &ops.registry, chain, &reasons::cancelled_with_backfill(actor), actor)
+            .await?;
     }
-    audit::record(
-        &mut transaction,
-        by,
-        AuditAction::CancelBackfill,
-        Some(&task),
-        None,
-        None,
-        json!({ "backfill_id": id }),
-    )
-    .await?;
+    audit::record(&mut transaction, &permission, Some(&task), None, None, json!({ "backfill_id": id })).await?;
     transaction.commit().await?;
     Ok(done("The backfill is cancelled.", None, Some(id)))
 }

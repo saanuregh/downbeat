@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 use sqlx::postgres::{PgDatabaseError, PgSeverity};
 
 use super::{Code, Method, Previewable, Request, methods};
-use crate::operations::start::Idempotency;
-use crate::operations::{self, Acted, Actor, Mode, Operations};
+use crate::access::{Action, Authority, Who};
+use crate::operations::{self, Acted, Actor, Mode, Operations, Permit};
 use crate::server::http::State;
 
 /// The largest request body the RPC reads.
@@ -77,7 +77,7 @@ pub(crate) async fn handle(Extract(state): Extract<State>, request: HttpRequest)
         return Json(too_large()).into_response();
     }
     let answer = match read_body(body).await {
-        Ok(body) => answer(&state.operations, caller, &body).await,
+        Ok(body) => answer(&state.operations, &state.authority, caller, &body).await,
         Err(BodyError::TooLarge) => too_large(),
         Err(BodyError::Read(error)) => {
             tracing::warn!(%error, "an RPC call's body could not be read");
@@ -118,7 +118,7 @@ fn too_large() -> Value {
 }
 
 /// The JSON-RPC answer to `body`, called by the caller named `caller`.
-async fn answer(ops: &Operations, caller: String, body: &[u8]) -> Value {
+async fn answer(ops: &Operations, authority: &Authority, caller: String, body: &[u8]) -> Value {
     let Ok(body) = serde_json::from_slice::<Value>(body) else {
         return Failure::new(Code::ParseError, "the body is not JSON").into_answer(&Value::Null);
     };
@@ -126,9 +126,56 @@ async fn answer(ops: &Operations, caller: String, body: &[u8]) -> Value {
         Ok(read) => read,
         Err((id, failure)) => return failure.into_answer(&id),
     };
-    match run(ops, Actor::Client { name: caller }, call).await {
+    let access = match authority.resolve(&Who::key(&caller)).await {
+        Ok(access) => access,
+        Err(detail) => {
+            tracing::error!(caller = %caller, %detail, "access resolution failed");
+            return Failure::application(ErrorCode::Internal, "could not verify caller permissions").into_answer(&id);
+        }
+    };
+    let permit = Permit::new(Actor::Client { name: caller }, access);
+    match run(ops, &permit, call).await {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(failure) => failure.into_answer(&id),
+    }
+}
+
+/// Whether `call` is a read-only RPC method (requiring `Access::can_view`).
+///
+/// Exhaustive over [`Request`] so any new RPC method must be classified at compile time.
+fn is_read(call: &Request) -> bool {
+    match call {
+        Request::TasksList { .. }
+        | Request::TasksGet { .. }
+        | Request::PipelinesList { .. }
+        | Request::PipelinesGet { .. }
+        | Request::ChainsGet { .. }
+        | Request::RunsList(..)
+        | Request::RunsGet { .. }
+        | Request::CalendarSchedules { .. }
+        | Request::CalendarOccurrences { .. }
+        | Request::SchedulesList { .. }
+        | Request::QueuesList { .. }
+        | Request::PausesList { .. }
+        | Request::OverridesList { .. }
+        | Request::BackfillsList { .. }
+        | Request::BackfillsGet { .. }
+        | Request::BackfillsDates { .. }
+        | Request::AuditList { .. }
+        | Request::ReportGet { .. } => true,
+        Request::TasksStart { .. }
+        | Request::ChainsCancel { .. }
+        | Request::RunsCancel { .. }
+        | Request::RunsRetry { .. }
+        | Request::RunsMarkSucceeded { .. }
+        | Request::RunsCheckNow { .. }
+        | Request::SchedulesRunNow { .. }
+        | Request::PausesAdd { .. }
+        | Request::PausesRemove { .. }
+        | Request::OverridesAdd { .. }
+        | Request::OverridesRemove { .. }
+        | Request::BackfillsStart { .. }
+        | Request::BackfillsCancel { .. } => false,
     }
 }
 
@@ -177,37 +224,38 @@ fn envelope(body: Value) -> Result<(Value, Request), (Value, Failure)> {
 }
 
 /// Runs the operation a call names, and its answer as JSON.
-async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Failure> {
+async fn run(ops: &Operations, by: &Permit, call: Request) -> Result<Value, Failure> {
     use crate::operations::{
         audit, backfill_results, backfills, calendar, chains, overrides, pauses, pipelines, queues, report, runs,
         schedules, start, tasks,
     };
-    let actor = &actor;
+    if is_read(&call) && !by.can_view() {
+        return Err(Failure::application(ErrorCode::Forbidden, "not allowed to read"));
+    }
     match call {
         Request::TasksList {} => value::<methods::TasksList>(tasks::tasks(ops).await),
         Request::TasksGet { name } => value::<methods::TasksGet>(tasks::task(ops, &name).await),
         Request::TasksStart { name, request, idempotency_key, preview } => {
-            let idempotency = idempotency(actor, idempotency_key);
-            acted::<methods::TasksStart>(start::start(ops, actor, mode(preview), &name, &request, idempotency).await)
+            acted::<methods::TasksStart>(start::start(ops, by, mode(preview), &name, &request, idempotency_key).await)
         }
         Request::PipelinesList {} => value::<methods::PipelinesList>(pipelines::pipelines(ops).await),
         Request::PipelinesGet { name } => value::<methods::PipelinesGet>(pipelines::pipeline(ops, &name).await),
         Request::ChainsGet { id } => value::<methods::ChainsGet>(chains::chain(ops, id).await),
         Request::ChainsCancel { id, preview } => {
-            acted::<methods::ChainsCancel>(chains::cancel_chain(ops, actor, mode(preview), id).await)
+            acted::<methods::ChainsCancel>(chains::cancel_chain(ops, by, mode(preview), id).await)
         }
         Request::RunsList(query) => value::<methods::RunsList>(runs::runs(ops, &query).await),
         Request::RunsGet { id } => value::<methods::RunsGet>(runs::run(ops, id).await),
         Request::RunsCancel { id, preview } => {
-            acted::<methods::RunsCancel>(runs::cancel_run(ops, actor, mode(preview), id).await)
+            acted::<methods::RunsCancel>(runs::cancel_run(ops, by, mode(preview), id).await)
         }
         Request::RunsRetry { id, preview } => {
-            acted::<methods::RunsRetry>(runs::retry(ops, actor, mode(preview), id).await)
+            acted::<methods::RunsRetry>(runs::retry(ops, by, mode(preview), id).await)
         }
         Request::RunsMarkSucceeded { id, request, preview } => {
-            acted::<methods::RunsMarkSucceeded>(runs::mark_succeeded(ops, actor, mode(preview), id, request).await)
+            acted::<methods::RunsMarkSucceeded>(runs::mark_succeeded(ops, by, mode(preview), id, request).await)
         }
-        Request::RunsCheckNow { id } => value::<methods::RunsCheckNow>(runs::check_now(ops, actor, id).await),
+        Request::RunsCheckNow { id } => value::<methods::RunsCheckNow>(runs::check_now(ops, by, id).await),
         Request::CalendarSchedules { date, page } => {
             value::<methods::CalendarSchedules>(calendar::schedules(ops, date, &page).await)
         }
@@ -217,30 +265,29 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
         Request::SchedulesList { task } => {
             value::<methods::SchedulesList>(schedules::schedules(ops, task.as_deref()).await)
         }
-        Request::SchedulesRunNow { name, request, idempotency_key, preview } => {
-            let idempotency = idempotency(actor, idempotency_key);
-            acted::<methods::SchedulesRunNow>(
-                start::start_schedule(ops, actor, mode(preview), &name, &request, idempotency).await,
-            )
-        }
+        Request::SchedulesRunNow { name, request, idempotency_key, preview } => acted::<methods::SchedulesRunNow>(
+            start::start_schedule(ops, by, mode(preview), &name, &request, idempotency_key).await,
+        ),
         Request::QueuesList {} => value::<methods::QueuesList>(queues::queues(ops).await),
         Request::PausesList { page } => value::<methods::PausesList>(pauses::pauses(ops, &page).await),
         Request::PausesAdd { kind, name, request, preview } => {
+            by.require_any(Action::Pause).map_err(failure)?;
             let name = pause_name(kind, name)?;
-            acted::<methods::PausesAdd>(pauses::pause(ops, actor, mode(preview), kind, &name, request).await)
+            acted::<methods::PausesAdd>(pauses::pause(ops, by, mode(preview), kind, &name, request).await)
         }
         Request::PausesRemove { kind, name } => {
+            by.require_any(Action::Resume).map_err(failure)?;
             let name = pause_name(kind, name)?;
-            value::<methods::PausesRemove>(pauses::resume(ops, actor, kind, &name).await)
+            value::<methods::PausesRemove>(pauses::resume(ops, by, kind, &name).await)
         }
         Request::OverridesList { date, page } => {
             value::<methods::OverridesList>(overrides::overrides(ops, date, &page).await)
         }
         Request::OverridesAdd { request, preview } => {
-            acted::<methods::OverridesAdd>(overrides::add_override(ops, actor, mode(preview), request).await)
+            acted::<methods::OverridesAdd>(overrides::add_override(ops, by, mode(preview), request).await)
         }
         Request::OverridesRemove { id } => {
-            value::<methods::OverridesRemove>(overrides::remove_override(ops, actor, id).await)
+            value::<methods::OverridesRemove>(overrides::remove_override(ops, by, id).await)
         }
         Request::BackfillsList { task, page } => {
             value::<methods::BackfillsList>(backfills::backfills(ops, task.as_deref(), &page).await)
@@ -250,10 +297,10 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
             value::<methods::BackfillsDates>(backfill_results::dates(ops, id, not_done, &page).await)
         }
         Request::BackfillsStart { request, preview } => {
-            acted::<methods::BackfillsStart>(backfills::start_backfill(ops, actor, mode(preview), request).await)
+            acted::<methods::BackfillsStart>(backfills::start_backfill(ops, by, mode(preview), request).await)
         }
         Request::BackfillsCancel { id } => {
-            value::<methods::BackfillsCancel>(backfills::cancel_backfill(ops, actor, id).await)
+            value::<methods::BackfillsCancel>(backfills::cancel_backfill(ops, by, id).await)
         }
         Request::AuditList { page } => {
             value::<methods::AuditList>(audit::audit(ops, &AuditFilters::default(), &page).await)
@@ -264,10 +311,6 @@ async fn run(ops: &Operations, actor: Actor, call: Request) -> Result<Value, Fai
 
 fn mode(preview: bool) -> Mode {
     if preview { Mode::Preview } else { Mode::Apply }
-}
-
-fn idempotency(actor: &Actor, key: Option<String>) -> Option<Idempotency> {
-    key.map(|key| Idempotency::of(actor, key))
 }
 
 /// The name a pause is stored under: the one given, or [`PauseKind::EVERYTHING`] for the pause of
@@ -318,6 +361,7 @@ fn json<T: Serialize>(answer: T) -> Result<Value, Failure> {
 /// The JSON-RPC error for an operation's error: its code, its error word and its sentence.
 fn failure(error: operations::Error) -> Failure {
     match error {
+        operations::Error::Forbidden(message) => Failure::application(ErrorCode::Forbidden, message),
         operations::Error::NotFound(message) => Failure::application(ErrorCode::NotFound, message),
         operations::Error::BadRequest(message) => {
             Failure::with_word(Code::InvalidParams, ErrorCode::BadRequest, message)
@@ -368,6 +412,15 @@ pub(crate) fn is_passing(error: &sqlx::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use downbeat_client::types::{
+        BackfillRequest, MarkSucceededRequest, OverrideRequest, PageRequest, PauseKind, PauseRequest, RunsQuery,
+        StartRequest,
+    };
+    use jiff::civil::date;
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]
@@ -384,5 +437,72 @@ mod tests {
         for error in [sqlx::Error::RowNotFound, sqlx::Error::ColumnNotFound("missing".into())] {
             assert!(!is_passing(&error), "{error}");
         }
+    }
+
+    #[test]
+    fn is_read_classifies_all_rpc_methods() {
+        let id = Uuid::nil();
+        let page = PageRequest::default();
+        let sample_requests = [
+            Request::TasksList {},
+            Request::TasksGet { name: "t".into() },
+            Request::TasksStart {
+                name: "t".into(),
+                request: StartRequest::default(),
+                idempotency_key: None,
+                preview: false,
+            },
+            Request::PipelinesList {},
+            Request::PipelinesGet { name: "p".into() },
+            Request::ChainsGet { id },
+            Request::ChainsCancel { id, preview: false },
+            Request::RunsList(RunsQuery::default()),
+            Request::RunsGet { id },
+            Request::RunsCancel { id, preview: false },
+            Request::RunsRetry { id, preview: false },
+            Request::RunsMarkSucceeded { id, request: MarkSucceededRequest::new("n"), preview: false },
+            Request::RunsCheckNow { id },
+            Request::CalendarSchedules { date: None, page: page.clone() },
+            Request::CalendarOccurrences { date: None, schedule: None, from: None, page: page.clone() },
+            Request::SchedulesList { task: None },
+            Request::SchedulesRunNow {
+                name: "s".into(),
+                request: StartRequest::default(),
+                idempotency_key: None,
+                preview: false,
+            },
+            Request::QueuesList {},
+            Request::PausesList { page: page.clone() },
+            Request::PausesAdd {
+                kind: PauseKind::Task,
+                name: Some("t".into()),
+                request: PauseRequest::new("n"),
+                preview: false,
+            },
+            Request::PausesRemove { kind: PauseKind::Task, name: Some("t".into()) },
+            Request::OverridesList { date: None, page: page.clone() },
+            Request::OverridesAdd { request: OverrideRequest::new(["s"], date(2030, 1, 7), "n"), preview: false },
+            Request::OverridesRemove { id: 1 },
+            Request::BackfillsList { task: None, page: page.clone() },
+            Request::BackfillsGet { id: 1 },
+            Request::BackfillsDates { id: 1, not_done: false, page: page.clone() },
+            Request::BackfillsStart {
+                request: BackfillRequest::new("t", date(2030, 1, 7), date(2030, 1, 8)),
+                preview: false,
+            },
+            Request::BackfillsCancel { id: 1 },
+            Request::AuditList { page },
+            Request::ReportGet { days: None },
+        ];
+
+        let seen: BTreeSet<&str> = sample_requests.iter().map(Request::method).collect();
+        let declared: BTreeSet<&str> = Request::METHODS.iter().copied().collect();
+        assert_eq!(seen, declared, "every Request::METHODS entry must be sampled");
+
+        let reads = sample_requests.iter().filter(|req| is_read(req)).count();
+        let writes = sample_requests.iter().filter(|req| !is_read(req)).count();
+        assert_eq!(reads, 18);
+        assert_eq!(writes, 13);
+        assert_eq!(reads + writes, Request::METHODS.len());
     }
 }

@@ -8,6 +8,7 @@
 #[macro_use]
 mod stub_tasks;
 
+pub mod access;
 mod backfill;
 mod chain_plan;
 mod check;
@@ -59,6 +60,7 @@ mod worker;
 mod year_ahead;
 mod zone;
 
+pub use access::AccessArea;
 pub use definition::{CallbackResult, Definition, Migrations, OkAfterStop, Settings};
 pub use error::{DatabaseError, Error};
 pub use events::{Event, EventDelivery};
@@ -148,8 +150,8 @@ pub async fn migrate(database: impl Into<Postgres>) -> std::result::Result<(), E
 /// Everything a product's task and pipeline code uses, in one import.
 pub mod prelude {
     pub use crate::{
-        Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver, Json,
-        MapExt, Migrations, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith, Schedule,
+        AccessArea, Definition, DryRun, DurationExt, Event, EventDelivery, FailedBecause, Failure, ForDate, HandsOver,
+        Json, MapExt, Migrations, OkAfterStop, Outcome, Pipeline, Program, Queue, Run, RunStatus, RunsWith, Schedule,
         Settings, Started, Task, TaskData, TaskError, TaskFacts, TaskResult, WhenExt, daily_at, date, every, fail,
         fail_without_retry, not_ready, skip, task, times_every,
     };

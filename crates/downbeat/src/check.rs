@@ -51,7 +51,14 @@ pub(crate) fn look_ahead(registry: &Registry) -> Result<Vec<String>, Vec<crate::
 /// What `check` finds in a built definition from `today`, a local date in the definition's zone:
 /// every warning, or the year-ahead pass's problems ([`crate::year_ahead`]).
 pub(crate) fn look_ahead_from(registry: &Registry, today: Date) -> Result<Vec<String>, Vec<crate::registry::Problem>> {
-    let found = crate::year_ahead::check(registry, today);
+    let mut found = crate::year_ahead::check(registry, today);
+    if registry.has_access_areas() && registry.access_for.is_none() {
+        found.problems.push(crate::registry::Problem {
+            subject: "access_for".to_owned(),
+            message: crate::access::MISSING_ACCESS_FOR.to_owned(),
+        });
+        found.problems.sort();
+    }
     if !found.problems.is_empty() {
         return Err(found.problems);
     }
