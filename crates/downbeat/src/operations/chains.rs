@@ -2,13 +2,14 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::rpc::types::{AuditAction, ChainNode, ChainView, RunStatus, RunSummary};
+use crate::rpc::types::{ChainNode, ChainView, RunStatus, RunSummary};
 #[cfg(feature = "console")]
 use jiff::civil::Date;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Acted, Actor, Error, Mode, Operations};
+use super::{Acted, Error, Mode, Operations, Permit};
+use crate::access::Action;
 use crate::reasons::{self, NotInChain, ParentRun};
 use crate::registry::RegisteredTask;
 #[cfg(feature = "console")]
@@ -260,12 +261,13 @@ fn summary(run: &RunInChain, why_queued: Option<&String>) -> RunSummary {
 }
 
 /// Cancels the chain: everything queued or running in it stops; nothing more is created.
-pub(crate) async fn cancel_chain(ops: &Operations, actor: &Actor, mode: Mode, id: Uuid) -> Result<Acted, Error> {
-    let by = actor.audit_name();
+pub(crate) async fn cancel_chain(ops: &Operations, by: &Permit, mode: Mode, id: Uuid) -> Result<Acted, Error> {
+    by.require_any(Action::CancelChain)?;
     let mut transaction = ops.pool.begin().await?;
-    if lock_chain(&mut transaction, id).await?.is_none() {
-        return Err(no_chain(id));
-    }
+    let Some(locked) = lock_chain(&mut transaction, id).await? else {
+        return Err(by.missing_target(Action::CancelChain, || no_chain(id)));
+    };
+    let permission = by.allowed_on_task(&ops.registry, Action::CancelChain, &locked.first_task)?;
     if mode == Mode::Preview {
         let unfinished = runs::tasks_unfinished_in_chain(&mut *transaction, id).await?;
         return Ok(Acted::preview(
@@ -277,10 +279,11 @@ pub(crate) async fn cancel_chain(ops: &Operations, actor: &Actor, mode: Mode, id
             Vec::new(),
         ));
     }
-    if !cancel::cancel_chain(&mut transaction, &ops.registry, id, &reasons::cancelled_with_chain(by), by).await? {
+    let actor = permission.audit_name();
+    if !cancel::cancel_chain(&mut transaction, &ops.registry, id, &reasons::cancelled_with_chain(actor), actor).await? {
         return Err(Error::Conflict("the chain was already cancelled".to_owned()));
     }
-    audit::record(&mut transaction, by, AuditAction::CancelChain, None, None, None, json!({ "chain_id": id })).await?;
+    audit::record(&mut transaction, &permission, None, None, None, json!({ "chain_id": id })).await?;
     transaction.commit().await?;
     Ok(Acted::done("The chain is cancelled.", None, None))
 }

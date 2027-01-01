@@ -410,6 +410,8 @@ words! {
         BadRequest => "bad_request",
         /// The caller's key is missing or not valid.
         Unauthenticated => "unauthenticated",
+        /// The caller is not allowed to make this call.
+        Forbidden => "forbidden",
         /// What the call names does not exist.
         NotFound => "not_found",
         /// What the call names is not in a state the call can act on, such as a run that has
@@ -477,6 +479,10 @@ mod tests {
         assert_eq!(serde_json::to_value(CallEnded::WorkerLost).unwrap(), json!("worker_lost"));
         assert_eq!(serde_json::to_value(FailedBecause::OutputTooLarge).unwrap(), json!("output_too_large"));
         assert_eq!(serde_json::from_value::<ErrorCode>(json!("rule_failed")).unwrap(), ErrorCode::RuleFailed);
+        assert_eq!(serde_json::to_value(ErrorCode::Forbidden).unwrap(), json!("forbidden"));
+        assert_eq!(serde_json::from_value::<ErrorCode>(json!("forbidden")).unwrap(), ErrorCode::Forbidden);
+        assert_eq!("forbidden".parse::<ErrorCode>(), Ok(ErrorCode::Forbidden));
+        assert_eq!(ErrorCode::Forbidden.as_str(), "forbidden");
         assert_eq!(BackfillState::Done.to_string(), "done");
         assert_eq!(serde_json::to_value(AuditAction::Pause).unwrap(), json!("pause"));
         assert_eq!(AuditAction::Resume.as_str(), "resume");

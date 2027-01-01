@@ -172,6 +172,7 @@ pub(crate) fn plain_page(title: &str, message: &str, (href, label): (&str, &str)
 /// the operation's sentence. A failure of the product's rule or of the database is logged too.
 pub(crate) fn failure(error: &Error) -> (StatusCode, &'static str, String) {
     let (status, heading) = match error {
+        Error::Forbidden(_) => (StatusCode::FORBIDDEN, "Not allowed"),
         Error::NotFound(_) => (StatusCode::NOT_FOUND, "Not found"),
         Error::BadRequest(_) => (StatusCode::BAD_REQUEST, "Not possible"),
         Error::Conflict(_) | Error::KeyUsed => (StatusCode::CONFLICT, "Not possible now"),

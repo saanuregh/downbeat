@@ -10,6 +10,7 @@ use maud::html;
 
 use super::humanize;
 use super::pause::{pause_path, pause_says, paused_badge};
+use crate::access::Action as AccessAction;
 use crate::console::components::{Clock, badge, csrf_field, data_table, duration, live, path_segment, with_query};
 use crate::console::page_header::{Header, SectionHead};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
@@ -29,18 +30,22 @@ async fn queues(ctx: PageCtx) -> PageResult {
     let (found, everything) = tokio::try_join!(crate::operations::queues::queues(ops), pause_of_everything(ops))
         .map_err(|error| page.err(error))?;
     let clock = page.clock();
+    let permit = page.session().permit();
     let everything_path = pause_path(PauseKind::All, PauseKind::EVERYTHING);
-    let actions = html! {
-        @if everything.is_some() {
+    let mut header = Header::new("Queues");
+    if everything.is_some() && permit.may_everywhere(AccessAction::Resume) {
+        header = header.actions(html! {
             form.inline method="post" action=(format!("{everything_path}/resume")) {
                 (csrf_field(page.session()))
                 button id="everything-resume" { "Resume everything" }
             }
-        } @else {
+        });
+    } else if everything.is_none() && permit.may_everywhere(AccessAction::Pause) {
+        header = header.actions(html! {
             a.button href=(everything_path) id="everything-pause" { "Pause everything…" }
-        }
-    };
-    let header = paused_as_everything(Header::new("Queues").actions(actions), everything.as_ref(), clock);
+        });
+    }
+    let header = paused_as_everything(header, everything.as_ref(), clock);
     page.ok(html! {
         (live(page.address(), "queues", html! {
             (header)
@@ -112,20 +117,22 @@ fn queue_head(page: &Page, queue: &QueueView) -> SectionHead {
             }
         }
     };
-    let actions = html! {
-        @if queue.paused.is_some() {
+    let permit = page.session().permit();
+    let mut head = SectionHead::new(html! { span data-test="name" { (queue.name) } })
+        .fact(count(queue.queued, RunStatus::Queued))
+        .fact(count(queue.running, RunStatus::Running));
+    if queue.paused.is_some() && permit.may_everywhere(AccessAction::Resume) {
+        head = head.actions(html! {
             form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Queue, &queue.name))) {
                 (csrf_field(page.session()))
                 button id=(format!("resume-{name}")) data-test="resume" { "Resume" }
             }
-        } @else {
+        });
+    } else if queue.paused.is_none() && permit.may_everywhere(AccessAction::Pause) {
+        head = head.actions(html! {
             a.button href=(pause_path(PauseKind::Queue, &queue.name)) id=(format!("pause-{name}")) data-test="pause" { "Pause…" }
-        }
-    };
-    let mut head = SectionHead::new(html! { span data-test="name" { (queue.name) } })
-        .fact(count(queue.queued, RunStatus::Queued))
-        .fact(count(queue.running, RunStatus::Running))
-        .actions(actions);
+        });
+    }
     if let Some(wait) = queue.longest_wait_seconds {
         head = head.fact(format!("longest wait {}", duration(wait)));
     }

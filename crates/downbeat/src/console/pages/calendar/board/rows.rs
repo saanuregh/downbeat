@@ -39,7 +39,9 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
                     (off_table(&off))
                 }
             } @else {
-                input.tick type="checkbox" hidden data-ticks aria-label=(format!("Tick every schedule of {pipeline}"));
+                @if rows.iter().any(|line| day.can_turn_off(line)) {
+                    input.tick type="checkbox" hidden data-ticks aria-label=(format!("Tick every schedule of {pipeline}"));
+                }
                 details open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
                     summary {
                         span.name {
@@ -136,7 +138,7 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
         tbody {
             tr id=(row_id(line.schedule)) data-test="entry" {
                 td.tick {
-                    @if line.can_turn_off() {
+                    @if day.can_turn_off(line) {
                         input type="checkbox" form=(FORM) name=(SCHEDULE_FIELD) value=(line.schedule)
                             checked[ticked.schedules.contains(&line.schedule)] aria-label=(format!("Tick {}", line.schedule));
                     }
@@ -234,9 +236,11 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             span.why.muted data-test="turned-off" title=(format!("{}, by {}", turned_off.note, turned_off.created_by)) {
                 (short_name(&turned_off.created_by)) ": " (turned_off.note)
             }
-            button form=(FORM) formaction=(format!("/calendar/overrides/{}/remove", turned_off.override_id))
-                data-test="remove-override" aria-label=(format!("Turn back on {}…", line.schedule)) { "Turn back on…" }
-        } @else if let Some(failed) = latest(&line.day).filter(|run| run.status == RunStatus::Failed) {
+            @if day.can_remove_override(line) {
+                button form=(FORM) formaction=(format!("/calendar/overrides/{}/remove", turned_off.override_id))
+                    data-test="remove-override" aria-label=(format!("Turn back on {}…", line.schedule)) { "Turn back on…" }
+            }
+        } @else if day.can_retry_main(line) && let Some(failed) = latest(&line.day) {
             (retry_button(failed.run_id, line.schedule, line.schedule))
         }
     }
@@ -275,7 +279,7 @@ fn follow_on_row(schedule: &str, follow_on: &FollowOn<'_>, run: Option<&RunBesid
                             None => { span.muted { "not started" } }
                         }
                     }
-                    @if let Some(failed) = run.filter(|run| run.status == RunStatus::Failed) {
+                    @if day.can_retry_follow_on(follow_on, run) && let Some(failed) = run {
                         (retry_button(failed.run_id, schedule, follow_on.task))
                     }
                 }

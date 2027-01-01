@@ -12,6 +12,7 @@ use maud::{DOCTYPE, Html, html};
 use super::assets::{favicon_url, filters_url, keys_url, live_url, style_url};
 use super::components::{LOGO, csrf_field, failure, path_segment};
 use super::{PageCtx, PageErrorKind, Section};
+use crate::access::{Access, AccessArea, Authority};
 
 /// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
 /// `status`; `title` names the browser tab.
@@ -60,6 +61,10 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                             span data-test="person" {
                                 (person.email.as_str())
                                 @if person.signed_in {
+                                    @if !matches!(*ctx.console.authority, Authority::Unrestricted) {
+                                        " · "
+                                        span data-test="role" title=(person.access().to_string()) { (role_label(person.access())) }
+                                    }
                                     " · "
                                     form.inline method="post" action="/auth/sign-out" {
                                         (csrf_field(person))
@@ -137,4 +142,63 @@ pub(super) async fn not_found(ctx: PageCtx) -> Response {
 /// itself, as from the address bar or a copied link.
 pub(super) async fn opened_by_address(ctx: PageCtx) -> Response {
     error_page(&ctx, None, &PageErrorKind::OpenedByAddress)
+}
+
+/// Concise sidebar badge derived from a caller's [`Access`]; the full description sits on `title`.
+fn role_label(access: &Access) -> String {
+    if access.is_full_operator() {
+        return "operator".to_owned();
+    }
+    if access.is_plain_viewer() {
+        return "viewer".to_owned();
+    }
+    let areas: Vec<&str> = access.areas().map(AccessArea::name).collect();
+    match areas.as_slice() {
+        [] => "limited".to_owned(),
+        [one] => format!("limited: {one}"),
+        [first, second] => format!("limited: {first}, {second}"),
+        [first, second, rest @ ..] => format!("limited: {first}, {second} +{}", rest.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::role_label;
+    use crate::access::{Access, AccessArea, Action};
+
+    const ALPHA: AccessArea = AccessArea::named("alpha");
+    const BETA: AccessArea = AccessArea::named("beta");
+    const GAMMA: AccessArea = AccessArea::named("gamma");
+    const DELTA: AccessArea = AccessArea::named("delta");
+
+    #[test]
+    fn role_label_covers_operator_viewer_and_limited_shapes() {
+        assert_eq!(role_label(&Access::operator()), "operator");
+        assert_eq!(role_label(&Access::viewer()), "viewer");
+        assert_eq!(role_label(&Access::viewer().allow_everywhere(Action::Start)), "limited");
+        assert_eq!(role_label(&Access::viewer().allow_in(ALPHA, Action::Start)), "limited: alpha");
+        assert_eq!(
+            role_label(&Access::viewer().allow_in(BETA, Action::Start).allow_in(ALPHA, Action::Retry)),
+            "limited: alpha, beta"
+        );
+        assert_eq!(
+            role_label(
+                &Access::viewer()
+                    .allow_in(ALPHA, Action::Start)
+                    .allow_in(BETA, Action::Retry)
+                    .allow_in(GAMMA, Action::Pause)
+            ),
+            "limited: alpha, beta +1"
+        );
+        assert_eq!(
+            role_label(
+                &Access::viewer()
+                    .allow_in(ALPHA, Action::Start)
+                    .allow_in(BETA, Action::Retry)
+                    .allow_in(GAMMA, Action::Pause)
+                    .allow_in(DELTA, Action::Resume)
+            ),
+            "limited: alpha, beta +2"
+        );
+    }
 }

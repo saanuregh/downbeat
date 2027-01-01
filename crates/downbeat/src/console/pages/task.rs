@@ -5,6 +5,7 @@
 mod backfill;
 pub(super) mod start;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -22,6 +23,7 @@ use super::pause::{pause_path, pause_says, paused_badge};
 use super::queues::{pause_of_everything, paused_as_everything};
 use super::runs::{NEEDS_ATTENTION, run_table};
 use super::{NEVER, NONE_SOON, beyond_status, in_pipeline, when_it_starts};
+use crate::access::{AccessArea, Action as AccessAction};
 use crate::console::components::{
     badge, breakable, csrf_field, data_table, duration, live, pager, path_segment, status_badge, whole_dates,
     with_query,
@@ -86,7 +88,10 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
     let path = task_path(&name);
     let show_backfills = !backfills.items.is_empty() || backfills_page.cursor.is_some();
     let next_cursor = backfills.next_cursor.clone();
-    let header = header(&page, now, &shown, found, everything.as_ref()).actions(task_actions(&page, &path, &shown));
+    let mut header = header(&page, now, &shown, found, everything.as_ref());
+    if let Some(actions) = task_actions(&page, &path, &shown) {
+        header = header.actions(actions);
+    }
     let all_runs = with_query("/runs", "task", Some(&name));
     page.titled(name.as_str()).ok(html! {
         (live(page.address(), "task", html! {
@@ -131,7 +136,7 @@ async fn task(ctx: PageCtx, Path(name): Path<String>, query: Result<Query<TaskQu
                     }
                 }
                 aside.detail-side {
-                    (task_facts(&shown))
+                    (task_facts(&shown, found))
                     (about(&shown, &found.spec))
                 }
             }
@@ -182,7 +187,7 @@ fn header(
     }
 }
 
-fn task_facts(shown: &TaskView) -> Html {
+fn task_facts(shown: &TaskView, found: &RegisteredTask) -> Html {
     let dates: Vec<&str> = [
         shown.dates.as_deref(),
         shown.reads_date.then_some("reads its date"),
@@ -201,8 +206,20 @@ fn task_facts(shown: &TaskView) -> Html {
             @if !dates.is_empty() {
                 div.fact { div.k { "Dates" } div.v data-test="dates" { (dates.join(", ")) } }
             }
+            @if let Some(areas) = access_areas_fact(&found.areas) { (areas) }
         }
     }
+}
+
+fn access_areas_fact(areas: &BTreeSet<AccessArea>) -> Option<Html> {
+    if areas.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = areas.iter().map(|area| area.name()).collect();
+    let label = if names.len() == 1 { "Access area" } else { "Access areas" };
+    Some(html! {
+        div.fact { div.k { (label) } div.v data-test="access-areas" { (names.join(", ")) } }
+    })
 }
 
 /// What starts the task, its limits, and its input and output.
@@ -220,31 +237,43 @@ fn about(shown: &TaskView, spec: &TaskSpec) -> Html {
 }
 
 /// The task's actions.
-fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Html {
+fn task_actions(page: &Page, path: &str, shown: &TaskView) -> Option<Html> {
+    let permit = page.session().permit();
+    let registry = page.ops().registry();
     // A task that is off refuses every start, so none is offered.
     let on = shown.off.is_none();
-    let can_backfill = on && !shown.latest_date_only;
-    html! {
-        @if on {
+    let can_start = on && permit.may_on_task(registry, AccessAction::Start, &shown.name);
+    let can_backfill =
+        on && !shown.latest_date_only && permit.may_on_task(registry, AccessAction::StartBackfill, &shown.name);
+    let can_resume = shown.paused.is_some() && permit.may_on_task(registry, AccessAction::Resume, &shown.name);
+    let can_pause = shown.paused.is_none() && permit.may_on_task(registry, AccessAction::Pause, &shown.name);
+    if !(can_start || can_backfill || can_resume || can_pause) {
+        return None;
+    }
+    Some(html! {
+        @if can_start {
             a.button.primary href=(format!("{path}/start")) id="start" data-test="start" { "Start…" }
         }
         @if can_backfill {
             a.button href=(format!("{path}/backfill")) id="backfill" data-test="backfill" { "Backfill…" }
         }
-        @if shown.paused.is_some() {
+        @if can_resume {
             form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Task, &shown.name))) {
                 (csrf_field(page.session()))
                 button id="resume" data-test="resume" { "Resume" }
             }
-        } @else {
+        }
+        @if can_pause {
             a.button href=(pause_path(PauseKind::Task, &shown.name)) id="pause" data-test="pause" { "Pause…" }
         }
-    }
+    })
 }
 
 /// The task's schedules, each with Run now and Pause or Resume.
 fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool) -> Html {
     let (clock, now) = (page.clock(), Timestamp::now());
+    let permit = page.session().permit();
+    let registry = page.ops().registry();
     data_table(
         "schedules",
         schedules.len(),
@@ -253,6 +282,11 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
             tr { th { "Schedule" } th { "When" } th { "Next" } th { "Input now" } th {} }
             @for schedule in schedules {
                 @let schedule_path = format!("{path}/schedules/{}", path_segment(&schedule.name));
+                @let can_run_now = !off && permit.may_on_schedule(registry, AccessAction::Start, &schedule.name);
+                @let can_resume =
+                    schedule.paused.is_some() && permit.may_on_schedule(registry, AccessAction::Resume, &schedule.name);
+                @let can_pause =
+                    schedule.paused.is_none() && permit.may_on_schedule(registry, AccessAction::Pause, &schedule.name);
                 tr data-test="schedule" {
                     td {
                         span data-test="schedule-name" { (schedule.name.as_str()) }
@@ -273,21 +307,24 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                     }
                     td.mono { (schedule.input_now.as_ref().map_or_else(String::new, Value::to_string)) }
                     td {
-                        div.actions {
-                            @if !off {
-                                form.inline method="post" action=(format!("{schedule_path}/run-now")) {
-                                    (csrf_field(page.session()))
-                                    button id=(format!("run-now-{}", path_segment(&schedule.name))) data-test="run-now" { "Run now…" }
+                        @if can_run_now || can_resume || can_pause {
+                            div.actions {
+                                @if can_run_now {
+                                    form.inline method="post" action=(format!("{schedule_path}/run-now")) {
+                                        (csrf_field(page.session()))
+                                        button id=(format!("run-now-{}", path_segment(&schedule.name))) data-test="run-now" { "Run now…" }
+                                    }
                                 }
-                            }
-                            @if schedule.paused.is_some() {
-                                form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Schedule, &schedule.name))) {
-                                    (csrf_field(page.session()))
-                                    button id=(format!("resume-schedule-{}", path_segment(&schedule.name))) { "Resume" }
+                                @if can_resume {
+                                    form.inline method="post" action=(format!("{}/resume", pause_path(PauseKind::Schedule, &schedule.name))) {
+                                        (csrf_field(page.session()))
+                                        button id=(format!("resume-schedule-{}", path_segment(&schedule.name))) { "Resume" }
+                                    }
                                 }
-                            } @else {
-                                a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) id=(format!("pause-schedule-{}", path_segment(&schedule.name))) {
-                                    "Pause…"
+                                @if can_pause {
+                                    a.button href=(pause_path(PauseKind::Schedule, &schedule.name)) id=(format!("pause-schedule-{}", path_segment(&schedule.name))) {
+                                        "Pause…"
+                                    }
                                 }
                             }
                         }
@@ -301,6 +338,8 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
 fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Html {
     let started = page.clock().short(backfill.created_at, now);
     let id = backfill.backfill_id;
+    let can_cancel = backfill.state == BackfillState::Running
+        && page.session().permit().may_on_task(page.ops().registry(), AccessAction::CancelBackfill, &backfill.task);
     html! {
         tr data-test="backfill-row" {
             td.mono { a href=(backfill_path(id)) id=(format!("backfill-{id}")) data-test="backfill-link" { (id) } }
@@ -315,7 +354,7 @@ fn backfill_row(page: &Page, now: Timestamp, backfill: &BackfillView) -> Html {
             td { (backfill.created_by.as_str()) }
             td { (started) }
             td {
-                @if backfill.state == BackfillState::Running {
+                @if can_cancel {
                     div.actions { (cancel_form(page, backfill)) }
                 }
             }
@@ -351,5 +390,29 @@ fn shape(shape: &Shape) -> Html {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::access_areas_fact;
+    use crate::access::AccessArea;
+
+    const FINANCE: AccessArea = AccessArea::named("finance");
+    const PAYMENTS: AccessArea = AccessArea::named("payments");
+
+    #[test]
+    fn access_areas_fact_omitted_when_empty_and_labelled_when_present() {
+        assert!(access_areas_fact(&BTreeSet::new()).is_none());
+
+        let one = access_areas_fact(&BTreeSet::from([PAYMENTS])).unwrap().into_string();
+        assert!(one.contains("Access area"), "{one}");
+        assert!(one.contains(r#"data-test="access-areas">payments<"#), "{one}");
+
+        let two = access_areas_fact(&BTreeSet::from([PAYMENTS, FINANCE])).unwrap().into_string();
+        assert!(two.contains("Access areas"), "{two}");
+        assert!(two.contains(r#"data-test="access-areas">finance, payments<"#), "{two}");
     }
 }

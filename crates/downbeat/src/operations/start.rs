@@ -7,7 +7,8 @@ use uuid::Uuid;
 #[cfg(feature = "console")]
 use super::start_preview::StartPreview;
 use super::start_preview::preview;
-use super::{Acted, Actor, Error, Mode, Operations, known_schedule, refuse_off, task};
+use super::{Acted, Error, Mode, Operations, Permission, Permit, no_schedule, no_task, refuse_off};
+use crate::access::Action;
 use crate::reasons;
 use crate::registry::RegisteredTask;
 use crate::rpc::types::{StartRequest, Started};
@@ -20,21 +21,16 @@ use crate::task::KeyedInput;
 /// An idempotency key and the scope it is unique in. A start with the key of an earlier one in the
 /// same scope answers that start's run.
 #[derive(Debug)]
-pub(crate) struct Idempotency {
-    pub(crate) scope: String,
-    pub(crate) key: String,
+struct Idempotency {
+    scope: String,
+    key: String,
 }
 
 impl Idempotency {
-    /// `actor`'s key `key`, unique to that actor. The scope is `<name>/<name>` for an API key
-    /// and `console/<email>` for a person.
-    pub(crate) fn of(actor: &Actor, key: String) -> Idempotency {
-        let scope = match actor {
-            Actor::Client { name } => format!("{name}/{name}"),
-            #[cfg(feature = "console")]
-            Actor::Person { email } => format!("console/{email}"),
-        };
-        Idempotency { scope, key }
+    /// `permission`'s key `key`, unique to that caller. The scope is `<name>` for `InAppClient`,
+    /// `<name>/<name>` for an API key, and `console/<email>` for a person.
+    fn of(permission: &Permission, key: String) -> Idempotency {
+        Idempotency { scope: permission.idempotency_scope(), key }
     }
 }
 
@@ -56,13 +52,13 @@ pub(super) enum Asked<'a> {
 /// Starts the task `name`, or, previewed, says what starting it would do.
 pub(crate) async fn start(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     name: &str,
     request: &StartRequest,
-    idempotency: Option<Idempotency>,
+    idempotency_key: Option<String>,
 ) -> Result<Acted<Started>, Error> {
-    let asked = ask_start(ops, actor, name, request, idempotency).await?;
+    let asked = ask_start(ops, by, name, request, idempotency_key).await?;
     answer(ops, mode, asked).await
 }
 
@@ -70,24 +66,27 @@ pub(crate) async fn start(
 #[cfg(feature = "console")]
 pub(crate) async fn plan_start(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     name: &str,
     request: &StartRequest,
-    idempotency: Option<Idempotency>,
+    idempotency_key: Option<String>,
 ) -> Result<StartPreview, Error> {
-    preview(ops, ask_start(ops, actor, name, request, idempotency).await?).await
+    preview(ops, ask_start(ops, by, name, request, idempotency_key).await?).await
 }
 
 async fn ask_start<'a>(
     ops: &'a Operations,
-    actor: &Actor,
+    by: &Permit,
     name: &str,
     request: &StartRequest,
-    idempotency: Option<Idempotency>,
+    idempotency_key: Option<String>,
 ) -> Result<Asked<'a>, Error> {
-    let found = task(&ops.registry, name)?;
+    by.require_any(Action::Start)?;
+    let found = ops.registry.task(name).ok_or_else(|| by.missing_target(Action::Start, || no_task(name)))?;
+    let permission = by.allowed_on_task(&ops.registry, Action::Start, found.spec.name)?;
+    let idempotency = idempotency_key.map(|key| Idempotency::of(&permission, key));
     // A caller's input is decoded strictly.
-    let checked = checked(actor, found, request.input.clone(), true, None, request, idempotency);
+    let checked = checked(permission, found, request.input.clone(), true, None, request, idempotency);
     let checked = checked.map_err(|error| off_first(found, error))?;
     if let Some(run_id) = repeated(ops, &checked).await? {
         return Ok(Asked::Repeated { run_id, notes: Vec::new() });
@@ -103,13 +102,13 @@ async fn ask_start<'a>(
 /// the preview says when today is off.
 pub(crate) async fn start_schedule(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     name: &str,
     request: &StartRequest,
-    idempotency: Option<Idempotency>,
+    idempotency_key: Option<String>,
 ) -> Result<Acted<Started>, Error> {
-    let asked = ask_start_schedule(ops, actor, mode, name, request, idempotency).await?;
+    let asked = ask_start_schedule(ops, by, mode, name, request, idempotency_key).await?;
     answer(ops, mode, asked).await
 }
 
@@ -117,32 +116,37 @@ pub(crate) async fn start_schedule(
 #[cfg(feature = "console")]
 pub(crate) async fn plan_start_schedule(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     name: &str,
     request: &StartRequest,
-    idempotency: Option<Idempotency>,
+    idempotency_key: Option<String>,
 ) -> Result<StartPreview, Error> {
-    preview(ops, ask_start_schedule(ops, actor, Mode::Preview, name, request, idempotency).await?).await
+    preview(ops, ask_start_schedule(ops, by, Mode::Preview, name, request, idempotency_key).await?).await
 }
 
 async fn ask_start_schedule<'a>(
     ops: &'a Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     name: &str,
     request: &StartRequest,
-    idempotency: Option<Idempotency>,
+    idempotency_key: Option<String>,
 ) -> Result<Asked<'a>, Error> {
-    let schedule = known_schedule(&ops.registry, name)?;
-    let found = task(&ops.registry, schedule.task)?;
+    by.require_any(Action::Start)?;
+    let schedule =
+        ops.registry.schedules.get(name).ok_or_else(|| by.missing_target(Action::Start, || no_schedule(name)))?;
+    let found =
+        ops.registry.task(schedule.task).ok_or_else(|| by.missing_target(Action::Start, || no_task(schedule.task)))?;
+    let permission = by.allowed_on_task(&ops.registry, Action::Start, found.spec.name)?;
     if !request.input.is_null() {
         let error = Error::BadInput(format!("schedule {name} supplies the input; leave `input` out"));
         return Err(off_first(found, error));
     }
+    let idempotency = idempotency_key.map(|key| Idempotency::of(&permission, key));
     let input = schedule.input.clone();
     let mut notes = vec![format!("Would take the input {input} from schedule {name}.")];
     // A schedule's input is read as firing reads it.
-    let checked = checked(actor, found, input.clone(), false, Some(name), request, idempotency);
+    let checked = checked(permission, found, input.clone(), false, Some(name), request, idempotency);
     let checked = checked.map_err(|error| off_first(found, error))?;
     if let Some(run_id) = repeated(ops, &checked).await? {
         return Ok(Asked::Repeated { run_id, notes });
@@ -188,7 +192,7 @@ async fn ask_start_schedule<'a>(
 /// The start `request` asks for, once its input, options and key are known to be good, for the date the
 /// request names. `schedule` supplied the input, for a schedule run now.
 fn checked(
-    actor: &Actor,
+    permission: Permission,
     found: &RegisteredTask,
     input: Value,
     strict: bool,
@@ -221,8 +225,7 @@ fn checked(
         input_hash,
         turn_value,
         options: starting::options_of(request),
-        started_by: actor.started_by(),
-        actor: Some(actor.audit_name().to_owned()),
+        permission,
         idempotency,
         schedule: schedule.map(str::to_owned),
         for_date: request.for_date,

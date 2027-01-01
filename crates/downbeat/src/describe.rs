@@ -224,6 +224,10 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
             for line in task.spec.describe_limits() {
                 writeln!(text, "    {line}").ok();
             }
+            if !task.areas.is_empty() {
+                let areas: Vec<&str> = task.areas.iter().map(|area| area.name()).collect();
+                writeln!(text, "    access areas: {}", areas.join(", ")).ok();
+            }
             for line in what_follows(registry, task) {
                 writeln!(text, "    {line}").ok();
             }
@@ -236,7 +240,33 @@ pub(crate) fn pipelines(registry: &Registry) -> String {
             writeln!(text, "an Ok after a shutdown's stop request ends as stopped").ok();
         }
     }
+    if registry.has_access_areas() {
+        write_access_areas_index(&mut text, registry);
+    }
     text
+}
+
+/// Reverse index of declared access areas and unscoped tasks, in written task order.
+fn write_access_areas_index(text: &mut String, registry: &Registry) {
+    let mut by_area: std::collections::BTreeMap<crate::access::AccessArea, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    let mut unscoped: Vec<&str> = Vec::new();
+    for task in registry.tasks_as_written() {
+        if task.areas.is_empty() {
+            unscoped.push(task.spec.name);
+        } else {
+            for &area in &task.areas {
+                by_area.entry(area).or_default().push(task.spec.name);
+            }
+        }
+    }
+    writeln!(text, "access areas (static task coverage; access_for decides who acts in each at run time)").ok();
+    for (area, tasks) in by_area {
+        writeln!(text, "  {area}: {}", tasks.join(", ")).ok();
+    }
+    if !unscoped.is_empty() {
+        writeln!(text, "  no area (everywhere only): {}", unscoped.join(", ")).ok();
+    }
 }
 
 #[cfg(test)]
@@ -300,5 +330,53 @@ mod tests {
         );
         evening.date_picker = Some(DatePicker::LatestDate);
         assert_eq!(schedule(&evening), "Asia/Kolkata daily at 07:00, 17:30, for the task's latest date up to that day");
+    }
+
+    #[test]
+    fn pipelines_prints_access_areas_and_reverse_index_only_when_declared() {
+        use crate::access::AccessArea;
+        use crate::definition::Definition;
+
+        const PAYMENTS: AccessArea = AccessArea::named("payments");
+        const INVOICING: AccessArea = AccessArea::named("invoicing");
+
+        stub_tasks! {
+            charge: () => (),
+            invoice: () => (),
+            cleanup: () => (),
+        }
+
+        let plain = Registry::build(Definition::new("UTC").pipeline("ops", |p| {
+            p.task(charge);
+            p.task(cleanup);
+        }))
+        .unwrap();
+        let plain_out = pipelines(&plain);
+        assert!(!plain_out.contains("access areas"), "{plain_out}");
+
+        let scoped = Registry::build(
+            Definition::new("UTC")
+                .pipeline("billing", |p| {
+                    p.access_area(PAYMENTS);
+                    p.task(charge);
+                    p.task(invoice).access_area(INVOICING);
+                })
+                .pipeline("ops", |p| {
+                    p.task(cleanup);
+                }),
+        )
+        .unwrap();
+        let scoped_out = pipelines(&scoped);
+        assert!(scoped_out.contains("    access areas: payments\n"), "{scoped_out}");
+        assert!(scoped_out.contains("    access areas: invoicing, payments\n"), "{scoped_out}");
+        assert!(
+            scoped_out.contains(
+                "access areas (static task coverage; access_for decides who acts in each at run time)\n\
+                 \x20 invoicing: invoice\n\
+                 \x20 payments: charge, invoice\n\
+                 \x20 no area (everywhere only): cleanup\n"
+            ),
+            "{scoped_out}"
+        );
     }
 }

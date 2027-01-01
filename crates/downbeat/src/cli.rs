@@ -404,7 +404,7 @@ async fn serve<S>(
     let connections = connections()?;
     let registry = build_registry(definition())?;
     // Every setting is read and checked before the database is reached.
-    let listening = listen.as_ref().map(listening).transpose()?;
+    let listening = listen.as_ref().map(|listen| listening(listen, &registry)).transpose()?;
     let slots: u32 = queues.iter().flatten().map(|(_, slots)| *slots).sum();
     let connections = connections.unwrap_or_else(|| crate::store::engine_connections(slots));
     let engine_pool = store::connect(database.clone(), connections, registry.migrations).await?;
@@ -419,14 +419,14 @@ async fn serve<S>(
         crate::reaper::serve(pool, reaper_registry, stop).await;
         Ok::<(), ProcessError>(())
     });
-    if let Some((local, console, config)) = listening {
-        if let Some(config) = config {
+    if let Some((local, console, listener)) = listening {
+        if let Some((config, authority)) = listener {
             let listener_pool =
                 store::open(database.clone(), store::LISTENER_CONNECTIONS, store::ANSWER_WITHIN).await?;
             #[cfg(feature = "console")]
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(listener_pool.clone(), Arc::clone(&registry));
-                Some(crate::console::service(console, operations, registry.zone.clone()).await?)
+                Some(crate::console::service(console, operations, registry.zone.clone(), Arc::clone(&authority)).await?)
             } else {
                 None
             };
@@ -435,8 +435,14 @@ async fn serve<S>(
                 let _ = (local, console);
                 None
             };
-            let serving =
-                crate::server::http::serve(listener_pool, Arc::clone(&registry), config, console, stop_server.clone());
+            let serving = crate::server::http::serve(
+                listener_pool,
+                Arc::clone(&registry),
+                config,
+                authority,
+                console,
+                stop_server.clone(),
+            );
             roles.spawn(serving);
         }
         let schedules = registry.schedules.keys().cloned().collect();
@@ -475,11 +481,14 @@ type ConsoleConfig = crate::console::Config;
 #[cfg(not(feature = "console"))]
 type ConsoleConfig = ();
 
+type ListenerConfig = (crate::server::http::Config, Arc<crate::access::Authority>);
+
 /// The server's listener settings, checked: whether it is local, the console's settings, and the
-/// listener's when it listens.
+/// listener's configuration paired with its selected access authority when it listens.
 fn listening(
     listen: &Listen,
-) -> Result<(bool, Option<ConsoleConfig>, Option<crate::server::http::Config>), ProcessError> {
+    registry: &Registry,
+) -> Result<(bool, Option<ConsoleConfig>, Option<ListenerConfig>), ProcessError> {
     if listen.local && env::text(env::CONSOLE_URL).map_err(ProcessError::Refused)?.is_some() {
         return Err(ProcessError::Refused(format!(
             "{} serves the console without sign-in, and {} with it; set only one",
@@ -487,8 +496,13 @@ fn listening(
             env::CONSOLE_URL
         )));
     }
+    let roles = crate::access::roles::EnvRoles::from_env().map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
-    let console = crate::console::Config::from_env()?;
+    let console = {
+        let has_role_persons = roles.as_ref().is_some_and(crate::access::roles::EnvRoles::has_person_rules);
+        let has_external_admission = has_role_persons || registry.access_for.is_some();
+        crate::console::Config::from_env(has_external_admission)?
+    };
     #[cfg(not(feature = "console"))]
     let console = {
         if env::text(env::CONSOLE_URL).map_err(ProcessError::Refused)?.is_some() {
@@ -501,7 +515,29 @@ fn listening(
     };
     let config =
         crate::server::http::Config::load(listen.address, listen.api_keys.as_deref(), listen.local, console.is_some())?;
-    Ok((listen.local, console, config))
+    let client_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
+    let authority = crate::access::select_authority(crate::access::AuthorityChoice {
+        roles,
+        access_for: registry.access_for.clone(),
+        has_access_areas: registry.has_access_areas(),
+        known_areas: registry.access_areas(),
+        has_listen: config.is_some(),
+        local_mode: listen.local,
+        has_console: console.is_some(),
+        client_names: &client_names,
+    })
+    .map_err(ProcessError::Refused)?;
+    #[cfg(feature = "console")]
+    if authority.is_custom()
+        && let Some(console_cfg) = &console
+        && console_cfg.sign_in.allowed_domains.is_empty()
+        && console_cfg.sign_in.allowed_emails.is_empty()
+        && console_cfg.sign_in.allowed_groups.is_empty()
+    {
+        tracing::info!("Definition::access_for alone gates console sign-in");
+    }
+    let listener = config.map(|cfg| (cfg, Arc::new(authority)));
+    Ok((listen.local, console, listener))
 }
 
 /// SIGTERM or Ctrl-C: the first signal stops claiming and shuts down the server and reaper while

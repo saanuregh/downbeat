@@ -22,8 +22,9 @@ pub mod runtime_tasks;
 pub mod scheduling_tasks;
 
 pub use definition::{
-    AppState, DEFAULT_SETTINGS, DEFINITION_ENV, FINISHED_DIR, LEASE, OK_AFTER_STOP_STOPPED, SCHEDULES, STATE_BUILDS,
-    STATE_BUILDS_DIR, STATE_FAILS, ScheduleGroup, WITHOUT_ON_EVENT, definition, definition_for,
+    ACCESS_FAIL_FILE, ACCESS_MODE, AppState, BASICS_AREA, DATED_AREA, DEFAULT_SETTINGS, DEFINITION_ENV,
+    DOWNSTREAM_AREA, FINISHED_DIR, LEASE, OK_AFTER_STOP_STOPPED, SCHEDULES, STATE_BUILDS, STATE_BUILDS_DIR,
+    STATE_FAILS, ScheduleGroup, UPSTREAM_AREA, WITHOUT_ON_EVENT, definition, definition_for,
     definition_with_manual_migrations, definition_without_callbacks,
 };
 pub use misc_tasks::*;
@@ -585,7 +586,7 @@ fn links(pipeline: &mut Pipeline<AppState>) {
     pipeline.task(fails_with_a_nul);
 }
 
-fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
+fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup, custom_access: bool) {
     // Each run expires after one interval, a second: a test that holds one gives it no expiry by
     // starting it by hand first, so the reaper cannot replace it between two occurrences.
     pipeline
@@ -594,7 +595,13 @@ fn clock(pipeline: &mut Pipeline<AppState>, schedules: ScheduleGroup) {
         .keep_chains_at_most(20)
         .schedule(schedules.when_in(&[ScheduleGroup::Ticker], every(1.seconds())));
     pipeline.task(report).schedule(daily_at([time!("09:00"), time!("17:00")]));
-    pipeline.task(notes_dated).after(dated);
+    let notes = pipeline.task(notes_dated).after(dated);
+    if custom_access {
+        let _ = notes.access_area(DOWNSTREAM_AREA);
+    }
     pipeline.task(needs_recent_note).needs(notes_dated.done_within(60.seconds()));
-    pipeline.task(dated).dates(weekdays).schedule(daily_at(time!("06:00")).on(monday_to_friday));
+    let dated_entry = pipeline.task(dated).dates(weekdays).schedule(daily_at(time!("06:00")).on(monday_to_friday));
+    if custom_access {
+        let _ = dated_entry.access_area(UPSTREAM_AREA);
+    }
 }

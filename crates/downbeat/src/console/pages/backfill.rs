@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use super::task::task_path;
 use super::{humanize, of_task};
+use crate::access::Action as AccessAction;
 use crate::console::components::{
     badge, breakable, csrf_field, data_table, duration, live, pager, sentence, took, whole_dates, with_query,
 };
@@ -82,7 +83,7 @@ async fn backfill(ctx: PageCtx, Path(raw_id): Path<String>, query: Result<Query<
                     }
                     @if !listed.items.is_empty() {
                         (dates_head(id, running, can_narrow.then_some(only_not_done)))
-                        (dates_table(&page, &listed.items, now))
+                        (dates_table(&page, backfill, &listed.items, now))
                     }
                     (pager(page.address(), listed.next_cursor.as_deref()))
                     @if !found.tasks.is_empty() {
@@ -151,19 +152,27 @@ fn header(
         span data-test="reason" { (whole_dates(&says)) }
         @if !has_counts { span.muted data-test="counts" { (sentence(&counts.join(", "))) } }
     };
-    let actions = html! {
-        @if let Some(label) = left.flatten() {
-            a.button.primary
-                href=(with_query(&format!("{}/backfill", task_path(&backfill.task)), "again", Some(&backfill.backfill_id.to_string())))
-                id="run-again" data-test="run-again" { (label) }
-        }
-        @if backfill.state == BackfillState::Running { (cancel_form(page, backfill)) }
-    };
-    Header::new(title(backfill.backfill_id))
+    let permit = page.session().permit();
+    let registry = page.ops().registry();
+    let run_again =
+        left.flatten().filter(|_| permit.may_on_task(registry, AccessAction::StartBackfill, &backfill.task));
+    let can_cancel = backfill.state == BackfillState::Running
+        && permit.may_on_task(registry, AccessAction::CancelBackfill, &backfill.task);
+    let mut header = Header::new(title(backfill.backfill_id))
         .fact(of_task(&backfill.task))
         .fact(format!("{} to {}", backfill.from, backfill.to))
-        .state("state", state_badge(backfill.state), says)
-        .actions(actions)
+        .state("state", state_badge(backfill.state), says);
+    if run_again.is_some() || can_cancel {
+        header = header.actions(html! {
+            @if let Some(label) = run_again {
+                a.button.primary
+                    href=(with_query(&format!("{}/backfill", task_path(&backfill.task)), "again", Some(&backfill.backfill_id.to_string())))
+                    id="run-again" data-test="run-again" { (label) }
+            }
+            @if can_cancel { (cancel_form(page, backfill)) }
+        });
+    }
+    header
 }
 
 pub(super) fn cancel_form(page: &Page, backfill: &BackfillView) -> Html {
@@ -229,7 +238,17 @@ fn dates_head(id: i64, running: bool, only_not_done: Option<bool>) -> SectionHea
     head.actions(FilterBar::new(backfill_path(id)).field(status))
 }
 
-fn dates_table(page: &Page, dates: &[BackfillDate], now: Timestamp) -> Html {
+fn dates_table(page: &Page, backfill: &BackfillView, dates: &[BackfillDate], now: Timestamp) -> Html {
+    let permit = page.session().permit();
+    let registry = page.ops().registry();
+    let can_retry = permit.may_on_task(registry, AccessAction::Retry, &backfill.task)
+        || backfill.run_first.iter().any(|task| permit.may_on_task(registry, AccessAction::Retry, task))
+        || registry.task(&backfill.task).is_some_and(|task| {
+            registry
+                .follow_ons(task.spec.name)
+                .iter()
+                .any(|f| permit.may_on_task(registry, AccessAction::Retry, f.task))
+        });
     data_table(
         "dates",
         dates.len(),
@@ -250,7 +269,7 @@ fn dates_table(page: &Page, dates: &[BackfillDate], now: Timestamp) -> Html {
                         }
                         td.nowrap { (took(date.started_at, date.finished_at, now)) }
                         td {
-                            @if date.state == BackfillDateState::NotDone && let Some(run) = date.run_id {
+                            @if can_retry && date.state == BackfillDateState::NotDone && let Some(run) = date.run_id {
                                 div.actions {
                                     form.inline method="post" action=(format!("/runs/{run}/retry")) {
                                         (csrf_field(page.session()))

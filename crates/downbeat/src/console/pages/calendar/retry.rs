@@ -13,10 +13,12 @@ use uuid::Uuid;
 
 use super::overrides::board_again;
 use super::{DATE_FIELD, ROW_FIELD, SCHEDULE_FIELD, View, list_address, row_id, today};
+use crate::access::Action as AccessAction;
 use crate::console::components::{CURSOR, csrf_field, path_segment, with_query};
-use crate::console::forms::action::{act, act_or_form};
+use crate::console::forms::action::{act, act_or_form, confirmed, goes_back};
 use crate::console::forms::{Fields, parse_date};
-use crate::console::pages::run::actions::{about, retry_action};
+use crate::console::pages::run::actions::retry_action;
+use crate::console::pages::run_facts;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{Error, runs};
 
@@ -26,16 +28,27 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 
 async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
-    let facts = match about(&page, run, &fields).await {
-        // One that is gone is refused as the retry refuses it, so the board comes back with its ticks.
-        Err(Error::NotFound(_)) => Vec::new(),
-        found => found.map_err(|error| page.err(error))?,
+    let facts = if confirmed(&fields) && !goes_back(&fields) {
+        Vec::new()
+    } else {
+        match runs::run(ops, run).await {
+            Ok(view) => {
+                permit
+                    .allowed_on_task(ops.registry(), AccessAction::Retry, &view.task)
+                    .map_err(|error| page.err(error))?;
+                run_facts(&view)
+            }
+            // One that is gone is refused as the retry refuses it, so the board comes back with its ticks.
+            Err(Error::NotFound(_)) => Vec::new(),
+            Err(error) => return Err(page.err(error)),
+        }
     };
     let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
     let action = retry_action(&title, &facts);
-    let again = move |mode| async move { runs::retry(ops, &actor, mode, run).await };
+    let again = move |mode| async move { runs::retry(ops, permit, mode, run).await };
     let view = View::posted(&fields);
     let date = fields.get(DATE_FIELD).and_then(parse_date).unwrap_or_else(|| today(&page));
     let cursor = fields.get(CURSOR);

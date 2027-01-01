@@ -71,14 +71,22 @@ Setting `DOWNBEAT_CONSOLE_URL` enables the web console with OpenID Connect sign-
   configuration (`RS256`, `ES256`, or `EdDSA` ID tokens required).
 - `DOWNBEAT_COOKIE_KEY` — 64 random bytes in base64 (`openssl rand -base64 64`), shared across all
   servers behind the same console URL.
-- `DOWNBEAT_ALLOWED_DOMAINS` and/or `DOWNBEAT_ALLOWED_GROUPS` — who may sign in. When both are set,
-  both must match; set only `DOWNBEAT_ALLOWED_GROUPS` to admit group members from any domain. For
-  Google Workspace, set `DOWNBEAT_GROUPS_CLAIM=hd` and `DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>`
-  instead of relying on `DOWNBEAT_ALLOWED_DOMAINS` alone, because unmanaged personal Google accounts
-  can verify a corporate email without carrying an `hd` claim. Optional `DOWNBEAT_GROUPS_CLAIM`
-  (default `groups`), `DOWNBEAT_SESSION_IDLE_HOURS` (default `1`, max `72`), and
-  `DOWNBEAT_SESSION_ABSOLUTE_HOURS` (default `3` or the idle hours when more, max `72`, which is
-  also how long someone removed at the provider may keep access).
+- `DOWNBEAT_ALLOWED_DOMAINS`, `DOWNBEAT_ALLOWED_EMAILS`, and/or `DOWNBEAT_ALLOWED_GROUPS` — who may
+  sign in. `DOWNBEAT_ALLOWED_EMAILS` takes comma- or newline-separated verified email addresses (it
+  can be used standalone for `@gmail.com` accounts, or paired with `DOWNBEAT_GROUPS_CLAIM=hd` and
+  `DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>` for Google Workspace). `DOWNBEAT_ALLOWED_DOMAINS` and
+  `DOWNBEAT_ALLOWED_EMAILS` are ORed together, and intersected (ANDed) with `DOWNBEAT_ALLOWED_GROUPS`
+  when groups are set. Open sessions are re-checked against `DOWNBEAT_ALLOWED_DOMAINS` and
+  `DOWNBEAT_ALLOWED_EMAILS` on every request, so removing someone and restarting revokes their
+  session immediately. For Google Workspace, set `DOWNBEAT_GROUPS_CLAIM=hd` and
+  `DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>` instead of relying on `DOWNBEAT_ALLOWED_DOMAINS`
+  alone, because unmanaged personal Google accounts can verify a corporate email without carrying an
+  `hd` claim. Optional `DOWNBEAT_GROUPS_CLAIM` (default `groups`; accepts a top-level claim name or
+  a leading-`/` RFC 6901 JSON Pointer such as `/realm_access/roles` or `/resource_access/my.app/roles`),
+  `DOWNBEAT_OIDC_SCOPES` (comma- or space-separated extra OIDC scopes added to `email profile`),
+  `DOWNBEAT_SESSION_IDLE_HOURS` (default `1`, max `72`), and `DOWNBEAT_SESSION_ABSOLUTE_HOURS`
+  (default `3` or the idle hours when more, max `72`, which is also how long someone removed at the
+  provider may keep access).
 
 A browser without a session gets a sign-in page, and goes to the provider when the person clicks
 **Sign in**. Every sign-in asks the provider to show its account chooser (`prompt=select_account`), so
@@ -86,6 +94,218 @@ a browser already signed in to the provider is not signed in to the console with
 
 To keep console secrets out of task code, run `server` and `worker` as separate processes and pass
 console variables only to `server`.
+
+## Access control
+
+When neither `DOWNBEAT_ROLE_*` nor `Definition::access_for` is configured, every authenticated API
+key and every admitted console person has full access. `DOWNBEAT_ALLOWED_EMAILS` works standalone
+for simple console allowlists without affecting `DOWNBEAT_API_KEYS`.
+
+To restrict what callers can do, choose **one** authority per server (combining both is refused at
+startup):
+
+### Built-in roles (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`)
+
+Two roles cover most teams: `viewer` reads everything (every read RPC method and the console, with
+mutating controls hidden) and `operator` does everything.
+
+Both variables accept comma- or newline-separated entries: a bare verified email address (ASCII
+case-insensitive), `domain:<domain>`, `group:<name>`, or `key:<name>`. Role rules only add
+permissions: someone matching more than one entry gets the widest role (a `DOWNBEAT_ROLE_VIEWER`
+email whose domain is already in `DOWNBEAT_ROLE_OPERATOR` is refused at startup). Present-but-empty
+values for `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_ROLE_VIEWER`, or `DOWNBEAT_ROLE_OPERATOR` are
+refused at startup (unlike `DOWNBEAT_OIDC_SCOPES`, where an empty value is ignored).
+
+Once either `DOWNBEAT_ROLE_*` variable is set, access is deny-by-default for both API keys and the
+console: every key in `DOWNBEAT_API_KEYS` must be assigned a role (unmapped keys are refused at
+startup), and enabling the console requires at least one person entry. If any `DOWNBEAT_ALLOWED_*`
+allowlist is also set, a person must pass both the allowlist and a role rule to sign in.
+`DOWNBEAT_ROLE_*` is refused with `DOWNBEAT_LOCAL=true` or without `DOWNBEAT_LISTEN`.
+
+```sh
+# Google Workspace or email-only teams (bare emails, newline-separated):
+export DOWNBEAT_GROUPS_CLAIM=hd
+export DOWNBEAT_ALLOWED_GROUPS=example.com
+export DOWNBEAT_ROLE_VIEWER="
+alice@example.com
+bob@example.com
+"
+export DOWNBEAT_ROLE_OPERATOR="
+carol@example.com
+key:billing-service
+"
+
+# Enterprise OIDC provider (Keycloak/Okta/Authentik nested claim + extra scope):
+export DOWNBEAT_OIDC_SCOPES="roles"
+export DOWNBEAT_GROUPS_CLAIM="/realm_access/roles"
+export DOWNBEAT_ROLE_VIEWER="group:downbeat-viewer,key:metrics-reader"
+export DOWNBEAT_ROLE_OPERATOR="group:downbeat-operator,key:deploy-bot"
+```
+
+### Custom access (`AccessArea` and `Definition::access_for`)
+
+For per-area rules or an external policy store (Postgres tables, Casbin, OpenID AuthZEN), declare
+compile-time `AccessArea` constants, attach them to pipelines or individual task entries with
+`.access_area(...)` (repeatable, additive, and order-independent within a pipeline), and register
+`.access_for(...)` on `Definition`:
+
+```rust
+use downbeat::access::{Access, Action, Actions, Who};
+
+const PAYMENTS: AccessArea = AccessArea::named("payments");
+const INVOICING: AccessArea = AccessArea::named("invoicing");
+const AREAS: [AccessArea; 2] = [PAYMENTS, INVOICING];
+
+#[task]
+async fn charge_card(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+#[task]
+async fn send_invoice(_run: Run) -> TaskResult<()> {
+    Ok(())
+}
+
+fn billing(pipeline: &mut Pipeline<Market>) {
+    pipeline.access_area(PAYMENTS);
+    pipeline.task(charge_card).schedule(daily_at([time!("09:00")]));
+    pipeline.task(send_invoice).after(charge_card).access_area(INVOICING);
+}
+
+async fn resolve_access(who: Who) -> Access {
+    match who {
+        Who::Key { name, .. } if name == "invoicing-bot" => {
+            Access::none().allow_in(INVOICING, Action::Start)
+        }
+        Who::Person { .. } if who.in_group("payments-ops") => {
+            Access::viewer().allow_in(PAYMENTS, Actions::ALL.without(Action::MarkSucceeded))
+        }
+        Who::Person { email, .. } if email == "admin@example.com" => Access::operator(),
+        _ => Access::none(),
+    }
+}
+
+fn billing_definition() -> Definition<Market> {
+    definition().pipeline("billing", billing).access_for(resolve_access)
+}
+```
+
+For database-backed roles, fold over a shared `AREAS` constant and initialize the database pool
+lazily inside `.access_for` (not in `definition()`): `<binary> check` calls `definition()` without
+a Tokio runtime, whereas `.access_for` runs on the server's runtime. When `Definition::access_for`
+is set without `DOWNBEAT_ALLOWED_*`, `.access_for` is the sole console sign-in gate, so return
+`Access::none()` for callers not found in your store. Returning `Result<Access, E>` fails closed
+(`503` on the console without clearing the cookie, `internal` on RPC):
+
+```rust
+fn access_from_role_store<Store, F, Fut>(
+    open_pool: F,
+    load_rows: fn(Store, Who) -> Fut,
+) -> Definition<Market>
+where
+    Store: Clone + Send + Sync + 'static,
+    F: Fn() -> anyhow::Result<Store> + Send + Sync + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<Option<Vec<(String, String)>>>> + Send + 'static,
+{
+    let pool = std::sync::Arc::new(std::sync::Mutex::new(None::<Store>));
+    definition().pipeline("billing", billing).access_for(move |who| {
+        let pool = pool.clone();
+        let store = {
+            let mut guard = pool.lock().unwrap();
+            match guard.as_ref() {
+                Some(existing) => Ok(existing.clone()),
+                None => open_pool().map(|created| {
+                    *guard = Some(created.clone());
+                    created
+                }),
+            }
+        };
+        async move {
+            let Some(rows) = load_rows(store?, who).await? else {
+                return Ok::<_, anyhow::Error>(Access::none());
+            };
+            AREAS.into_iter().try_fold(Access::viewer(), |access, area| {
+                let actions: Actions = rows
+                    .iter()
+                    .filter(|(name, _)| name == area.name())
+                    .map(|(_, word)| word.parse::<Action>())
+                    .collect::<Result<Actions, _>>()?;
+                Ok::<_, anyhow::Error>(access.allow_in(area, actions))
+            })
+        }
+    })
+}
+```
+
+For a policy engine such as Casbin or OpenID AuthZEN, check view access first (defaulting unknown
+callers to `Access::none()`) and then check `AREAS × Action::ALL`. For a remote policy server
+(AuthZEN), send a single batched evaluation request for those pairs—and cache in the hook if
+appropriate—so calls finish well inside the 5-second timeout:
+
+```rust
+async fn access_from_policy_engine<F, Fut>(who: &Who, check_pair: F) -> anyhow::Result<Access>
+where
+    F: Fn(&Who, &str, &str) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<bool>>,
+{
+    if !check_pair(who, "*", "view").await? {
+        return Ok(Access::none());
+    }
+    let mut access = Access::viewer();
+    for area in AREAS {
+        let mut allowed = Actions::NONE;
+        for &action in Action::ALL {
+            if check_pair(who, area.name(), action.as_str()).await? {
+                allowed = allowed.with(action);
+            }
+        }
+        access = access.allow_in(area, allowed);
+    }
+    Ok(access)
+}
+```
+
+Test area coverage and rule outcomes without Postgres using `downbeat::testing::check`:
+
+```rust
+fn check_billing_access() {
+    let checked = downbeat::testing::check(billing_definition()).unwrap();
+    assert_eq!(checked.areas(), &std::collections::BTreeSet::from(AREAS));
+
+    let bot = Access::none().allow_in(INVOICING, Action::Start);
+    assert!(checked.allows(&bot, Action::Start, send_invoice));
+    assert!(!checked.allows(&bot, Action::Start, charge_card));
+}
+```
+
+Key rules for custom access:
+
+- **Write-only callers**: a key without view access (`Access::none().allow_in(...)`) can invoke its
+  allowed writes, gets `forbidden` on every read and on unknown targets (no existence oracle and no
+  area names in refusal messages); a write-only person gets `403` with no cookie on the console.
+- **`Actions::ALL` on upgrades**: `Actions::ALL` grows if a future release adds a mutating `Action`.
+  Use `Actions::of(&[...])` when a grant should stay fixed across upgrades.
+- **Linked tasks and cancels**: permission is checked on the tasks a request names; downstream tasks
+  linked by `.after(...)` belong to the definition. `chains.cancel` checks the chain's first task
+  and `backfills.cancel` checks the backfill's root task. `backfills.start` checks the root task,
+  `run_first`, and `ignore_conditions_of` (not `leave_out`). Queue pauses, global pauses, and tasks
+  removed from the definition require `everywhere`.
+- **Static inspection (`check` and `tasks`)**: `<binary> check` prints the `area -> tasks` index
+  (including unscoped tasks, which require `everywhere`) and refuses a definition that declares
+  access areas without `.access_for`; `<binary> tasks` shows each task's areas. Because
+  `.access_for` runs dynamically per request, `check` inspects static task coverage only and never
+  evaluates runtime `who -> areas`.
+- **Groups, timeouts, and local mode**: in custom mode, the session cookie carries OIDC `groups`
+  only when `DOWNBEAT_GROUPS_CLAIM` is explicitly set (or filtered to `DOWNBEAT_ALLOWED_GROUPS`),
+  and rejects encoded cookies over 3,800 bytes. `.access_for` has a 5-second timeout and panic guard
+  and does no internal caching; products own any cache or break-glass fallback. `DOWNBEAT_LOCAL=true`
+  bypasses `.access_for` (logged at startup).
+- **Upgrading and changing settings**: 0.9 servers refuse the new `DOWNBEAT_*` access variables at
+  startup and strip the new `subject` and `groups` session cookie fields if they renew a cookie;
+  upgrade all servers before enabling `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_OIDC_SCOPES`,
+  `DOWNBEAT_ROLE_*`, or `Definition::access_for` on the console. Because a session cookie keeps the
+  filtered group snapshot captured at sign-in, rotate `DOWNBEAT_COOKIE_KEY` whenever you switch the
+  active access authority or change `DOWNBEAT_GROUPS_CLAIM` or `DOWNBEAT_ALLOWED_GROUPS`.
 
 ## Starting a task by hand
 

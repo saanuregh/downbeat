@@ -18,9 +18,9 @@ use uuid::Uuid;
 
 use super::backfill::backfill_path;
 use super::{in_pipeline, of_task, reason_beside, run_flags};
+use crate::access::Action as AccessAction;
 use crate::console::components::{Clock, csrf_field, data_table, duration, live, sentence, status_badge, took};
 use crate::console::page_header::Header;
-use crate::console::session::Session;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::chains::{self, Awaited};
 use crate::operations::runs;
@@ -64,7 +64,7 @@ fn run_body(page: &Page, view: &RunView, chain: &ChainView, awaited: &HashMap<Uu
     let waits_for = awaited.get(&view.run_id).map_or(&[][..], Vec::as_slice);
     html! {
         (header(page, view, waits_for))
-        (follows::what_follows(view, chain, awaited))
+        (follows::what_follows(page, view, chain, awaited))
         div.detail.side-first {
             div.detail-main { (run_detail(page.clock(), view)) }
             aside.detail-side {
@@ -136,7 +136,11 @@ fn header(page: &Page, view: &RunView, awaited: &[Awaited]) -> Header {
             span.muted { "Progress: " span data-test="progress" { (progress.as_str()) } }
         }
     };
-    header.state("state", status_badge(view.status, None), says).actions(run_actions(page.session(), view, awaited))
+    let mut header = header.state("state", status_badge(view.status, None), says);
+    if let Some(actions) = run_actions(page, view, awaited) {
+        header = header.actions(actions);
+    }
+    header
 }
 
 /// The run's facts, each labelled, times in the definition's zone.
@@ -271,7 +275,10 @@ fn json_box(value: Option<&str>, test: &str) -> Html {
 }
 
 /// The buttons of what can be done to the run now, each posting to its action's preview; none when nothing can.
-fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
+fn run_actions(page: &Page, view: &RunView, awaited: &[Awaited]) -> Option<Html> {
+    let session = page.session();
+    let permit = session.permit();
+    let registry = page.ops().registry();
     let base = format!("/runs/{}", view.run_id);
     let unfinished = view.status.is_unfinished();
     let failed = view.status == RunStatus::Failed;
@@ -279,6 +286,15 @@ fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
         view.status == RunStatus::Queued && view.queued_because.is_some_and(QueuedBecause::waits_on_a_check);
     // A linked run that ended before it was prepared has no input to start again with.
     let unprepared = view.input.is_none() && view.started_by == StartedBy::Link;
+    let ways: Vec<Html> = awaited.iter().filter_map(|item| follows::way_out(page, view.run_id, item, true)).collect();
+    let can_check_now = waits_on_a_check && permit.may_on_task(registry, AccessAction::CheckNow, &view.task);
+    let can_retry = failed && permit.may_on_task(registry, AccessAction::Retry, &view.task);
+    let can_restart = !unfinished && !unprepared && permit.may_on_task(registry, AccessAction::Start, &view.task);
+    let can_mark_succeeded = failed && permit.may_on_task(registry, AccessAction::MarkSucceeded, &view.task);
+    let can_cancel = unfinished && permit.may_on_task(registry, AccessAction::CancelRun, &view.task);
+    if ways.is_empty() && !(can_check_now || can_retry || can_restart || can_mark_succeeded || can_cancel) {
+        return None;
+    }
     let button = |action: &str, label: &str, class: Option<&str>| {
         html! {
             form.inline method="post" action=(format!("{base}/{action}")) {
@@ -287,16 +303,16 @@ fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
             }
         }
     };
-    html! {
-        @for awaited in awaited { (follows::way_out(view.run_id, awaited, true)) }
-        @if waits_on_a_check { (button("check-now", "Check now…", None)) }
-        @if failed { (button("retry", "Retry this step…", Some("primary"))) }
-        @if !unfinished && !unprepared { (button("restart", "Restart from here…", None)) }
-        @if failed {
+    Some(html! {
+        @for way in ways { (way) }
+        @if can_check_now { (button("check-now", "Check now…", None)) }
+        @if can_retry { (button("retry", "Retry this step…", Some("primary"))) }
+        @if can_restart { (button("restart", "Restart from here…", None)) }
+        @if can_mark_succeeded {
             a.button href=(format!("{base}/mark-succeeded")) id="mark-succeeded" data-test="mark-succeeded" { "Mark succeeded…" }
         }
-        @if unfinished { (button("cancel", "Cancel…", Some("danger-quiet"))) }
-    }
+        @if can_cancel { (button("cancel", "Cancel…", Some("danger-quiet"))) }
+    })
 }
 
 /// Who or what started the run: "schedule market_open", "asha@example.com",

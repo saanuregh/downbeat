@@ -25,6 +25,7 @@ use serde::Deserialize;
 
 use self::preview::Preview;
 use super::task_path;
+use crate::access::Action as AccessAction;
 use crate::console::components::{csrf_field, error_id, field_error, with_query};
 use crate::console::forms::action::{
     Action, Note, Tone, act, confirmed, goes_back, list_preview, refusal, refused, refused_page,
@@ -35,7 +36,7 @@ use crate::console::forms::{Fields, parse_date};
 use crate::console::page_header::Header;
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::start::{Idempotency, plan_start, plan_start_schedule, start as start_task, start_schedule};
+use crate::operations::start::{plan_start, plan_start_schedule, start as start_task, start_schedule};
 use crate::operations::start_preview::StartPreview;
 use crate::operations::{Acted, Error, Mode, runs, schedules, tasks};
 use crate::rpc::types::{DateState, ScheduleView, StartRequest, TaskView};
@@ -134,6 +135,10 @@ async fn start_form(
 ) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
+    let permit = page.session().permit();
+    permit.require_any(AccessAction::Start).map_err(|error| page.err(error))?;
+    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
+    permit.allowed_on_task(ops.registry(), AccessAction::Start, found.spec.name).map_err(|error| page.err(error))?;
     let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
         .map_err(|error| page.err(error))?;
     let StartQuery { schedule: from_schedule, for_date } = page.query(query)?;
@@ -155,7 +160,6 @@ async fn start_form(
             None => (None, None),
         },
     };
-    let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), earlier.as_ref());
     let another_date = for_date.filter(|date| parse_date(date).is_some());
     let options = Options { another_date, ..Options::default() };
@@ -166,7 +170,10 @@ async fn start_form(
 async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
+    let permit = page.session().permit();
+    permit.require_any(AccessAction::Start).map_err(|error| page.err(error))?;
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
+    permit.allowed_on_task(ops.registry(), AccessAction::Start, found.spec.name).map_err(|error| page.err(error))?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let options = Options::posted(&fields);
     let read = form.read(&fields, page.zone()).and_then(|input| options.request(input));
@@ -179,8 +186,6 @@ async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageRe
             return Ok(start_again(&page, &name, &shown, StatusCode::UNPROCESSABLE_ENTITY, None).await);
         }
     };
-    let actor = page.session().actor();
-    let idempotency = posted_key.map(|key| Idempotency::of(&actor, key));
     let title = format!("Start {name}?");
     let confirm = if request.dry_run { "Start a dry run" } else { "Start" };
     let action = Action { title: &title, facts: &[], confirm, tone: Tone::Primary, note: Note::Absent };
@@ -196,13 +201,13 @@ async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageRe
     let shown = if goes_back(&fields) {
         return Ok(refill(StatusCode::OK, None).await);
     } else if confirmed(&fields) {
-        match start_task(ops, &actor, Mode::Apply, &task, &request, idempotency).await {
+        match start_task(ops, permit, Mode::Apply, &task, &request, posted_key).await {
             Ok(Acted::Done(started)) => return Ok(Page::see_other(&format!("/runs/{}", started.run_id()))),
             Ok(Acted::Previewed(preview)) => Ok(StartPreview::Repeated(preview.effects)),
             Err(error) => Err(error),
         }
     } else {
-        plan_start(ops, &actor, &task, &request, idempotency).await
+        plan_start(ops, permit, &task, &request, posted_key).await
     };
     Ok(match shown {
         Ok(StartPreview::Plan(plan)) => {
@@ -244,10 +249,16 @@ struct Shown<'a> {
 async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, fields: Fields) -> Response {
     let page = ctx.section(Section::Tasks);
     let ops = page.ops();
+    let permit = page.session().permit();
+    if let Err(error) = permit.require_any(AccessAction::Start) {
+        return page.err(error).into_response();
+    }
     if ops.registry().schedules.get(&schedule).is_none_or(|found| found.task != name) {
         return page.err(Error::NotFound(format!("task {name} has no schedule {schedule}"))).into_response();
     }
-    let actor = page.session().actor();
+    if let Err(error) = permit.allowed_on_task(ops.registry(), AccessAction::Start, &name) {
+        return page.err(error).into_response();
+    }
     let title = format!("Run {schedule} now?");
     let facts = [format!("starts {name} with the input this schedule gives a run now")];
     let back = task_path(&name);
@@ -256,13 +267,13 @@ async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, f
     // Mint an idempotency key on the preview so confirming twice starts one run, without putting
     // random tokens inside the task page's live section.
     let fields = fields.with_default(START_KEY, random_token);
-    let idempotency = fields.get(START_KEY).map(|key| Idempotency::of(&actor, key.to_owned()));
+    let idempotency_key = fields.get(START_KEY).map(str::to_owned);
     if confirmed(&fields) {
         let start =
-            move |mode| async move { start_schedule(ops, &actor, mode, &schedule, &request, idempotency).await };
+            move |mode| async move { start_schedule(ops, permit, mode, &schedule, &request, idempotency_key).await };
         return act(&page, &action, &back, &fields, start, |started| format!("/runs/{}", started.run_id())).await;
     }
-    match plan_start_schedule(ops, &actor, &schedule, &request, idempotency).await {
+    match plan_start_schedule(ops, permit, &schedule, &request, idempotency_key).await {
         Ok(StartPreview::Plan(plan)) => {
             // The posted fields hold no input: the schedule gives it.
             let has_input = !ops.registry().task(&name).is_some_and(|found| found.spec.takes_input);

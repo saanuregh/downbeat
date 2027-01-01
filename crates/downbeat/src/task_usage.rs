@@ -35,6 +35,10 @@ pub(crate) fn list(registry: &Registry, binary: &str) -> String {
 pub(crate) fn usage(registry: &Registry, task: &RegisteredTask, binary: &str) -> String {
     let spec = &task.spec;
     let mut text = format!("{}, in pipeline {}\n", spec.name, task.pipeline);
+    if !task.areas.is_empty() {
+        let names: Vec<&str> = task.areas.iter().map(|area| area.name()).collect();
+        writeln!(text, "Access areas: {}", names.join(", ")).ok();
+    }
     for line in spec.description.unwrap_or_default().lines() {
         writeln!(text, "{}", format!("  {line}").trim_end()).ok();
     }
@@ -95,7 +99,8 @@ pub(crate) fn no_task_named(registry: &Registry, binary: &str) -> String {
     text
 }
 
-/// A task's tags in the list: its input type, whether it reads its date, dry run and off.
+/// A task's tags in the list: its input type, whether it reads its date, dry run, off and access
+/// areas.
 fn tags(task: &RegisteredTask) -> String {
     let spec = &task.spec;
     let mut tags = Vec::new();
@@ -108,6 +113,11 @@ fn tags(task: &RegisteredTask) -> String {
         if has {
             tags.push(tag.to_owned());
         }
+    }
+    if !task.areas.is_empty() {
+        let names: Vec<&str> = task.areas.iter().map(|area| area.name()).collect();
+        let label = if names.len() == 1 { "area" } else { "areas" };
+        tags.push(format!("{label} {}", names.join(", ")));
     }
     if tags.is_empty() { String::new() } else { format!("[{}]", tags.join(", ")) }
 }
@@ -214,5 +224,51 @@ mod tests {
         assert!(says(usage.lines().nth(1).unwrap(), "required"), "{usage}");
         assert!(says(usage.lines().nth(2).unwrap(), "optional"), "{usage}");
         assert_eq!(example_input(true, &shape).unwrap(), r#"{"limit":"<whole number, 0 or more>"}"#);
+    }
+
+    #[test]
+    fn list_and_usage_show_access_areas_only_when_declared() {
+        use crate::access::AccessArea;
+        use crate::definition::Definition;
+
+        const PAYMENTS: AccessArea = AccessArea::named("payments");
+        const INVOICING: AccessArea = AccessArea::named("invoicing");
+
+        stub_tasks! {
+            plain_task: () => (),
+            one_area: () => (),
+            two_areas: () => (),
+        }
+
+        let registry = Registry::build(
+            Definition::new("UTC")
+                .pipeline("billing", |p| {
+                    p.access_area(PAYMENTS);
+                    p.task(one_area);
+                    p.task(two_areas).access_area(INVOICING);
+                })
+                .pipeline("ops", |p| {
+                    p.task(plain_task);
+                }),
+        )
+        .unwrap();
+
+        let listed = list(&registry, "app");
+        assert!(listed.contains("area payments]"), "{listed}");
+        assert!(listed.contains("areas invoicing, payments]"), "{listed}");
+        assert!(!listed.lines().find(|l| l.contains("plain_task")).unwrap().contains("area"), "{listed}");
+
+        let plain_usage = usage(&registry, registry.task("plain_task").unwrap(), "app");
+        assert!(!plain_usage.contains("Access areas:"), "{plain_usage}");
+        assert!(plain_usage.starts_with("plain_task, in pipeline ops\n\n"), "{plain_usage}");
+
+        let one_usage = usage(&registry, registry.task("one_area").unwrap(), "app");
+        assert!(one_usage.starts_with("one_area, in pipeline billing\nAccess areas: payments\n\n"), "{one_usage}");
+
+        let two_usage = usage(&registry, registry.task("two_areas").unwrap(), "app");
+        assert!(
+            two_usage.starts_with("two_areas, in pipeline billing\nAccess areas: invoicing, payments\n\n"),
+            "{two_usage}"
+        );
     }
 }

@@ -1,12 +1,12 @@
 //! What people and programs can do with a server, independent of how they ask. Each operation
-//! takes typed arguments and answers typed values or an [`Error`]; a changing one writes its audit
-//! row naming the [`Actor`], and one whose effect depends on the data takes a [`Mode`] and changes
-//! nothing in [`Mode::Preview`]. The
-//! transports (the RPC and the console) check who may call, then render what an operation answers.
+//! takes typed arguments and answers typed values or an [`Error`]; a changing one authorizes its
+//! [`Permit`], writes its audit row with the resulting [`Permission`], and one whose effect depends
+//! on the data takes a [`Mode`] and changes nothing in [`Mode::Preview`]. The transports (the RPC
+//! and the console) establish the caller's permit, then render what an operation answers.
 //!
 //! One file per resource, as the transports file them. This module holds what they share: the
-//! [`Operations`] they act on, the actor, the mode, the answer of a change, the error, paging, and
-//! looking up a task or schedule by name.
+//! [`Operations`] they act on, the actor, the permit, the mode, the answer of a change, the error,
+//! paging, and looking up a task or schedule by name.
 
 pub(crate) mod audit;
 #[cfg(feature = "console")]
@@ -19,6 +19,7 @@ pub(crate) mod overrides;
 #[cfg(feature = "console")]
 pub(crate) mod overview;
 pub(crate) mod pauses;
+pub(crate) mod permit;
 pub(crate) mod pipelines;
 pub(crate) mod queues;
 pub(crate) mod report;
@@ -36,6 +37,8 @@ use uuid::Uuid;
 
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::CompiledSchedule;
+
+pub(crate) use permit::{Permission, Permit};
 
 /// What every operation acts on: the server's database and the product's definition.
 #[derive(Debug, Clone)]
@@ -61,8 +64,10 @@ pub(crate) enum Actor {
     /// A person, named by their email.
     #[cfg(feature = "console")]
     Person { email: String },
-    /// A client acting for itself, named as its caller.
+    /// An RPC client acting for itself, named as its caller.
     Client { name: String },
+    /// Trusted in-process code calling through `InAppClient`.
+    InApp { name: String },
 }
 
 impl Actor {
@@ -71,7 +76,7 @@ impl Actor {
         match self {
             #[cfg(feature = "console")]
             Actor::Person { email } => email,
-            Actor::Client { name } => name,
+            Actor::Client { name } | Actor::InApp { name } => name,
         }
     }
 
@@ -80,7 +85,7 @@ impl Actor {
         match self {
             #[cfg(feature = "console")]
             Actor::Person { .. } => StartedBy::Person,
-            Actor::Client { .. } => StartedBy::Client,
+            Actor::Client { .. } | Actor::InApp { .. } => StartedBy::Client,
         }
     }
 }
@@ -120,6 +125,9 @@ pub(crate) fn done(message: impl Into<String>, run_id: Option<Uuid>, id: Option<
 /// Why an operation refused or failed. Each message is a sentence for whoever asked.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
+    /// The caller is not allowed to perform this action on this target.
+    #[error("{0}")]
+    Forbidden(String),
     /// What the request names does not exist.
     #[error("{0}")]
     NotFound(String),
@@ -193,8 +201,12 @@ pub(crate) fn parents(task: &RegisteredTask) -> Vec<String> {
     task.parents().into_iter().map(str::to_owned).collect()
 }
 
+pub(crate) fn no_task(name: &str) -> Error {
+    Error::NotFound(format!("there is no task named {name}"))
+}
+
 pub(crate) fn task<'a>(registry: &'a Registry, name: &str) -> Result<&'a RegisteredTask, Error> {
-    registry.task(name).ok_or_else(|| Error::NotFound(format!("there is no task named {name}")))
+    registry.task(name).ok_or_else(|| no_task(name))
 }
 
 /// Refuses every start of a task that is off in this deployment as `conflict`, before its rules
@@ -203,8 +215,12 @@ pub(crate) fn refuse_off(found: &RegisteredTask) -> Result<(), Error> {
     crate::starting::refuse_off(found).map_err(|error| Error::Conflict(error.to_string()))
 }
 
+pub(crate) fn no_schedule(name: &str) -> Error {
+    Error::NotFound(format!("there is no schedule named {name}"))
+}
+
 pub(crate) fn known_schedule<'a>(registry: &'a Registry, name: &str) -> Result<&'a CompiledSchedule, Error> {
-    registry.schedules.get(name).ok_or_else(|| Error::NotFound(format!("there is no schedule named {name}")))
+    registry.schedules.get(name).ok_or_else(|| no_schedule(name))
 }
 
 #[cfg(test)]

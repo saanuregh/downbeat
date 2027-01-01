@@ -1,9 +1,13 @@
 //! Pausing and resuming schedules, tasks, queues and everything, and the list of active pauses.
 
-use crate::rpc::types::{ActivePause, AuditAction, Page, PageRequest, PauseKind, PauseRequest};
+use crate::rpc::types::{ActivePause, Page, PageRequest, PauseKind, PauseRequest};
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size, task};
+use super::{
+    Acted, Error, Mode, Operations, Permit, bad_cursor, done, known_schedule, no_schedule, no_task, page_of, page_size,
+    task,
+};
+use crate::access::Action;
 use crate::rpc::types::Done;
 use crate::store::{audit, pauses};
 use crate::{reasons, views};
@@ -11,13 +15,32 @@ use crate::{reasons, views};
 /// Pauses a target until a time or until resumed.
 pub(crate) async fn pause(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     kind: PauseKind,
     name: &str,
     request: PauseRequest,
 ) -> Result<Acted, Error> {
-    known_target(ops, kind, name)?;
+    by.require_any(Action::Pause)?;
+    let permission = match kind {
+        PauseKind::Task => {
+            let found = ops.registry.task(name).ok_or_else(|| by.missing_target(Action::Pause, || no_task(name)))?;
+            by.allowed_on_task(&ops.registry, Action::Pause, found.spec.name)?
+        }
+        PauseKind::Schedule => {
+            let schedule = ops
+                .registry
+                .schedules
+                .get(name)
+                .ok_or_else(|| by.missing_target(Action::Pause, || no_schedule(name)))?;
+            by.allowed_on_task(&ops.registry, Action::Pause, schedule.task)?
+        }
+        PauseKind::Queue | PauseKind::All | PauseKind::Unknown => {
+            let permission = by.allowed_everywhere(Action::Pause)?;
+            known_target(ops, kind, name)?;
+            permission
+        }
+    };
     if request.note.trim().is_empty() {
         return Err(Error::BadRequest("a pause needs a note saying why".to_owned()));
     }
@@ -54,9 +77,9 @@ pub(crate) async fn pause(
         };
         return Ok(Acted::preview(vec![effect], Vec::new()));
     }
-    let by = actor.audit_name();
+    let actor = permission.audit_name();
     let mut transaction = ops.pool.begin().await?;
-    pauses::pause(&mut transaction, kind, name, request.until, by, &request.note).await?;
+    pauses::pause(&mut transaction, kind, name, request.until, actor, &request.note).await?;
     let (task, schedule) = match kind {
         PauseKind::Task => (Some(name), None),
         PauseKind::Schedule => (None, Some(name)),
@@ -64,8 +87,7 @@ pub(crate) async fn pause(
     };
     audit::record(
         &mut transaction,
-        by,
-        AuditAction::Pause,
+        &permission,
         task,
         None,
         schedule,
@@ -79,22 +101,32 @@ pub(crate) async fn pause(
 /// Ends a target's pause. A schedule's pause is ended even when this build no longer has the
 /// schedule, so a pause left by a removed schedule can be cleared; with no such pause stored, the
 /// unknown name is refused as before.
-pub(crate) async fn resume(ops: &Operations, actor: &Actor, kind: PauseKind, name: &str) -> Result<Done, Error> {
-    let unknown = match known_target(ops, kind, name) {
-        Ok(()) => None,
-        Err(error) if kind == PauseKind::Schedule => Some(error),
-        Err(error) => return Err(error),
+pub(crate) async fn resume(ops: &Operations, by: &Permit, kind: PauseKind, name: &str) -> Result<Done, Error> {
+    by.require_any(Action::Resume)?;
+    let (permission, unknown) = match kind {
+        PauseKind::Task => {
+            let found = ops.registry.task(name).ok_or_else(|| by.missing_target(Action::Resume, || no_task(name)))?;
+            (by.allowed_on_task(&ops.registry, Action::Resume, found.spec.name)?, None)
+        }
+        PauseKind::Schedule => {
+            let permission = by.allowed_on_schedule(&ops.registry, Action::Resume, name)?;
+            let unknown = (!ops.registry.schedules.contains_key(name)).then(|| no_schedule(name));
+            (permission, unknown)
+        }
+        PauseKind::Queue | PauseKind::All | PauseKind::Unknown => {
+            let permission = by.allowed_everywhere(Action::Resume)?;
+            known_target(ops, kind, name)?;
+            (permission, None)
+        }
     };
     let kind_word = kind.as_str();
-    let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     if !pauses::resume(&mut transaction, kind, name).await? {
         return Err(unknown.unwrap_or_else(|| not_paused(kind_word, name)));
     }
     audit::record(
         &mut transaction,
-        by,
-        AuditAction::Resume,
+        &permission,
         (kind == PauseKind::Task).then_some(name),
         None,
         (kind == PauseKind::Schedule).then_some(name),

@@ -8,8 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::definition::Definition;
-use crate::operations::start::Idempotency;
-use crate::operations::{self, Acted, Actor, Mode, Operations};
+use crate::operations::{self, Acted, Actor, Mode, Operations, Permit};
 use crate::registry::Registry;
 use crate::task::{Started, SupportsDryRun, Task};
 use crate::{Error, Postgres, env};
@@ -136,21 +135,19 @@ impl<'a, J> IntoFuture for InAppStart<'a, J> {
                 source: Some(error),
             })?;
             let actor = actor.unwrap_or_else(|| "app".to_owned());
-            // Keys are unique per actor name, as they always were for in-app starts.
-            let idempotency = key.map(|key| Idempotency { scope: actor.clone(), key });
-            let actor = Actor::Client { name: actor };
-            let acted = operations::start::start(&client.operations, &actor, Mode::Apply, name, &request, idempotency)
+            let permit = Permit::trusted(Actor::InApp { name: actor });
+            let acted = operations::start::start(&client.operations, &permit, Mode::Apply, name, &request, key)
                 .await
                 .map_err(|error| match error {
-                    operations::Error::NotFound(_) => Error::UnknownTask(name.to_owned()),
-                    operations::Error::BadRequest(message) | operations::Error::Conflict(message) => {
-                        Error::Refused(message)
-                    }
-                    operations::Error::KeyUsed => Error::Refused(error.to_string()),
-                    operations::Error::BadInput(message) => Error::input(message),
-                    operations::Error::RuleFailed(error) => Error::Dates { task: name.to_owned(), error },
-                    operations::Error::Database(error) => Error::database(error),
-                })?;
+                operations::Error::Forbidden(message)
+                | operations::Error::BadRequest(message)
+                | operations::Error::Conflict(message) => Error::Refused(message),
+                operations::Error::NotFound(_) => Error::UnknownTask(name.to_owned()),
+                operations::Error::KeyUsed => Error::Refused(error.to_string()),
+                operations::Error::BadInput(message) => Error::input(message),
+                operations::Error::RuleFailed(error) => Error::Dates { task: name.to_owned(), error },
+                operations::Error::Database(error) => Error::database(error),
+            })?;
             match acted {
                 Acted::Done(started) => Ok(started),
                 Acted::Previewed(_) => unreachable!("an applied start answers its run"),

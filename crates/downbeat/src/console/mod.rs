@@ -61,7 +61,7 @@ pub(crate) enum Error {
 
 /// How people reach the console.
 #[derive(Debug)]
-pub(crate) enum Access {
+pub(crate) enum SignInMode {
     /// `DOWNBEAT_LOCAL`: no sign-in; one stand-in person (loopback host guard lives on the server).
     Local {
         /// The stand-in person's CSRF token, new at every start.
@@ -77,17 +77,23 @@ pub(crate) struct Console {
     pub(crate) operations: Operations,
     /// The definition's zone: the console shows every time in it.
     pub(crate) zone: IanaZone,
-    pub(crate) access: Access,
+    pub(crate) sign_in: SignInMode,
+    pub(crate) authority: Arc<crate::access::Authority>,
 }
 
 /// The console with these settings, or for `DOWNBEAT_LOCAL` when `None`: discovers the identity
 /// provider, and returns the console as an axum [`Router`] to merge.
-pub(crate) async fn service(config: Option<Config>, operations: Operations, zone: IanaZone) -> Result<Router, Error> {
-    let access = match config {
-        Some(config) => Access::SignIn(Box::new(oidc::Provider::discover(config).await?)),
-        None => Access::Local { csrf_token: session::random_token() },
+pub(crate) async fn service(
+    config: Option<Config>,
+    operations: Operations,
+    zone: IanaZone,
+    authority: Arc<crate::access::Authority>,
+) -> Result<Router, Error> {
+    let sign_in = match config {
+        Some(config) => SignInMode::SignIn(Box::new(oidc::Provider::discover(config).await?)),
+        None => SignInMode::Local { csrf_token: session::random_token() },
     };
-    Ok(router(Arc::new(Console { operations, zone, access })))
+    Ok(router(Arc::new(Console { operations, zone, sign_in, authority })))
 }
 
 fn router(state: Arc<Console>) -> Router {
