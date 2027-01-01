@@ -33,8 +33,6 @@ use crate::zone::IanaZone;
 
 /// The most schedules on one page of the board, and overrides read for them: the most a list answers.
 const MOST: u32 = 200;
-/// What a pipeline's line counts beside what failed and what is to come.
-const COUNTED: [RunStatus; 4] = [RunStatus::Running, RunStatus::Queued, RunStatus::Expired, RunStatus::Cancelled];
 /// The id of the form the ticks and buttons belong to.
 const FORM: &str = "turn-off";
 
@@ -417,12 +415,6 @@ impl Line<'_> {
 
     fn follow_ons_failed(&self) -> usize {
         self.follow_ons_in(RunStatus::Failed)
-    }
-
-    /// Whether its row, with the tasks that start after it folded away, says all that its pipeline's line counts of
-    /// it: of those tasks it counts only the ones that failed.
-    fn row_says_all(&self) -> bool {
-        COUNTED.iter().all(|status| self.follow_ons_in(*status) == 0)
     }
 
     /// Whether a run of it, or of a task that starts after it, is in `status`.

@@ -45,7 +45,7 @@ impl<'a> State<'a> {
         let (one, name) = ([task], [task.spec.name]);
         let (standing, counted) = tokio::try_join!(standing_now(ops, &one, DAYS), task_days(ops, &name, DAYS))?;
         // Apart from the task, because of all the tasks it is asked for a read looks at only so many failures.
-        let before = those_before(ops.registry(), task.spec.name);
+        let before = those_before(ops.registry(), &one);
         let before = if before.is_empty() { None } else { Some(standing_now(ops, &before, DAYS).await?) };
         Ok(State { registry: ops.registry(), task, standing, before, counted })
     }

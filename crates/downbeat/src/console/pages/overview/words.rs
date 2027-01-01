@@ -112,7 +112,7 @@ impl Words<'_> {
         Some(format_duration(self.page.ops().registry().task(task)?.spec.limits.expect_success_every?))
     }
 
-    /// "Put right by your retry at 08:54, in 1m 12s."
+    /// "Put right by your run at 08:54, in 1m 12s."
     fn put_right(&self, task: &NotDone) -> String {
         let Some(done) = &task.put_right else { return String::new() };
         let at = self.page.clock().short(done.at, self.now);

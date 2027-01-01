@@ -89,9 +89,13 @@ pub(crate) struct DayBar<'a> {
     pub(crate) failure: Option<&'a DayFailure>,
 }
 
-/// The tasks that this one runs only after: whom to read to say whether it waits for one.
-pub(crate) fn those_before<'a>(registry: &'a Registry, task: &str) -> Vec<&'a RegisteredTask> {
-    let is_before = |before: &&RegisteredTask| not_done::who_wait(registry, before.spec.name).contains(task);
+/// The other tasks that one of these runs only after: whom to read to say whether it waits for one.
+pub(crate) fn those_before<'a>(registry: &'a Registry, tasks: &[&RegisteredTask]) -> Vec<&'a RegisteredTask> {
+    let asked: HashSet<&str> = tasks.iter().map(|task| task.spec.name).collect();
+    let is_before = |before: &&RegisteredTask| {
+        let name = before.spec.name;
+        !asked.contains(name) && not_done::who_wait(registry, name).iter().any(|waits| asked.contains(waits))
+    };
     registry.tasks.values().filter(is_before).collect()
 }
 
@@ -265,8 +269,8 @@ pub(crate) async fn standing(
     for name in names.iter().filter(|name| overdue.contains(**name)) {
         facts.overdue.insert(name, waits.get(*name).and_then(|wait| wait.last_success));
     }
-    let (missing, from) = not_done::missing(registry, &facts, first);
-    facts.unfinished = task_days::unfinished_on_days(pool, &missing, from).await?;
+    // For whatever day: which of them make up for a day that is missing is for `judge` to say.
+    facts.unfinished = task_days::unfinished(pool, &not_done::may_be_listed(registry, &facts)).await?;
     Ok(Standing {
         now,
         not_done: not_done::judge(registry, &facts, now),

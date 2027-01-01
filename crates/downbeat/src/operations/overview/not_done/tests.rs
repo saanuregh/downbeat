@@ -373,13 +373,13 @@ fn tasks_that_no_server_started_are_one_row() {
 }
 
 #[test]
-fn what_is_missing_names_the_tasks_and_the_first_day() {
+fn what_may_be_listed_misses_a_day_or_is_held_up() {
     let facts = of([
         run("alone", 9, RunStatus::Failed),
         run("third", 7, RunStatus::Failed),
         run("other", 8, RunStatus::Succeeded),
     ]);
-    assert_eq!(missing(&registry(), &facts, day(8)), (vec!["alone", "third"], day(7)));
+    assert_eq!(may_be_listed(&registry(), &facts), ["alone", "third"]);
     let overdue = Facts { overdue: HashMap::from([("other", None)]), ..Facts::default() };
-    assert_eq!(missing(&registry(), &overdue, day(8)), (vec!["other"], day(8)));
+    assert_eq!(may_be_listed(&registry(), &overdue), ["other"]);
 }

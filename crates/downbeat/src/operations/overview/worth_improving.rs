@@ -124,21 +124,17 @@ fn near_days(days: &[&TaskDay], limit: Duration) -> usize {
     days.iter().filter(|day| day.longest_seconds.is_some_and(|seconds| is_near(seconds, limit))).count()
 }
 
-/// How bad a task is among those of its part: how much of its limit it took last, in thousandths, or on how
-/// many days it had the trouble and in how many runs.
-fn weight(troubled: &Troubled) -> (u64, i64) {
+/// How bad a task is among those with the same trouble on as many days: how much of its limit it took last, in
+/// thousandths, or how many runs had the trouble.
+fn weight(troubled: &Troubled) -> i64 {
     match troubled.limit {
         Some(limit) => {
             let last = troubled.days.iter().rev().find_map(|day| day.longest_seconds).unwrap_or_default();
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "a small share, never negative"
-            )]
-            let share = (last / limit.as_secs_f64().max(0.001) * 1000.0).max(0.0) as u64;
-            (share, 0)
+            #[expect(clippy::cast_possible_truncation, reason = "a small share")]
+            let share = (last / limit.as_secs_f64().max(0.001) * 1000.0) as i64;
+            share
         }
-        None => (troubled.hit_days as u64, troubled.days.iter().map(|day| troubled.part.hits(day)).sum()),
+        None => troubled.days.iter().map(|day| troubled.part.hits(day)).sum(),
     }
 }
 

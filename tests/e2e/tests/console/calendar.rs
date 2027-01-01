@@ -145,7 +145,11 @@ async fn a_failed_follow_on_task_counts_for_its_schedule() {
     assert_eq!(texts(&day, &format!("{clock} [data-test=pipeline-now]")), ["1 failed 1 queued"]);
     assert!(texts(&day, "[data-test=pipeline-now]").iter().all(|now| now != "all done"), "work is still queued");
     let row = |schedule: &str| format!("tr:has([data-test=schedule][title={schedule}]) [data-test=counts]");
-    assert!(day.attribute("details.single", "class").is_some(), "the line of a lone schedule repeats nothing");
+    let alone = day.attribute("details.single [data-test=schedule]", "title").expect("a pipeline of one schedule");
+    turn_off(&database.pool, &alone, &[date]).await;
+    let off = console.page(&format!("/calendar?date={date}")).await;
+    let hides_its_line = off.attribute(&format!("details.single:has([title={alone}])"), "class").is_some();
+    assert!(!hides_its_line, "turned off, its row has no room for what its runs became");
     assert_eq!(texts(&day, &row("report")), ["queued ".to_owned() + &queued_at(&day) + " 1 had no run"]);
 
     let failures = console.page(&format!("/calendar?date={date}&show=failed")).await;
@@ -155,6 +159,11 @@ async fn a_failed_follow_on_task_counts_for_its_schedule() {
     assert!(failures.attribute("details.starts", "open").is_some(), "the failure is in view");
     let run = failures.attribute("[data-test=follow-on] td.now a", "href");
     assert_eq!(run, Some(format!("/runs/{failed}")));
+
+    let expired = "UPDATE downbeat.run SET status = 'expired', failed_because = NULL WHERE run_id = $1";
+    support::sql(&database, expired, failed).await;
+    let day = console.page(&format!("/calendar?date={date}")).await;
+    assert!(texts(&day, "[data-test=starts]").contains(&"starts 1 · 1 expired".to_owned()), "what became of it");
 }
 
 /// Only a day on which everything went well is all done: a run that expired is no success, nor is one of

@@ -146,23 +146,18 @@ pub(crate) struct UnfinishedOnDay {
     pub(crate) started_at: Option<Timestamp>,
 }
 
-/// The unfinished runs of these tasks for days from `first` on, those that run first and then the newest.
-pub(crate) async fn unfinished_on_days(
-    pool: &PgPool,
-    tasks: &[&str],
-    first: Date,
-) -> sqlx::Result<Vec<UnfinishedOnDay>> {
+/// The unfinished runs of these tasks, those that run first and then the newest.
+pub(crate) async fn unfinished(pool: &PgPool, tasks: &[&str]) -> sqlx::Result<Vec<UnfinishedOnDay>> {
     if tasks.is_empty() {
         return Ok(Vec::new());
     }
     sqlx::query_as(
         "SELECT task_name, for_date, run_id, status, actor, progress, created_at, started_at
            FROM downbeat.run
-          WHERE finished_at IS NULL AND NOT dry_run AND task_name = ANY($1) AND for_date >= $2
-          ORDER BY status = 'running' DESC, created_at DESC LIMIT $3",
+          WHERE finished_at IS NULL AND NOT dry_run AND task_name = ANY($1)
+          ORDER BY status = 'running' DESC, created_at DESC LIMIT $2",
     )
     .bind(tasks)
-    .bind(first.to_sqlx())
     .bind(UNFINISHED_READ)
     .fetch_all(pool)
     .await

@@ -6,7 +6,7 @@ use maud::{Html, html};
 use uuid::Uuid;
 
 use super::super::{ROW_FIELD, SCHEDULE_FIELD, Show, View, retry, row_id, run_result, why};
-use super::{COUNTED, Day, FORM, Line, Ticked, latest};
+use super::{Day, FORM, Line, Ticked, latest};
 use crate::console::components::{breakable, duration, status_badge, with_query};
 use crate::console::pages::runs::runs_of_day;
 use crate::console::pages::task::task_path;
@@ -14,6 +14,9 @@ use crate::describe::link_words;
 use crate::registry::FollowOn;
 use crate::rpc::types::{RunStatus, ScheduleDayState};
 use crate::store::chains::RunBeside;
+
+/// What is counted of a pipeline's schedules, and of the tasks that start after one, beside what failed.
+const COUNTED: [RunStatus; 4] = [RunStatus::Running, RunStatus::Queued, RunStatus::Expired, RunStatus::Cancelled];
 
 /// A pipeline's schedules: those that run or a person turned off as rows, then those a rule turns off,
 /// folded, because on a weekend or holiday they would bury the day.
@@ -42,8 +45,8 @@ pub(super) fn group(pipeline: &str, lines: &[&Line<'_>], day: Day<'_>, ticked: &
                 @if rows.iter().any(|line| day.has_box(line)) {
                     input.tick type="checkbox" hidden data-ticks aria-label=(format!("Tick every schedule of {pipeline}"));
                 }
-                // What became of a single schedule is on its row, when nothing under it says more.
-                details.single[matches!(lines, [line] if line.row_says_all())] open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
+                // Who turned it off has the room that its counts need.
+                details.single[total == 1 && rows.iter().all(|line| line.turned_off.is_none())] open[narrowed || !view.folded || rows.iter().any(|line| line.is_row_of(view))] {
                     summary {
                         span.name {
                             b { (pipeline) }
@@ -154,6 +157,10 @@ fn row(line: &Line<'_>, day: Day<'_>, ticked: &Ticked<'_>, open: bool) -> Html {
                                     "starts " (line.follow_ons.len())
                                     @if line.follow_ons_failed() > 0 {
                                         " · " span.bad { (line.follow_ons_failed()) " failed" }
+                                    }
+                                    @for status in COUNTED {
+                                        @let count = line.follow_ons_in(status);
+                                        @if count > 0 { " · " (count) " " (status.as_str()) }
                                     }
                                 }
                             }

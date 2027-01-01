@@ -149,20 +149,13 @@ struct Gap {
     missed: Option<Missed>,
 }
 
-/// The tasks that may be listed, before asking what is under way, with the first day to ask about: `first`, or an
-/// earlier one that a task misses.
-pub(crate) fn missing(registry: &Registry, facts: &Facts, first: Date) -> (Vec<&'static str>, Date) {
-    let mut from = first;
-    let mut tasks = Vec::new();
-    for task in registry.tasks.values() {
+/// The tasks that may be listed, before asking what is under way.
+pub(crate) fn may_be_listed(registry: &Registry, facts: &Facts) -> Vec<&'static str> {
+    let may_be = |task: &&RegisteredTask| {
         let name = task.spec.name;
-        let gaps = gaps(registry, task, facts);
-        from = gaps.first().map_or(from, |gap| from.min(gap.date));
-        if !gaps.is_empty() || facts.blocked.contains_key(name) || facts.overdue.contains_key(name) {
-            tasks.push(name);
-        }
-    }
-    (tasks, from)
+        facts.blocked.contains_key(name) || facts.overdue.contains_key(name) || !gaps(registry, task, facts).is_empty()
+    };
+    registry.tasks.values().filter(may_be).map(|task| task.spec.name).collect()
 }
 
 /// Every task that is not done, the one to look at first on top. One that is off is among them when `facts` has its

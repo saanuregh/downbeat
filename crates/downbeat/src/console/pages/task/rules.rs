@@ -9,7 +9,7 @@ use crate::console::components::sentence;
 use crate::describe;
 use crate::pipeline::{FactSpec, FactTest};
 use crate::registry::{RegisteredTask, Registry};
-use crate::schedule::{CompiledSchedule, DatePicker, ScheduleWindow, Times};
+use crate::schedule::{CompiledSchedule, DatePicker, OnRule, ScheduleWindow, SpecialTimes, Times};
 use crate::task::{Failure, Limits, Queue, TaskSpec};
 use crate::units::format_duration;
 
@@ -40,7 +40,7 @@ pub(super) fn starts(registry: &Registry, task: &RegisteredTask) -> Vec<Rule> {
     let spec = &task.spec;
     let mut rules: Vec<Rule> = Vec::new();
     for found in task.schedules.iter().filter_map(|name| registry.schedules.get(name)) {
-        let rule = Rule::new(schedule(found, spec.limits.expire_quietly));
+        let rule = Rule::new(schedule(found, &spec.limits));
         // Two schedules may differ in their input alone, which the page's table of schedules shows.
         if !rules.contains(&rule) {
             rules.push(rule);
@@ -71,9 +71,8 @@ pub(super) fn starts(registry: &Registry, task: &RegisteredTask) -> Vec<Rule> {
     rules
 }
 
-/// "Every 5m, on weekdays. A run that has not started after 5m is dropped." `quietly` when every run of the task
-/// expires without a word, whatever started it.
-fn schedule(schedule: &CompiledSchedule, quietly: bool) -> String {
+/// "Every 5m, on weekdays. A run that has not started after 5m is dropped." The task's `limits` hold for its runs too.
+fn schedule(schedule: &CompiledSchedule, limits: &Limits) -> String {
     // No `..`: a new setting does not compile until it is said here. The zone is that of every time of the console.
     let CompiledSchedule {
         name: _,
@@ -87,15 +86,7 @@ fn schedule(schedule: &CompiledSchedule, quietly: bool) -> String {
         date_picker,
         window,
     } = schedule;
-    let at = match times {
-        Times::DailyAt(times) => format!("At {}", describe::clock_times(times)),
-        Times::Every { interval } => format!("Every {}", format_duration(*interval)),
-    };
-    let on = on.as_ref().map_or_default(|rule| format!(", on {}", rule.name));
-    let instead = special_times
-        .iter()
-        .map(|special| format!(", on {} at {} instead", special.rule.name, describe::clock_times(&special.times)));
-    let mut says = vec![format!("{at}{on}{}.", instead.collect::<String>())];
+    let mut says = vec![format!("{}.", when(times, on.as_ref(), special_times))];
     if *unless_already_done {
         says.push("Not again for a day that is done.".to_owned());
     }
@@ -109,8 +100,26 @@ fn schedule(schedule: &CompiledSchedule, quietly: bool) -> String {
     let ScheduleWindow { start_by, finish_by, start_within, expire_quietly } = window;
     says.extend(start_by.as_ref().map(|function| format!("It must start by {}.", function.name)));
     says.extend(finish_by.as_ref().map(|function| format!("It must finish by {}.", function.name)));
-    says.extend(too_late(*start_within, *expire_quietly || quietly));
+    let within = start_within.map(|within| within.min(limits.start_within));
+    says.extend(too_late(within, *expire_quietly || limits.expire_quietly));
     says.join(" ")
+}
+
+/// The times of a schedule alone: "Every 5m, on weekdays".
+pub(super) fn times(schedule: &CompiledSchedule) -> String {
+    when(&schedule.times, schedule.on.as_ref(), &schedule.special_times)
+}
+
+fn when(times: &Times, on: Option<&OnRule>, instead: &[SpecialTimes]) -> String {
+    let at = match times {
+        Times::DailyAt(times) => format!("At {}", describe::clock_times(times)),
+        Times::Every { interval } => format!("Every {}", format_duration(*interval)),
+    };
+    let on = on.map_or_default(|rule| format!(", on {}", rule.name));
+    let instead = instead
+        .iter()
+        .map(|special| format!(", on {} at {} instead", special.rule.name, describe::clock_times(&special.times)));
+    format!("{at}{on}{}", instead.collect::<String>())
 }
 
 /// What becomes of a run that did not start in time: dropped, when that is routine, or expired, which leaves its day
@@ -271,7 +280,12 @@ mod tests {
                 .latest_date_only()
                 .timeout(Duration::MAX)
                 .expect_success_every(2.days());
-            p.task(report).after(prices).needs(archive.done_within(1.hours())).start_within(1.hours()).expire_quietly();
+            p.task(report)
+                .after(prices)
+                .schedule(daily_at(time!("09:00")).start_within(6.hours()))
+                .needs(archive.done_within(1.hours()))
+                .start_within(1.hours())
+                .expire_quietly();
             p.task(plain);
         });
         Registry::build(definition).unwrap()
@@ -294,7 +308,15 @@ mod tests {
             ],
             "two schedules with the same words are one line"
         );
-        assert_eq!(of("report"), ["After prices.", "Only when archive succeeded in the last 1h."]);
+        assert_eq!(
+            of("report"),
+            [
+                "At 09:00. A run that has not started after 1h is dropped.",
+                "After prices.",
+                "Only when archive succeeded in the last 1h.",
+            ],
+            "the shorter of the schedule's 6h and the task's 1h"
+        );
         assert_eq!(of("plain"), ["Only a person or a program starts it."]);
     }
 

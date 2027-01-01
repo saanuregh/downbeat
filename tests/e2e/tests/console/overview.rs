@@ -470,6 +470,19 @@ async fn overdue_blocked_paused_and_running_tasks_are_shown() {
 }
 
 #[tokio::test]
+async fn an_overdue_task_that_runs_for_an_older_day_is_not_offered_to_be_started() {
+    let seen = Seen::fresh().await;
+    seen.ran(Past::new("expected_often", "succeeded", 0, 60)).await;
+    let start = "[data-test=not-done-task] [data-test=start]";
+    assert!(seen.overview().await.attribute(start, "href").is_some());
+    let (run, _) = seen.ran(Past::new("expected_often", "succeeded", 40, 1)).await;
+    support::sql(&seen.database, in_search::RUNS_NOW, run).await;
+    let page = seen.overview().await;
+    assert!(page.text("under-way").unwrap().starts_with("running "), "{:?}", page.text("not-done"));
+    assert!(page.attribute(start, "href").is_none());
+}
+
+#[tokio::test]
 async fn a_queue_whose_runs_wait_long_for_a_slot_is_listed() {
     let seen = Seen::fresh().await;
     support::seed_queued(&seen.database, "echo", 1).await;

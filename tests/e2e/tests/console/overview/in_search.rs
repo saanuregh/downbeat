@@ -3,7 +3,7 @@
 use super::*;
 
 /// Makes a finished run one that is running.
-const RUNS_NOW: &str =
+pub(super) const RUNS_NOW: &str =
     "UPDATE downbeat.run SET status = 'running', finished_at = NULL, reason = NULL, lease_owner = 'w',
                                                 lease_expires_at = now() + interval '1 hour' WHERE run_id = $1";
 

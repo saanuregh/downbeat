@@ -264,13 +264,21 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
     let (clock, now) = (page.clock(), Timestamp::now());
     let permit = page.session().permit();
     let registry = page.ops().registry();
+    let times: Vec<String> =
+        schedules.iter().map(|schedule| registry.schedules.get(&schedule.name).map_or_default(rules::times)).collect();
+    // Its other rules are beside the table, but where they alone tell it from another with the same times.
+    let when = |nth: usize| {
+        let (short, whole) = (times[nth].as_str(), schedules[nth].times.as_str());
+        let is_like_another = times.iter().zip(schedules).any(|(other, view)| other == short && view.times != whole);
+        if is_like_another { whole } else { short }
+    };
     data_table(
         "schedules",
         schedules.len(),
         "No schedule starts this task.",
         html! {
             tr { th { "Schedule" } th { "When" } th { "Next" } th { "Input now" } th {} }
-            @for schedule in schedules {
+            @for (nth, schedule) in schedules.iter().enumerate() {
                 @let schedule_path = format!("{path}/schedules/{}", path_segment(&schedule.name));
                 @let can_run_now = !off && permit.may_on_schedule(registry, AccessAction::Start, &schedule.name);
                 @let can_resume =
@@ -288,7 +296,7 @@ fn schedule_table(page: &Page, path: &str, schedules: &[ScheduleView], off: bool
                             div.field-error { "Cannot fire: " (failing.error.as_str()) }
                         }
                     }
-                    td { (schedule.times.as_str()) }
+                    td data-test="schedule-times" title=(schedule.times) { (when(nth)) }
                     td.nowrap {
                         (schedule.next_occurrence.map_or_else(
                             || (if off { NEVER } else { NONE_SOON }).to_owned(),

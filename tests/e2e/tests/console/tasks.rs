@@ -173,6 +173,7 @@ async fn a_schedule_runs_now_from_the_tasks_page() {
     let task = console.page("/tasks/report").await;
     let by_people = task.attribute("[data-test=started-by-a-person]", "href");
     assert_eq!(by_people.as_deref(), Some("/runs?task=report&started_by=person"));
+    assert_eq!(task.text("schedule-times").as_deref(), Some("At 09:00, 17:00"));
     let schedule = task.text("schedule-name").expect("report has a schedule");
     let path = format!("/tasks/report/schedules/{schedule}/run-now");
 

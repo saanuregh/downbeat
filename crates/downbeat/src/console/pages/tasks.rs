@@ -25,7 +25,7 @@ use crate::operations::Error;
 use crate::operations::day_state::DayState;
 use crate::operations::overview::DAYS;
 use crate::operations::overview::not_done::NotDone;
-use crate::operations::overview::standing::{DayBar, Standing, TaskDays, standing_now};
+use crate::operations::overview::standing::{DayBar, Standing, TaskDays, standing_now, those_before};
 use crate::operations::tasks::views_of;
 use crate::registry::{RegisteredTask, TaskKind};
 use crate::rpc::types::TaskView;
@@ -141,9 +141,9 @@ pub(super) struct Row<'a> {
 impl<'a> TasksNow<'a> {
     pub(super) async fn read(page: &Page, tasks: Vec<&'a RegisteredTask>) -> Result<TasksNow<'a>, PageError> {
         let ops = page.ops();
-        // Of all, because one of these may wait for a task that is not among them.
-        let all: Vec<&RegisteredTask> = ops.registry().tasks.values().collect();
-        let how = async { standing_now(ops, &all, DAYS).await.map_err(|error| page.err(error)) };
+        // With those that one of these may wait for, which a narrowed list leaves out.
+        let read: Vec<&RegisteredTask> = tasks.iter().copied().chain(those_before(ops.registry(), &tasks)).collect();
+        let how = async { standing_now(ops, &read, DAYS).await.map_err(|error| page.err(error)) };
         let (standing, held) = tokio::try_join!(how, page.task_days())?;
         // After the others, so that one page does not take every connection the server has.
         let views = views_of(ops, &tasks).await.map_err(|error| page.err(error))?;
