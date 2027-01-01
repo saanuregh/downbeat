@@ -1,0 +1,37 @@
+error[E0004]: non-exhaustive patterns: `_` not covered
+  --> tests/compile_fail/error_code_non_exhaustive.rs:4:11
+   |
+ 4 |     match code {
+   |           ^^^^ pattern `_` not covered
+   |
+note: `ErrorCode` defined here
+  --> $WORKSPACE/crates/downbeat-client/src/types/codes.rs
+   |
+   | /         pub enum $name {
+   | |             $(
+   | |                 $(#[doc = $variant_doc])*
+   | |                 #[serde(rename = $text)]
+   | |                 $variant,
+   | |             )*
+   | |             /// A word a newer server sent that this version does not know.
+   | |             #[default]
+   | |             #[serde(other, rename = "unknown")]
+   | |             Unknown,
+   | |         }
+   | |_________^
+...
+   | / words! {
+   | |     /// What kind of error a call failed with, as an RPC error answer's `data.code` says it.
+   | |     ///
+   | |     /// Future versions may add variants, so callers matching on `ErrorCode` should include a
+...  |
+   | | }
+   | |_- in this macro invocation
+   = note: the matched value is of type `ErrorCode`
+   = note: `ErrorCode` is marked as non-exhaustive, so a wildcard `_` is necessary to match exhaustively
+   = note: this error originates in the macro `words` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: ensure that all possible cases are being handled by adding a match arm with a wildcard pattern or an explicit pattern as shown
+   |
+15 ~         ErrorCode::Unknown => "unknown",
+16 ~         _ => todo!(),
+   |

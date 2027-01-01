@@ -140,7 +140,10 @@ cargo run -- server worker
 ```
 
 Open <http://127.0.0.1:7400> for the console; Ctrl K (⌘K on a Mac) jumps to any page, task or
-pipeline, or to a run by its id. To run one task directly in the foreground without a database or supervisor:
+pipeline, or to a run by its id. Set `DOWNBEAT_LOCAL_ROLE=viewer` alongside `DOWNBEAT_LOCAL=true`
+to preview the console and local RPC in read-only mode (see [Access control](access-control.md) for
+allowlists, built-in roles, and custom per-area policies). To run one task directly in the
+foreground without a database or supervisor:
 
 ```sh
 cargo run -- run-once nightly_report --for-date 2026-11-19
@@ -162,10 +165,12 @@ downbeat = { version = "0.9", features = ["testing"] }
   as `<binary> check` inside `cargo test` (pinned to `today` for deterministic tests). The result
   holds the printed text, the warnings, and `tasks`: each task's pipeline, schedules and settings as
   values.
-- `testing::Schedules` to test schedule dates and windows without Postgres, and `Checked::followers_of` /
-  `Checked::leads_to` to inspect task links.
+- `testing::Schedules` to test schedule dates and windows without Postgres, `Checked::followers_of` /
+  `Checked::leads_to` to inspect task links, and `Checked::areas` / `Checked::queues` /
+  `Checked::allows` / `Checked::allows_pause_queue` to verify access control rules.
 - `testing::Simulator` to run full clock-driven simulations across days, holidays, DST changes,
   outages, retries, overrides, pauses, backfills, and overdue alerts without Postgres.
 
-See [`crates/downbeat/examples/market/tests.rs`](../crates/downbeat/examples/market/tests.rs) for
+See [`crates/downbeat/examples/market/tests.rs`](../crates/downbeat/examples/market/tests.rs) and
+[`crates/downbeat/examples/market/access.rs`](../crates/downbeat/examples/market/access.rs) for
 complete examples.

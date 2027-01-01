@@ -429,7 +429,7 @@ async fn admit_and_resolve(
     }
     let cookie_groups = cookie_groups_for(sign_in, authority, raw_groups);
     let cookie_subject = match authority {
-        Authority::Unrestricted => None,
+        Authority::Unrestricted | Authority::Local(_) => None,
         Authority::Env(_) | Authority::Custom { .. } => Some(subject.to_owned()),
     };
     let who = Who::person(email, subject).with_groups(cookie_groups.clone());
@@ -544,7 +544,7 @@ fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
 /// filtered to `allowed_groups` when set, and otherwise empty.
 fn cookie_groups_for(sign_in: &SignIn, authority: &Authority, raw_groups: Vec<String>) -> Vec<String> {
     match authority {
-        Authority::Unrestricted => Vec::new(),
+        Authority::Unrestricted | Authority::Local(_) => Vec::new(),
         Authority::Env(roles) => {
             let mut keep = roles.referenced_groups();
             keep.extend(sign_in.allowed_groups.iter().cloned());

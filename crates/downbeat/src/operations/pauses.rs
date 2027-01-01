@@ -35,7 +35,13 @@ pub(crate) async fn pause(
                 .ok_or_else(|| by.missing_target(Action::Pause, || no_schedule(name)))?;
             by.allowed_on_task(&ops.registry, Action::Pause, schedule.task)?
         }
-        PauseKind::Queue | PauseKind::All | PauseKind::Unknown => {
+        PauseKind::Queue => {
+            if !ops.registry.uses_queue(name) {
+                return Err(by.missing_target(Action::Pause, || Error::NotFound(reasons::unused_queue(name))));
+            }
+            by.allowed_on_queue(&ops.registry, Action::Pause, name)?
+        }
+        PauseKind::All | PauseKind::Unknown => {
             let permission = by.allowed_everywhere(Action::Pause)?;
             known_target(ops, kind, name)?;
             permission
@@ -113,7 +119,13 @@ pub(crate) async fn resume(ops: &Operations, by: &Permit, kind: PauseKind, name:
             let unknown = (!ops.registry.schedules.contains_key(name)).then(|| no_schedule(name));
             (permission, unknown)
         }
-        PauseKind::Queue | PauseKind::All | PauseKind::Unknown => {
+        PauseKind::Queue => {
+            if !ops.registry.uses_queue(name) {
+                return Err(by.missing_target(Action::Resume, || Error::NotFound(reasons::unused_queue(name))));
+            }
+            (by.allowed_on_queue(&ops.registry, Action::Resume, name)?, None)
+        }
+        PauseKind::All | PauseKind::Unknown => {
             let permission = by.allowed_everywhere(Action::Resume)?;
             known_target(ops, kind, name)?;
             (permission, None)

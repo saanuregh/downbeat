@@ -11,6 +11,8 @@ use crate::env;
 
 const PAYMENTS: AccessArea = AccessArea::named("payments");
 const INVOICING: AccessArea = AccessArea::named("invoicing");
+const HEAVY: crate::Queue = crate::Queue::named("heavy");
+const FAST: crate::Queue = crate::Queue::named("fast");
 
 fn dummy_hook() -> AccessHook {
     Arc::new(|_| Box::pin(async { Ok(Access::operator()) }))
@@ -19,9 +21,11 @@ fn dummy_hook() -> AccessHook {
 fn base_choice<'a>() -> AuthorityChoice<'a> {
     AuthorityChoice {
         roles: None,
+        local_role: None,
         access_for: None,
         has_access_areas: false,
         known_areas: BTreeSet::new(),
+        known_queues: BTreeSet::new(),
         has_listen: true,
         local_mode: false,
         has_console: false,
@@ -164,6 +168,70 @@ fn access_display_formatting() {
 }
 
 #[test]
+fn access_allow_pause_queue_algebra_normalization_and_display() {
+    let write_only = Access::none().allow_pause_queue(HEAVY);
+    assert!(!write_only.is_none());
+    assert!(!write_only.can_view());
+    assert!(!write_only.is_plain_viewer());
+    assert!(!write_only.is_full_operator());
+    assert!(write_only.has_any(Action::Pause));
+    assert!(write_only.has_any(Action::Resume));
+    assert!(!write_only.has_any(Action::Start));
+    assert!(write_only.may_on_queue(Action::Pause, "heavy"));
+    assert!(write_only.may_on_queue(Action::Resume, "heavy"));
+    assert!(!write_only.may_on_queue(Action::Start, "heavy"));
+    assert!(!write_only.may_on_queue(Action::Pause, "fast"));
+    assert!(!write_only.may_everywhere(Action::Pause));
+    assert!(!write_only.may_in(PAYMENTS, Action::Pause));
+    assert_eq!(write_only.pause_queues().collect::<Vec<_>>(), vec![HEAVY]);
+
+    let queue_viewer = Access::viewer().allow_pause_queue(HEAVY);
+    assert!(queue_viewer.can_view());
+    assert!(!queue_viewer.is_plain_viewer());
+    assert!(!queue_viewer.is_full_operator());
+
+    // Canonical normalization: Pause + Resume everywhere subsumes queue grants, while only one keeps it.
+    assert_eq!(Access::operator().allow_pause_queue(HEAVY), Access::operator());
+    let both_global = Access::none().allow_everywhere([Action::Pause, Action::Resume]);
+    assert_eq!(write_only.clone().allow_everywhere([Action::Pause, Action::Resume]), both_global);
+    assert_eq!(both_global.clone().allow_pause_queue(HEAVY), both_global);
+
+    let pause_global_plus_q = Access::none().allow_everywhere(Action::Pause).allow_pause_queue(HEAVY);
+    assert_eq!(pause_global_plus_q.pause_queues().collect::<Vec<_>>(), vec![HEAVY]);
+    assert!(pause_global_plus_q.may_on_queue(Action::Resume, "heavy"));
+    assert!(!pause_global_plus_q.may_everywhere(Action::Resume));
+    assert_eq!(pause_global_plus_q.clone().allow_everywhere(Action::Resume), both_global);
+
+    let resume_global_plus_q = Access::none().allow_everywhere(Action::Resume).allow_pause_queue(HEAVY);
+    assert_eq!(resume_global_plus_q.pause_queues().collect::<Vec<_>>(), vec![HEAVY]);
+    assert!(resume_global_plus_q.may_on_queue(Action::Pause, "heavy"));
+    assert!(!resume_global_plus_q.may_everywhere(Action::Pause));
+
+    // Union laws: commutative, associative, idempotent.
+    let a = Access::viewer().allow_pause_queue(HEAVY);
+    let b = Access::none().allow_pause_queue(FAST).allow_in(PAYMENTS, Action::Start);
+    let c = Access::none().allow_everywhere(Action::Pause);
+    assert_eq!(a.clone().union(b.clone()), b.clone().union(a.clone()));
+    assert_eq!(a.clone().union(b.clone()).union(c.clone()), a.clone().union(b.clone().union(c.clone())));
+    assert_eq!(a.clone().union(a.clone()), a);
+    assert_eq!(write_only.clone().union(both_global.clone()), both_global);
+
+    // Display formatting.
+    assert_eq!(write_only.to_string(), "queue heavy: pause, resume");
+    assert_eq!(queue_viewer.to_string(), "views everything; queue heavy: pause, resume");
+    assert_eq!(
+        Access::viewer().allow_in(PAYMENTS, Action::Start).allow_pause_queue(HEAVY).to_string(),
+        "views everything; in payments: start; queue heavy: pause, resume"
+    );
+    assert_eq!(pause_global_plus_q.to_string(), "everywhere: pause; queue heavy: resume");
+    assert_eq!(resume_global_plus_q.to_string(), "everywhere: resume; queue heavy: pause");
+    assert_eq!(
+        Access::viewer().allow_pause_queue(HEAVY).allow_pause_queue(FAST).to_string(),
+        "views everything; queue fast: pause, resume; queue heavy: pause, resume"
+    );
+}
+
+#[test]
 fn access_result_conversions() {
     assert_eq!(Access::viewer().into_access_result(), Ok(Access::viewer()));
     let ok: Result<Access, &str> = Ok(Access::operator());
@@ -175,32 +243,52 @@ fn access_result_conversions() {
 #[tokio::test]
 async fn custom_authority_handles_ok_err_panic_timeout_and_warns_once_for_unattached_area() {
     const GHOST: AccessArea = AccessArea::named("ghost");
+    const GHOST_QUEUE: crate::Queue = crate::Queue::named("ghost_queue");
     let known = BTreeSet::from([PAYMENTS]);
+    let known_queues = BTreeSet::from([FAST]);
     let timeout = Duration::from_millis(50);
 
     let ok_auth = Authority::custom_with_timeout(
         Arc::new(|who| {
             Box::pin(async move {
-                if who.key_name() == Some("ops") {
-                    Ok(Access::operator())
-                } else {
-                    Ok(Access::viewer().allow_in(GHOST, Action::Start))
+                match who.key_name() {
+                    Some("ops") => Ok(Access::operator()),
+                    Some("queue_known") => Ok(Access::viewer().allow_pause_queue(FAST)),
+                    Some("queue_ghost") => Ok(Access::viewer().allow_pause_queue(GHOST_QUEUE)),
+                    _ => Ok(Access::viewer().allow_in(GHOST, Action::Start)),
                 }
             })
         }),
         timeout,
         known.clone(),
+        known_queues.clone(),
     );
     assert!(ok_auth.is_custom());
     assert_eq!(ok_auth.resolve(&Who::key("ops")).await, Ok(Access::operator()));
 
     // Unattached runtime area is recorded once in `warned_unattached`.
     assert_eq!(ok_auth.resolve(&Who::key("other")).await, Ok(Access::viewer().allow_in(GHOST, Action::Start)));
-    if let Authority::Custom { warned_unattached, .. } = &ok_auth {
+    if let Authority::Custom { warned_unattached, warned_unattached_queues, .. } = &ok_auth {
         assert_eq!(*warned_unattached.lock().unwrap(), BTreeSet::from([GHOST]));
         // Second call sees `GHOST` already recorded (insert returns false).
         assert_eq!(ok_auth.resolve(&Who::key("other")).await, Ok(Access::viewer().allow_in(GHOST, Action::Start)));
         assert!(!warned_unattached.lock().unwrap().insert(GHOST));
+
+        // Known queue produces no warning.
+        assert_eq!(ok_auth.resolve(&Who::key("queue_known")).await, Ok(Access::viewer().allow_pause_queue(FAST)));
+        assert!(warned_unattached_queues.lock().unwrap().is_empty());
+
+        // Unattached runtime queue is recorded once in `warned_unattached_queues`.
+        assert_eq!(
+            ok_auth.resolve(&Who::key("queue_ghost")).await,
+            Ok(Access::viewer().allow_pause_queue(GHOST_QUEUE))
+        );
+        assert_eq!(*warned_unattached_queues.lock().unwrap(), BTreeSet::from([GHOST_QUEUE]));
+        assert_eq!(
+            ok_auth.resolve(&Who::key("queue_ghost")).await,
+            Ok(Access::viewer().allow_pause_queue(GHOST_QUEUE))
+        );
+        assert!(!warned_unattached_queues.lock().unwrap().insert(GHOST_QUEUE));
     } else {
         panic!("expected Authority::Custom");
     }
@@ -210,6 +298,7 @@ async fn custom_authority_handles_ok_err_panic_timeout_and_warns_once_for_unatta
         Arc::new(|_| Box::pin(async { Err("db down".to_owned()) })),
         timeout,
         known.clone(),
+        known_queues.clone(),
     );
     assert_eq!(err_auth.resolve(&Who::key("ops")).await, Err("db down".to_owned()));
 
@@ -222,6 +311,7 @@ async fn custom_authority_handles_ok_err_panic_timeout_and_warns_once_for_unatta
         }),
         timeout,
         known.clone(),
+        known_queues.clone(),
     );
     let panic_err = panic_auth.resolve(&Who::key("ops")).await.unwrap_err();
     assert!(panic_err.contains("access_for panicked: hook boom"), "{panic_err}");
@@ -236,6 +326,7 @@ async fn custom_authority_handles_ok_err_panic_timeout_and_warns_once_for_unatta
         }),
         timeout,
         known,
+        known_queues,
     );
     let timeout_err = slow_auth.resolve(&Who::key("ops")).await.unwrap_err();
     assert!(timeout_err.contains("access_for timed out after 50ms"), "{timeout_err}");
@@ -316,4 +407,89 @@ fn authority_selection_handles_tier2_hook_and_areas() {
     })
     .unwrap_err();
     assert!(hook_plus_roles.contains("Definition::access_for"), "{hook_plus_roles}");
+}
+
+#[test]
+fn local_role_parses_case_insensitively_and_refuses_invalid_without_echo() {
+    use super::authority::LocalRole;
+
+    for raw in ["viewer", "VIEWER", "  Viewer \n"] {
+        let role = LocalRole::parse(raw).unwrap();
+        assert_eq!(role, LocalRole::Viewer);
+        assert_eq!(role.access(), Access::viewer());
+        assert_eq!(role.as_str(), "viewer");
+    }
+    for raw in ["operator", "OPERATOR", "\tOperator  "] {
+        let role = LocalRole::parse(raw).unwrap();
+        assert_eq!(role, LocalRole::Operator);
+        assert_eq!(role.access(), Access::operator());
+        assert_eq!(role.as_str(), "operator");
+    }
+    for bad in ["", "   ", "admin", "secret-role-value"] {
+        let err = LocalRole::parse(bad).unwrap_err();
+        assert_eq!(err, format!("{} should be `viewer` or `operator`", env::LOCAL_ROLE));
+        assert!(!err.contains("admin") && !err.contains("secret-role-value"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn authority_selection_and_resolution_handle_local_role() {
+    use super::authority::LocalRole;
+
+    let viewer =
+        select_authority(AuthorityChoice { local_mode: true, local_role: Some(LocalRole::Viewer), ..base_choice() })
+            .unwrap();
+    assert!(matches!(viewer, Authority::Local(LocalRole::Viewer)));
+    assert_eq!(viewer.resolve(&Who::key("local")).await, Ok(Access::viewer()));
+    assert_eq!(viewer.local_access(), Access::viewer());
+
+    let operator =
+        select_authority(AuthorityChoice { local_mode: true, local_role: Some(LocalRole::Operator), ..base_choice() })
+            .unwrap();
+    assert!(matches!(operator, Authority::Local(LocalRole::Operator)));
+    assert_eq!(operator.resolve(&Who::key("local")).await, Ok(Access::operator()));
+    assert_eq!(operator.local_access(), Access::operator());
+    assert_eq!(Authority::Unrestricted.local_access(), Access::operator());
+
+    // Local mode with DOWNBEAT_LOCAL_ROLE still bypasses Definition::access_for.
+    let area = AccessArea::named("payments");
+    let bypassed = select_authority(AuthorityChoice {
+        local_mode: true,
+        local_role: Some(LocalRole::Viewer),
+        access_for: Some(dummy_hook()),
+        has_access_areas: true,
+        known_areas: BTreeSet::from([area]),
+        ..base_choice()
+    })
+    .unwrap();
+    assert!(matches!(bypassed, Authority::Local(LocalRole::Viewer)));
+
+    // Refused when DOWNBEAT_LOCAL is not enabled.
+    let non_local =
+        select_authority(AuthorityChoice { local_mode: false, local_role: Some(LocalRole::Viewer), ..base_choice() })
+            .unwrap_err();
+    assert!(non_local.contains(env::LOCAL_ROLE) && non_local.contains("DOWNBEAT_LOCAL=true"), "{non_local}");
+
+    // Missing Definition::access_for for declared areas is still refused first.
+    let missing_hook = select_authority(AuthorityChoice {
+        local_mode: true,
+        local_role: Some(LocalRole::Viewer),
+        has_access_areas: true,
+        known_areas: BTreeSet::from([area]),
+        ..base_choice()
+    })
+    .unwrap_err();
+    assert!(missing_hook.contains("Definition::access_for is not set"), "{missing_hook}");
+
+    // DOWNBEAT_ROLE_* alongside DOWNBEAT_LOCAL=true is still refused even with DOWNBEAT_LOCAL_ROLE.
+    let key_roles = EnvRoles::parse(Some("key:local"), None).unwrap().unwrap();
+    let with_env_roles = select_authority(AuthorityChoice {
+        roles: Some(key_roles),
+        local_mode: true,
+        local_role: Some(LocalRole::Viewer),
+        client_names: &["local"],
+        ..base_choice()
+    })
+    .unwrap_err();
+    assert!(with_env_roles.contains(env::LOCAL), "{with_env_roles}");
 }

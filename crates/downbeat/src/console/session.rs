@@ -266,7 +266,7 @@ pub(super) enum ActiveSession {
 pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Request, next: Next) -> Response {
     let (session, renewed_cookie) = match &console.sign_in {
         SignInMode::Local { csrf_token } => {
-            (Session::new(LOCAL_EMAIL.to_owned(), csrf_token.clone(), false, Access::operator()), None)
+            (Session::new(LOCAL_EMAIL.to_owned(), csrf_token.clone(), false, console.authority.local_access()), None)
         }
         SignInMode::SignIn(provider) => {
             let partial = is_partial(request.headers());
@@ -572,6 +572,7 @@ mod tests {
         .unwrap();
         let custom = Authority::custom(
             Arc::new(|_| Box::pin(async { Ok(Access::operator()) })),
+            std::collections::BTreeSet::new(),
             std::collections::BTreeSet::new(),
         );
         assert!(matches!(

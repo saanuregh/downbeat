@@ -8,8 +8,11 @@
 //!
 //! The other modules show the rest of downbeat, one pipeline each, so the demo has every feature
 //! to look at: `accounts.rs` (branches, needs, one schedule per input), `reports.rs` (joins, dates
-//! and schedule forms) and `batch.rs` (limits, failures on purpose, programs and secrets).
+//! and schedule forms), `batch.rs` (limits, failures on purpose, programs and secrets) and
+//! `access.rs` (access areas, `.access_for` and queue-scoped pauses; preview read-only mode
+//! locally with `DOWNBEAT_LOCAL_ROLE=viewer mise run demo`).
 
+pub mod access;
 mod accounts;
 mod batch;
 mod exchange;
@@ -102,6 +105,7 @@ fn half_hours_of_the_session() -> Vec<Time> {
 }
 
 fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
+    pipeline.access_area(access::MARKET_DATA);
     // In the demo's dev deployment a schedule with its own name fetches every five minutes all
     // day, so there is always something to watch.
     let fetches = pipeline
@@ -125,6 +129,7 @@ fn market_hours(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
 }
 
 fn after_close(pipeline: &mut Pipeline<Market>) {
+    pipeline.access_area(access::REPORTING);
     pipeline
         .task(daily_report)
         .dates(trading_days)
@@ -134,6 +139,7 @@ fn after_close(pipeline: &mut Pipeline<Market>) {
 }
 
 fn upkeep(pipeline: &mut Pipeline<Market>) {
+    // Intentionally unscoped: only full operators with `everywhere` access can run or pause it.
     pipeline.task(housekeeping).schedule(daily_at(time!("02:00")));
 }
 
@@ -181,6 +187,7 @@ pub fn definition_for(deployment: Deployment) -> Definition<Market> {
         .pipeline("accounts", move |pipeline| accounts::accounts(pipeline, deployment))
         .pipeline("reports", move |pipeline| reports::reports(pipeline, deployment))
         .pipeline("batch", batch::batch)
+        .access_for(access::resolve)
         .on_event(|delivery: EventDelivery| async move {
             if delivery.event.needs_attention() {
                 eprintln!("[alert] {}", delivery.event.summary());

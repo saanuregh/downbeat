@@ -5,21 +5,22 @@
 //! Access control uses one authority per server: either built-in environment roles
 //! (`DOWNBEAT_ROLE_VIEWER` / `DOWNBEAT_ROLE_OPERATOR`) or a product hook registered with
 //! [`crate::Definition::access_for`], never both. Viewing is global; mutating operations check
-//! [`Action`] against the target task's [`AccessArea`]s (or `everywhere` for queues, global pauses,
-//! and unscoped or removed tasks). Custom hooks run with a 5-second timeout and panic guard and
-//! fail closed on errors.
+//! [`Action`] against the target task's [`AccessArea`]s (with optional per-queue pause and resume
+//! via [`Access::allow_pause_queue`], and `everywhere` for global pauses and unscoped or removed
+//! tasks). Custom hooks run with a 5-second timeout and panic guard and fail closed on errors.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::str::FromStr;
 
-use downbeat_client::types::AuditAction;
+use crate::Queue;
 
+mod actions;
 pub(crate) mod authority;
 pub(crate) mod roles;
 #[cfg(test)]
 mod tests;
 
+pub use actions::{Action, Actions, UnknownAction};
 pub(crate) use authority::{Authority, AuthorityChoice, MISSING_ACCESS_FOR, select_authority};
 
 /// A named area of a product's tasks and schedules for scoped access control.
@@ -159,252 +160,13 @@ impl Who {
     }
 }
 
-/// A mutating action a caller can request through the console or RPC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum Action {
-    /// Start a task or run a schedule now.
-    Start,
-    /// Retry a failed, cancelled or expired run.
-    Retry,
-    /// Cancel a single run.
-    CancelRun,
-    /// Cancel a run and its chain.
-    CancelChain,
-    /// Ask for a waiting run to be checked at once.
-    CheckNow,
-    /// Mark a failed run as succeeded.
-    MarkSucceeded,
-    /// Start a backfill.
-    StartBackfill,
-    /// Cancel a backfill.
-    CancelBackfill,
-    /// Pause a schedule, task, queue or everything.
-    Pause,
-    /// Resume a pause.
-    Resume,
-    /// Turn a dated schedule override on.
-    AddOverride,
-    /// Remove a dated schedule override.
-    RemoveOverride,
-}
-
-impl Action {
-    /// Every requestable action, in canonical order.
-    pub const ALL: &'static [Action] = &[
-        Action::Start,
-        Action::Retry,
-        Action::CancelRun,
-        Action::CancelChain,
-        Action::CheckNow,
-        Action::MarkSucceeded,
-        Action::StartBackfill,
-        Action::CancelBackfill,
-        Action::Pause,
-        Action::Resume,
-        Action::AddOverride,
-        Action::RemoveOverride,
-    ];
-
-    /// The action's wire name, matching its [`AuditAction`] word.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Action::Start => "start",
-            Action::Retry => "retry",
-            Action::CancelRun => "cancel_run",
-            Action::CancelChain => "cancel_chain",
-            Action::CheckNow => "check_now",
-            Action::MarkSucceeded => "mark_succeeded",
-            Action::StartBackfill => "start_backfill",
-            Action::CancelBackfill => "cancel_backfill",
-            Action::Pause => "pause",
-            Action::Resume => "resume",
-            Action::AddOverride => "add_override",
-            Action::RemoveOverride => "remove_override",
-        }
-    }
-
-    const fn bit(self) -> u16 {
-        1 << (self as u16)
-    }
-}
-
-impl From<Action> for AuditAction {
-    fn from(action: Action) -> AuditAction {
-        match action {
-            Action::Start => AuditAction::Start,
-            Action::Retry => AuditAction::Retry,
-            Action::CancelRun => AuditAction::CancelRun,
-            Action::CancelChain => AuditAction::CancelChain,
-            Action::CheckNow => AuditAction::CheckNow,
-            Action::MarkSucceeded => AuditAction::MarkSucceeded,
-            Action::StartBackfill => AuditAction::StartBackfill,
-            Action::CancelBackfill => AuditAction::CancelBackfill,
-            Action::Pause => AuditAction::Pause,
-            Action::Resume => AuditAction::Resume,
-            Action::AddOverride => AuditAction::AddOverride,
-            Action::RemoveOverride => AuditAction::RemoveOverride,
-        }
-    }
-}
-
-impl fmt::Display for Action {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Returned when parsing a string as an [`Action`] fails.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "`{word}` is not a downbeat action; expected one of `start`, `retry`, `cancel_run`, `cancel_chain`, `check_now`, \
-     `mark_succeeded`, `start_backfill`, `cancel_backfill`, `pause`, `resume`, `add_override`, `remove_override`"
-)]
-#[non_exhaustive]
-pub struct UnknownAction {
-    /// The unrecognized text that was passed to [`Action::from_str`].
-    pub word: String,
-}
-
-impl FromStr for Action {
-    type Err = UnknownAction;
-
-    fn from_str(word: &str) -> Result<Self, Self::Err> {
-        match word {
-            "start" => Ok(Action::Start),
-            "retry" => Ok(Action::Retry),
-            "cancel_run" => Ok(Action::CancelRun),
-            "cancel_chain" => Ok(Action::CancelChain),
-            "check_now" => Ok(Action::CheckNow),
-            "mark_succeeded" => Ok(Action::MarkSucceeded),
-            "start_backfill" => Ok(Action::StartBackfill),
-            "cancel_backfill" => Ok(Action::CancelBackfill),
-            "pause" => Ok(Action::Pause),
-            "resume" => Ok(Action::Resume),
-            "add_override" => Ok(Action::AddOverride),
-            "remove_override" => Ok(Action::RemoveOverride),
-            _ => Err(UnknownAction { word: word.to_owned() }),
-        }
-    }
-}
-
-/// A set of [`Action`]s.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub struct Actions(u16);
-
-impl Actions {
-    /// The empty set of actions.
-    pub const NONE: Actions = Actions(0);
-
-    /// Every action in [`Action::ALL`].
-    pub const ALL: Actions = Actions::of(Action::ALL);
-
-    /// The set containing every action in `actions`.
-    #[must_use]
-    pub const fn of(actions: &[Action]) -> Actions {
-        let mut bits = 0u16;
-        let mut index = 0;
-        while index < actions.len() {
-            bits |= actions[index].bit();
-            index += 1;
-        }
-        Actions(bits)
-    }
-
-    /// This set with `action` added.
-    #[must_use]
-    pub const fn with(self, action: Action) -> Actions {
-        Actions(self.0 | action.bit())
-    }
-
-    /// This set with `action` removed.
-    #[must_use]
-    pub const fn without(self, action: Action) -> Actions {
-        Actions(self.0 & !action.bit())
-    }
-
-    /// Whether `action` is in this set.
-    #[must_use]
-    pub const fn contains(self, action: Action) -> bool {
-        self.0 & action.bit() != 0
-    }
-
-    /// The union of two action sets.
-    pub(crate) const fn union(self, other: Actions) -> Actions {
-        Actions(self.0 | other.0)
-    }
-
-    /// Actions in `self` that are not in `other`.
-    pub(crate) const fn difference(self, other: Actions) -> Actions {
-        Actions(self.0 & !other.0)
-    }
-
-    /// Whether this set has no actions.
-    pub(crate) const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Iterates over the actions in this set in [`Action::ALL`] order.
-    pub(crate) fn iter(self) -> impl Iterator<Item = Action> {
-        Action::ALL.iter().copied().filter(move |&action| self.contains(action))
-    }
-
-    fn format_words(self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self == Actions::ALL {
-            return f.write_str("every action");
-        }
-        let missing = Actions::ALL.difference(self);
-        let missing_count = missing.0.count_ones();
-        if missing_count == 1 || missing_count == 2 {
-            f.write_str("every action except ")?;
-            write_action_list(missing, f)
-        } else {
-            write_action_list(self, f)
-        }
-    }
-}
-
-fn write_action_list(actions: Actions, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    for (index, action) in actions.iter().enumerate() {
-        if index > 0 {
-            f.write_str(", ")?;
-        }
-        f.write_str(action.as_str())?;
-    }
-    Ok(())
-}
-
-impl fmt::Debug for Actions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.iter()).finish()
-    }
-}
-
-impl From<Action> for Actions {
-    fn from(action: Action) -> Actions {
-        Actions::NONE.with(action)
-    }
-}
-
-impl<const N: usize> From<[Action; N]> for Actions {
-    fn from(actions: [Action; N]) -> Actions {
-        Actions::of(&actions)
-    }
-}
-
-impl FromIterator<Action> for Actions {
-    fn from_iter<I: IntoIterator<Item = Action>>(iter: I) -> Actions {
-        iter.into_iter().fold(Actions::NONE, Actions::with)
-    }
-}
-
 /// The permissions granted to a caller for a request or session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Access {
     view: bool,
     everywhere: Actions,
     in_areas: BTreeMap<AccessArea, Actions>,
+    pause_queues: BTreeSet<Queue>,
 }
 
 impl Access {
@@ -417,13 +179,13 @@ impl Access {
     /// Read-only access to the console and read endpoints, with no mutating actions.
     #[must_use]
     pub fn viewer() -> Access {
-        Access { view: true, everywhere: Actions::NONE, in_areas: BTreeMap::new() }
+        Access { view: true, everywhere: Actions::NONE, in_areas: BTreeMap::new(), pause_queues: BTreeSet::new() }
     }
 
     /// Full access: can view everything and perform every action everywhere.
     #[must_use]
     pub fn operator() -> Access {
-        Access { view: true, everywhere: Actions::ALL, in_areas: BTreeMap::new() }
+        Access { view: true, everywhere: Actions::ALL, in_areas: BTreeMap::new(), pause_queues: BTreeSet::new() }
     }
 
     /// Grants `actions` within `area`.
@@ -433,6 +195,16 @@ impl Access {
         if !added.is_empty() {
             let entry = self.in_areas.entry(area).or_insert(Actions::NONE);
             *entry = entry.union(added);
+        }
+        self
+    }
+
+    /// Grants [`Action::Pause`] and [`Action::Resume`] on `queue` (and not on other queues,
+    /// pausing everything, tasks, or schedules).
+    #[must_use]
+    pub fn allow_pause_queue(mut self, queue: Queue) -> Access {
+        if !(self.everywhere.contains(Action::Pause) && self.everywhere.contains(Action::Resume)) {
+            self.pause_queues.insert(queue);
         }
         self
     }
@@ -454,6 +226,7 @@ impl Access {
             let entry = self.in_areas.entry(area).or_insert(Actions::NONE);
             *entry = entry.union(actions);
         }
+        self.pause_queues.extend(other.pause_queues);
         self.normalize();
         self
     }
@@ -464,6 +237,9 @@ impl Access {
             *actions = actions.difference(everywhere);
             !actions.is_empty()
         });
+        if everywhere.contains(Action::Pause) && everywhere.contains(Action::Resume) {
+            self.pause_queues.clear();
+        }
     }
 
     /// Whether the caller can view the console and read endpoints.
@@ -473,7 +249,7 @@ impl Access {
 
     /// Whether the caller has no view permission and no actions anywhere.
     pub(crate) fn is_none(&self) -> bool {
-        !self.view && self.everywhere.is_empty() && self.in_areas.is_empty()
+        !self.view && self.everywhere.is_empty() && self.in_areas.is_empty() && self.pause_queues.is_empty()
     }
 
     /// Whether the caller may perform `action` everywhere (including global scopes).
@@ -493,14 +269,29 @@ impl Access {
         self.may_everywhere(action) || areas.into_iter().any(|area| self.may_in(area, action))
     }
 
-    /// Whether the caller may perform `action` either everywhere or in at least one area.
+    /// Whether the caller may perform `action` on `queue_name`.
+    pub(crate) fn may_on_queue(&self, action: Action, queue_name: &str) -> bool {
+        self.may_everywhere(action)
+            || (matches!(action, Action::Pause | Action::Resume)
+                && self.pause_queues.iter().any(|queue| queue.name() == queue_name))
+    }
+
+    /// Whether the caller may perform `action` everywhere, in at least one area, or on at least
+    /// one queue (for `Pause` / `Resume`).
     pub(crate) fn has_any(&self, action: Action) -> bool {
-        self.everywhere.contains(action) || self.in_areas.values().any(|actions| actions.contains(action))
+        self.everywhere.contains(action)
+            || self.in_areas.values().any(|actions| actions.contains(action))
+            || (matches!(action, Action::Pause | Action::Resume) && !self.pause_queues.is_empty())
     }
 
     /// Every area that has area-specific actions granted.
     pub(crate) fn areas(&self) -> impl Iterator<Item = AccessArea> + '_ {
         self.in_areas.keys().copied()
+    }
+
+    /// Every queue that has queue-specific pause and resume access granted.
+    pub(crate) fn pause_queues(&self) -> impl Iterator<Item = Queue> + '_ {
+        self.pause_queues.iter().copied()
     }
 
     /// Sorted areas granting `action`, when `action` is not already granted everywhere.
@@ -520,7 +311,7 @@ impl Access {
     /// Whether this grant is plain viewer access (`view` only, no actions anywhere).
     #[cfg(any(feature = "console", test))]
     pub(crate) fn is_plain_viewer(&self) -> bool {
-        self.view && self.everywhere.is_empty() && self.in_areas.is_empty()
+        self.view && self.everywhere.is_empty() && self.in_areas.is_empty() && self.pause_queues.is_empty()
     }
 }
 
@@ -554,6 +345,15 @@ impl fmt::Display for Access {
             }
             write!(f, "in {area}: ")?;
             actions.format_words(f)?;
+            wrote_any = true;
+        }
+        let queue_actions = Actions::of(&[Action::Pause, Action::Resume]).difference(self.everywhere);
+        for queue in &self.pause_queues {
+            if wrote_any {
+                f.write_str("; ")?;
+            }
+            write!(f, "queue {queue}: ")?;
+            queue_actions.format_words(f)?;
             wrote_any = true;
         }
         Ok(())

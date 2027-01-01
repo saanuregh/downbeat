@@ -82,11 +82,11 @@ impl Target {
         let permit = page.session().permit();
         permit.require_any(action).map_err(|error| page.err(error))?;
         match kind {
-            PauseKind::Queue | PauseKind::All | PauseKind::Unknown => {
+            PauseKind::All | PauseKind::Unknown => {
                 permit.allowed_on_pause(page.ops().registry(), action, kind, &name).map_err(|error| page.err(error))?;
                 pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
             }
-            PauseKind::Task | PauseKind::Schedule => {
+            PauseKind::Task | PauseKind::Schedule | PauseKind::Queue => {
                 if !(allow_removed_schedule && kind == PauseKind::Schedule) {
                     pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
                 }

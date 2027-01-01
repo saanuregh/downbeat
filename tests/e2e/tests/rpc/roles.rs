@@ -6,9 +6,9 @@
 use crate::support;
 
 use downbeat::rpc::types::{
-    BackfillRequest, Done, ErrorCode, OverrideRequest, PauseKind, PauseRequest, RunView, Started,
+    BackfillRequest, Done, ErrorCode, OverrideRequest, PageRequest, PauseKind, PauseRequest, RunView, Started,
 };
-use downbeat::rpc::{Client, Code, Request, methods};
+use downbeat::rpc::{Client, Code, LOCAL_DEVELOPMENT_KEY, Request, methods};
 use downbeat_e2e::ScheduleGroup;
 use serde_json::{Value, json};
 use support::rpc::{input, new_key, pause, refusal, resume, start_call};
@@ -279,6 +279,30 @@ fn startup_refuses_invalid_role_configurations() {
             ],
             expected: "DOWNBEAT_CONSOLE_URL",
         },
+        RefusalCase {
+            label: "DOWNBEAT_LOCAL_ROLE without DOWNBEAT_LOCAL=true",
+            env: vec![
+                ("DOWNBEAT_DATABASE_URL", dummy_db),
+                ("DOWNBEAT_LISTEN", listen.as_str()),
+                ("DOWNBEAT_API_KEYS", one_key.as_str()),
+                ("DOWNBEAT_LOCAL_ROLE", "viewer"),
+            ],
+            expected: "DOWNBEAT_LOCAL=true",
+        },
+        RefusalCase {
+            label: "DOWNBEAT_LOCAL_ROLE empty",
+            env: vec![("DOWNBEAT_DATABASE_URL", dummy_db), ("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LOCAL_ROLE", "")],
+            expected: "DOWNBEAT_LOCAL_ROLE is set but empty",
+        },
+        RefusalCase {
+            label: "DOWNBEAT_LOCAL_ROLE invalid value",
+            env: vec![
+                ("DOWNBEAT_DATABASE_URL", dummy_db),
+                ("DOWNBEAT_LOCAL", "true"),
+                ("DOWNBEAT_LOCAL_ROLE", "admin"),
+            ],
+            expected: "DOWNBEAT_LOCAL_ROLE should be `viewer` or `operator`",
+        },
     ];
 
     for case in cases {
@@ -292,10 +316,70 @@ fn startup_refuses_invalid_role_configurations() {
             output.stderr
         );
         assert!(
-            !output.stderr.contains("ghost"),
-            "{}: refusal must not echo unknown key value:\n{}",
+            !output.stderr.contains("ghost") && !output.stderr.contains("admin"),
+            "{}: refusal must not echo unknown key or role value:\n{}",
             case.label,
             output.stderr
         );
     }
+}
+
+#[tokio::test]
+async fn local_role_applies_to_local_rpc() {
+    let database = Database::fresh().await;
+
+    // Local mode with DOWNBEAT_LOCAL_ROLE=viewer: reads succeed, writes return Forbidden with zero audit rows.
+    let viewer_listen = format!("127.0.0.1:{}", free_port());
+    let viewer_base = format!("http://{viewer_listen}");
+    let viewer_app = App::with_env(
+        &database,
+        &["server"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_LISTEN", viewer_listen.as_str()), ("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LOCAL_ROLE", "viewer")],
+    );
+    wait_until_up(&viewer_base).await;
+
+    let viewer = Client::new(&viewer_base, LOCAL_DEVELOPMENT_KEY);
+    let tasks = viewer.call(methods::TasksList {}).await.unwrap();
+    assert!(!tasks.is_empty());
+    let _pauses = viewer.call(methods::PausesList { page: PageRequest::new() }).await.unwrap();
+
+    let start_err = viewer.call(start_call("echo", input(json!({ "text": "denied" })))).await.unwrap_err();
+    assert_eq!(refusal(&start_err), (Code::Application, Some(ErrorCode::Forbidden)), "{start_err}");
+    let pause_err = viewer
+        .call(pause(PauseKind::Task, Some("echo"), PauseRequest::new("denied").until_resumed()))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(&pause_err), (Code::Application, Some(ErrorCode::Forbidden)), "{pause_err}");
+
+    let audit_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE action <> 'event'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(audit_rows, 0, "local viewer writes must add zero audit rows");
+    drop(viewer_app);
+
+    // Local mode with DOWNBEAT_LOCAL_ROLE=operator: writes succeed under actor `local`.
+    let op_listen = format!("127.0.0.1:{}", free_port());
+    let op_base = format!("http://{op_listen}");
+    let _op_app = App::with_env(
+        &database,
+        &["server"],
+        ScheduleGroup::Base,
+        &[("DOWNBEAT_LISTEN", op_listen.as_str()), ("DOWNBEAT_LOCAL", "true"), ("DOWNBEAT_LOCAL_ROLE", "operator")],
+    );
+    wait_until_up(&op_base).await;
+
+    let op = Client::new(&op_base, LOCAL_DEVELOPMENT_KEY);
+    let started: Started = op.call(start_call("echo", input(json!({ "text": "allowed" })))).await.unwrap();
+    let _: Done =
+        op.call(pause(PauseKind::Task, Some("echo"), PauseRequest::new("allowed").until_resumed())).await.unwrap();
+    let _: Done = op.call(resume(PauseKind::Task, Some("echo"))).await.unwrap();
+    let _: Done = op.call(methods::RunsCancel { id: started.run_id() }).await.unwrap();
+
+    let local_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM downbeat.audit WHERE actor = 'local'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(local_rows >= 4, "expected audit rows under `local`, got {local_rows}");
 }

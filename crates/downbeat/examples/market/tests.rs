@@ -8,6 +8,7 @@ use downbeat::jiff::{SignedDuration, Timestamp};
 use downbeat::testing::{Firing, Schedules, TestRun};
 use downbeat::{Outcome, time};
 
+mod access;
 mod chains;
 mod commands;
 mod simulation;
