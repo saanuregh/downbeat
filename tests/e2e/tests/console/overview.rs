@@ -470,16 +470,29 @@ async fn overdue_blocked_paused_and_running_tasks_are_shown() {
 }
 
 #[tokio::test]
-async fn an_overdue_task_that_runs_for_an_older_day_is_not_offered_to_be_started() {
+async fn an_overdue_task_is_offered_to_be_started_until_a_run_that_is_not_a_backfills() {
     let seen = Seen::fresh().await;
     seen.ran(Past::new("expected_often", "succeeded", 0, 60)).await;
     let start = "[data-test=not-done-task] [data-test=start]";
     assert!(seen.overview().await.attribute(start, "href").is_some());
-    let (run, _) = seen.ran(Past::new("expected_often", "succeeded", 40, 1)).await;
+    let (run, chain) = seen.ran(Past::new("expected_often", "succeeded", 40, 1)).await;
     support::sql(&seen.database, in_search::RUNS_NOW, run).await;
     let page = seen.overview().await;
     assert!(page.text("under-way").unwrap().starts_with("running "), "{:?}", page.text("not-done"));
     assert!(page.attribute(start, "href").is_none());
+
+    // A backfill fills in old days and never makes up for being overdue.
+    support::sql(
+        &seen.database,
+        "WITH b AS (INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by)
+                    VALUES ('expected_often', '2026-01-01', '2026-01-02', '2026-01-01', 'local') RETURNING backfill_id)
+         UPDATE downbeat.chain SET backfill_id = b.backfill_id FROM b WHERE chain_id = $1",
+        chain,
+    )
+    .await;
+    let page = seen.overview().await;
+    assert!(page.text("under-way").is_none() && page.attribute(start, "href").is_some(), "{:?}", page.text("not-done"));
+    assert!(rows(&page)[0][1].starts_with("Overdue: "), "{:?}", rows(&page));
 }
 
 #[tokio::test]

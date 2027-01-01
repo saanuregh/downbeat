@@ -88,7 +88,7 @@ pub(crate) struct NotDone {
     /// Whether one run for the newest of them settles them all.
     pub(crate) one_run_settles: bool,
     pub(crate) last_try: Option<LastTry>,
-    /// The run that is queued or running for the newest day, or for a task without one, any that is.
+    /// The run that is queued or running for the newest day, or for a task without one, any that no backfill made.
     pub(crate) under_way: Option<UnfinishedOnDay>,
     /// The start no server made.
     pub(crate) missed: Option<Missed>,
@@ -201,8 +201,11 @@ fn not_done(registry: &Registry, task: &RegisteredTask, facts: &Facts, now: Time
     let put_right = put_right.filter(|_| kind == Kind::PutRight).cloned();
     let day = days.last().copied().or_else(|| put_right.as_ref().map(|done| done.for_date));
     let (last_try, missed) = gaps.pop().map_or((None, None), |gap| (gap.last_try, gap.missed));
-    let is_new_try =
-        |run: &UnfinishedOnDay| day.is_none_or(|day| run.for_date == day || (newest_only && run.for_date > day));
+    let is_new_try = |run: &UnfinishedOnDay| match day {
+        Some(day) => run.for_date == day || (newest_only && run.for_date > day),
+        // A backfill fills in old days: it ends neither what is overdue nor what stops a schedule.
+        None => !run.in_backfill,
+    };
     // Those that run come first, and then the newest.
     let under_way = facts.unfinished.iter().find(|run| run.task_name == name && is_new_try(run)).cloned();
     let works_again = day.is_some_and(|day| {

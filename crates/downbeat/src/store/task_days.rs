@@ -144,6 +144,8 @@ pub(crate) struct UnfinishedOnDay {
     pub(crate) created_at: Timestamp,
     #[sqlx(try_from = "super::pg_time::OptTimestamp")]
     pub(crate) started_at: Option<Timestamp>,
+    /// Whether its chain is one of a backfill.
+    pub(crate) in_backfill: bool,
 }
 
 /// The unfinished runs of these tasks, those that run first and then the newest.
@@ -152,10 +154,12 @@ pub(crate) async fn unfinished(pool: &PgPool, tasks: &[&str]) -> sqlx::Result<Ve
         return Ok(Vec::new());
     }
     sqlx::query_as(
-        "SELECT task_name, for_date, run_id, status, actor, progress, created_at, started_at
-           FROM downbeat.run
-          WHERE finished_at IS NULL AND NOT dry_run AND task_name = ANY($1)
-          ORDER BY status = 'running' DESC, created_at DESC LIMIT $2",
+        "SELECT r.task_name, r.for_date, r.run_id, r.status, r.actor, r.progress, r.created_at, r.started_at,
+                EXISTS (SELECT 1 FROM downbeat.chain c WHERE c.chain_id = r.chain_id AND c.backfill_id IS NOT NULL)
+                AS in_backfill
+           FROM downbeat.run r
+          WHERE r.finished_at IS NULL AND NOT r.dry_run AND r.task_name = ANY($1)
+          ORDER BY r.status = 'running' DESC, r.created_at DESC LIMIT $2",
     )
     .bind(tasks)
     .bind(UNFINISHED_READ)

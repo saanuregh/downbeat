@@ -77,6 +77,7 @@ fn under_way(task: &str, on: i8, status: RunStatus) -> UnfinishedOnDay {
         progress: None,
         created_at: at(NOW_DAY, 0),
         started_at: None,
+        in_backfill: false,
     }
 }
 
@@ -229,6 +230,12 @@ fn a_run_under_way_belongs_to_its_tasks_row() {
     let both = vec![under_way("prices", 9, RunStatus::Running), under_way("prices", 8, RunStatus::Queued)];
     assert_eq!(found(both.clone(), &registry), Some((9, RunStatus::Running)), "a later day settles it too");
     assert_eq!(found(both, &dated()), Some((8, RunStatus::Queued)), "unless each day needs its own run");
+    let backfilled = UnfinishedOnDay { in_backfill: true, ..under_way("prices", 8, RunStatus::Running) };
+    assert_eq!(
+        found(vec![backfilled], &registry),
+        Some((8, RunStatus::Running)),
+        "a backfill does the missing day too"
+    );
 }
 
 #[test]
@@ -241,8 +248,19 @@ fn a_blocked_schedule_comes_before_what_it_left_and_overdue_after() {
     let overdue = || HashMap::from([("alone", Some(at(9, 0)))]);
     let facts = Facts { overdue: overdue(), ..Facts::default() };
     assert_eq!(listed(&registry, &facts), [("alone", Kind::Overdue, vec![])]);
-    let started = Facts { overdue: overdue(), unfinished: vec![under_way("alone", 10, RunStatus::Running)], ..facts };
-    assert!(judged(&registry, &started)[0].under_way.is_some(), "a person started it");
+    let by_hand = under_way("alone", 10, RunStatus::Queued);
+    let backfilled = UnfinishedOnDay { in_backfill: true, ..under_way("alone", 10, RunStatus::Running) };
+    let held_up = [
+        Facts { overdue: overdue(), ..Facts::default() },
+        Facts { blocked: HashMap::from([("alone", (at(9, 0), "no calendar".to_owned()))]), ..Facts::default() },
+    ];
+    for facts in held_up {
+        let facts = Facts { unfinished: vec![backfilled.clone()], ..facts };
+        assert!(judged(&registry, &facts)[0].under_way.is_none(), "a backfill does not help it");
+        let facts = Facts { unfinished: vec![backfilled.clone(), by_hand.clone()], ..facts };
+        let found = judged(&registry, &facts)[0].under_way.as_ref().map(|run| run.status);
+        assert_eq!(found, Some(RunStatus::Queued), "a person started it");
+    }
     let facts = Facts { overdue: overdue(), ..of([run("alone", 9, RunStatus::Failed)]) };
     assert_eq!(listed(&registry, &facts), [("alone", Kind::Failed, vec![9])], "the failure says more");
 }
