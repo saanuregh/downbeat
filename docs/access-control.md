@@ -64,7 +64,9 @@ bob@example.com
 - To avoid accidental narrowing mistakes, startup refuses any email in `DOWNBEAT_ALLOWED_EMAILS`
   whose domain is already listed in `DOWNBEAT_ALLOWED_DOMAINS`.
 - `DOWNBEAT_ALLOWED_EMAILS` accepts comma- or newline-separated verified email addresses (ASCII
-  case-insensitive) and refuses present-but-empty values.
+  case-insensitive). Present-but-empty values for `DOWNBEAT_ALLOWED_DOMAINS`,
+  `DOWNBEAT_ALLOWED_EMAILS`, or `DOWNBEAT_ALLOWED_GROUPS` are refused at startup so a misrendered
+  template variable cannot silently widen access.
 - Open console sessions re-check `DOWNBEAT_ALLOWED_DOMAINS` and `DOWNBEAT_ALLOWED_EMAILS` on every
   request, so removing someone and restarting revokes their session immediately.
 
@@ -98,9 +100,9 @@ Important rules when either `DOWNBEAT_ROLE_*` variable is set:
   email whose domain is already listed in `DOWNBEAT_ROLE_OPERATOR`.
 - **Allowlists still apply:** if any `DOWNBEAT_ALLOWED_*` variable is also set, a person must pass
   both the allowlist and a role rule to sign in.
-- **Fail-closed startup:** present-but-empty `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_ROLE_VIEWER`, or
-  `DOWNBEAT_ROLE_OPERATOR` is refused. `DOWNBEAT_ROLE_*` is also refused without `DOWNBEAT_LISTEN`
-  or alongside `DOWNBEAT_LOCAL=true`.
+- **Fail-closed startup:** present-but-empty `DOWNBEAT_ALLOWED_*` or `DOWNBEAT_ROLE_*` variables
+  are refused. `DOWNBEAT_ROLE_*` is also refused without `DOWNBEAT_LISTEN` or alongside
+  `DOWNBEAT_LOCAL=true`.
 
 ### Recipe: Google Workspace or email-only team
 
@@ -265,19 +267,22 @@ fn billing(pipeline: &mut Pipeline<Market>) {
 
 ```rust
 async fn resolve_access(who: Who) -> Access {
-    match who {
-        // Write-only API key: can only start tasks in INVOICING, cannot read anything.
-        Who::Key { name, .. } if name == "invoicing-bot" => {
-            Access::none().allow_in(INVOICING, Action::Start)
-        }
-        // Scoped operator: views everything, acts in PAYMENTS except mark_succeeded,
-        // and may pause or resume the HEAVY queue (never other queues or Pause everything).
-        Who::Person { .. } if who.in_group("payments-ops") => Access::viewer()
-            .allow_in(PAYMENTS, Actions::ALL.without(Action::MarkSucceeded))
-            .allow_pause_queue(HEAVY),
-        Who::Person { email, .. } if email == "admin@example.com" => Access::operator(),
-        _ => Access::none(),
+    // Write-only API key: can only start tasks in INVOICING, cannot read anything.
+    if who.key_name() == Some("invoicing-bot") {
+        return Access::none().allow_in(INVOICING, Action::Start);
     }
+    // Scoped operator: views everything, acts in PAYMENTS except mark_succeeded,
+    // and may pause or resume the HEAVY queue (never other queues or Pause everything).
+    if who.in_group("payments-ops") {
+        return Access::viewer()
+            .allow_in(PAYMENTS, Actions::ALL.without(Action::MarkSucceeded))
+            .allow_pause_queue(HEAVY);
+    }
+    // Case-insensitive email check (OIDC providers may preserve mixed case).
+    if who.has_email("admin@example.com") {
+        return Access::operator();
+    }
+    Access::none()
 }
 
 fn billing_definition() -> Definition<Market> {
@@ -296,36 +301,31 @@ upgrades.
 
 #### Database-backed roles (Postgres table)
 
-Initialize the database pool lazily inside `.access_for` rather than inside `definition()`:
-`<binary> check` calls `definition()` without a Tokio runtime, whereas `.access_for` runs on the
-server's runtime. Returning `Result<Access, E>` fails closed (`503` on the console without
-clearing the session cookie, `internal` over RPC):
+Initialize the database pool lazily inside `.access_for` with `tokio::sync::OnceCell` rather than
+inside `definition()`: `<binary> check` calls `definition()` without a Tokio runtime, whereas
+`.access_for` runs on the server's runtime. `get_or_try_init` caches only a successful connection
+and retries on transient startup failures, and returning `Result<Access, E>` fails closed (`503`
+on the console without clearing the session cookie, `internal` over RPC):
 
 ```rust
-fn access_from_role_store<Store, F, Fut>(
+fn access_from_role_store<Store, F, OpenFut, LoadFut>(
     open_pool: F,
-    load_rows: fn(Store, Who) -> Fut,
+    load_rows: fn(Store, Who) -> LoadFut,
 ) -> Definition<Market>
 where
     Store: Clone + Send + Sync + 'static,
-    F: Fn() -> anyhow::Result<Store> + Send + Sync + 'static,
-    Fut: std::future::Future<Output = anyhow::Result<Option<Vec<(String, String)>>>> + Send + 'static,
+    F: Fn() -> OpenFut + Send + Sync + 'static,
+    OpenFut: std::future::Future<Output = anyhow::Result<Store>> + Send + 'static,
+    LoadFut: std::future::Future<Output = anyhow::Result<Option<Vec<(String, String)>>>> + Send + 'static,
 {
-    let pool = std::sync::Arc::new(std::sync::Mutex::new(None::<Store>));
+    let pool = std::sync::Arc::new(tokio::sync::OnceCell::<Store>::new());
+    let open_pool = std::sync::Arc::new(open_pool);
     definition().pipeline("billing", billing).access_for(move |who| {
         let pool = pool.clone();
-        let store = {
-            let mut guard = pool.lock().unwrap();
-            match guard.as_ref() {
-                Some(existing) => Ok(existing.clone()),
-                None => open_pool().map(|created| {
-                    *guard = Some(created.clone());
-                    created
-                }),
-            }
-        };
+        let open_pool = open_pool.clone();
         async move {
-            let Some(rows) = load_rows(store?, who).await? else {
+            let store = pool.get_or_try_init(|| open_pool()).await?.clone();
+            let Some(rows) = load_rows(store, who).await? else {
                 return Ok::<_, anyhow::Error>(Access::none());
             };
             AREAS.into_iter().try_fold(Access::viewer(), |access, area| {
@@ -393,12 +393,14 @@ async fn check_billing_access() {
     assert_eq!(checked.queues(), &std::collections::BTreeSet::from([Queue::DEFAULT, HEAVY]));
 
     let bot = resolve_access(Who::key("invoicing-bot")).await;
+    assert!(!bot.can_view());
     assert_eq!(bot, Access::none().allow_in(INVOICING, Action::Start));
     assert!(checked.allows(&bot, Action::Start, send_invoice));
     assert!(!checked.allows(&bot, Action::Start, charge_card));
     assert!(!checked.allows_pause_queue(&bot, HEAVY));
 
     let ops = resolve_access(Who::person("ops@example.com", "sub-1").with_groups(["payments-ops"])).await;
+    assert!(ops.can_view());
     assert!(checked.allows(&ops, Action::Start, charge_card));
     assert!(!checked.allows(&ops, Action::MarkSucceeded, charge_card));
     assert!(checked.allows_pause_queue(&ops, HEAVY));

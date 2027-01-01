@@ -178,22 +178,25 @@ impl Actions {
     }
 
     /// The union of two action sets.
-    pub(crate) const fn union(self, other: Actions) -> Actions {
+    #[must_use]
+    pub const fn union(self, other: Actions) -> Actions {
         Actions(self.0 | other.0)
     }
 
     /// Actions in `self` that are not in `other`.
-    pub(crate) const fn difference(self, other: Actions) -> Actions {
+    #[must_use]
+    pub const fn difference(self, other: Actions) -> Actions {
         Actions(self.0 & !other.0)
     }
 
     /// Whether this set has no actions.
-    pub(crate) const fn is_empty(self) -> bool {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     /// Iterates over the actions in this set in [`Action::ALL`] order.
-    pub(crate) fn iter(self) -> impl Iterator<Item = Action> {
+    pub fn iter(self) -> impl Iterator<Item = Action> {
         Action::ALL.iter().copied().filter(move |&action| self.contains(action))
     }
 

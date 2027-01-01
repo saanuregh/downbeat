@@ -43,7 +43,7 @@ pub async fn resolve(who: Who) -> Access {
             .allow_in(MARKET_DATA, Actions::ALL.without(Action::MarkSucceeded))
             .allow_pause_queue(HEAVY);
     }
-    if matches!(&who, Who::Key { name, .. } if name == "statement-portal") {
+    if who.key_name() == Some("statement-portal") {
         return Access::none().allow_in(STATEMENTS, Action::Start);
     }
     if who.in_group("auditors") {

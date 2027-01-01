@@ -39,6 +39,7 @@ const MAX_SESSION_HOURS: u64 = 72;
 impl Settings {
     fn read() -> Result<Settings, Error> {
         let text = |variable| env::text(variable).map_err(Error::Refused);
+        let present = |variable| env::present_text(variable).map_err(Error::Refused);
         let hours = |variable| {
             env::parsed(variable, "a whole number of hours from 1 to 72", |text| {
                 text.parse().ok().filter(|hours| (1..=MAX_SESSION_HOURS).contains(hours))
@@ -50,9 +51,9 @@ impl Settings {
             oidc_issuer: text(env::OIDC_ISSUER)?,
             oidc_client_id: text(env::OIDC_CLIENT_ID)?,
             oidc_scopes: text(env::OIDC_SCOPES)?,
-            allowed_domains: text(env::ALLOWED_DOMAINS)?,
-            allowed_emails: env::present_text(env::ALLOWED_EMAILS).map_err(Error::Refused)?,
-            allowed_groups: text(env::ALLOWED_GROUPS)?,
+            allowed_domains: present(env::ALLOWED_DOMAINS)?,
+            allowed_emails: present(env::ALLOWED_EMAILS)?,
+            allowed_groups: present(env::ALLOWED_GROUPS)?,
             groups_claim: text(env::GROUPS_CLAIM)?,
             session_idle_hours: hours(env::SESSION_IDLE_HOURS)?,
             session_absolute_hours: hours(env::SESSION_ABSOLUTE_HOURS)?,
@@ -158,8 +159,8 @@ impl Config {
             env::CONSOLE_URL,
             "the session cookie is only sent over an encrypted connection",
         )?;
-        let (allowed_domains, allowed_groups) =
-            (listed(args.allowed_domains.as_deref()), listed(args.allowed_groups.as_deref()));
+        let allowed_domains = parse_non_empty_list(env::ALLOWED_DOMAINS, args.allowed_domains.as_deref())?;
+        let allowed_groups = parse_non_empty_list(env::ALLOWED_GROUPS, args.allowed_groups.as_deref())?;
         let allowed_emails = parse_allowed_emails(args.allowed_emails.as_deref())?;
         if allowed_emails.iter().any(|email| {
             email
@@ -251,14 +252,17 @@ fn check_https_or_loopback_http(raw: &str, variable: &str, https_reason: &str) -
     Ok(loopback_http)
 }
 
-/// The items of a comma-separated list, trimmed, without empty ones.
-fn listed(items: Option<&str>) -> Vec<String> {
-    items
-        .iter()
-        .flat_map(|items| items.split(','))
-        .map(|item| item.trim().to_owned())
-        .filter(|item| !item.is_empty())
-        .collect()
+/// Parses a comma-separated allowlist, refusing a present variable with no non-empty items.
+fn parse_non_empty_list(variable: &str, raw: Option<&str>) -> Result<Vec<String>, Error> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let items: Vec<String> =
+        raw.split(',').map(|item| item.trim().to_owned()).filter(|item| !item.is_empty()).collect();
+    if items.is_empty() {
+        return Err(Error::Refused(format!("{variable} is set but empty; set at least one value or unset it")));
+    }
+    Ok(items)
 }
 
 /// Parses and validates `DOWNBEAT_ALLOWED_EMAILS` (comma- or newline-separated). Refusals never
@@ -428,9 +432,24 @@ mod tests {
             "{error}"
         );
         let error = read("https://console.example.com", &[" ", ""], &[]).unwrap_err().to_string();
-        assert!(error.contains("needs DOWNBEAT_ALLOWED_DOMAINS"), "empty items allow no one: {error}");
+        assert!(error.contains("DOWNBEAT_ALLOWED_DOMAINS is set but empty"), "empty items refused: {error}");
         let config = read("https://console.example.com", &[], &[" ops ", ""]).unwrap();
         assert_eq!(config.sign_in.allowed_groups, ["ops"]);
+
+        // Present-but-empty ALLOWED_DOMAINS or ALLOWED_GROUPS fail closed even alongside external
+        // admission or another allowlist, so a misrendered template cannot silently drop a gate.
+        for empty in ["", "   ", ",", " , "] {
+            let mut domain_args = settings("https://console.example.com", "https://id.example.com", &[], &["ops"]);
+            domain_args.allowed_domains = Some(empty.to_owned());
+            let domain_err = checked_with_admission(domain_args, true).unwrap_err().to_string();
+            assert!(domain_err.contains("DOWNBEAT_ALLOWED_DOMAINS is set but empty"), "{empty:?}: {domain_err}");
+
+            let mut group_args =
+                settings("https://console.example.com", "https://id.example.com", &["example.com"], &[]);
+            group_args.allowed_groups = Some(empty.to_owned());
+            let group_err = checked_with_admission(group_args, true).unwrap_err().to_string();
+            assert!(group_err.contains("DOWNBEAT_ALLOWED_GROUPS is set but empty"), "{empty:?}: {group_err}");
+        }
 
         // External admission (e.g. DOWNBEAT_ROLE_* with person items) satisfies admission without ALLOWED_*.
         let args = settings("https://console.example.com", "https://id.example.com", &[], &[]);

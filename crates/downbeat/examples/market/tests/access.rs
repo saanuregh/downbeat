@@ -48,6 +48,7 @@ async fn access_policy_enforces_roles_areas_queues_and_write_only_key() {
 
     // trading-desk: viewer everywhere, market_data actions except MarkSucceeded, plus HEAVY queue pause.
     let trader = access::resolve(Who::person("trader@example.com", "sub-trader").with_groups(["trading-desk"])).await;
+    assert!(trader.can_view());
     assert_eq!(
         trader,
         Access::viewer()
@@ -64,6 +65,8 @@ async fn access_policy_enforces_roles_areas_queues_and_write_only_key() {
 
     // statement-portal: write-only RPC key that can only start statement tasks.
     let portal = access::resolve(Who::key("statement-portal")).await;
+    assert!(!portal.can_view());
+    assert!(!portal.is_none());
     assert_eq!(portal, Access::none().allow_in(access::STATEMENTS, Action::Start));
     assert!(checked.allows(&portal, Action::Start, "send_statement"));
     assert!(!checked.allows(&portal, Action::CancelRun, "send_statement"));
@@ -81,7 +84,9 @@ async fn access_policy_enforces_roles_areas_queues_and_write_only_key() {
 
     // Unknown callers fail closed.
     let unknown_person = access::resolve(Who::person("stranger@example.com", "sub-unknown")).await;
+    assert!(unknown_person.is_none());
     assert_eq!(unknown_person, Access::none());
     let unknown_key = access::resolve(Who::key("other-service")).await;
+    assert!(unknown_key.is_none());
     assert_eq!(unknown_key, Access::none());
 }
