@@ -237,12 +237,6 @@ pub(super) fn grant_form(
 ) -> Html {
     let heading = if state.editing { "Edit access" } else { "Grant access" };
     let admin_desc = Access::admin().to_string();
-    let mut role_choices: Vec<(&str, String)> = Vec::with_capacity(2 + defined.len());
-    role_choices.push(("viewer", Access::viewer().to_string()));
-    role_choices.push(("operator", Access::operator().to_string()));
-    for (name, access) in defined {
-        role_choices.push((name.as_str(), access.to_string()));
-    }
 
     html! {
         (Header::new(heading).fact("Selected roles combine (widest permission wins). API keys are managed via CLI."))
@@ -299,17 +293,10 @@ pub(super) fn grant_form(
                             span.choice-desc title=(admin_desc) { "operator + manages access grants (uncheck to demote)" }
                         }
                     }
-                    @for (name, desc) in &role_choices {
-                        label.choice {
-                            input
-                                type="checkbox"
-                                name="role"
-                                value=(name)
-                                checked[state.selected_roles.contains(*name)]
-                                data-test=(format!("role-{name}"));
-                            span.choice-name { (name) }
-                            span.choice-desc title=(desc) { (desc) }
-                        }
+                    (role_choice("viewer", &Access::viewer().to_string(), state.selected_roles.contains("viewer")))
+                    (role_choice("operator", &Access::operator().to_string(), state.selected_roles.contains("operator")))
+                    @for (name, access) in defined {
+                        (role_choice(name, &access.to_string(), state.selected_roles.contains(name)))
                     }
                 }
             }
@@ -331,6 +318,21 @@ pub(super) fn grant_form(
                 button.primary data-test="preview" { "Preview" }
                 a.button href=(ACCESS_PATH) data-test="back" { "Back" }
             }
+        }
+    }
+}
+
+fn role_choice(name: &str, desc: &str, checked: bool) -> Html {
+    html! {
+        label.choice {
+            input
+                type="checkbox"
+                name="role"
+                value=(name)
+                checked[checked]
+                data-test=(format!("role-{name}"));
+            span.choice-name { (name) }
+            span.choice-desc title=(desc) { (desc) }
         }
     }
 }
