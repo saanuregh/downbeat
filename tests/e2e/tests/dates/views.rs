@@ -8,7 +8,6 @@ use downbeat::rpc::types::{
     TaskView,
 };
 use downbeat::rpc::{Code, methods};
-use downbeat_e2e::dated_tasks::odd_days;
 use jiff::Span;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -25,28 +24,43 @@ fn id(n: u128) -> Uuid {
     Uuid::from_u128(0x2000 + n)
 }
 
-/// The 30 dates up to `dated_child`'s default date, latest first. Told apart by its rule and not by counting
-/// days, because the 1st after a 31st is odd too.
-struct Dates {
-    valid: Vec<Date>,
-    off: Vec<Date>,
+/// Real odd (on) and even (off) dates inside `dated_child`'s 30-day window ending at `latest`.
+/// Picking actual odd/even dates instead of fixed day offsets keeps the test valid across month
+/// boundaries where day 31 and day 1 are consecutive odd days.
+struct SampleDates {
+    latest: Date,
+    running: Date,
+    succeeded: Date,
+    failed: Date,
+    skipped: Date,
+    dry_only: Date,
+    off_with_run: Date,
+    off_empty: Date,
 }
 
-impl Dates {
-    fn up_to_now() -> Dates {
-        let latest = latest_odd_on_or_before(utc_today());
-        let (valid, off) = (0..30).map(|days| before(latest, days)).partition(|date| odd_days(*date));
-        Dates { valid, off }
+impl SampleDates {
+    fn ending_at(latest: Date) -> SampleDates {
+        let window: Vec<Date> = (0..30).map(|n| before(latest, n)).collect();
+        let mut odd = window.iter().copied().filter(|day| day.day() % 2 == 1);
+        let mut even = window.iter().copied().filter(|day| day.day() % 2 == 0);
+        SampleDates {
+            latest: odd.next().unwrap(),
+            running: odd.next().unwrap(),
+            succeeded: odd.next().unwrap(),
+            failed: odd.next().unwrap(),
+            skipped: odd.next().unwrap(),
+            dry_only: odd.next().unwrap(),
+            off_with_run: even.next().unwrap(),
+            off_empty: even.next().unwrap(),
+        }
     }
 }
 
-/// `dated_child`'s runs, by its valid dates, latest first:
-/// - 0: queued; 1: running, after an older success;
-/// - 2: succeeded after a failure; 3: failed after a success;
-/// - 4: only skipped, which counts as decided.
-///
-/// The latest date that is off has a run too, which succeeded.
-async fn seed(database: &Database, dates: &Dates) {
+/// `dated_child`'s runs on distinct odd (on) and even (off) dates in its recent window:
+/// - `latest`: queued; `running`: running, after an older success;
+/// - `succeeded`: succeeded after a failure; `failed`: failed after a success;
+/// - `skipped`: only skipped, which counts as decided; `off_with_run`: off (even), though a run for it succeeded.
+async fn seed(database: &Database, dates: &SampleDates) {
     let pool = &database.pool;
     sqlx::query(
         "INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
@@ -55,7 +69,7 @@ async fn seed(database: &Database, dates: &Dates) {
     .execute(pool)
     .await
     .unwrap();
-    for (n, state, date) in [(1, "queued", dates.valid[0]), (2, "running", dates.valid[1])] {
+    for (n, state, date) in [(1, "queued", dates.latest), (2, "running", dates.running)] {
         sqlx::query(
             "INSERT INTO downbeat.run (run_id, task_name, queue, status, run_at, due_at, started_by, chain_id,
                                        input, for_date, calls, lease_owner, lease_expires_at)
@@ -72,15 +86,15 @@ async fn seed(database: &Database, dates: &Dates) {
         .await
         .unwrap();
     }
-    // (run, status, its date, minutes ago it finished)
+    // (run, status, date, minutes ago it finished)
     for (n, status, date, minutes_ago) in [
-        (10, "succeeded", dates.valid[1], 60),
-        (11, "failed", dates.valid[2], 60),
-        (12, "succeeded", dates.valid[2], 30),
-        (13, "succeeded", dates.valid[3], 60),
-        (14, "failed", dates.valid[3], 30),
-        (15, "skipped", dates.valid[4], 30),
-        (16, "succeeded", dates.off[0], 30),
+        (10, "succeeded", dates.running, 60),
+        (11, "failed", dates.succeeded, 60),
+        (12, "succeeded", dates.succeeded, 30),
+        (13, "succeeded", dates.failed, 60),
+        (14, "failed", dates.failed, 30),
+        (15, "skipped", dates.skipped, 30),
+        (16, "succeeded", dates.off_with_run, 30),
     ] {
         sqlx::query(
             "INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id,
@@ -102,7 +116,7 @@ async fn seed(database: &Database, dates: &Dates) {
 #[tokio::test]
 async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_none() {
     let database = Database::fresh().await;
-    let dates = Dates::up_to_now();
+    let dates = SampleDates::ending_at(latest_odd_on_or_before(utc_today()));
     seed(&database, &dates).await;
     // A dry run did none of the date's work, so its success leaves the date missing.
     sqlx::query(
@@ -112,7 +126,7 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
                  now(), 'succeeded', 'Seeded.', now(), now(), true, $2)",
     )
     .bind(id(17))
-    .bind(dates.valid[5].to_sqlx())
+    .bind(dates.dry_only.to_sqlx())
     .execute(&database.pool)
     .await
     .unwrap();
@@ -122,19 +136,19 @@ async fn a_dated_task_s_view_shows_each_recent_date_s_latest_run_or_why_it_has_n
     assert!(task.reads_date && !task.latest_date_only, "{task:?}");
     assert_eq!(task.dates.as_deref(), Some("odd_days"));
     assert_eq!(task.recent_dates.len(), 30);
-    assert_eq!(task.recent_dates.first().unwrap().date, before(dates.valid[0], 29));
+    assert_eq!(task.recent_dates.first().unwrap().date, before(dates.latest, 29));
     let on = |date| {
         let status = task.recent_dates.iter().find(|status| status.date == date).unwrap();
         (status.state, status.run_id)
     };
-    assert_eq!(on(dates.valid[0]), (DateState::Queued, Some(id(1))));
-    assert_eq!(on(dates.off[0]), (DateState::Off, None), "an off date stays off, whatever ran for it");
-    assert_eq!(on(dates.valid[1]), (DateState::Running, Some(id(2))), "an unfinished run comes before history");
-    assert_eq!(on(dates.valid[2]), (DateState::Succeeded, Some(id(12))));
-    assert_eq!(on(dates.valid[3]), (DateState::Failed, Some(id(14))));
-    assert_eq!(on(dates.valid[4]), (DateState::Skipped, Some(id(15))), "a skipped run decided the date");
-    assert_eq!(on(dates.valid[5]), (DateState::Missing, None), "a dry run's success is not the date's work");
-    assert_eq!(on(dates.off[1]), (DateState::Off, None));
+    assert_eq!(on(dates.latest), (DateState::Queued, Some(id(1))));
+    assert_eq!(on(dates.off_with_run), (DateState::Off, None), "an off date stays off, whatever ran for it");
+    assert_eq!(on(dates.running), (DateState::Running, Some(id(2))), "an unfinished run comes before history");
+    assert_eq!(on(dates.succeeded), (DateState::Succeeded, Some(id(12))));
+    assert_eq!(on(dates.failed), (DateState::Failed, Some(id(14))));
+    assert_eq!(on(dates.skipped), (DateState::Skipped, Some(id(15))), "a skipped run decided the date");
+    assert_eq!(on(dates.dry_only), (DateState::Missing, None), "a dry run's success is not the date's work");
+    assert_eq!(on(dates.off_empty), (DateState::Off, None));
 
     let listed: Vec<TaskView> = rpc.call(methods::TasksList {}).await;
     let listed = listed.iter().find(|task| task.name == "dated_child").unwrap();
@@ -155,23 +169,24 @@ async fn a_task_whose_function_takes_no_date_shows_its_dates_too() {
 #[tokio::test]
 async fn the_runs_of_one_date_need_the_task_and_carry_their_date() {
     let database = Database::fresh().await;
-    let dates = Dates::up_to_now();
+    let dates = SampleDates::ending_at(latest_odd_on_or_before(utc_today()));
     seed(&database, &dates).await;
     let rpc = local_rpc_without_worker(&database).await;
-    let (latest, retried, failed) = (dates.valid[0], dates.valid[2], dates.valid[3]);
 
-    let page: Page<RunView> = rpc.call(methods::RunsList(RunsQuery::new().task("dated_child").for_date(retried))).await;
+    let page: Page<RunView> =
+        rpc.call(methods::RunsList(RunsQuery::new().task("dated_child").for_date(dates.succeeded))).await;
     let runs: Vec<(Uuid, Date)> = page.items.iter().map(|run| (run.run_id, run.for_date)).collect();
-    assert_eq!(runs, [(id(12), retried), (id(11), retried)]);
+    assert_eq!(runs, [(id(12), dates.succeeded), (id(11), dates.succeeded)]);
 
-    let page: Page<RunView> = rpc.call(methods::RunsList(RunsQuery::new().task("dated_child").for_date(latest))).await;
+    let page: Page<RunView> =
+        rpc.call(methods::RunsList(RunsQuery::new().task("dated_child").for_date(dates.latest))).await;
     let queued: Vec<(Uuid, RunStatus, Date)> =
         page.items.iter().map(|run| (run.run_id, run.status, run.for_date)).collect();
-    assert_eq!(queued, [(id(1), RunStatus::Queued, latest)]);
-    assert_eq!(rpc.run(id(1)).await.for_date, latest);
-    assert_eq!(rpc.run(id(14)).await.for_date, failed);
+    assert_eq!(queued, [(id(1), RunStatus::Queued, dates.latest)]);
+    assert_eq!(rpc.run(id(1)).await.for_date, dates.latest);
+    assert_eq!(rpc.run(id(14)).await.for_date, dates.failed);
 
-    let refused = rpc.refused(methods::RunsList(RunsQuery::new().for_date(latest))).await;
+    let refused = rpc.refused(methods::RunsList(RunsQuery::new().for_date(dates.latest))).await;
     assert_eq!(refusal(&refused), (Code::InvalidParams, Some(ErrorCode::BadRequest)), "{refused}");
     assert!(refused.to_string().starts_with("filter by for_date only together with task ("), "{refused}");
 }

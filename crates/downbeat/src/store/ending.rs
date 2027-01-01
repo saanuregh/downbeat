@@ -74,6 +74,7 @@ impl Ending {
 #[derive(Debug, Clone, Default, sqlx::FromRow)]
 pub(crate) struct LockedChain {
     pub(crate) cancelled: bool,
+    pub(crate) first_task: String,
     /// What was chosen for its tasks, when a backfill made it.
     #[sqlx(flatten)]
     pub(crate) choices: Choices,
@@ -85,7 +86,7 @@ pub(crate) struct LockedChain {
 /// never miss each other. `None` when there is no such chain.
 pub(crate) async fn lock_chain(connection: &mut PgConnection, chain_id: Uuid) -> sqlx::Result<Option<LockedChain>> {
     sqlx::query_as(
-        "SELECT c.cancelled_at IS NOT NULL AS cancelled, COALESCE(b.run_first, '{}') AS run_first,
+        "SELECT c.cancelled_at IS NOT NULL AS cancelled, c.first_task, COALESCE(b.run_first, '{}') AS run_first,
                 COALESCE(b.ignore_conditions_of, '{}') AS ignore_conditions_of, COALESCE(b.leave_out, '{}') AS leave_out
            FROM downbeat.chain c LEFT JOIN downbeat.backfill b ON b.backfill_id = c.backfill_id
           WHERE c.chain_id = $1 FOR NO KEY UPDATE OF c",

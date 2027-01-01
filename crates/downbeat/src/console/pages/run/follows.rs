@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use maud::{Html, html};
 use uuid::Uuid;
 
+use crate::access::Action as AccessAction;
+use crate::console::Page;
 use crate::console::components::{data_table, status_badge, whole_dates};
 use crate::console::page_header::SectionHead;
 use crate::console::pages::reason_beside;
@@ -16,7 +18,12 @@ use crate::reasons;
 use crate::rpc::types::{ChainNode, ChainView, RunView};
 
 /// A table of the tasks after the run's; nothing when none follows it.
-pub(super) fn what_follows(view: &RunView, chain: &ChainView, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
+pub(super) fn what_follows(
+    page: &Page,
+    view: &RunView,
+    chain: &ChainView,
+    awaited: &HashMap<Uuid, Vec<Awaited>>,
+) -> Html {
     let children = view.detail.as_ref().map_or(&[][..], |detail| &detail.children);
     let rows = after(chain, &view.task, children);
     if rows.is_empty() {
@@ -39,7 +46,7 @@ pub(super) fn what_follows(view: &RunView, chain: &ChainView, awaited: &HashMap<
                                 }
                                 td.text {
                                     (whole_dates(&reason_beside(run.status, &run.reason).unwrap_or_default()))
-                                    (ways_out(run.run_id, awaited))
+                                    (ways_out(page, run.run_id, awaited))
                                 }
                             }
                             None => {
@@ -91,26 +98,36 @@ fn counts(rows: &[(usize, &ChainNode)]) -> String {
 }
 
 /// For a run that waits, a line for each task it still waits for: a way to start it, or its run under way.
-pub(in crate::console::pages) fn ways_out(run_id: Uuid, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
+pub(in crate::console::pages) fn ways_out(page: &Page, run_id: Uuid, awaited: &HashMap<Uuid, Vec<Awaited>>) -> Html {
     let awaited = awaited.get(&run_id).map_or(&[][..], Vec::as_slice);
+    let items: Vec<Html> = awaited.iter().filter_map(|item| way_out(page, run_id, item, false)).collect();
     html! {
-        @if !awaited.is_empty() {
-            div.ways-out { @for awaited in awaited { (way_out(run_id, awaited, false)) } }
+        @if !items.is_empty() {
+            div.ways-out { @for item in items { (item) } }
         }
     }
 }
 
 /// `primary` for the run's own page, where it is the first thing to do.
-pub(super) fn way_out(waits: Uuid, Awaited { task, date, under_way }: &Awaited, primary: bool) -> Html {
+pub(super) fn way_out(
+    page: &Page,
+    waits: Uuid,
+    Awaited { task, date, under_way }: &Awaited,
+    primary: bool,
+) -> Option<Html> {
     let id = format!("way-out-{task}-{waits}");
-    html! {
-        @match under_way {
-            Some(run_id) => span.muted data-test="under-way" {
+    match under_way {
+        Some(run_id) => Some(html! {
+            span.muted data-test="under-way" {
                 (task) " is under way: " a.mono href=(format!("/runs/{run_id}")) id=(id) { (reasons::short(*run_id)) }
-            },
-            None => a.button.primary[primary] href=(start_path_for(task, *date)) id=(id) data-test="start-awaited" {
-                "Start " (task) "…"
-            },
-        }
+            }
+        }),
+        None => page.session().permit().may_on_task(page.ops().registry(), AccessAction::Start, task).then(|| {
+            html! {
+                a.button.primary[primary] href=(start_path_for(task, *date)) id=(id) data-test="start-awaited" {
+                    "Start " (task) "…"
+                }
+            }
+        }),
     }
 }

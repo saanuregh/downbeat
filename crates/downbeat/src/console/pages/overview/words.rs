@@ -34,7 +34,7 @@ impl Words<'_> {
 
     /// Who did something: "you", or their name.
     pub(in crate::console::pages) fn who<'n>(&self, name: &'n str) -> &'n str {
-        if self.page.session().actor().audit_name() == name { "you" } else { name }
+        if self.page.session().email == name { "you" } else { name }
     }
 
     /// Whose something is: "your", or "asha@example.com's".

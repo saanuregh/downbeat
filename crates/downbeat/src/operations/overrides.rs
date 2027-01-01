@@ -3,11 +3,14 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::rpc::types::{AuditAction, Done, OverrideRequest, OverrideView, Page, PageRequest};
+use crate::rpc::types::{Done, OverrideRequest, OverrideView, Page, PageRequest};
 use jiff::civil::Date;
 use serde_json::json;
 
-use super::{Acted, Actor, Error, Mode, Operations, bad_cursor, done, known_schedule, page_of, page_size};
+use super::{
+    Acted, Error, Mode, Operations, Permit, bad_cursor, done, known_schedule, no_schedule, page_of, page_size,
+};
+use crate::access::Action;
 use crate::schedule::DayTimes;
 use crate::schedule::plan::{self, PlannedDay};
 use crate::store::overrides::{self, OverrideRow};
@@ -96,10 +99,19 @@ pub(crate) async fn effects(ops: &Operations, date: Date, schedules: &[String]) 
 /// Turns one date of some schedules off. Applied, it answers the new overrides' ids.
 pub(crate) async fn add_override(
     ops: &Operations,
-    actor: &Actor,
+    by: &Permit,
     mode: Mode,
     request: OverrideRequest,
 ) -> Result<Acted, Error> {
+    by.require_any(Action::AddOverride)?;
+    let mut permission = None;
+    for sched_name in &request.schedules {
+        if let Some(schedule) = ops.registry.schedules.get(sched_name) {
+            permission = Some(by.allowed_on_task(&ops.registry, Action::AddOverride, schedule.task)?);
+        } else if !by.can_view() && !by.may_everywhere(Action::AddOverride) {
+            return Err(by.missing_target(Action::AddOverride, || no_schedule(sched_name)));
+        }
+    }
     if request.note.trim().is_empty() {
         return Err(Error::BadRequest("an override needs a note saying why".to_owned()));
     }
@@ -107,16 +119,16 @@ pub(crate) async fn add_override(
     if mode == Mode::Preview {
         return Ok(Acted::preview(effects, Vec::new()));
     }
+    let permission = permission.expect("every schedule authorized");
     let names: Vec<&str> = request.schedules.iter().map(String::as_str).collect::<BTreeSet<_>>().into_iter().collect();
-    let by = actor.audit_name();
+    let actor = permission.audit_name();
     let mut transaction = ops.pool.begin().await?;
-    let ids = overrides::save_many(&mut transaction, &names, request.date, &request.note, by).await?;
+    let ids = overrides::save_many(&mut transaction, &names, request.date, &request.note, actor).await?;
     // Saving overrides marks the schedules due, so their next times are worked out again.
     schedules::due_now_many(&mut transaction, &names).await?;
     audit::record_many_schedules(
         &mut transaction,
-        by,
-        AuditAction::AddOverride,
+        &permission,
         &names,
         json!({ "date": request.date, "note": request.note }),
     )
@@ -138,6 +150,7 @@ pub(crate) async fn an_override(ops: &Operations, id: i64) -> Result<OverrideVie
     Ok(override_view(stored(ops, id).await?))
 }
 
+#[cfg(feature = "console")]
 async fn stored(ops: &Operations, id: i64) -> Result<OverrideRow, Error> {
     overrides::get(&ops.pool, id).await?.ok_or_else(|| gone(id))
 }
@@ -149,10 +162,12 @@ fn gone(id: i64) -> Error {
 /// Removes an override, restoring the schedule's usual times on its date. An override of a
 /// schedule this build no longer has is removed too, so one left by a removed schedule can be
 /// cleared.
-pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, id: i64) -> Result<Done, Error> {
-    let row = stored(ops, id).await?;
+pub(crate) async fn remove_override(ops: &Operations, by: &Permit, id: i64) -> Result<Done, Error> {
+    by.require_any(Action::RemoveOverride)?;
+    let row =
+        overrides::get(&ops.pool, id).await?.ok_or_else(|| by.missing_target(Action::RemoveOverride, || gone(id)))?;
+    let permission = by.allowed_on_schedule(&ops.registry, Action::RemoveOverride, &row.schedule)?;
     let known = ops.registry.schedules.contains_key(&row.schedule);
-    let by = actor.audit_name();
     let mut transaction = ops.pool.begin().await?;
     // Another removal may have taken it since it was read; only the one that removes it is audited.
     if !overrides::remove(&mut transaction, id).await? {
@@ -161,16 +176,7 @@ pub(crate) async fn remove_override(ops: &Operations, actor: &Actor, id: i64) ->
     if known {
         schedules::due_now(&mut transaction, &row.schedule).await?;
     }
-    audit::record(
-        &mut transaction,
-        by,
-        AuditAction::RemoveOverride,
-        None,
-        None,
-        Some(&row.schedule),
-        json!({ "date": row.date }),
-    )
-    .await?;
+    audit::record(&mut transaction, &permission, None, None, Some(&row.schedule), json!({ "date": row.date })).await?;
     transaction.commit().await?;
     Ok(done("The override is removed.", None, Some(id)))
 }

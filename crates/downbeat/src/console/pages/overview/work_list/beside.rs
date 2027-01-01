@@ -4,10 +4,12 @@ use jiff::SignedDuration;
 use maud::html;
 
 use super::{Line, WorkList, named};
+use crate::access::Action as AccessAction;
 use crate::console::components::{breakable, csrf_field, day_name, duration, path_segment, sentence, with_query};
 use crate::console::pages::pause::pause_path;
 use crate::console::pages::queues::QUEUES;
 use crate::console::pages::task::task_path;
+use crate::operations::pauses;
 use crate::reasons;
 use crate::rpc::types::{ActivePause, PauseKind, QueueView, RunView};
 
@@ -69,6 +71,12 @@ impl WorkList<'_> {
             PauseKind::Queue => (named(format!("queue {name}"), Some(QUEUES.to_owned())), html! {}),
             PauseKind::Unknown => (named(name.to_owned(), None), html! {}),
         };
+        let permit = self.page.session().permit();
+        // What the definition no longer has cannot be resumed, but for a schedule.
+        let is_there = active.kind == PauseKind::Schedule
+            || pauses::known_target(self.page.ops(), active.kind, &active.name).is_ok();
+        let may_resume =
+            is_there && permit.allowed_on_pause(registry, AccessAction::Resume, active.kind, &active.name).is_ok();
         let until = pause.until.map_or_else(|| "resumed".to_owned(), |at| clock.short(at, now));
         Line {
             mark: ("wait", "paused"),
@@ -79,9 +87,11 @@ impl WorkList<'_> {
             when: html! { (self.moment(pause.paused_at)) },
             when_is: "since",
             act: html! {
-                form.inline method="post" action=(format!("{}/resume", pause_path(active.kind, &active.name))) {
-                    (csrf_field(self.page.session()))
-                    button id=(format!("resume-{id}")) data-key="r" data-test="resume" { "Resume…" }
+                @if may_resume {
+                    form.inline method="post" action=(format!("{}/resume", pause_path(active.kind, &active.name))) {
+                        (csrf_field(self.page.session()))
+                        button id=(format!("resume-{id}")) data-key="r" data-test="resume" { "Resume…" }
+                    }
                 }
             },
             test: "paused-row",

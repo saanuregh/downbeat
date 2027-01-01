@@ -31,10 +31,18 @@ pub(crate) const OIDC_ISSUER: &str = "DOWNBEAT_OIDC_ISSUER";
 pub(crate) const OIDC_CLIENT_ID: &str = "DOWNBEAT_OIDC_CLIENT_ID";
 /// The console's client secret at the identity provider. Read only from the environment.
 pub(crate) const OIDC_CLIENT_SECRET: &str = "DOWNBEAT_OIDC_CLIENT_SECRET";
+/// Extra OIDC scopes requested alongside `email` and `profile`, comma- or space-separated.
+pub(crate) const OIDC_SCOPES: &str = "DOWNBEAT_OIDC_SCOPES";
 /// Email domains whose people may sign in to the console, comma-separated.
 pub(crate) const ALLOWED_DOMAINS: &str = "DOWNBEAT_ALLOWED_DOMAINS";
+/// Verified email addresses whose people may sign in to the console, comma- or newline-separated.
+pub(crate) const ALLOWED_EMAILS: &str = "DOWNBEAT_ALLOWED_EMAILS";
 /// Provider groups whose members may sign in to the console, comma-separated.
 pub(crate) const ALLOWED_GROUPS: &str = "DOWNBEAT_ALLOWED_GROUPS";
+/// People and API keys granted read-only viewer access, comma- or newline-separated.
+pub(crate) const ROLE_VIEWER: &str = "DOWNBEAT_ROLE_VIEWER";
+/// People and API keys granted full operator access, comma- or newline-separated.
+pub(crate) const ROLE_OPERATOR: &str = "DOWNBEAT_ROLE_OPERATOR";
 /// The identity token's claim that lists a person's groups.
 pub(crate) const GROUPS_CLAIM: &str = "DOWNBEAT_GROUPS_CLAIM";
 /// How long an unused console session lasts, in hours.
@@ -65,8 +73,12 @@ pub(crate) const ALL: &[&str] = &[
     OIDC_ISSUER,
     OIDC_CLIENT_ID,
     OIDC_CLIENT_SECRET,
+    OIDC_SCOPES,
     ALLOWED_DOMAINS,
+    ALLOWED_EMAILS,
     ALLOWED_GROUPS,
+    ROLE_VIEWER,
+    ROLE_OPERATOR,
     GROUPS_CLAIM,
     SESSION_IDLE_HOURS,
     SESSION_ABSOLUTE_HOURS,
@@ -81,6 +93,23 @@ pub(crate) const ALL: &[&str] = &[
 pub(crate) fn text(variable: &str) -> Result<Option<String>, String> {
     match std::env::var(variable) {
         Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{variable} is not valid UTF-8")),
+    }
+}
+
+/// A setting's text, or `None` when its variable is unset. Unlike [`text`], a variable that is
+/// present but empty or whitespace-only is refused so access-control settings fail closed.
+pub(crate) fn present_text(variable: &str) -> Result<Option<String>, String> {
+    parse_present_text(variable, std::env::var(variable))
+}
+
+fn parse_present_text(variable: &str, value: Result<String, std::env::VarError>) -> Result<Option<String>, String> {
+    match value {
+        Ok(value) if value.trim().is_empty() => {
+            Err(format!("{variable} is set but empty; set at least one value or unset it"))
+        }
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{variable} is not valid UTF-8")),
@@ -220,5 +249,41 @@ mod tests {
 
         let typo = vars(&["DOWNBEAT_SERVER_SERVICE_HOST", "DOWNBEAT_SERVER_PORT", "DOWNBEAT_LISTN"]).unwrap();
         assert_eq!(typo, "DOWNBEAT_LISTN is not a variable downbeat reads; remove it, or correct its name");
+    }
+
+    #[test]
+    fn allowed_emails_is_a_known_variable() {
+        assert_eq!(vars(&["DOWNBEAT_ALLOWED_EMAILS"]), None);
+    }
+
+    #[test]
+    fn oidc_scopes_is_a_known_variable() {
+        assert_eq!(vars(&["DOWNBEAT_OIDC_SCOPES"]), None);
+    }
+
+    #[test]
+    fn role_variables_are_known_variables() {
+        assert_eq!(vars(&["DOWNBEAT_ROLE_VIEWER", "DOWNBEAT_ROLE_OPERATOR"]), None);
+    }
+
+    #[test]
+    fn present_text_distinguishes_unset_from_empty() {
+        use std::env::VarError;
+        use std::ffi::OsString;
+
+        use super::parse_present_text;
+
+        assert_eq!(parse_present_text("DOWNBEAT_ALLOWED_EMAILS", Err(VarError::NotPresent)), Ok(None));
+        for empty in ["", " ", "  \n\t "] {
+            let err = parse_present_text("DOWNBEAT_ALLOWED_EMAILS", Ok(empty.to_owned())).unwrap_err();
+            assert!(err.contains("DOWNBEAT_ALLOWED_EMAILS is set but empty"), "{err}");
+        }
+        let non_utf8 =
+            parse_present_text("DOWNBEAT_ALLOWED_EMAILS", Err(VarError::NotUnicode(OsString::new()))).unwrap_err();
+        assert_eq!(non_utf8, "DOWNBEAT_ALLOWED_EMAILS is not valid UTF-8");
+        assert_eq!(
+            parse_present_text("DOWNBEAT_ALLOWED_EMAILS", Ok("asha@example.com".to_owned())),
+            Ok(Some("asha@example.com".to_owned()))
+        );
     }
 }

@@ -1,6 +1,9 @@
 //! The console's settings, from `DOWNBEAT_CONSOLE_URL` and the variables beside it: where people
-//! reach the console, how they sign in, and how long a session lasts. The two secrets, the client
-//! secret and the cookie key, are never shown. Whoever the sign-in admits may do everything in the console.
+//! reach the console, how they sign in (`DOWNBEAT_ALLOWED_DOMAINS`, `DOWNBEAT_ALLOWED_EMAILS`,
+//! `DOWNBEAT_ALLOWED_GROUPS`, `DOWNBEAT_GROUPS_CLAIM` with top-level keys or RFC 6901 JSON
+//! Pointers, and `DOWNBEAT_OIDC_SCOPES`), and how long a session lasts. The two secrets, the client
+//! secret and the cookie key, are never shown. When no role authority (`DOWNBEAT_ROLE_*` or
+//! `Definition::access_for`) is active, whoever sign-in admits may do everything in the console.
 
 use std::time::Duration;
 
@@ -16,8 +19,12 @@ struct Settings {
     console_url: Option<String>,
     oidc_issuer: Option<String>,
     oidc_client_id: Option<String>,
+    /// Comma- or space-separated extra OIDC scopes, as written.
+    oidc_scopes: Option<String>,
     /// Comma-separated, as written.
     allowed_domains: Option<String>,
+    /// Comma- or newline-separated, as written.
+    allowed_emails: Option<String>,
     /// Comma-separated, as written.
     allowed_groups: Option<String>,
     groups_claim: Option<String>,
@@ -42,7 +49,9 @@ impl Settings {
             console_url: text(env::CONSOLE_URL)?,
             oidc_issuer: text(env::OIDC_ISSUER)?,
             oidc_client_id: text(env::OIDC_CLIENT_ID)?,
+            oidc_scopes: text(env::OIDC_SCOPES)?,
             allowed_domains: text(env::ALLOWED_DOMAINS)?,
+            allowed_emails: env::present_text(env::ALLOWED_EMAILS).map_err(Error::Refused)?,
             allowed_groups: text(env::ALLOWED_GROUPS)?,
             groups_claim: text(env::GROUPS_CLAIM)?,
             session_idle_hours: hours(env::SESSION_IDLE_HOURS)?,
@@ -77,12 +86,18 @@ pub(crate) struct SignIn {
     /// plain HTTP instead of requiring HTTPS.
     pub(crate) issuer_loopback_http: bool,
     pub(crate) client_id: String,
+    /// Extra OIDC scopes requested alongside `email` and `profile`.
+    pub(crate) oidc_scopes: Vec<String>,
     /// People with an email in these domains may sign in.
     pub(crate) allowed_domains: Vec<String>,
+    /// People with one of these verified email addresses may sign in.
+    pub(crate) allowed_emails: Vec<String>,
     /// People in these provider groups may sign in.
     pub(crate) allowed_groups: Vec<String>,
     /// The claim of the identity token that lists a person's groups.
     pub(crate) groups_claim: String,
+    /// Whether `DOWNBEAT_GROUPS_CLAIM` was explicitly set in the environment.
+    pub(crate) groups_claim_explicit: bool,
 }
 
 /// The bytes of a cookie key.
@@ -97,23 +112,29 @@ impl Config {
 
     /// The console's settings from the environment, or `None` when `DOWNBEAT_CONSOLE_URL` is not
     /// set and the console is off. A console setting given without it is refused.
-    pub(crate) fn from_env() -> Result<Option<Config>, Error> {
+    ///
+    /// When `has_external_admission` is true (e.g. `DOWNBEAT_ROLE_*` lists console people), the
+    /// `DOWNBEAT_ALLOWED_*` allowlist variables are optional.
+    pub(crate) fn from_env(has_external_admission: bool) -> Result<Option<Config>, Error> {
         let client_secret = secret(env::OIDC_CLIENT_SECRET)?;
         let cookie_key = secret(env::COOKIE_KEY)?;
-        Config::check(Settings::read()?, client_secret, cookie_key)
+        Config::check(Settings::read()?, client_secret, cookie_key, has_external_admission)
     }
 
     fn check(
         args: Settings,
         client_secret: Option<String>,
         cookie_key: Option<String>,
+        has_external_admission: bool,
     ) -> Result<Option<Config>, Error> {
         let Some(url) = args.console_url else {
             let given: Vec<&str> = [
                 (env::OIDC_ISSUER, args.oidc_issuer.is_some()),
                 (env::OIDC_CLIENT_ID, args.oidc_client_id.is_some()),
                 (env::OIDC_CLIENT_SECRET, client_secret.is_some()),
+                (env::OIDC_SCOPES, args.oidc_scopes.is_some()),
                 (env::ALLOWED_DOMAINS, args.allowed_domains.is_some()),
+                (env::ALLOWED_EMAILS, args.allowed_emails.is_some()),
                 (env::ALLOWED_GROUPS, args.allowed_groups.is_some()),
                 (env::GROUPS_CLAIM, args.groups_claim.is_some()),
                 (env::SESSION_IDLE_HOURS, args.session_idle_hours.is_some()),
@@ -139,10 +160,27 @@ impl Config {
         )?;
         let (allowed_domains, allowed_groups) =
             (listed(args.allowed_domains.as_deref()), listed(args.allowed_groups.as_deref()));
-        if allowed_domains.is_empty() && allowed_groups.is_empty() {
+        let allowed_emails = parse_allowed_emails(args.allowed_emails.as_deref())?;
+        if allowed_emails.iter().any(|email| {
+            email
+                .rsplit_once('@')
+                .is_some_and(|(_, domain)| allowed_domains.iter().any(|allowed| allowed.eq_ignore_ascii_case(domain)))
+        }) {
             return Err(Error::Refused(format!(
-                "the console needs {} or {}: otherwise anyone the provider knows could sign in",
+                "{} contains an email whose domain is already in {}; remove the redundant email or the domain",
+                env::ALLOWED_EMAILS,
+                env::ALLOWED_DOMAINS
+            )));
+        }
+        if !has_external_admission
+            && allowed_domains.is_empty()
+            && allowed_emails.is_empty()
+            && allowed_groups.is_empty()
+        {
+            return Err(Error::Refused(format!(
+                "the console needs {}, {} or {}: otherwise anyone the provider knows could sign in",
                 env::ALLOWED_DOMAINS,
+                env::ALLOWED_EMAILS,
                 env::ALLOWED_GROUPS
             )));
         }
@@ -156,6 +194,11 @@ impl Config {
             "sign-in tokens and provider metadata must travel over an encrypted connection",
         )?;
         let client_id = needed(args.oidc_client_id, env::OIDC_CLIENT_ID, "its client ID at the identity provider")?;
+        let oidc_scopes = parse_oidc_scopes(args.oidc_scopes.as_deref())?;
+        let groups_claim_explicit = args.groups_claim.is_some();
+        let groups_claim = args.groups_claim.unwrap_or_else(|| "groups".to_owned());
+        super::oidc::validate_groups_claim(&groups_claim)
+            .map_err(|problem| Error::Refused(format!("{} {problem}", env::GROUPS_CLAIM)))?;
         let not_set =
             |variable: &str| Error::Secret { variable: variable.to_owned(), problem: "is not set".to_owned() };
         let client_secret = ClientSecret::new(client_secret.ok_or_else(|| not_set(env::OIDC_CLIENT_SECRET))?);
@@ -167,9 +210,12 @@ impl Config {
                 issuer,
                 issuer_loopback_http,
                 client_id,
+                oidc_scopes,
                 allowed_domains,
+                allowed_emails,
                 allowed_groups,
-                groups_claim: args.groups_claim.unwrap_or_else(|| "groups".to_owned()),
+                groups_claim,
+                groups_claim_explicit,
             },
             client_secret,
             cookie_key,
@@ -213,6 +259,58 @@ fn listed(items: Option<&str>) -> Vec<String> {
         .map(|item| item.trim().to_owned())
         .filter(|item| !item.is_empty())
         .collect()
+}
+
+/// Parses and validates `DOWNBEAT_ALLOWED_EMAILS` (comma- or newline-separated). Refusals never
+/// echo the raw text.
+fn parse_allowed_emails(raw: Option<&str>) -> Result<Vec<String>, Error> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let emails: Vec<String> =
+        raw.split([',', '\n']).map(|item| item.trim().to_owned()).filter(|item| !item.is_empty()).collect();
+    if emails.is_empty() {
+        return Err(Error::Refused(format!(
+            "{} is set but empty; set at least one email address or unset it",
+            env::ALLOWED_EMAILS
+        )));
+    }
+    for (index, email) in emails.iter().enumerate() {
+        if !crate::access::roles::is_valid_email(email) {
+            return Err(Error::Refused(format!(
+                "{} item {} is not a valid email address",
+                env::ALLOWED_EMAILS,
+                index + 1
+            )));
+        }
+    }
+    Ok(emails)
+}
+
+/// Parses and validates `DOWNBEAT_OIDC_SCOPES` (comma- or ASCII-whitespace-separated). Each token
+/// must match RFC 6749 §3.3 (`scope-token`); duplicates and the always-requested `openid`, `email`,
+/// and `profile` scopes are omitted while preserving order.
+fn parse_oidc_scopes(raw: Option<&str>) -> Result<Vec<String>, Error> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut scopes = Vec::new();
+    for (index, scope) in raw.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|s| !s.is_empty()).enumerate()
+    {
+        if !is_valid_oidc_scope(scope) {
+            return Err(Error::Refused(format!("{} item {} is not a valid OIDC scope", env::OIDC_SCOPES, index + 1)));
+        }
+        if matches!(scope, "openid" | "email" | "profile") || scopes.iter().any(|seen| seen == scope) {
+            continue;
+        }
+        scopes.push(scope.to_owned());
+    }
+    Ok(scopes)
+}
+
+/// RFC 6749 §3.3 `scope-token`: printable ASCII excluding space (`0x20`), `"` (`0x22`), and `\` (`0x5C`).
+fn is_valid_oidc_scope(scope: &str) -> bool {
+    !scope.is_empty() && scope.bytes().all(|byte| matches!(byte, 0x21 | 0x23..=0x5B | 0x5D..=0x7E))
 }
 
 /// The cookie key from its base64 text. No refusal shows the text.
@@ -264,7 +362,9 @@ mod tests {
             console_url: Some(url.to_owned()),
             oidc_issuer: Some(issuer.to_owned()),
             oidc_client_id: Some("console".to_owned()),
+            oidc_scopes: None,
             allowed_domains: list(domains),
+            allowed_emails: None,
             allowed_groups: list(groups),
             groups_claim: None,
             session_idle_hours: None,
@@ -273,8 +373,12 @@ mod tests {
     }
 
     fn checked(args: Settings) -> Result<Config, super::Error> {
+        checked_with_admission(args, false)
+    }
+
+    fn checked_with_admission(args: Settings, has_external_admission: bool) -> Result<Config, super::Error> {
         let key = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
-        Config::check(args, Some("secret".to_owned()), Some(key)).map(Option::unwrap)
+        Config::check(args, Some("secret".to_owned()), Some(key), has_external_admission).map(Option::unwrap)
     }
 
     /// The console's settings with this URL and these allowed domains and groups, and both secrets.
@@ -319,11 +423,108 @@ mod tests {
     #[test]
     fn someone_must_be_allowed_to_sign_in() {
         let error = read("https://console.example.com", &[], &[]).unwrap_err().to_string();
-        assert!(error.contains("needs DOWNBEAT_ALLOWED_DOMAINS or DOWNBEAT_ALLOWED_GROUPS"), "{error}");
+        assert!(
+            error.contains("needs DOWNBEAT_ALLOWED_DOMAINS, DOWNBEAT_ALLOWED_EMAILS or DOWNBEAT_ALLOWED_GROUPS"),
+            "{error}"
+        );
         let error = read("https://console.example.com", &[" ", ""], &[]).unwrap_err().to_string();
         assert!(error.contains("needs DOWNBEAT_ALLOWED_DOMAINS"), "empty items allow no one: {error}");
         let config = read("https://console.example.com", &[], &[" ops ", ""]).unwrap();
         assert_eq!(config.sign_in.allowed_groups, ["ops"]);
+
+        // External admission (e.g. DOWNBEAT_ROLE_* with person items) satisfies admission without ALLOWED_*.
+        let args = settings("https://console.example.com", "https://id.example.com", &[], &[]);
+        let external = checked_with_admission(args, true).unwrap();
+        assert!(external.sign_in.allowed_domains.is_empty());
+        assert!(external.sign_in.allowed_emails.is_empty());
+        assert!(external.sign_in.allowed_groups.is_empty());
+        assert!(!external.sign_in.groups_claim_explicit);
+    }
+
+    #[test]
+    fn allowed_emails_parses_validates_and_refuses_overlap() {
+        let with_emails = |domains: &[&str], emails: Option<&str>| {
+            let mut args = settings("https://console.example.com", "https://id.example.com", domains, &[]);
+            args.allowed_emails = emails.map(str::to_owned);
+            checked(args)
+        };
+
+        let config = with_emails(&[], Some(" asha@example.com ,\n ben@other.org \n,")).unwrap();
+        assert_eq!(config.sign_in.allowed_emails, ["asha@example.com", "ben@other.org"]);
+
+        for empty in ["", "   ", ",", ",\n,"] {
+            let error = with_emails(&[], Some(empty)).unwrap_err().to_string();
+            assert!(error.contains("DOWNBEAT_ALLOWED_EMAILS is set but empty"), "{empty:?}: {error}");
+        }
+
+        for bad in ["not-an-email", "a@b@c.com", "@example.com", "asha@", "asha @example.com", "asha\x07@example.com"] {
+            let error = with_emails(&[], Some(&format!("good@example.com, {bad}"))).unwrap_err().to_string();
+            assert!(error.contains("DOWNBEAT_ALLOWED_EMAILS item 2 is not a valid email address"), "{bad:?}: {error}");
+            assert!(!error.contains(bad), "refusal must not echo raw text: {error}");
+        }
+
+        let overlap = with_emails(&["Example.com"], Some("asha@EXAMPLE.com")).unwrap_err().to_string();
+        assert!(
+            overlap.contains("DOWNBEAT_ALLOWED_EMAILS") && overlap.contains("DOWNBEAT_ALLOWED_DOMAINS"),
+            "{overlap}"
+        );
+
+        let orphan = Config::check(
+            Settings { allowed_emails: Some("asha@example.com".to_owned()), ..Settings::default() },
+            None,
+            None,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(orphan.contains("DOWNBEAT_ALLOWED_EMAILS set without DOWNBEAT_CONSOLE_URL"), "{orphan}");
+    }
+
+    #[test]
+    fn oidc_scopes_parses_deduplicates_and_validates() {
+        let with_scopes = |scopes: Option<&str>| {
+            let mut args = settings("https://console.example.com", "https://id.example.com", BY_DOMAIN, &[]);
+            args.oidc_scopes = scopes.map(str::to_owned);
+            checked(args)
+        };
+
+        let config = with_scopes(Some("groups, openid offline_access groups email profile")).unwrap();
+        assert_eq!(config.sign_in.oidc_scopes, ["groups", "offline_access"]);
+
+        let empty = with_scopes(Some(" , \t ")).unwrap();
+        assert!(empty.sign_in.oidc_scopes.is_empty());
+
+        for bad in ["bad\"scope", "bad\\scope", "café", "bad\x07scope"] {
+            let error = with_scopes(Some(&format!("groups {bad}"))).unwrap_err().to_string();
+            assert!(error.contains("DOWNBEAT_OIDC_SCOPES item 2 is not a valid OIDC scope"), "{bad:?}: {error}");
+        }
+
+        let orphan = Config::check(
+            Settings { oidc_scopes: Some("groups".to_owned()), ..Settings::default() },
+            None,
+            None,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(orphan.contains("DOWNBEAT_OIDC_SCOPES set without DOWNBEAT_CONSOLE_URL"), "{orphan}");
+    }
+
+    #[test]
+    fn groups_claim_validates_json_pointer_syntax() {
+        let with_claim = |claim: &str| {
+            let mut args = settings("https://console.example.com", "https://id.example.com", BY_DOMAIN, &[]);
+            args.groups_claim = Some(claim.to_owned());
+            checked(args)
+        };
+
+        let configured = with_claim("/realm_access/roles").unwrap();
+        assert_eq!(configured.sign_in.groups_claim, "/realm_access/roles");
+        assert!(configured.sign_in.groups_claim_explicit);
+        for bad in ["/", "/bad~2escape", "/trailing~"] {
+            let error = with_claim(bad).unwrap_err().to_string();
+            assert!(error.contains("DOWNBEAT_GROUPS_CLAIM"), "{bad:?}: {error}");
+        }
     }
 
     #[test]
@@ -362,5 +563,13 @@ mod tests {
         }
         let error = read_with_issuer(console, "not a url", BY_DOMAIN, &[]).expect_err("not a url").to_string();
         assert!(error.contains("DOWNBEAT_OIDC_ISSUER not a url is not a URL"), "{error}");
+    }
+
+    #[test]
+    fn allowed_emails_rejects_unicode_whitespace() {
+        let mut args = settings("https://console.example.com", "https://id.example.com", &[], &[]);
+        args.allowed_emails = Some("asha\u{00A0}@example.com".to_owned());
+        let error = checked(args).unwrap_err().to_string();
+        assert!(error.contains("DOWNBEAT_ALLOWED_EMAILS item 1 is not a valid email address"), "{error}");
     }
 }

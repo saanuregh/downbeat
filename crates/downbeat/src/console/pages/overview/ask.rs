@@ -15,7 +15,8 @@ use maud::{Html, html};
 use uuid::Uuid;
 
 use super::words::{sentence_middle, start_path, who_waits};
-use super::{OVERVIEW, again};
+use super::{OVERVIEW, again, may};
+use crate::access::Action as AccessAction;
 use crate::console::components::{breakable, csrf_field, day_name, duration, path_segment, sentence, with_query};
 use crate::console::forms::Fields;
 use crate::console::forms::action::{CONFIRM_FIELD, act_or_form, confirmed, refusal, refused};
@@ -83,15 +84,20 @@ impl Asked {
     }
 }
 
+/// What a retry of the task would be of, when one is offered: none is under way, and the reader may start one.
+pub(super) fn retry_offered<'a>(page: &Page, task: &'a NotDone) -> Option<&'a LastTry> {
+    task.retry_of().filter(|_| task.under_way.is_none() && may(page, AccessAction::Retry, task.task))
+}
+
 /// Why the run failed, and what a retry of it would do.
 async fn one(page: &Page, overview: &Overview, task: &NotDone, last: &LastTry) -> Result<Html, PageError> {
-    let actor = page.session().actor();
+    let may_retry = may(page, AccessAction::Retry, task.task);
     let run = runs::run(page.ops(), last.run_id).await.map_err(|error| page.err(error))?;
     let preview = if task.under_way.is_some() {
         // Of another chain perhaps, which the retry itself does not look at.
-        Err(becomes(task))
+        Err(becomes(page, task))
     } else {
-        match runs::retry(page.ops(), &actor, Mode::Preview, last.run_id).await {
+        match runs::retry(page.ops(), page.session().permit(), Mode::Preview, last.run_id).await {
             Ok(Acted::Previewed(preview)) => Ok(preview.effects),
             // A preview changes nothing, so it never does the thing.
             Ok(Acted::Done(_)) => Ok(Vec::new()),
@@ -110,6 +116,16 @@ async fn one(page: &Page, overview: &Overview, task: &NotDone, last: &LastTry) -
         task.days.first().map(ToString::to_string).as_deref(),
     );
     let backfill = with_query(&backfill, "to", task.days.last().map(ToString::to_string).as_deref());
+    let others = html! {
+        @if several_days && !task.one_run_settles && may(page, AccessAction::StartBackfill, task.task) {
+            // The days between are part of it, though the backfill passes over those that are done.
+            a.button href=(backfill) id="ask-backfill" data-test="backfill" { "Backfill " (first) " to " (newest) "…" }
+        }
+        @if last.status == RunStatus::Failed && may(page, AccessAction::MarkSucceeded, task.task) {
+            a.onward href=(format!("/runs/{}/mark-succeeded", last.run_id)) id="ask-mark" data-test="ask-mark" { "Mark succeeded…" }
+        }
+        a.onward href=(format!("/runs/{}", last.run_id)) id="ask-run" data-test="run-link" { "Run " (reasons::short(last.run_id)) }
+    };
     Ok(html! {
         div.ask {
             div.ask-grid {
@@ -124,29 +140,24 @@ async fn one(page: &Page, overview: &Overview, task: &NotDone, last: &LastTry) -
                             ul data-test="effects" { @for effect in effects { li { (will(effect)) } } }
                         }
                         Err(refused) => {
-                            h3 { "It cannot be retried now" }
+                            h3 { @if may_retry { "It cannot be retried now" } @else { "You cannot retry it" } }
                             p data-test="refused" { (refused) }
                         }
                     }
-                    form.actions method="post" action=(format!("/overview/runs/{}/retry", last.run_id)) data-test="retry-form" {
-                        @if preview.is_ok() {
+                    @if preview.is_ok() {
+                        form.actions method="post" action=(format!("/overview/runs/{}/retry", last.run_id)) data-test="retry-form" {
                             (csrf_field(page.session()))
                             button.primary id="retry-confirm" name=(CONFIRM_FIELD) value="yes" data-test="confirm" autofocus {
                                 "Retry" @if several_days { " " (newest) }
                             }
+                            (others)
                         }
-                        @if several_days && !task.one_run_settles {
-                            // The days between are part of it, though the backfill passes over those that are done.
-                            a.button href=(backfill) id="ask-backfill" data-test="backfill" { "Backfill " (first) " to " (newest) "…" }
-                        }
-                        @if last.status == RunStatus::Failed {
-                            a.onward href=(format!("/runs/{}/mark-succeeded", last.run_id)) id="ask-mark" { "Mark succeeded…" }
-                        }
-                        a.onward href=(format!("/runs/{}", last.run_id)) id="ask-run" data-test="run-link" { "Run " (reasons::short(last.run_id)) }
+                    } @else {
+                        div.actions { (others) }
                     }
                 }
             }
-            @if several_days {
+            @if several_days && may_retry {
                 p.also data-test="also" {
                     @if task.one_run_settles {
                         "This also settles " (earlier) ": only the newest day matters for this task."
@@ -200,13 +211,13 @@ fn will(effect: &str) -> String {
 /// The tasks of a row that stands for several: each ticked to be retried, or with a link to start it.
 fn several(page: &Page, overview: &Overview, tasks: &[NotDone]) -> Html {
     let clock = page.clock();
-    let offered = tasks.iter().filter(|task| task.under_way.is_none() && task.retry_of().is_some()).count();
+    let offered = tasks.iter().filter(|task| retry_offered(page, task).is_some()).count();
     let ticked = offered.min(MOST_AT_ONCE);
     let mut nth = 0;
     let members: Vec<Html> = tasks
         .iter()
         .map(|task| {
-            let retry = task.retry_of().filter(|_| task.under_way.is_none());
+            let retry = retry_offered(page, task);
             nth += usize::from(retry.is_some());
             let at = task.failure().map(|(at, _)| at).or_else(|| Some(task.missed.as_ref()?.due_at));
             html! {
@@ -222,9 +233,9 @@ fn several(page: &Page, overview: &Overview, tasks: &[NotDone]) -> Html {
                     }
                     td { a href=(task_path(task.task)) id=(format!("member-{}", path_segment(task.task))) { (breakable(task.task)) } }
                     td.when { @if let Some(at) = at { (clock.short(at, overview.now)) } }
-                    td.refused[retry.is_none() && task.missed.is_none()] { (becomes(task)) }
+                    td.refused[retry.is_none() && task.missed.is_none()] { (becomes(page, task)) }
                     td.act {
-                        @if task.kind == Kind::DidNotStart && task.under_way.is_none() {
+                        @if task.kind == Kind::DidNotStart && task.under_way.is_none() && may(page, AccessAction::Start, task.task) {
                             a.button href=(start_path(task)) id=(format!("start-{}", path_segment(task.task))) data-key="r" data-test="start" { "Start…" }
                         }
                     }
@@ -258,13 +269,16 @@ fn several(page: &Page, overview: &Overview, tasks: &[NotDone]) -> Html {
 }
 
 /// What a retry does to a task of several, or why it is not offered.
-fn becomes(task: &NotDone) -> Html {
+fn becomes(page: &Page, task: &NotDone) -> Html {
     if let Some(run) = &task.under_way {
         let by = run.actor.as_deref().map_or_default(|by| format!(", started by {by}"));
         return html! { "A run is " (run.status.as_str()) " already" (by) "." };
     }
     if task.kind == Kind::PutRight {
         return html! { "It is done." };
+    }
+    if task.retry_of().is_some() && !may(page, AccessAction::Retry, task.task) {
+        return html! { "You cannot retry it." };
     }
     html! {
         @if task.kind == Kind::DidNotStart { "Never started." } @else { "Runs again." }
@@ -274,11 +288,12 @@ fn becomes(task: &NotDone) -> Html {
 
 async fn retry_one(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Overview);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
-    let (title, facts) = retry_of(&page, run, &fields).await?;
+    let (title, facts) = retry_of(&page, permit, run, &fields).await?;
     let action = retry_action(&title, &facts);
-    let retry = move |mode| async move { runs::retry(ops, &actor, mode, run).await };
+    let retry = move |mode| async move { runs::retry(ops, permit, mode, run).await };
     let shown = async |status, refused: Option<String>| match refused {
         Some(says) => again(&page, run.to_string(), status, refusal(Some(&says))).await,
         // Back from the preview of a post that was not confirmed.
@@ -293,6 +308,8 @@ async fn retry_one(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
 /// stop the rest: the overview then says which, and why.
 async fn retry_many(ctx: PageCtx, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Overview);
+    let permit = page.session().permit();
+    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
     let mut seen = HashSet::new();
     let mut asked = Vec::new();
     for raw in fields.all(RUN_FIELD) {
@@ -314,10 +331,9 @@ async fn retry_many(ctx: PageCtx, fields: Fields) -> PageResult {
         };
         return Ok(again(&page, row, StatusCode::BAD_REQUEST, refusal(Some(&says))).await);
     }
-    let actor = page.session().actor();
     let mut not_retried = Vec::new();
     for run in &asked {
-        if let Err(error) = runs::retry(page.ops(), &actor, Mode::Apply, *run).await {
+        if let Err(error) = runs::retry(page.ops(), permit, Mode::Apply, *run).await {
             not_retried.push((*run, refused(&error)));
         }
     }

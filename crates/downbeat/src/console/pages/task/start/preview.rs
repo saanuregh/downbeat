@@ -7,6 +7,7 @@ use maud::{Html, html};
 
 use super::super::backfill::{FROM, TO};
 use super::super::{step, task_path};
+use crate::access::Action as AccessAction;
 use crate::chain_plan::start::StartRow;
 use crate::chain_plan::{Because, DependsOn, Verdict};
 use crate::console::Page;
@@ -36,7 +37,9 @@ impl Preview<'_> {
         let facts = [format!("for {}", plan.for_date)].into_iter().chain(dry_run).chain(action.facts.iter().cloned());
         let held_up: Vec<HeldUp> =
             plan.rows.iter().filter_map(|row| reasons::held_up(row, plan.for_date, zone)).collect();
-        let offers_backfill = plan.can_backfill && self.has_input;
+        let offers_backfill = plan.can_backfill
+            && self.has_input
+            && page.session().permit().may_on_task(page.ops().registry(), AccessAction::StartBackfill, task);
         let notes: Vec<&String> = plan.notes.iter().chain(&plan.not_ready).collect();
         let body = html! {
             (Header::new(action.title).facts(facts))

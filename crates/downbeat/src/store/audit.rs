@@ -11,8 +11,33 @@ use uuid::Uuid;
 
 use crate::events::Event;
 
-/// Records what someone did.
+/// Records what someone did, deriving the audit action from `permission`.
 pub(crate) async fn record(
+    connection: &mut PgConnection,
+    permission: &crate::operations::Permission,
+    task: Option<&str>,
+    run_id: Option<Uuid>,
+    schedule: Option<&str>,
+    detail: Value,
+) -> sqlx::Result<()> {
+    insert(connection, permission.audit_name(), AuditAction::from(permission.action()), task, run_id, schedule, detail)
+        .await
+}
+
+/// Records that an authorized start joined an already-queued run (`AuditAction::StartJoined`).
+pub(crate) async fn record_start_joined(
+    connection: &mut PgConnection,
+    permission: &crate::operations::Permission,
+    task: Option<&str>,
+    run_id: Option<Uuid>,
+    schedule: Option<&str>,
+    detail: Value,
+) -> sqlx::Result<()> {
+    debug_assert_eq!(permission.action(), crate::access::Action::Start);
+    insert(connection, permission.audit_name(), AuditAction::StartJoined, task, run_id, schedule, detail).await
+}
+
+async fn insert(
     connection: &mut PgConnection,
     actor: &str,
     action: AuditAction,
@@ -36,8 +61,7 @@ pub(crate) async fn record(
 /// Records the same action for every schedule in `schedules` in one statement.
 pub(crate) async fn record_many_schedules(
     connection: &mut PgConnection,
-    actor: &str,
-    action: AuditAction,
+    permission: &crate::operations::Permission,
     schedules: &[&str],
     detail: Value,
 ) -> sqlx::Result<()> {
@@ -48,8 +72,8 @@ pub(crate) async fn record_many_schedules(
         "INSERT INTO downbeat.audit (actor, action, schedule, detail)
          SELECT $1, $2, schedule, $4 FROM unnest($3::text[]) AS schedule",
     )
-    .bind(actor)
-    .bind(action)
+    .bind(permission.audit_name())
+    .bind(AuditAction::from(permission.action()))
     .bind(schedules)
     .bind(detail)
     .execute(connection)

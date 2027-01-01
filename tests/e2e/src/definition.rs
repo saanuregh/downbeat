@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use downbeat::access::{Access, AccessArea, Action, Actions, Who};
 use downbeat::{Definition, Migrations, OkAfterStop, Schedule, Settings};
 
 use super::*;
@@ -86,6 +87,72 @@ pub const OK_AFTER_STOP_STOPPED: &str = "E2E_OK_AFTER_STOP_STOPPED";
 /// When set, each build of the state leaves a file in this directory: `built-<process id>-<count>`,
 /// the count being how many times this process has built it.
 pub const STATE_BUILDS_DIR: &str = "E2E_STATE_BUILDS_DIR";
+
+/// Opt-in Tier 2 access control fixture mode for e2e tests (`"custom"` or `"areas_only"`).
+/// When unset, the test product's definition is unchanged.
+pub const ACCESS_MODE: &str = "E2E_ACCESS_MODE";
+
+/// Optional file path checked by the Tier 2 e2e access hook: `"err"` returns `Err("hook error")`,
+/// `"panic"` panics with `"hook panic"`.
+pub const ACCESS_FAIL_FILE: &str = "E2E_ACCESS_FAIL_FILE";
+
+/// Access area attached to the `basics` pipeline in Tier 2 e2e tests.
+pub const BASICS_AREA: AccessArea = AccessArea::named("basics");
+/// Access area attached to the `dated_rules` pipeline in Tier 2 e2e tests.
+pub const DATED_AREA: AccessArea = AccessArea::named("dated");
+/// Access area attached to upstream tasks (`dated`, `waits_for_awaited`) in Tier 2 e2e tests.
+pub const UPSTREAM_AREA: AccessArea = AccessArea::named("upstream");
+/// Access area attached to downstream tasks (`notes_dated`, `awaited_by_a_waiter`) in Tier 2 e2e tests.
+pub const DOWNSTREAM_AREA: AccessArea = AccessArea::named("downstream");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccessMode {
+    None,
+    AreasOnly,
+    Custom,
+}
+
+impl AccessMode {
+    fn current() -> AccessMode {
+        match std::env::var(ACCESS_MODE).ok().as_deref() {
+            None => AccessMode::None,
+            Some("areas_only") => AccessMode::AreasOnly,
+            Some("custom") => AccessMode::Custom,
+            Some(other) => panic!("{ACCESS_MODE}={other} is not a recognized access mode"),
+        }
+    }
+}
+
+fn evaluate_custom_access(who: Who, fail_file: Option<&std::path::Path>) -> Result<Access, String> {
+    if let Some(path) = fail_file
+        && let Ok(text) = std::fs::read_to_string(path)
+    {
+        match text.trim() {
+            "err" => return Err("hook error".to_owned()),
+            "panic" => panic!("hook panic"),
+            _ => {}
+        }
+    }
+    match who {
+        Who::Key { name, .. } => Ok(match name.as_str() {
+            "writer" => Access::none().allow_in(BASICS_AREA, Action::Start),
+            "scoped" => Access::viewer()
+                .allow_in(BASICS_AREA, Actions::ALL.without(Action::MarkSucceeded))
+                .allow_in(UPSTREAM_AREA, Actions::ALL),
+            "ops" => Access::operator(),
+            _ => Access::none(),
+        }),
+        Who::Person { email, .. } => Ok(match email.as_str() {
+            "writeonly@example.com" => Access::none().allow_in(BASICS_AREA, Action::Start),
+            "scoped@example.com" => Access::viewer()
+                .allow_in(BASICS_AREA, Actions::ALL.without(Action::MarkSucceeded))
+                .allow_in(UPSTREAM_AREA, Actions::ALL),
+            "op@example.com" => Access::operator(),
+            _ => Access::none(),
+        }),
+        _ => Ok(Access::none()),
+    }
+}
 
 /// When set, building the state fails with this text.
 pub const STATE_FAILS: &str = "E2E_STATE_FAILS";
@@ -217,23 +284,42 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
             },
         }
     });
-    definition = definition.pipeline("basics", basics);
+    let access_mode = AccessMode::current();
+    let custom_access = access_mode == AccessMode::Custom;
+    definition = definition.pipeline("basics", move |pipeline| {
+        if access_mode != AccessMode::None {
+            pipeline.access_area(BASICS_AREA);
+        }
+        basics(pipeline);
+    });
     definition = definition.pipeline("failures", failures);
-    definition = definition.pipeline("clock", move |pipeline| clock(pipeline, schedules));
+    definition = definition.pipeline("clock", move |pipeline| clock(pipeline, schedules, custom_access));
     definition = definition.pipeline("links", links);
     definition = definition
         .pipeline("scheduling_rules", move |pipeline| scheduling_tasks::scheduling_rules_tasks(pipeline, schedules));
-    definition = definition
-        .pipeline("condition_rules", move |pipeline| condition_tasks::condition_rules_tasks(pipeline, schedules));
+    definition = definition.pipeline("condition_rules", move |pipeline| {
+        condition_tasks::condition_rules_tasks(pipeline, schedules, custom_access);
+    });
     definition =
         definition.pipeline("runtime_rules", move |pipeline| runtime_tasks::runtime_rules_tasks(pipeline, schedules));
     definition =
         definition.pipeline("chain_rules", move |pipeline| chain_tasks::chain_rules_tasks(pipeline, schedules));
-    definition =
-        definition.pipeline("dated_rules", move |pipeline| dated_tasks::dated_rules_tasks(pipeline, schedules));
+    definition = definition.pipeline("dated_rules", move |pipeline| {
+        if custom_access {
+            pipeline.access_area(DATED_AREA);
+        }
+        dated_tasks::dated_rules_tasks(pipeline, schedules);
+    });
     definition = definition.pipeline("process_rules", process_tasks::process_rules_tasks);
     definition = definition.pipeline("program_steps", program_steps::program_steps_tasks);
     definition = definition.pipeline("measured", move |pipeline| measured::measured_tasks(pipeline, schedules));
+    if custom_access {
+        let fail_file = std::env::var_os(ACCESS_FAIL_FILE).map(std::path::PathBuf::from);
+        definition = definition.access_for(move |who| {
+            let fail_file = fail_file.clone();
+            async move { evaluate_custom_access(who, fail_file.as_deref()) }
+        });
+    }
     if std::env::var_os(DEFINITION_ENV).is_some() {
         definition = definition.pass_env(["E2E_SHARED"]);
         definition = definition.pass_secret_env(["E2E_DEFINITION_SECRET"]);

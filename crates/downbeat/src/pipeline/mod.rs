@@ -8,10 +8,12 @@ mod fact;
 mod link;
 
 use std::any::TypeId;
+use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::access::AccessArea;
 use crate::schedule::{DateRule, Schedule, ScheduleSpec, TimeFunction};
 use crate::state::LazyState;
 use crate::task::{Backoff, Failure, FailureSet, OneAtATimePerField, Queue, RunsWith, Task, TaskSpec, Turn};
@@ -28,6 +30,7 @@ pub use link::{LinkSpec, one_parent, one_parent_ignored};
 /// takes `&S` or no state.
 pub struct Pipeline<S = ()> {
     pub(crate) name: String,
+    pub(crate) areas: BTreeSet<AccessArea>,
     pub(crate) entries: Vec<EntrySpec>,
     state: Arc<LazyState<S>>,
 }
@@ -51,6 +54,8 @@ pub(crate) struct EntrySpec {
     pub(crate) needs: Vec<FactSpec>,
     /// What it waits for (`.waits_for`), in the order written.
     pub(crate) waits: Vec<FactSpec>,
+    /// Access areas attached directly to this task entry (`.access_area(…)`).
+    pub(crate) areas: BTreeSet<AccessArea>,
     /// Each settings setter called, as `.timeout`, and each called a second time.
     pub(crate) given: Vec<&'static str>,
     pub(crate) given_twice: Vec<&'static str>,
@@ -69,7 +74,13 @@ impl EntrySpec {
 
 impl<S> Pipeline<S> {
     pub(crate) fn new(name: &str, state: &Arc<LazyState<S>>) -> Self {
-        Pipeline { name: name.to_owned(), entries: Vec::new(), state: Arc::clone(state) }
+        Pipeline { name: name.to_owned(), areas: BTreeSet::new(), entries: Vec::new(), state: Arc::clone(state) }
+    }
+
+    /// Attach `area` to every task in this pipeline. May be called more than once and anywhere
+    /// inside the pipeline function; each call adds an area.
+    pub fn access_area(&mut self, area: AccessArea) {
+        self.areas.insert(area);
     }
 
     /// Name a task in this pipeline, then say what starts it and on what conditions. The task takes
@@ -86,6 +97,7 @@ impl<S> Pipeline<S> {
             links: Vec::new(),
             needs: Vec::new(),
             waits: Vec::new(),
+            areas: BTreeSet::new(),
             given: Vec::new(),
             given_twice: Vec::new(),
         });
@@ -152,6 +164,13 @@ impl<J: Task, P> Entry<'_, J, P> {
     /// are skipped (`need_not_met`), and the date is not done.
     pub fn waits_for(self, fact: TaskFact) -> Self {
         self.entry.waits.push(fact.spec);
+        self
+    }
+
+    /// Attach `area` to this task in addition to any areas on its pipeline. May be called more
+    /// than once; each call adds an area.
+    pub fn access_area(self, area: AccessArea) -> Self {
+        self.entry.areas.insert(area);
         self
     }
 }
@@ -390,5 +409,53 @@ impl<J: Task, P> Entry<'_, J, P> {
         self.entry.note(".latest_date_only");
         self.entry.task.latest_date_only = true;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use crate::access::AccessArea;
+    use crate::definition::Definition;
+    use crate::registry::Registry;
+
+    stub_tasks! {
+        before_area: () => (),
+        after_area: () => (),
+        unscoped: () => (),
+    }
+
+    const PAYMENTS: AccessArea = AccessArea::named("payments");
+    const FINANCE: AccessArea = AccessArea::named("finance");
+    const INVOICING: AccessArea = AccessArea::named("invoicing");
+
+    #[test]
+    fn pipeline_access_area_is_order_independent_and_unions_with_entry_areas() {
+        let definition = Definition::new("UTC")
+            .pipeline("billing", |pipeline| {
+                pipeline.task(before_area).access_area(INVOICING).access_area(INVOICING);
+                // Declared after `before_area`: must still apply to it and to `after_area`.
+                pipeline.access_area(PAYMENTS);
+                pipeline.access_area(FINANCE);
+                pipeline.task(after_area);
+            })
+            .pipeline("plain", |pipeline| {
+                pipeline.task(unscoped);
+            });
+
+        let registry = Registry::build(definition).expect("valid definition");
+        assert!(registry.has_access_areas());
+        assert_eq!(registry.access_areas(), BTreeSet::from([FINANCE, INVOICING, PAYMENTS]));
+        assert!(registry.has_area(PAYMENTS));
+        assert!(registry.has_area(FINANCE));
+        assert!(registry.has_area(INVOICING));
+        assert!(!registry.has_area(AccessArea::named("other")));
+
+        assert_eq!(registry.pipeline_areas.get("billing"), Some(&BTreeSet::from([FINANCE, PAYMENTS])));
+        assert_eq!(registry.pipeline_areas.get("plain"), Some(&BTreeSet::new()));
+        assert_eq!(registry.task("before_area").unwrap().areas, BTreeSet::from([FINANCE, INVOICING, PAYMENTS]));
+        assert_eq!(registry.task("after_area").unwrap().areas, BTreeSet::from([FINANCE, PAYMENTS]));
+        assert_eq!(registry.task("unscoped").unwrap().areas, BTreeSet::new());
     }
 }

@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
+use crate::access::{Access, AccessResult, Who};
 use crate::events::EventDelivery;
 use crate::pipeline::Pipeline;
 use crate::state::LazyState;
 use crate::task::ProgramEnv;
 
+pub(crate) type AccessHook = Arc<dyn Fn(Who) -> BoxFuture<'static, Result<Access, String>> + Send + Sync>;
 pub(crate) type OnEvent = Arc<dyn Fn(EventDelivery) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 pub(crate) type PipelineFn<S> = Arc<dyn Fn(&mut Pipeline<S>) + Send + Sync>;
 
@@ -30,6 +32,8 @@ pub struct Definition<S = ()> {
     pub(crate) zone: String,
     pub(crate) state: Arc<LazyState<S>>,
     pub(crate) pipelines: Vec<(String, PipelineFn<S>)>,
+    pub(crate) access_for: Option<AccessHook>,
+    pub(crate) access_for_twice: bool,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -72,6 +76,8 @@ impl<S: Send + Sync + 'static> Definition<S> {
             zone: zone.to_owned(),
             state: Arc::new(build.into_lazy_state()),
             pipelines: Vec::new(),
+            access_for: None,
+            access_for_twice: false,
             on_event: None,
             log_link: None,
             program_env: ProgramEnv::default(),
@@ -102,6 +108,35 @@ impl<S> Definition<S> {
     #[must_use]
     pub fn pipeline(mut self, name: &str, pipeline: impl Fn(&mut Pipeline<S>) + Send + Sync + 'static) -> Self {
         self.pipelines.push((name.to_owned(), Arc::new(pipeline)));
+        self
+    }
+
+    /// Decides what access each caller holds for console requests and RPC calls.
+    ///
+    /// Called on every request with the authenticated [`Who`] (never with `&S`, because the server
+    /// never builds worker task state). Each call runs under a 5-second timeout and a panic guard;
+    /// errors, timeouts and panics fail closed (`503` in the console without clearing the session
+    /// cookie, and `ErrorCode::Internal` over RPC).
+    ///
+    /// downbeat does not cache the returned [`Access`]. If the callback queries a database or
+    /// external service, cache or handle fallbacks inside the callback, and initialize any
+    /// database pool lazily on first call rather than when building the [`Definition`], because
+    /// `check` runs without a Tokio runtime.
+    #[must_use]
+    pub fn access_for<F, Fut>(mut self, decide: F) -> Self
+    where
+        F: Fn(Who) -> Fut + Send + Sync + 'static,
+        Fut: Future + Send + 'static,
+        Fut::Output: AccessResult,
+    {
+        if self.access_for.is_some() {
+            self.access_for_twice = true;
+        }
+        let decide = Arc::new(decide);
+        self.access_for = Some(Arc::new(move |who| {
+            let decide = Arc::clone(&decide);
+            Box::pin(async move { decide(who).await.into_access_result() })
+        }));
         self
     }
 

@@ -273,7 +273,9 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
         (data_table("entries", found.items.len(), empty, html! {
             tr { th { "Time" } th { "Schedule" } th { "Task" } th { "What happened" } th {} }
             @for entry in &found.items {
-                (entry_row(entry, clock, date, now, |run| {
+                @let can_retry =
+                    page.session().permit().may_on_task(page.ops().registry(), crate::access::Action::Retry, &entry.task);
+                (entry_row(entry, clock, date, now, can_retry, |run| {
                     retry::listed_button(page, view, date, schedule, cursor.as_deref(), run)
                 }))
             }
@@ -290,9 +292,10 @@ fn entry_row(
     clock: Clock<'_>,
     date: Date,
     now: Timestamp,
+    can_retry: bool,
     retry: impl Fn(Uuid) -> Html,
 ) -> Html {
-    let not_done = entry.run.as_ref().filter(|run| retry::is_offered(run));
+    let not_done = entry.run.as_ref().filter(|run| can_retry && retry::is_offered(run));
     html! {
         tr data-test="entry" {
             td.nowrap { (clock.short_on(entry.at, date)) }

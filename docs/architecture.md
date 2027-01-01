@@ -60,5 +60,5 @@ flowchart LR
 | Backfills | `backfill/` (`mod.rs` when a date is done, `plan.rs` the preview over all dates, `choices.rs`), `server/backfill.rs` |
 | Server loops & reaper | `server/`, `reaper.rs`, `periodic.rs` |
 | Database & migrations | `store/` (`migrate.rs`, `claim.rs`, `ending.rs`, `cancel.rs`, `runs.rs`, `history.rs`), `migrations/` |
-| API, console & shared ops | `operations/`, `rpc/`, `console/`, `starting.rs`, `views.rs` |
+| API, console & shared ops | `access/`, `operations/`, `rpc/`, `console/`, `starting.rs`, `views.rs` |
 | Testing kit | `testing/` |

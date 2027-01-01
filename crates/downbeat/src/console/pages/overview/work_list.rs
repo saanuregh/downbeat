@@ -9,9 +9,10 @@ mod together;
 use jiff::Timestamp;
 use maud::{Html, Output, ToHtml, html};
 
-use super::SHOW_ALL;
 use super::ask::Asked;
 use super::words::{Words, days_said, start_path, what_settles};
+use super::{SHOW_ALL, may};
+use crate::access::Action as AccessAction;
 use crate::console::Page;
 use crate::console::components::{breakable, duration, path_segment};
 use crate::console::pages::charts;
@@ -291,11 +292,16 @@ impl WorkList<'_> {
             return close(&id);
         }
         if let Some(last) = task.retry_of() {
-            let label = format!("Retry {}…", task.task);
-            return html! { a.button href=(Asked::address(last.run_id)) id=(id) data-key="r" data-test="retry" aria-label=(label) { "Retry…" } };
+            // Who may not retry it still reads there why it went wrong.
+            let (says, test, label) = if may(self.page, AccessAction::Retry, task.task) {
+                ("Retry…", "retry", format!("Retry {}…", task.task))
+            } else {
+                ("Details…", "details", format!("Details of {}…", task.task))
+            };
+            return html! { a.button href=(Asked::address(last.run_id)) id=(id) data-key="r" data-test=(test) aria-label=(label) { (says) } };
         }
         match task.kind {
-            Kind::DidNotStart | Kind::CannotStart | Kind::Overdue => {
+            Kind::DidNotStart | Kind::CannotStart | Kind::Overdue if may(self.page, AccessAction::Start, task.task) => {
                 let label = format!("Start {}…", task.task);
                 html! { a.button href=(start_path(task)) id=(id) data-key="r" data-test="start" aria-label=(label) { "Start…" } }
             }

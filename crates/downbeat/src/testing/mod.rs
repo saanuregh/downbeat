@@ -33,11 +33,12 @@ pub use simulator::{
 };
 pub use test_run::{TestRun, TestState};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use jiff::civil::Date;
 
+use crate::access::{Access, AccessArea, Action};
 use crate::definition::Definition;
 use crate::registry::Registry;
 
@@ -75,6 +76,8 @@ pub struct Checked {
     pub tasks: Vec<CheckedTask>,
     /// Direct followers per task name, sorted by name.
     children: BTreeMap<&'static str, Vec<&'static str>>,
+    /// Every access area attached to at least one task in the definition.
+    areas: BTreeSet<AccessArea>,
 }
 
 impl Checked {
@@ -87,10 +90,28 @@ impl Checked {
                 schedules: task.schedules.clone(),
                 time_to_stop: task.spec.limits.time_to_stop.unwrap_or(registry.settings.time_to_stop),
                 limits: task.spec.limits.clone(),
+                areas: task.areas.iter().copied().collect(),
             })
             .collect();
         let children = registry.children.iter().map(|(&task, kids)| (task, kids.clone())).collect();
-        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children }
+        let areas = registry.access_areas();
+        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children, areas }
+    }
+
+    /// Every access area attached to at least one task in the definition.
+    #[must_use]
+    pub fn areas(&self) -> &BTreeSet<AccessArea> {
+        &self.areas
+    }
+
+    /// Whether `access` permits `action` on `task` under this definition's access areas.
+    ///
+    /// # Panics
+    ///
+    /// When no pipeline names `task`, listing the tasks that exist.
+    #[must_use]
+    pub fn allows(&self, access: &Access, action: Action, task: impl TaskRef) -> bool {
+        access.allows_in_areas(action, self.task(task).areas.iter().copied())
     }
 
     /// One task, by handle or name.
@@ -156,6 +177,8 @@ pub struct CheckedTask {
     pub time_to_stop: Duration,
     /// Its other settings, each the value in force.
     pub limits: Limits,
+    /// Access areas attached to this task, sorted.
+    pub areas: Vec<AccessArea>,
 }
 
 /// What `check` reports for a definition, with its year-ahead pass from today: every schedule's

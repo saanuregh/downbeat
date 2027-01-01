@@ -22,6 +22,7 @@ use self::ask::Asked;
 use self::work_list::WorkList;
 use super::count;
 use super::pause::{pause_says, paused_badge};
+use crate::access::Action as AccessAction;
 use crate::console::components::{failure, live};
 use crate::console::page_header::Header;
 use crate::console::pages::charts;
@@ -157,6 +158,11 @@ fn header(page: &Page, overview: &Overview) -> Header {
     } else {
         html! { span data-test="next-due" { "nothing due in the next 12 hours" } }
     })
+}
+
+/// Whether the reader may do this to the task: what they may not do is not offered.
+fn may(page: &Page, action: AccessAction, task: &str) -> bool {
+    page.session().permit().may_on_task(page.ops().registry(), action, task)
 }
 
 /// The rules behind the page, for who asks why a task is on it or not.

@@ -20,8 +20,8 @@ product's environment, not for tenants who distrust each other.
 | Party | Trusted to |
 | --- | --- |
 | Code in the product (tasks and the programs they run, callbacks, schedule, `dates` and `accepts` rules, links' `.when` and `map`) | Do anything; it is reviewed and deployed like any code. |
-| A service with an API key | Call every API method. There are no scopes: a key is trust in that service. |
-| A person who signs in to the console | Do everything the console offers. There are no roles: the allowed domains and groups decide who gets in. |
+| A service with an API key | Call every API method by default, or only what `DOWNBEAT_ROLE_*` or `Definition::access_for` grants it. |
+| A person who signs in to the console | Do everything the console offers by default, or only what `DOWNBEAT_ROLE_*` or `Definition::access_for` grants them. The allowed emails, domains and groups, or the active role authority, decide who gets in. |
 | The identity provider | Say who a person is, that their email is verified, and which groups they belong to. |
 | Anyone else, including others on the private network | Nothing. |
 
@@ -46,14 +46,29 @@ What downbeat protects against:
   retry, mark as succeeded), pauses, dated overrides and backfills, each previewed first and
   audited.
 - **Console sign-in.** OpenID Connect with the authorization-code flow, PKCE, `state` and `nonce`.
-  Identity tokens must be signed with RS256; the server refuses to start when the provider does
-  not list it. The email must be verified by the
-  provider, and its domain or one of the person's groups allowed. Calls to the provider follow no
-  redirects and fail after 30 seconds.
+  Identity tokens must be signed with `RS256`, `ES256`, or `EdDSA`; the server refuses to start when
+  the provider lists none of them. The email must be verified by the provider, pass any configured
+  allowlists (`DOWNBEAT_ALLOWED_DOMAINS`, `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_ALLOWED_GROUPS`), and
+  resolve to at least view access under the active authority before a cookie is issued. Calls to the
+  provider follow no redirects and fail after 30 seconds.
 - **Console sessions.** The session is an encrypted, authenticated `HttpOnly; Secure;
-  SameSite=Lax` cookie with the `__Host-` prefix, limited by idle and absolute lifetimes; the
-  console keeps no session store. Every change needs the session's CSRF token, and every page
-  sends a strict Content Security Policy and refuses framing.
+  SameSite=Lax` cookie with the `__Host-` prefix, limited by idle and absolute lifetimes and capped
+  at 3,800 bytes encoded; the console keeps no session store. Every request re-checks configured
+  email and domain allowlists, and—when an access authority is active—configured group allowlists
+  and the active authority itself: a revoked session clears its cookie and redirects to sign-in,
+  while a transient `Definition::access_for` error answers `503` without clearing the cookie.
+  Because session cookies hold the group snapshot captured at sign-in, rotate `DOWNBEAT_COOKIE_KEY`
+  when changing the access authority, `DOWNBEAT_GROUPS_CLAIM`, or `DOWNBEAT_ALLOWED_GROUPS`. Every
+  change needs the session's CSRF token, and every page sends a strict Content Security Policy and
+  refuses framing.
+- **Access control.** Optional built-in viewer/operator roles (`DOWNBEAT_ROLE_VIEWER`,
+  `DOWNBEAT_ROLE_OPERATOR`) or a custom `Definition::access_for` hook with typed `AccessArea`
+  boundaries, mutually exclusive at startup. Viewing is global; mutating operations check permission
+  before input validation or idempotency replay and require a proof token to write an audit row.
+  Callers without view access receive `forbidden` on unknown targets (no existence oracle and no
+  area names in refusal messages) and cannot sign in to the console (`403` with no cookie).
+  `Definition::access_for` runs with a 5-second timeout and panic guard and fails closed (`503` on
+  the console, `internal` on RPC); any caching or fallback belongs to the product.
 - **Secrets in settings.** Settings come from `DOWNBEAT_` environment variables, never from flags or files.
   The console's client secret and cookie key are read only from the environment and never shown,
   and the child process that runs a task function does not get them. This stops
@@ -82,7 +97,7 @@ What downbeat does not protect against, and leaves to you:
   the console over HTTPS. The Rust client refuses plain HTTP except to this machine.
 - Key management: keeping each service's API key, the console's client secret and its cookie key
   in a secret store, and rotating API keys by overlap. Changing the cookie key ends every session.
-- Who may sign in: the allowed domains and groups, and the identity provider's own security.
+- Who may sign in: the allowed emails, domains and groups, and the identity provider's own security.
 - Secrets in data: never put secrets in inputs, outputs, progress, checkpoints or error messages.
   Only the values of secret variables passed to a program are hidden from its output.
 - Database roles: the engine needs its own schema only, and `CREATE` on the database to make it the

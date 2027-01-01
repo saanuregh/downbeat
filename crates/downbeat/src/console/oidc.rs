@@ -196,17 +196,38 @@ fn algorithm_name(algorithm: &CoreJwsSigningAlgorithm) -> String {
 }
 
 /// The groups claim, read from the identity token's payload once its signature has been checked:
-/// an array of strings, or one string, such as Google's Workspace domain claim `hd`.
+/// an array of strings, or one string, such as Google's Workspace domain claim `hd`. A claim
+/// starting with `/` is resolved as an RFC 6901 JSON Pointer (for nested claims such as
+/// `/realm_access/roles`); any other name is looked up as an exact top-level claim key.
 pub(super) fn groups_of(id_token: &str, claim: &str) -> Vec<String> {
     let payload = id_token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
     let claims: serde_json::Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    match claims.get(claim) {
+    let value = if claim.starts_with('/') { claims.pointer(claim) } else { claims.get(claim) };
+    match value {
         Some(serde_json::Value::String(group)) => vec![group.clone()],
         Some(serde_json::Value::Array(groups)) => {
             groups.iter().filter_map(|group| group.as_str().map(str::to_owned)).collect()
         }
         _ => Vec::new(),
     }
+}
+
+/// Checks `claim` when it uses RFC 6901 JSON Pointer syntax (leading `/`). Refuses bare `"/"`
+/// and any `~` not followed by `0` or `1`.
+pub(super) fn validate_groups_claim(claim: &str) -> Result<(), String> {
+    if !claim.starts_with('/') {
+        return Ok(());
+    }
+    if claim == "/" {
+        return Err("must name a claim path after '/' (for example `/realm_access/roles`)".to_owned());
+    }
+    let mut chars = claim.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '~' && !matches!(chars.next(), Some('0' | '1')) {
+            return Err("contains an invalid JSON Pointer escape; use `~0` for `~` and `~1` for `/`".to_owned());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -240,5 +261,33 @@ mod tests {
         assert!(groups_of(&workspace, "groups").is_empty(), "a missing claim is no groups");
         assert!(groups_of(&token(serde_json::json!({"hd": 1})), "hd").is_empty(), "nor is another type");
         assert!(groups_of("not a token", "groups").is_empty());
+    }
+
+    #[test]
+    fn groups_claim_supports_json_pointer_and_exact_top_level_keys() {
+        let token =
+            |claims: serde_json::Value| format!("header.{}.signature", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let nested = token(serde_json::json!({
+            "realm_access": { "roles": ["operators", "viewers"] },
+            "resource_access": { "my.app": { "roles": ["admins"] } },
+            "a/b": { "c~d": ["escaped"] },
+            "https://example.com/roles": ["auth0-ops"],
+            "org.roles": "dotted-top-level",
+        }));
+        assert_eq!(groups_of(&nested, "/realm_access/roles"), ["operators", "viewers"]);
+        assert_eq!(groups_of(&nested, "/resource_access/my.app/roles"), ["admins"]);
+        assert_eq!(groups_of(&nested, "/a~1b/c~0d"), ["escaped"]);
+        assert_eq!(groups_of(&nested, "https://example.com/roles"), ["auth0-ops"]);
+        assert_eq!(groups_of(&nested, "org.roles"), ["dotted-top-level"]);
+    }
+
+    #[test]
+    fn validate_groups_claim_refuses_invalid_json_pointers() {
+        for valid in ["groups", "hd", "https://example.com/roles", "/realm_access/roles", "/a~1b/c~0d"] {
+            assert!(validate_groups_claim(valid).is_ok(), "{valid:?} should be valid");
+        }
+        for invalid in ["/", "/a~2b", "/a~"] {
+            assert!(validate_groups_claim(invalid).is_err(), "{invalid:?} should be refused");
+        }
     }
 }

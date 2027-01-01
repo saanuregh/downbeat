@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use maud::html;
 
-use super::super::ask::Asked;
+use super::super::ask::{Asked, retry_offered};
 use super::{Line, WorkList, close, days_said, named};
 use crate::console::components::path_segment;
 use crate::console::pages::why_ended;
@@ -51,14 +51,15 @@ impl WorkList<'_> {
         days.sort_unstable();
         days.dedup();
         let address = Asked::address_of(tasks);
+        let offered = tasks.iter().filter(|task| retry_offered(self.page, task).is_some()).count();
         let first = names.first().copied().map_or_default(path_segment);
         let (id, name_id) = (format!("act-{first}"), format!("work-group-{first}"));
         let act = if is_open {
             close(&id)
-        } else if did_not_start {
+        } else if did_not_start || (progress.left > 0 && offered == 0) {
             html! { a.button href=[&address] id=(id) data-key="r" data-test="show-members" { "Show all " (tasks.len()) } }
         } else if progress.left > 0 {
-            html! { a.button href=[&address] id=(id) data-key="r" data-test="retry-all" { @if progress.is_under_way() { "Retry " (progress.left) " more…" } @else { "Retry all…" } } }
+            html! { a.button href=[&address] id=(id) data-key="r" data-test="retry-all" { @if progress.is_under_way() { "Retry " (offered) " more…" } @else if offered < tasks.len() { "Retry " (offered) "…" } @else { "Retry all…" } } }
         } else {
             let tone = if progress.under_way() > 0 { "run" } else { "ok" };
             html! { span class=(format!("badge {tone}")) { (progress.done) " of " (tasks.len()) " done" } }

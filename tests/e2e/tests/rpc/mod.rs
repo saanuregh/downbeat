@@ -1,5 +1,6 @@
 //! The JSON-RPC API: calls, actions, previews, refusals, limits and the audit.
 
+mod access_hook;
 mod actions;
 mod audit;
 mod calls;
@@ -11,3 +12,4 @@ mod lists;
 mod previews;
 mod refusals;
 mod requests;
+mod roles;

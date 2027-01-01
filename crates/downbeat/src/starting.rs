@@ -1,7 +1,7 @@
 //! Starting a task on request: from a person or program through the API, or from code in the
 //! product. One path, so every request follows the same rules.
 
-use crate::rpc::types::{AuditAction, StartRequest, StartedBy};
+use crate::rpc::types::{StartRequest, StartedBy};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::Value;
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::Error;
-use crate::operations;
+use crate::operations::{self, Permission};
 use crate::reasons;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::{CompiledSchedule, ScheduledRun};
@@ -98,8 +98,7 @@ pub(crate) struct CheckedStart {
     pub(crate) input_hash: String,
     pub(crate) turn_value: Option<String>,
     pub(crate) options: StartRequest,
-    pub(crate) started_by: StartedBy,
-    pub(crate) actor: Option<String>,
+    pub(crate) permission: Permission,
     /// A key that makes repeating the request return the run it first produced.
     pub(crate) idempotency: Option<StartKey>,
     /// The schedule that supplied the input, for a schedule run now.
@@ -303,22 +302,30 @@ async fn create_started(
         hash: request.input_hash.clone(),
         turn_value: request.turn_value.clone(),
     };
+    let started_by = request.permission.started_by();
     let run = NewRun {
-        actor: request.actor.clone(),
+        actor: Some(request.permission.audit_name().to_owned()),
         schedule: request.schedule.clone(),
-        ..NewRun::of_work(task, work, request.started_by, None, for_date).with_options(options, &task.spec.limits)
+        ..NewRun::of_work(task, work, started_by, None, for_date).with_options(options, &task.spec.limits)
     };
     let created = runs::create(&mut transaction, &run).await?;
     if let Some(keyed) = &keyed {
         idempotency::produced(&mut transaction, keyed, created.run_id()).await?;
     }
-    if matches!(request.started_by, StartedBy::Person | StartedBy::Client) {
-        let action =
-            if matches!(created, Created::Joined { .. }) { AuditAction::StartJoined } else { AuditAction::Start };
+    if matches!(created, Created::Joined { .. }) {
+        crate::store::audit::record_start_joined(
+            &mut transaction,
+            &request.permission,
+            Some(&request.task),
+            Some(created.run_id()),
+            request.schedule.as_deref(),
+            chosen(options),
+        )
+        .await?;
+    } else {
         crate::store::audit::record(
             &mut transaction,
-            request.actor.as_deref().unwrap_or("unknown"),
-            action,
+            &request.permission,
             Some(&request.task),
             Some(created.run_id()),
             request.schedule.as_deref(),

@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use crate::access::Authority;
 use crate::env;
 use crate::operations::Operations;
 use crate::process_error::ProcessError;
@@ -102,6 +103,7 @@ pub(crate) struct ServerState {
     pub(crate) pool: PgPool,
     pub(crate) operations: Operations,
     pub(crate) api_keys: ApiKeys,
+    pub(crate) authority: Arc<Authority>,
 }
 
 pub(crate) type State = Arc<ServerState>;
@@ -111,16 +113,23 @@ pub(crate) async fn serve(
     pool: PgPool,
     registry: Arc<Registry>,
     config: Config,
+    authority: Arc<Authority>,
     console: Option<Router>,
     stop: CancellationToken,
 ) -> Result<(), ProcessError> {
     let listen = config.listen;
     let local = config.local;
     let operations = Operations::new(pool.clone(), registry);
-    let state = Arc::new(ServerState { pool, operations, api_keys: config.api_keys });
+    let state =
+        Arc::new(ServerState { pool, operations, api_keys: config.api_keys, authority: Arc::clone(&authority) });
     let listener =
         TcpListener::bind(listen).await.map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
     tracing::info!(%listen, "listening");
+    match *authority {
+        Authority::Unrestricted => {}
+        Authority::Env(_) => tracing::info!(authority = "env_roles", "access control active"),
+        Authority::Custom { .. } => tracing::info!(authority = "access_for", "access control active"),
+    }
     let health = Router::new()
         .route("/healthz", get(super::health::healthz))
         .route("/readyz", get(super::health::readyz))

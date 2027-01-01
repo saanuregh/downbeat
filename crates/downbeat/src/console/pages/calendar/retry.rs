@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::overrides::board_again;
 use super::{DATE_FIELD, ROW_FIELD, SCHEDULE_FIELD, View, list_address, row_id, today};
+use crate::access::Action as AccessAction;
 use crate::console::components::{CURSOR, csrf_field, path_segment, with_query};
 use crate::console::forms::action::{act, act_or_form};
 use crate::console::forms::{Fields, parse_date};
@@ -27,11 +28,12 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 
 async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
     let run: Uuid = page.parse_path(&raw)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
-    let (title, facts) = retry_of(&page, run, &fields).await?;
+    let (title, facts) = retry_of(&page, permit, run, &fields).await?;
     let action = retry_action(&title, &facts);
-    let again = move |mode| async move { runs::retry(ops, &actor, mode, run).await };
+    let again = move |mode| async move { runs::retry(ops, permit, mode, run).await };
     let view = View::posted(&fields);
     let date = fields.get(DATE_FIELD).and_then(parse_date).unwrap_or_else(|| today(&page));
     let cursor = fields.get(CURSOR);

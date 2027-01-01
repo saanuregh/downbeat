@@ -10,6 +10,15 @@
   overflow: clip;
 }
 
+.board.no-ticks {
+  --tick: 0px;
+}
+
+.board.no-ticks .board-head .tick,
+.board.no-ticks td.tick {
+  padding: 0;
+}
+
 /* The tables are square inside the card, and so are their corner cells. */
 .board table {
   --radius-card: 0;
@@ -396,6 +405,10 @@
 
   .board .rows td.tick {
     padding-top: 3px;
+  }
+
+  .board.no-ticks .rows td.tick {
+    padding: 0;
   }
 
   .board details.off td,

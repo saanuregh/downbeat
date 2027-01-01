@@ -417,6 +417,16 @@ mod tests {
             parse_answer(200, 7, br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"no method"}}"#)
                 .unwrap_err();
         assert!(matches!(err_200, Error::Refused { code: Code::MethodNotFound, .. }), "{err_200:?}");
+        let forbidden = parse_answer(
+            200,
+            7,
+            br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"not allowed","data":{"code":"forbidden"}}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(forbidden, Error::Refused { code: Code::Application, error_code: Some(ErrorCode::Forbidden), .. }),
+            "{forbidden:?}"
+        );
 
         // Non-200 result, non-200/401 error, mismatched error id, or both result and error are NotAnAnswer.
         let rejected = [

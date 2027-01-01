@@ -431,6 +431,7 @@ async fn overdue_blocked_paused_and_running_tasks_are_shown() {
     )
     .await;
     let page = seen.overview().await;
+    assert!(page.attribute("#resume-task-many_1", "data-test").is_none(), "no task has that name any more");
     assert!(page.text("paused").unwrap().starts_with("Paused50+"), "{:?}", page.text("paused"));
 }
 

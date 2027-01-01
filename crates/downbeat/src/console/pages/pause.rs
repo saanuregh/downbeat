@@ -14,6 +14,7 @@ use maud::{Html, html};
 
 use super::queues::QUEUES;
 use super::task::task_path;
+use crate::access::Action as AccessAction;
 use crate::console::components::{Clock, badge, csrf_field, path_segment};
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act_or_form, confirm_then_act, refusal};
 use crate::console::forms::{self, Fields};
@@ -57,18 +58,19 @@ struct Target {
 impl Target {
     /// The target and its page, requiring it to exist in this build (for creating a pause).
     fn of(ctx: PageCtx, named: (String, String)) -> Result<(Page, Target), PageError> {
-        Self::resolve(ctx, named, false)
+        Self::resolve(ctx, named, AccessAction::Pause, false)
     }
 
     /// The target and its page for resuming: allows a removed schedule so a pause left behind by a
     /// removed schedule can still be cleared from the console (matching `operations::pauses::resume`).
     fn for_resume(ctx: PageCtx, named: (String, String)) -> Result<(Page, Target), PageError> {
-        Self::resolve(ctx, named, true)
+        Self::resolve(ctx, named, AccessAction::Resume, true)
     }
 
     fn resolve(
         ctx: PageCtx,
         (kind, name): (String, String),
+        action: AccessAction,
         allow_removed_schedule: bool,
     ) -> Result<(Page, Target), PageError> {
         let kind = kind.parse().unwrap_or(PauseKind::Unknown);
@@ -77,8 +79,19 @@ impl Target {
             _ => Section::Queues,
         };
         let page = ctx.section(section);
-        if !(allow_removed_schedule && kind == PauseKind::Schedule) {
-            pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
+        let permit = page.session().permit();
+        permit.require_any(action).map_err(|error| page.err(error))?;
+        match kind {
+            PauseKind::Queue | PauseKind::All | PauseKind::Unknown => {
+                permit.allowed_on_pause(page.ops().registry(), action, kind, &name).map_err(|error| page.err(error))?;
+                pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
+            }
+            PauseKind::Task | PauseKind::Schedule => {
+                if !(allow_removed_schedule && kind == PauseKind::Schedule) {
+                    pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
+                }
+                permit.allowed_on_pause(page.ops().registry(), action, kind, &name).map_err(|error| page.err(error))?;
+            }
         }
         let target = Target { kind, name };
         Ok((page.titled(target.pause_title()), target))
@@ -135,10 +148,10 @@ async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields
     let (page, target) = Target::of(ctx, named)?;
     let (title, back) = (format!("Pause {}?", target.words()), target.page(&page));
     let action = Action { title: &title, facts: &[], confirm: "Pause", tone: Tone::Danger, note: Note::Required };
-    let (ops, actor) = (page.ops(), page.session().actor());
+    let (ops, permit) = (page.ops(), page.session().permit());
     let request = pause_request(&fields, page.zone());
     let (kind, name) = (target.kind, target.name.as_str());
-    let run = |mode| async move { pauses::pause(ops, &actor, mode, kind, name, request?).await };
+    let run = |mode| async move { pauses::pause(ops, permit, mode, kind, name, request?).await };
     let refill = |status, refused: Option<String>| {
         std::future::ready(page.render(status, pause_form(&page, &target, &fields, refused.as_deref())))
     };
@@ -154,8 +167,8 @@ async fn resume(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Field
         "Would resume {}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired.",
         target.words()
     );
-    let (ops, actor) = (page.ops(), page.session().actor());
-    let run = || async { pauses::resume(ops, &actor, target.kind, &target.name).await };
+    let (ops, permit) = (page.ops(), page.session().permit());
+    let run = || async { pauses::resume(ops, permit, target.kind, &target.name).await };
     Ok(confirm_then_act(&page, &action, &back, &fields, effect, run, |_| back.clone()).await)
 }
 

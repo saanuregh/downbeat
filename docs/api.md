@@ -19,8 +19,12 @@ Generate a key per calling service:
 ```
 
 Add the printed `name=<sha256>` entry to the server's `DOWNBEAT_API_KEYS` and give the raw key to
-the caller. Keys have no per-method scopes (every action is audited under the key's name); rotate a
-key by adding the new entry, switching callers, then removing the old entry.
+the caller. By default every key in `DOWNBEAT_API_KEYS` has full access (every action is audited
+under the key's name). To restrict keys, either assign `key:<name>` entries in
+`DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` (once either role variable is set, every key in
+`DOWNBEAT_API_KEYS` must be assigned a role; unmapped keys are refused at startup), or register a
+custom [`Definition::access_for`](running.md#access-control) hook. Rotate a key by adding the new
+entry, switching callers, then removing the old entry.
 
 Example (`tasks.start`):
 
@@ -38,8 +42,13 @@ curl -sS https://downbeat.internal/rpc \
 - **Previews**: mutating methods that depend on current state accept `"preview": true` and return
   what would happen without making changes.
 - **Pagination**: list methods return `next_cursor`; pass it as `cursor` for the next page.
-- **Errors**: match on `error.data.code` (such as `not_found`, `conflict`, `bad_input`, `database`),
-  not the message string.
+- **Errors**: match on `error.data.code` (such as `forbidden`, `not_found`, `conflict`,
+  `bad_input`, `database`), not the message string. Authorization refusals return HTTP `200` with
+  JSON-RPC code `-32000` and `error.data.code = "forbidden"`. A write-only key (no view access)
+  receives `forbidden` on every read method and on unknown targets, so callers cannot probe whether
+  a task or run exists. Note that `downbeat_client::types::ErrorCode` is not `#[non_exhaustive]`, so
+  adding `ErrorCode::Forbidden` is a breaking change for code with exhaustive `match` arms on
+  `ErrorCode`.
 
 Operators can also start a task from the CLI with `<binary> start`, or backfill one with
 `<binary> backfill`, using `DOWNBEAT_SERVER_URL` and `DOWNBEAT_API_KEY`.

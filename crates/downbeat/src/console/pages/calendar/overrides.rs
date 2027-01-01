@@ -13,6 +13,7 @@ use jiff::civil::Date;
 
 use super::board::{Board, Ticked};
 use super::{DATE_FIELD, SCHEDULE_FIELD, View, day_page, today};
+use crate::access::Action as AccessAction;
 use crate::console::components::CURSOR;
 use crate::console::forms::action::{Action, NOTE_FIELD, Note, Tone, act_or_form};
 use crate::console::forms::{Fields, parse_date};
@@ -26,10 +27,18 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 
 async fn turn_off(ctx: PageCtx, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::AddOverride).map_err(|error| page.err(error))?;
+    let schedules: Vec<String> = fields.all(SCHEDULE_FIELD).map(str::to_owned).collect();
+    for schedule in &schedules {
+        if let Some(found) = ops.registry().schedules.get(schedule) {
+            permit
+                .allowed_on_task(ops.registry(), AccessAction::AddOverride, found.task)
+                .map_err(|error| page.err(error))?;
+        }
+    }
     let date = fields.get(DATE_FIELD).and_then(parse_date);
     let date = date.ok_or_else(|| page.err(Error::BadInput("choose a date".to_owned())))?;
-    let (ops, actor) = (page.ops(), page.session().actor());
-    let schedules: Vec<String> = fields.all(SCHEDULE_FIELD).map(str::to_owned).collect();
     let what = if schedules.len() == 1 { "schedule" } else { "schedules" };
     let title = format!("Turn {} {what} off on {date}?", schedules.len());
     let facts = ["Only this date changes, and what already ran stays.".to_owned()];
@@ -43,7 +52,7 @@ async fn turn_off(ctx: PageCtx, fields: Fields) -> PageResult {
                 Ok(Acted::preview(effects, Vec::new()))
             }
             Mode::Apply => {
-                overrides::add_override(ops, &actor, mode, OverrideRequest::new(schedules, date, note)).await
+                overrides::add_override(ops, permit, mode, OverrideRequest::new(schedules, date, note)).await
             }
         }
     };
@@ -76,8 +85,9 @@ pub(super) async fn board_again(
 
 async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
+    let (ops, permit) = (page.ops(), page.session().permit());
+    permit.require_any(AccessAction::RemoveOverride).map_err(|error| page.err(error))?;
     let id: i64 = page.parse_path(&raw_id)?;
-    let (ops, actor) = (page.ops(), page.session().actor());
     let view = View::posted(&fields);
     let date = fields.get(DATE_FIELD).and_then(parse_date).unwrap_or_else(|| today(&page));
     // Only the preview says what it is about: a confirm goes straight on, and Back to the board.
@@ -86,6 +96,11 @@ async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) 
         Err(Error::NotFound(_)) => None,
         Err(error) => return Err(page.err(error)),
     };
+    if let Some(found) = &about {
+        permit
+            .allowed_on_schedule(ops.registry(), AccessAction::RemoveOverride, &found.schedule)
+            .map_err(|error| page.err(error))?;
+    }
     let name = about.as_ref().map_or("the schedule", |found| found.schedule.as_str());
     let title = format!("Turn {name} back on?");
     let turned_off: Vec<String> =
@@ -109,7 +124,7 @@ async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) 
         match mode {
             // One that is gone is refused as the removal refuses it.
             Mode::Preview if known => Ok(Acted::preview(vec![effect], Vec::new())),
-            _ => overrides::remove_override(ops, &actor, id).await.map(Acted::Done),
+            _ => overrides::remove_override(ops, permit, id).await.map(Acted::Done),
         }
     };
     let day = view.address(Some(date));
