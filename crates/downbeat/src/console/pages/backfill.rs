@@ -2,6 +2,7 @@
 //! happened on each, how each of its tasks fared, and what it was asked to do. It leads on to cancelling
 //! it, retrying the run that left a date not done, and running what it left again.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -11,9 +12,10 @@ use axum::routing::get;
 use jiff::Timestamp;
 use maud::{Html, html};
 use serde::Deserialize;
+use uuid::Uuid;
 
 use super::task::task_path;
-use super::{humanize, of_task};
+use super::{humanize, may_run, of_task};
 use crate::access::Action as AccessAction;
 use crate::console::components::{
     badge, breakable, csrf_field, data_table, duration, live, pager, sentence, took, whole_dates, with_query,
@@ -22,7 +24,7 @@ use crate::console::filters::{Field, FilterBar};
 use crate::console::page_header::{Header, SectionHead};
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::backfill_marks::{Mark, marks};
-use crate::operations::backfill_results::{dates, results};
+use crate::operations::backfill_results::{dates_with_tasks, results};
 use crate::rpc::types::{
     BackfillDate, BackfillDateState, BackfillOutcome, BackfillResults, BackfillState, BackfillTaskResults,
     BackfillView, PageRequest, RunStatus,
@@ -65,8 +67,8 @@ async fn backfill(ctx: PageCtx, Path(raw_id): Path<String>, query: Result<Query<
     let can_narrow = !running && found.not_done > 0;
     let only_not_done = can_narrow && shown.dates.as_deref() != Some(ALL);
     let request = PageRequest { limit: Some(DATES_SHOWN), cursor: shown.cursor };
-    let (listed, (marks, to_come)) =
-        tokio::try_join!(dates(ops, id, only_not_done, &request), marks(ops, backfill, MARKS))
+    let ((listed, task_of), (marks, to_come)) =
+        tokio::try_join!(dates_with_tasks(ops, id, only_not_done, &request), marks(ops, backfill, MARKS))
             .map_err(|error| page.err(error))?;
     let now = Timestamp::now();
     let current = marks.iter().rev().find_map(|mark| mark.started.map(|_| mark.date));
@@ -83,7 +85,7 @@ async fn backfill(ctx: PageCtx, Path(raw_id): Path<String>, query: Result<Query<
                     }
                     @if !listed.items.is_empty() {
                         (dates_head(id, running, can_narrow.then_some(only_not_done)))
-                        (dates_table(&page, backfill, &listed.items, now))
+                        (dates_table(&page, &task_of, &listed.items, now))
                     }
                     (pager(page.address(), listed.next_cursor.as_deref()))
                     @if !found.tasks.is_empty() {
@@ -154,8 +156,7 @@ fn header(
     };
     let permit = page.session().permit();
     let registry = page.ops().registry();
-    let run_again =
-        left.flatten().filter(|_| permit.may_on_task(registry, AccessAction::StartBackfill, &backfill.task));
+    let run_again = left.flatten().filter(|_| may_run(page, AccessAction::StartBackfill, &backfill.task));
     let can_cancel = backfill.state == BackfillState::Running
         && permit.may_on_task(registry, AccessAction::CancelBackfill, &backfill.task);
     let mut header = Header::new(title(backfill.backfill_id))
@@ -238,17 +239,9 @@ fn dates_head(id: i64, running: bool, only_not_done: Option<bool>) -> SectionHea
     head.actions(FilterBar::new(backfill_path(id)).field(status))
 }
 
-fn dates_table(page: &Page, backfill: &BackfillView, dates: &[BackfillDate], now: Timestamp) -> Html {
-    let permit = page.session().permit();
-    let registry = page.ops().registry();
-    let can_retry = permit.may_on_task(registry, AccessAction::Retry, &backfill.task)
-        || backfill.run_first.iter().any(|task| permit.may_on_task(registry, AccessAction::Retry, task))
-        || registry.task(&backfill.task).is_some_and(|task| {
-            registry
-                .follow_ons(task.spec.name)
-                .iter()
-                .any(|f| permit.may_on_task(registry, AccessAction::Retry, f.task))
-        });
+/// `task_of` has the task of each date's run.
+fn dates_table(page: &Page, task_of: &HashMap<Uuid, String>, dates: &[BackfillDate], now: Timestamp) -> Html {
+    let may_retry = |run: &Uuid| task_of.get(run).is_some_and(|task| may_run(page, AccessAction::Retry, task));
     data_table(
         "dates",
         dates.len(),
@@ -269,7 +262,7 @@ fn dates_table(page: &Page, backfill: &BackfillView, dates: &[BackfillDate], now
                         }
                         td.nowrap { (took(date.started_at, date.finished_at, now)) }
                         td {
-                            @if can_retry && date.state == BackfillDateState::NotDone && let Some(run) = date.run_id {
+                            @if date.state == BackfillDateState::NotDone && let Some(run) = date.run_id.filter(may_retry) {
                                 div.actions {
                                     form.inline method="post" action=(format!("/runs/{run}/retry")) {
                                         (csrf_field(page.session()))

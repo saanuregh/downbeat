@@ -17,7 +17,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::backfill::backfill_path;
-use super::{in_pipeline, of_task, reason_beside, run_flags};
+use super::{in_pipeline, may_run, of_task, reason_beside, run_flags};
 use crate::access::Action as AccessAction;
 use crate::console::components::{Clock, csrf_field, data_table, duration, live, sentence, status_badge, took};
 use crate::console::page_header::Header;
@@ -288,10 +288,13 @@ fn run_actions(page: &Page, view: &RunView, awaited: &[Awaited]) -> Option<Html>
     let unprepared = view.input.is_none() && view.started_by == StartedBy::Link;
     let ways: Vec<Html> = awaited.iter().filter_map(|item| follows::way_out(page, view.run_id, item, true)).collect();
     let can_check_now = waits_on_a_check && permit.may_on_task(registry, AccessAction::CheckNow, &view.task);
-    let can_retry = runs::may_retry(view.status, view.skipped_because)
-        && permit.may_on_task(registry, AccessAction::Retry, &view.task);
-    let can_restart = !unfinished && !unprepared && permit.may_on_task(registry, AccessAction::Start, &view.task);
-    let can_mark_succeeded = failed && permit.may_on_task(registry, AccessAction::MarkSucceeded, &view.task);
+    let can_retry =
+        runs::may_retry(view.status, view.skipped_because) && may_run(page, AccessAction::Retry, &view.task);
+    let can_restart = !unfinished && !unprepared && may_run(page, AccessAction::Start, &view.task);
+    // Its output is checked against the definition's, which one that is off still has.
+    let can_mark_succeeded = failed
+        && registry.task(&view.task).is_some()
+        && permit.may_on_task(registry, AccessAction::MarkSucceeded, &view.task);
     let can_cancel = unfinished && permit.may_on_task(registry, AccessAction::CancelRun, &view.task);
     if ways.is_empty() && !(can_check_now || can_retry || can_restart || can_mark_succeeded || can_cancel) {
         return None;

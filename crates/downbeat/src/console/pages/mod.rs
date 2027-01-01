@@ -23,9 +23,10 @@ use axum::Router;
 use maud::{Html, html};
 
 use self::task::task_path;
-use super::Console;
 use super::components::{path_segment, sentence};
 use super::filters::Field;
+use super::{Console, Page};
+use crate::access::Action;
 use crate::operations::Error;
 use crate::registry::{RegisteredTask, Registry, TaskKind};
 use crate::rpc::types::{RunStatus, RunView};
@@ -46,6 +47,14 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = pause::register(router);
     let router = calendar::register(router);
     audit::register(router)
+}
+
+/// Whether the reader is offered to run the task, be it a start, a retry or a backfill: the definition still has it,
+/// it is on, and they may.
+fn may_run(page: &Page, action: Action, task: &str) -> bool {
+    let registry = page.ops().registry();
+    let is_on = registry.task(task).is_some_and(|found| found.off().is_none());
+    is_on && page.session().permit().may_on_task(registry, action, task)
 }
 
 /// What a run's reason says beside its status, without the status it starts with: "timed out after 30m." for

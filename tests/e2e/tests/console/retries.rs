@@ -9,7 +9,8 @@ use jiff::civil::{Date, Time};
 use support::console::Page;
 use support::rpc::{Rpc, local_rpc_without_worker};
 use support::schedules::{seed_follow_on, seed_occurrence, seed_retry, turn_off};
-use support::{Console, Database, utc_at};
+use support::{Console, Database, Ended, ended_yesterday, utc_at};
+use uuid::Uuid;
 
 struct Day {
     database: Database,
@@ -222,6 +223,21 @@ async fn retry_shows_only_where_the_run_on_show_left_its_work_not_done() {
     assert!(day.board().await.texts("retry").is_empty(), "a turned-off row keeps its room for the way back");
 }
 
+/// What the server would refuse is not offered: a retry or a restart of a task that is off, or that the definition no
+/// longer has.
+#[tokio::test]
+async fn a_run_of_a_task_that_cannot_run_offers_no_retry() {
+    let day = Day::fresh().await;
+    let offered = async |task| {
+        let run = ended_yesterday(&day.database.pool, Ended::new(task, "failed")).await;
+        let page = day.console.page(&format!("/runs/{run}")).await;
+        ["retry", "restart", "mark-succeeded"].map(|action| page.text(action).is_some())
+    };
+    assert_eq!(offered("report").await, [true, true, true]);
+    assert_eq!(offered("switched_off").await, [false, false, true], "its work may have been done elsewhere");
+    assert_eq!(offered("gone_since").await, [false, false, false]);
+}
+
 /// One skipped because a task it needs was not done has work left, unlike one that had nothing to do.
 #[tokio::test]
 async fn a_run_skipped_for_a_need_can_be_retried() {
@@ -229,14 +245,17 @@ async fn a_run_skipped_for_a_need_can_be_retried() {
     let pool = &day.database.pool;
     let ran = seed_occurrence(pool, "dated", "dated", day.at(6, 0), RunStatus::Succeeded).await;
     let skipped = seed_follow_on(pool, ran, "notes_dated", RunStatus::Skipped).await;
+    let chain = "SELECT chain_id FROM downbeat.run WHERE run_id = $1";
+    let chain: Uuid = sqlx::query_scalar(chain).bind(skipped).fetch_one(pool).await.unwrap();
     let offered = async || {
         let run = day.console.page(&format!("/runs/{skipped}")).await;
-        (day.board().await.texts("retry").len(), run.texts("retry").len())
+        let chain = day.console.page(&format!("/chains/{chain}")).await;
+        [day.board().await, run, chain].map(|page| page.texts("retry").len())
     };
-    assert_eq!(offered().await, (0, 0));
+    assert_eq!(offered().await, [0, 0, 0]);
     let for_a_need = "UPDATE downbeat.run SET skipped_because = 'need_not_met' WHERE run_id = $1";
     sqlx::query(for_a_need).bind(skipped).execute(pool).await.unwrap();
-    assert_eq!(offered().await, (1, 1), "on the calendar and on its own page");
+    assert_eq!(offered().await, [1, 1, 1], "on the calendar, on its own page and on its chain's");
 
     // The same for a schedule's own run, until its retry says what became of it.
     let own = seed_occurrence(pool, "report", "report", day.at(17, 0), RunStatus::Skipped).await;

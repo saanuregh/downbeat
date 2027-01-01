@@ -10,9 +10,9 @@ use crate::access::Action as AccessAction;
 use crate::console::Page;
 use crate::console::components::{data_table, status_badge, whole_dates};
 use crate::console::page_header::SectionHead;
-use crate::console::pages::reason_beside;
 use crate::console::pages::task::start::start_path_for;
 use crate::console::pages::task::step;
+use crate::console::pages::{may_run, reason_beside};
 use crate::operations::chains::Awaited;
 use crate::reasons;
 use crate::rpc::types::{ChainNode, ChainView, RunView};
@@ -122,7 +122,7 @@ pub(super) fn way_out(
                 (task) " is under way: " a.mono href=(format!("/runs/{run_id}")) id=(id) { (reasons::short(*run_id)) }
             }
         }),
-        None => page.session().permit().may_on_task(page.ops().registry(), AccessAction::Start, task).then(|| {
+        None => may_run(page, AccessAction::Start, task).then(|| {
             html! {
                 a.button.primary[primary] href=(start_path_for(task, *date)) id=(id) data-test="start-awaited" {
                     "Start " (task) "…"

@@ -1,6 +1,8 @@
 //! What became of a backfill: how many of its dates are done, how each of its tasks fared, and each
 //! date with what happened on it.
 
+use std::collections::HashMap;
+
 use super::backfills::{backfill_view, stored};
 use super::{Error, Operations, bad_cursor, page_of, page_size};
 use crate::reasons;
@@ -43,6 +45,16 @@ pub(crate) async fn dates(
     only_not_done: bool,
     page: &PageRequest,
 ) -> Result<Page<BackfillDate>, Error> {
+    Ok(dates_with_tasks(ops, id, only_not_done, page).await?.0)
+}
+
+/// The same, with the task of each date's run.
+pub(crate) async fn dates_with_tasks(
+    ops: &Operations,
+    id: i64,
+    only_not_done: bool,
+    page: &PageRequest,
+) -> Result<(Page<BackfillDate>, HashMap<Uuid, String>), Error> {
     let size = page_size(page);
     let before = page.cursor.as_deref().map(|cursor| cursor.parse().map_err(|_| bad_cursor())).transpose()?;
     stored(ops, None, id).await?;
@@ -51,7 +63,8 @@ pub(crate) async fn dates(
     let queued: Vec<Uuid> = queued.filter_map(|row| row.run_id).collect();
     let why_queued = views::why_queued(&ops.pool, &ops.registry, &queued).await?;
     let dates = rows.iter().map(|row| date_view(row, row.run_id.and_then(|run_id| why_queued.get(&run_id))));
-    Ok(page_of(dates.collect(), size, |date: &BackfillDate| date.date.to_string()))
+    let dates = page_of(dates.collect(), size, |date: &BackfillDate| date.date.to_string());
+    Ok((dates, rows.into_iter().filter_map(|row| row.run_id.zip(row.task_name)).collect()))
 }
 
 /// `why_queued` is what the view of its run says, when that is still queued.

@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use board::{Board, Ticked};
 
-use super::{kind_asked, reason_beside};
+use super::{kind_asked, may_run, reason_beside};
 use crate::console::components::{CURSOR, Clock, badge, data_table, pager, path_segment, status_badge, with_query};
 use crate::console::filters::{self, Field, FilterBar};
 use crate::console::forms::action::refusal;
@@ -273,8 +273,7 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
         (data_table("entries", found.items.len(), empty, html! {
             tr { th { "Time" } th { "Schedule" } th { "Task" } th { "What happened" } th {} }
             @for entry in &found.items {
-                @let can_retry =
-                    page.session().permit().may_on_task(page.ops().registry(), crate::access::Action::Retry, &entry.task);
+                @let can_retry = may_run(page, crate::access::Action::Retry, &entry.task);
                 (entry_row(entry, clock, date, now, can_retry, |run| {
                     retry::listed_button(page, view, date, schedule, cursor.as_deref(), run)
                 }))

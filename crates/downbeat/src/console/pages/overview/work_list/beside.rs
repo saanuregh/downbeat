@@ -3,6 +3,7 @@
 use jiff::SignedDuration;
 use maud::html;
 
+use super::super::words::sentence_middle;
 use super::{Line, WorkList, named};
 use crate::access::Action as AccessAction;
 use crate::console::components::{breakable, csrf_field, day_name, duration, path_segment, sentence, with_query};
@@ -111,7 +112,7 @@ impl WorkList<'_> {
             why: html! {
                 @match &run.progress {
                     Some(progress) => { (sentence(progress)) }
-                    None => { "For " (day_name(run.for_date, self.overview.today)) "." }
+                    None => { "For " (sentence_middle(&day_name(run.for_date, self.overview.today))) "." }
                 }
             },
             strip: self.strip(&run.task),

@@ -4,6 +4,7 @@
 //! error/panic returning 503 while preserving the session cookie, and worker task state `S` never
 //! built in `server`.
 
+use downbeat::rpc::types::RunStatus;
 use downbeat::rpc::{Client, methods};
 use downbeat_e2e::{ACCESS_FAIL_FILE, ACCESS_MODE, STATE_BUILDS_DIR, ScheduleGroup};
 use uuid::Uuid;
@@ -11,6 +12,7 @@ use uuid::Uuid;
 use crate::fake_provider::{SESSION, setup, sign_in, start_with};
 use crate::support::console::{Console, set_cookies};
 use crate::support::rpc::new_key;
+use crate::support::schedules::seed_follow_on;
 use crate::support::{App, Database, Ended, SOON, ended_yesterday, eventually, free_port, wait_until_up};
 
 async fn assert_backfill_preview_hides_disallowed_options(
@@ -220,6 +222,42 @@ async fn console_tier2_write_only_scoped_ui_and_hook_failures() {
     assert_eq!(recovered.status(), 200, "same cookie must immediately succeed after hook recovers");
 
     let _ = std::fs::remove_dir_all(&fail_dir);
+}
+
+/// A date of a backfill is retried by who may retry the task that left it not done, whatever else they may do.
+#[tokio::test]
+async fn a_backfill_offers_a_retry_only_of_ones_own_tasks() {
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, &[(ACCESS_MODE, "custom")]).await;
+    let pool = &database.pool;
+    let backfill: i64 = sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, state, reason, created_by)
+         VALUES ('dated', CURRENT_DATE - 2, CURRENT_DATE - 1, CURRENT_DATE, 'failed', '2 of 2 dates are not done.', 'x')
+         RETURNING backfill_id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    // On the later date `dated` failed, which is in an area of the person's; on the other `notes_dated`, which is not.
+    let own = ended_yesterday(pool, Ended::new("dated", "failed")).await;
+    let ran = ended_yesterday(pool, Ended::new("dated", "succeeded")).await;
+    let others = seed_follow_on(pool, ran, "notes_dated", RunStatus::Failed).await;
+    sqlx::query("UPDATE downbeat.run SET for_date = for_date - 1 WHERE run_id = ANY($1)")
+        .bind([ran, others])
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE downbeat.chain SET backfill_id = $1").bind(backfill).execute(pool).await.unwrap();
+
+    let path = format!("/backfills/{backfill}");
+    for (who, retried) in [("op@example.com", vec![own, others]), ("scoped@example.com", vec![own])] {
+        provider.next(who);
+        let page = Console::with_cookie(&console.base, &sign_in(&console.base).await.unwrap()).page(&path).await;
+        assert_eq!(page.texts("date-row").len(), 2, "{who}");
+        let button = scraper::Selector::parse("[data-test=retry]").unwrap();
+        let offered: Vec<_> = page.html.select(&button).filter_map(|button| button.value().id()).collect();
+        assert_eq!(offered, retried.iter().map(|run| format!("retry-{run}")).collect::<Vec<_>>(), "{who}");
+    }
 }
 
 #[tokio::test]

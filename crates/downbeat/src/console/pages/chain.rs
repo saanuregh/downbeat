@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::run::follows::ways_out;
 use super::task::task_path;
-use super::{in_pipeline, reason_beside};
+use super::{in_pipeline, may_run, reason_beside};
 use crate::access::Action as AccessAction;
 use crate::console::components::{badge, csrf_field, data_table, duration, live, path_segment, status_badge, took};
 use crate::console::forms::Fields;
@@ -21,6 +21,7 @@ use crate::console::forms::action::{Action, Note, Tone, act};
 use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::chains::{self, Awaited};
+use crate::operations::runs;
 use crate::reasons;
 use crate::rpc::types::{ChainView, RunStatus, RunSummary};
 
@@ -78,24 +79,22 @@ struct Step<'a> {
     after: String,
     run: Option<&'a RunSummary>,
     reason: String,
-    /// The newest run's retry, when it failed and the chain goes on.
+    /// The newest run's retry, when it left its work not done and the chain goes on.
     retry: Option<String>,
 }
 
 /// The table's rows: each task's runs, or why it has none.
 fn steps<'a>(page: &Page, view: &'a ChainView) -> Vec<Step<'a>> {
-    let permit = page.session().permit();
-    let registry = page.ops().registry();
     let mut steps = Vec::new();
     for node in &view.nodes {
         let task_href = format!("/tasks/{}", path_segment(&node.task));
         let after = node.parents.join(", ");
-        let newest_failed = node.runs.first().filter(|run| {
-            run.status == RunStatus::Failed
+        let not_done = node.runs.first().filter(|run| {
+            runs::may_retry(run.status, run.skipped_because)
                 && view.cancelled_at.is_none()
-                && permit.may_on_task(registry, AccessAction::Retry, &node.task)
+                && may_run(page, AccessAction::Retry, &node.task)
         });
-        let retry = newest_failed.map(|run| format!("/runs/{}/retry", run.run_id));
+        let retry = not_done.map(|run| format!("/runs/{}/retry", run.run_id));
         if node.runs.is_empty() {
             let reason = node.reason.clone().unwrap_or_else(|| "Has not run.".to_owned());
             steps.push(Step {

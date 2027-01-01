@@ -415,7 +415,8 @@ async fn overdue_blocked_paused_and_running_tasks_are_shown() {
     let why = |task: &str| found.iter().find(|[name, ..]| name == task).map(|[_, why, _]| why.clone()).unwrap();
     assert!(why("dated").starts_with("Its schedule cannot start it: the rule failed."), "{found:?}");
     assert!(why("expected_often").starts_with("Overdue: it should succeed every 2s."), "{found:?}");
-    assert!(page.text("running-row").unwrap().contains("echo"));
+    let running = page.text("running-row").unwrap();
+    assert!(running.contains("echo") && running.contains("For today."), "{running}");
     let paused = page.texts("paused-row");
     assert_eq!(paused.len(), 3, "{paused:?}");
     assert!(paused.iter().all(|row| row.contains("Paused by local until resumed: maintenance")), "{paused:?}");
