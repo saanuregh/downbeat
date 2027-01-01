@@ -126,8 +126,9 @@ pub struct CalendarEntry {
     pub at: Timestamp,
     /// Whether the schedule is paused.
     pub paused: bool,
-    /// For a past occurrence: its run, if it had one, finished or not. When that run failed, expired or was
-    /// cancelled and was then retried, the latest retry, unless that did no work either.
+    /// For a past occurrence: its run, if it had one, finished or not. When that run failed, expired, was
+    /// cancelled, or was skipped because a task it needs was not done, and was then retried, the latest retry,
+    /// unless that did no work either.
     pub run: Option<RunSummary>,
     /// Who retried it, when `run` is such a retry. Absent from an older server, which read as not retried.
     #[serde(default, skip_serializing_if = "Option::is_none")]

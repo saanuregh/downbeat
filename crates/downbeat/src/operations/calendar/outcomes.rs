@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::super::{Error, Operations};
+use crate::backfill::leaves_not_done;
 use crate::reasons;
 use crate::store::history::{self, OutcomeRow};
 use crate::store::runs::{self, RunSummaryRow};
@@ -52,8 +53,8 @@ pub(super) struct Outcome {
 
 /// What each of these occurrences became that has an outcome ([`became`]): its latest
 /// run, the request of it that made no run, and the run that request joined, read by exact pairs
-/// in at most three statements, and in one more the latest retries of those that failed, expired
-/// or were cancelled; none for no occurrences.
+/// in at most three statements, and in one more the latest retries of those that left their
+/// work not done; none for no occurrences.
 pub(super) async fn what_became(
     ops: &Operations,
     keys: &[OccurrenceKey],
@@ -84,7 +85,7 @@ pub(super) async fn what_became(
         .map(|(key, run)| {
             // A start that was taken over or found its work done names another occurrence's run, whose
             // retry is not its own.
-            let outcome = match retries.get(&run.run_id).filter(|_| may_be_retried(run.status)) {
+            let outcome = match retries.get(&run.run_id).filter(|_| may_be_retried(&run)) {
                 Some(retry) => Outcome { run: summary(retry), retried_by: retry.actor.clone() },
                 None => Outcome { run, retried_by: None },
             };
@@ -93,10 +94,10 @@ pub(super) async fn what_became(
         .collect())
 }
 
-/// Whether a run of this status did not do its work, so that a retry of it says what became of it, as
-/// [`history::latest_retries`] decides.
-fn may_be_retried(status: RunStatus) -> bool {
-    matches!(status, RunStatus::Failed | RunStatus::Expired | RunStatus::Cancelled)
+/// Whether a run did not do its work, so that a retry of it says what became of it, as [`history::latest_retries`]
+/// decides.
+fn may_be_retried(run: &RunSummary) -> bool {
+    leaves_not_done(run.status, run.skipped_because)
 }
 
 /// The latest retry of each of these runs that has one, by the run's id; nothing is read when none may be
@@ -105,7 +106,7 @@ async fn retries_of(
     ops: &Operations,
     runs: impl Iterator<Item = &RunSummary>,
 ) -> Result<HashMap<Uuid, RunSummaryRow>, Error> {
-    let ids: Vec<Uuid> = runs.filter(|run| may_be_retried(run.status)).map(|run| run.run_id).collect();
+    let ids: Vec<Uuid> = runs.filter(|run| may_be_retried(run)).map(|run| run.run_id).collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -174,7 +175,7 @@ fn became(
             }
             NoRunBecause::AlreadyDone => (RunStatus::Skipped, reasons::already_done(no_run.run_id)),
         };
-        RunSummary { run_id: no_run.run_id, status, reason, at: no_run.at, started_at: None, needs_attention: false }
+        RunSummary { run_id: no_run.run_id, status, reason, at: no_run.at, ..RunSummary::default() }
     });
     run.into_iter().chain(no_run).max_by_key(|summary| summary.at)
 }

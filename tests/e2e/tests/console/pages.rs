@@ -35,13 +35,13 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
         ("/pipelines/basics".to_owned(), "Pipelines", "basics"),
         ("/queues".to_owned(), "Queues", "Queues"),
         ("/calendar".to_owned(), "Calendar", "Calendar"),
-        ("/report".to_owned(), "Report", "Report"),
         ("/audit".to_owned(), "Audit", "Audit"),
     ];
     for (path, section, title) in screens {
         let page = console.page(&path).await;
         // One header a page. The tab is named as its page is, so tabs on two tasks tell apart, but for a run,
-        // whose tab names its task too, and the calendar, whose title is the day.
+        // whose tab names its task too, the overview, whose title is an answer, and the calendar, whose title is
+        // the day.
         let title_shown = page.title();
         let tab = title_shown.strip_suffix(" · downbeat").expect("the product's name");
         assert_eq!(texts(&page, "main h1").len(), 1, "{path}");
@@ -49,7 +49,7 @@ async fn every_screen_renders_in_the_frame_with_its_section_marked() {
         assert_eq!(texts(&page, "header.head > h1"), [heading.as_str()], "{path}");
         match title {
             "Run " => assert!(tab.starts_with("echo · run ") && heading.starts_with(title), "{tab}, {heading}"),
-            "Calendar" => assert_eq!(tab, title),
+            "Overview" | "Calendar" => assert_eq!(tab, title),
             _ => assert!(heading.starts_with(title) && heading == tab, "{path}: {heading}, {tab}"),
         }
         assert_eq!(page.text("zone").as_deref(), Some("Times in UTC"), "{path} names the zone of its times");
@@ -70,7 +70,6 @@ fn section_path(section: &str) -> &'static str {
         "Pipelines" => "/pipelines",
         "Queues" => "/queues",
         "Calendar" => "/calendar",
-        "Report" => "/report",
         "Audit" => "/audit",
         other => panic!("no section {other}"),
     }
@@ -121,8 +120,12 @@ async fn the_sidebar_groups_its_sections_and_shows_the_browsers_choice_of_refres
     let page = console.page("/").await;
     let sidebar = Selector::parse("[data-test=sections] :is(a, .group-name)").unwrap();
     let shown: Vec<String> = page.html.select(&sidebar).map(|each| each.text().collect()).collect();
-    let groups = "Overview, Activity, Calendar, Queues, Runs, Definitions, Pipelines, Tasks, Records, Audit, Report";
+    let groups = "Overview, Activity, Calendar, Queues, Runs, Definitions, Pipelines, Tasks, Records, Audit";
     assert_eq!(shown.join(", "), groups);
+    let menu = page.attribute("button.menu", "popovertarget").expect("a phone has them behind a button");
+    for part in ["sections", "auto-refresh", "person"] {
+        assert!(page.attribute(&format!("#{menu}[popover] [data-test={part}]"), "data-test").is_some(), "{part}");
+    }
 
     let choices = Selector::parse("[data-test=auto-refresh] option").unwrap();
     let choices: Vec<String> = page.html.select(&choices).map(|each| each.text().collect()).collect();

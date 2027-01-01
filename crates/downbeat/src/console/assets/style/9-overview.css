@@ -1,0 +1,413 @@
+/* The overview: its answer, the lists of what is not at rest, and the tasks worth improving. Red is "a person is
+   needed", amber "at risk or put right", and what went well a quiet green. */
+
+/* A title that is an answer, with a mark as a badge has. */
+h1.verdict {
+  position: relative;
+  padding-left: 24px;
+  font-size: 24px;
+  letter-spacing: -0.012em;
+}
+
+h1.verdict::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 10px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+h1.verdict.ok { --tone: var(--ok); }
+h1.verdict.neutral { --tone: var(--skip); }
+h1.verdict.bad { --tone: var(--bad); color: var(--bad-text); }
+h1.verdict.bad::before { border-radius: 3px; }
+h1.verdict.wait { --tone: var(--wait); }
+h1.verdict.wait::before { background: none; box-shadow: inset 0 0 0 2.5px var(--tone); }
+
+h1.verdict .said {
+  display: inline-block;
+  margin-left: var(--space-2);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text-2);
+}
+
+.head h1.verdict ~ .facts-line,
+.head h1.verdict ~ .state-lines {
+  padding-left: 24px;
+}
+
+.head h1.verdict ~ .facts-line {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A link among facts: the facts' own colour, underlined. */
+.quiet-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+
+.facts-line .quiet-link {
+  color: var(--text);
+}
+
+.quiet-link:hover {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+
+/* A list: a row is a task's name, the reason under it, its last 14 days, which of them are not done, when it
+   was last tried, and the one thing to do. */
+table.work {
+  table-layout: fixed;
+  margin-bottom: var(--space-4);
+}
+
+.work col.c-mark { width: 40px; }
+.work col.c-spark { width: 140px; }
+.work col.c-for { width: 184px; }
+.work col.c-when { width: 96px; }
+.work col.c-act { width: 132px; }
+
+.work td {
+  height: 56px;
+  padding: var(--space-2) var(--space-3);
+  vertical-align: middle;
+}
+
+.work td.mark { padding: 0 0 0 var(--space-4); }
+.work td.what { padding-left: 0; }
+
+.work .top,
+.improve .top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+}
+
+.work .top a,
+.work .top .name,
+.improve .top a {
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* What makes a row urgent, in words beside the name. */
+.work .due {
+  color: var(--wait-text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.work .why,
+.improve .why {
+  margin-top: 1px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* A long error does not push the other rows away. The opened row shows the whole of it. */
+.work .why {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.work tr.open .why { display: block; }
+
+.work td.for,
+.work td.when {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.work td.for b {
+  margin-right: 6px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.work td.when { padding-right: 0; }
+.work td.for .slow { color: var(--wait-text); }
+.work td.act { padding-right: var(--space-4); text-align: right; }
+.work td.act .badge { white-space: nowrap; }
+.work td.act .inline { display: inline; }
+
+/* A part of the list is headed by one quiet line, which names its measures. */
+.work tr.group > th {
+  height: 34px;
+  padding-top: 0;
+  padding-bottom: 0;
+  vertical-align: middle;
+  font-weight: 400;
+  background: var(--bg);
+}
+
+.work tr.group > th:first-child {
+  padding-left: var(--space-4);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.group .n,
+.group .hint {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.group .n { margin-left: 6px; }
+.group .hint { margin-left: var(--space-3); font-size: 12px; }
+
+.work tbody + tbody > tr.group > th {
+  border-top: 1px solid var(--line);
+}
+
+/* The first cells are in a tbody after the colgroup, so they round their own corners. */
+.work tbody:first-of-type > tr.group > th:first-child,
+.improve thead th:first-child { border-top-left-radius: var(--radius-card); }
+.work tbody:first-of-type > tr.group > th:last-child,
+.improve thead th:last-child { border-top-right-radius: var(--radius-card); }
+
+.work tr.rest > td,
+.improve tr.rest > td {
+  height: auto;
+  padding: 6px var(--space-4);
+  font-size: 13px;
+}
+
+.work tr.rest > td { padding-left: 40px; }
+
+/* A row a person cancelled, or one that was put right, stays where it stood, quietly. */
+.work tr.quiet .top a,
+.work tr.settled .top a,
+.work tr.quiet td.for b {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+/* A row asked about opens in place. The tint and the edge are the ticked row's. */
+.work tr.open,
+.work tr.ask {
+  background: var(--row-focus);
+}
+
+.work tr.open > td { border-bottom: 0; }
+.work tr.open > td:first-child,
+.work tr.ask > td { box-shadow: inset 3px 0 0 var(--accent); }
+
+.work tr.ask > td {
+  height: auto;
+  padding: 2px var(--space-4) var(--space-4) 40px;
+}
+
+.ask-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-6);
+}
+
+.ask-grid:not(:has(> :nth-child(2))) { grid-template-columns: minmax(0, 1fr); }
+
+.ask h3 {
+  margin: 0 0 var(--space-1);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.ask p,
+.ask ul {
+  margin-bottom: var(--space-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ask pre {
+  max-height: 9rem;
+  padding: var(--space-2) var(--space-3);
+  font-size: 12px;
+  line-height: 18px;
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask .actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0 0;
+}
+
+/* In the opened row the lesser actions are links, and look so. */
+.ask .actions .onward {
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.ask .also {
+  margin: var(--space-3) 0 0;
+  color: var(--text-2);
+}
+
+/* The tasks of a row that stands for several, each with what a retry would do to it. */
+.ask table.members {
+  box-shadow: none;
+  font-size: 13px;
+}
+
+.ask .members td {
+  height: 36px;
+  padding: 0 var(--space-3);
+}
+
+.ask .members td.tick { width: 36px; padding-right: 0; }
+.ask .members td.tick input { margin: 0; vertical-align: middle; }
+.ask .members td.refused { color: var(--wait-text); }
+
+/* Worth improving: a row a task, the worst first, each a chart under a ceiling. */
+.improve {
+  table-layout: fixed;
+}
+
+.improve col.c-chart { width: 45%; }
+.improve thead th { height: 40px; vertical-align: middle; }
+.improve thead th:first-child { padding-left: var(--space-4); }
+.improve thead th:last-child { padding-right: var(--space-4); }
+
+.improve td {
+  padding: 14px var(--space-3);
+  vertical-align: middle;
+}
+
+.improve td.what { padding-left: var(--space-4); }
+.improve td.chart { padding-right: var(--space-4); }
+
+.fold.once > p { margin: var(--space-3) 0 0; font-size: 13px; }
+.fold.worth[open] .short { display: none; }
+
+.fold.once { margin-top: var(--space-3); color: var(--text-2); }
+.fold.once b { color: var(--text); }
+.fold.decides { margin-top: var(--space-5); color: var(--text-2); }
+
+.fold.once > summary,
+.fold.decides > summary {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.fold.decides ul {
+  max-width: 96ch;
+  margin: 0;
+  font-size: 13px;
+}
+
+/* Narrower: the 14 days give way first, because the words beside them say the same. */
+@media (max-width: 1240px) {
+  .work col.c-spark { width: 0; }
+
+  .work td.spark,
+  .work th.spark {
+    padding: 0;
+    overflow: hidden;
+    font-size: 0;
+  }
+
+  .work td.spark > * { display: none; }
+  .group .hint { display: none; }
+  .work col.c-for { width: 168px; }
+  .work td.for b { font-size: 13px; }
+  .work col.c-when { width: 92px; }
+  .work col.c-act { width: 124px; }
+  .ask-grid { grid-template-columns: minmax(0, 1fr); }
+  .improve col.c-chart { width: 42%; }
+}
+
+/* On a phone a row is a block: the name with its button, the reason, then its measures on a line. */
+@media (max-width: 900px) {
+  h1.verdict { font-size: 20px; line-height: 28px; }
+  h1.verdict::before { top: 8px; }
+  h1.verdict .said { display: block; margin-left: 0; }
+
+  .work,
+  .work > tbody,
+  .improve,
+  .improve > tbody { display: block; }
+
+  .work > colgroup,
+  .improve > colgroup,
+  .improve > thead { display: none; }
+
+  .work td,
+  .work th,
+  .improve td,
+  .improve th { display: block; height: auto; padding: 0; border: 0; }
+
+  .work tr,
+  .improve tr {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    padding: 10px var(--space-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .work tbody:last-child > tr:last-child,
+  .improve tbody:last-child > tr:last-child { border-bottom: 0; }
+
+  .work tr.group { display: block; padding: 7px var(--space-3); background: var(--bg); }
+  .work tr.group > th:first-child { height: auto; padding: 0; border: 0; background: none; white-space: normal; }
+  .work tr.group > th:not(:first-child) { display: none; }
+  .work tbody + tbody > tr.group > th { border-top: 0; }
+  .work tbody:first-of-type > tr.group { border-radius: var(--radius-card) var(--radius-card) 0 0; }
+  .group .hint { display: block; margin-left: 0; }
+
+  .work td.spark,
+  .work td:empty { display: none; }
+  .work td.mark { grid-area: 1 / 1; padding: 0; line-height: 20px; }
+  .work td.what { grid-area: 1 / 2; }
+  .work td.act { grid-area: 1 / 3; padding: 0 0 0 var(--space-2); }
+  .work td.for { grid-area: 2 / 2 / auto / 4; margin-top: 3px; }
+  .work td.when { grid-area: 3 / 2 / auto / 4; }
+  .work td.when::before { content: attr(data-label) " "; }
+  .work tr.rest,
+  .improve tr.rest { display: block; }
+  .work tr.rest > td { padding-left: 24px; }
+  .work tr.open { border-bottom: 0; box-shadow: inset 3px 0 0 var(--accent); }
+  .work tr.open > td:first-child,
+  .work tr.ask > td { box-shadow: none; }
+  .work tr.ask { display: block; padding: 0 var(--space-3) var(--space-3) 36px; box-shadow: inset 3px 0 0 var(--accent); }
+  .work tr.ask > td { padding: 0; }
+
+  /* A task of several: its tick, its name whole, and under it what a retry would do. */
+  .ask table.members,
+  .ask .members tbody { display: block; }
+  .ask .members tr { grid-template-columns: 28px minmax(0, 1fr) auto; padding: 6px var(--space-2); }
+  .ask .members td { height: auto; grid-column: 2; }
+  .ask .members td.tick { grid-area: 1 / 1 / 3; width: auto; align-self: center; }
+  .ask .members td.when { display: none; }
+  .ask .members td.act { grid-area: 1 / 3 / 3; align-self: center; }
+
+  .improve tr { grid-template-columns: minmax(0, 1fr); row-gap: 6px; padding: var(--space-3); }
+  .improve td.what,
+  .improve td.chart { padding: 0; }
+  .improve td.chart { padding-bottom: 18px; }
+}

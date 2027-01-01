@@ -1,5 +1,5 @@
 //! Tier 1 console roles (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`): exhaustive route gates
-//! for viewers (4 GET action forms and all 15 POST routes across bare/back/preview/confirm), Case A
+//! for viewers (4 GET action forms and all 17 POST routes across bare/back/preview/confirm), Case A
 //! 15-email multiline lists, Case C nested-claim group roles + filtered session cookies, and
 //! mid-session revocation clearing cookies cleanly.
 
@@ -7,6 +7,7 @@ use downbeat_e2e::ScheduleGroup;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::calendar::texts;
 use crate::fake_provider::{SESSION, setup, sign_in, start_with};
 use crate::support::console::{Console, open, set_cookies};
 use crate::support::{App, Database, Ended, ended_yesterday, free_port, wait_until_up};
@@ -100,9 +101,7 @@ async fn viewer_reads_pages_is_forbidden_on_all_action_routes_and_can_sign_out()
 
     // Viewer can read all console pages with 200.
     let chain_path = format!("/chains/{chain_id}");
-    for read_path in
-        ["/", "/tasks", "/tasks/echo", "/runs", chain_path.as_str(), "/queues", "/calendar", "/audit", "/report"]
-    {
+    for read_path in ["/", "/tasks", "/tasks/echo", "/runs", chain_path.as_str(), "/queues", "/calendar", "/audit"] {
         viewer.page(read_path).await;
     }
 
@@ -118,7 +117,7 @@ async fn viewer_reads_pages_is_forbidden_on_all_action_routes_and_can_sign_out()
         assert!(html.contains("Not allowed"), "GET {get_action} must show 'Not allowed': {html}");
     }
 
-    // All 15 POST routes return 403 Forbidden with "Not allowed" across bare, back=yes, preview,
+    // All 17 POST routes return 403 Forbidden with "Not allowed" across bare, back=yes, preview,
     // and confirm=yes (with valid CSRF so we prove RBAC 403, not CSRF 403).
     let backfill_cancel = format!("/tasks/dated/backfills/{backfill_id}/cancel");
     let chain_cancel = format!("/chains/{chain_id}/cancel");
@@ -128,6 +127,8 @@ async fn viewer_reads_pages_is_forbidden_on_all_action_routes_and_can_sign_out()
     let run_restart = format!("/runs/{failed_run}/restart");
     let override_remove = format!("/calendar/overrides/{override_id}/remove");
     let calendar_retry = format!("/calendar/runs/{failed_run}/retry");
+    let overview_retry = format!("/overview/runs/{failed_run}/retry");
+    let failed_run = failed_run.to_string();
 
     let post_routes: &[(&str, &[(&str, &str)])] = &[
         ("/tasks/echo/start", &[("f_text", "hi")]),
@@ -145,6 +146,8 @@ async fn viewer_reads_pages_is_forbidden_on_all_action_routes_and_can_sign_out()
         ("/calendar/overrides", &[("date", "2030-01-08"), ("schedule", "report"), ("note", "try")]),
         (override_remove.as_str(), &[("date", "2030-01-07")]),
         (calendar_retry.as_str(), &[("date", "2030-01-07")]),
+        (overview_retry.as_str(), &[]),
+        ("/overview/retry", &[("run", failed_run.as_str())]),
     ];
 
     for &(path, preview_fields) in post_routes {
@@ -350,6 +353,9 @@ fn assert_no_unauthorized_controls(path: &str, html: &scraper::Html) {
         "a[data-test=\"start-awaited\"]",
         "[data-test=\"remove-override\"]",
         "[data-test=\"retry\"]",
+        "[data-test=\"retry-all\"]",
+        "[data-test=\"confirm\"]",
+        "[data-test=\"ask-mark\"]",
         "[data-test=\"cancel-chain\"]",
         "[data-test=\"cancel-backfill\"]",
         "[data-test=\"run-now\"]",
@@ -384,6 +390,33 @@ async fn seed_failed_scheduled_run_today(database: &Database) -> Uuid {
     .await
     .unwrap();
     failed_chain_id
+}
+
+/// Only who may turn a date off has the way to the calendar's checkboxes, and the boxes once they are asked for.
+async fn assert_calendar_ticks_by_role(viewer: &Console, op: &Console, day: &str) {
+    let picking = format!("{day}&pick=1");
+    let boxes = async |person: &Console| person.page(&picking).await.attribute("td.tick input", "name").is_some();
+    assert!(op.page(day).await.text("pick").is_some() && boxes(op).await, "an operator turns dates off");
+    for path in [day, &picking] {
+        assert!(!viewer.page(path).await.html.html().contains("Turn off"), "a viewer does not: {path}");
+    }
+    assert!(!boxes(viewer).await);
+}
+
+/// The overview still says to a viewer why a run failed, and that they cannot retry it.
+async fn assert_overview_by_role(viewer: &Console, op: &Console, failed_run: Uuid) {
+    let path = format!("/?ask={failed_run}");
+    assert_eq!(viewer.page("/").await.text("details").as_deref(), Some("Details…"), "it leads to why");
+    let page = viewer.page(&path).await;
+    assert_no_unauthorized_controls(&path, &page.html);
+    let asked = page.text("ask").unwrap();
+    assert!(asked.contains("You cannot retry it"), "{asked}");
+    let row = texts(&page, "tr.open [data-test=why]");
+    assert!(!row.is_empty() && !row[0].is_empty(), "the row says why it failed: {row:?}");
+    let overview = op.page(&path).await;
+    for control in ["retry", "confirm", "ask-mark", "resume"] {
+        assert!(overview.text(control).is_some(), "operator must see {control} on the overview");
+    }
 }
 
 #[tokio::test]
@@ -452,6 +485,7 @@ async fn viewer_ui_hides_all_unauthorized_controls_and_operator_keeps_them() {
     for path in [
         "/",
         "/tasks",
+        "/tasks/panics",
         "/tasks/echo",
         "/tasks/report",
         "/tasks/dated",
@@ -468,7 +502,6 @@ async fn viewer_ui_hides_all_unauthorized_controls_and_operator_keeps_them() {
         calendar_sched.as_str(),
         calendar_failed_sched.as_str(),
         "/audit",
-        "/report",
     ] {
         let page = viewer.page(path).await;
         assert_no_unauthorized_controls(path, &page.html);
@@ -478,11 +511,8 @@ async fn viewer_ui_hides_all_unauthorized_controls_and_operator_keeps_them() {
         assert_eq!(role.value().attr("title"), Some("views everything"));
     }
 
-    // Calendar board for viewer has zero checkboxes and no Turn off button.
-    let cal = viewer.page(&calendar_day).await;
-    let checkbox_sel = scraper::Selector::parse("input[type=\"checkbox\"]").unwrap();
-    assert!(cal.html.select(&checkbox_sel).next().is_none(), "viewer must not see calendar checkboxes");
-    assert!(!cal.html.html().contains("Turn off"), "viewer must not see Turn off button");
+    assert_calendar_ticks_by_role(&viewer, &op, &calendar_day).await;
+    assert_overview_by_role(&viewer, &op, failed_run).await;
 
     // Operator: sidebar shows operator role badge and normal controls are present.
     let op_task = op.page("/tasks/report").await;
@@ -498,7 +528,6 @@ async fn viewer_ui_hides_all_unauthorized_controls_and_operator_keeps_them() {
 
     let op_cal = op.page(&calendar_day).await;
     let retry_sel = scraper::Selector::parse("[data-test=\"retry\"]").unwrap();
-    assert!(op_cal.html.select(&checkbox_sel).next().is_some(), "operator must see calendar checkboxes");
     assert!(op_cal.html.select(&retry_sel).next().is_some(), "operator must see calendar board retry button");
 
     let op_cal_sched = op.page(&calendar_failed_sched).await;

@@ -140,10 +140,10 @@ cargo run -- server worker
 ```
 
 Open <http://127.0.0.1:7400> for the console; Ctrl K (⌘K on a Mac) jumps to any page, task or
-pipeline, or to a run by its id. Set `DOWNBEAT_LOCAL_ROLE=viewer` alongside `DOWNBEAT_LOCAL=true`
-to preview the console and local RPC in read-only mode (see [Access control](access-control.md) for
-allowlists, built-in roles, and custom per-area policies). To run one task directly in the
-foreground without a database or supervisor:
+pipeline, or to a run by its id, and says how each task stands. Set `DOWNBEAT_LOCAL_ROLE=viewer`
+alongside `DOWNBEAT_LOCAL=true` to preview the console and local RPC in read-only mode (see
+[Access control](access-control.md) for allowlists, built-in roles, and custom per-area policies). To
+run one task directly in the foreground without a database or supervisor:
 
 ```sh
 cargo run -- run-once nightly_report --for-date 2026-11-19

@@ -17,14 +17,14 @@ use uuid::Uuid;
 
 use rows::group;
 
-use super::{DATE_FIELD, SCHEDULE_FIELD, SHOW_FIELD, Show, View};
+use super::{DATE_FIELD, SCHEDULE_FIELD, SHOW_FIELD, Show, View, retry};
 use crate::access::Action as AccessAction;
 use crate::console::Page;
 use crate::console::components::{CURSOR, Clock, badge, csrf_field, pager, with_query};
 use crate::console::filters::{Field, FilterBar};
 use crate::console::forms::action::NOTE_FIELD;
-use crate::console::pages::kind_filter;
-use crate::operations::{Error, Operations, Permit, calendar, chains};
+use crate::console::pages::{count, kind_filter};
+use crate::operations::{Error, Operations, Permit, calendar, chains, runs};
 use crate::registry::{FollowOn, RegisteredTask, Registry, TaskKind};
 use crate::rpc::types::{OverrideView, PageRequest, RunStatus, RunSummary, ScheduleDay, ScheduleDayState};
 use crate::schedule::Times;
@@ -140,24 +140,23 @@ impl<'a> Board<'a> {
             zone: page.zone(),
             permit,
             registry,
+            picks: false,
         };
-        let shown: Vec<&str> = groups
-            .iter()
-            .flat_map(|(_, lines)| lines)
-            .filter(|line| day.can_turn_off(line))
-            .map(|line| line.schedule)
-            .collect();
-        let any_ticks = permit.may_everywhere(AccessAction::AddOverride)
-            || !shown.is_empty()
+        let all_lines = || groups.iter().flat_map(|(_, lines)| lines);
+        let can_pick = permit.may_everywhere(AccessAction::AddOverride)
+            || all_lines().any(|line| day.can_turn_off(line))
             || (!ticked.schedules.is_empty() && permit.has_any(AccessAction::AddOverride));
-        let needs_form = any_ticks
-            || groups.iter().flat_map(|(_, lines)| lines).any(|line| {
+        // What was ticked stays so, on coming back from what another button asked.
+        let day = Day { picks: can_pick && (view.picks || !ticked.schedules.is_empty()), ..day };
+        let shown: Vec<&str> = all_lines().filter(|line| day.has_box(line)).map(|line| line.schedule).collect();
+        let needs_form = day.picks
+            || all_lines().any(|line| {
                 day.can_remove_override(line)
                     || day.can_retry_main(line)
                     || line.follow_ons.iter().any(|(follow_on, run)| day.can_retry_follow_on(follow_on, run.as_ref()))
             });
         html! {
-            (self.bar(view, any_ticks))
+            (self.bar(view, can_pick, day.picks))
             @if needs_form {
                 (turn_off_form(page, self.date, view, self.cursor.as_deref(), ticked, &shown))
             }
@@ -170,10 +169,10 @@ impl<'a> Board<'a> {
                     @else { "No schedules on this date." }
                 }
             } @else {
-                div.board.no-ticks[!any_ticks] data-test="entries" {
+                div.board.no-ticks[!day.picks] data-test="entries" {
                     div.board-head {
                         span.tick {
-                            @if any_ticks {
+                            @if day.picks {
                                 input type="checkbox" hidden data-ticks aria-label="Tick every schedule shown";
                             }
                         }
@@ -203,28 +202,31 @@ impl<'a> Board<'a> {
         with_query(&view.address(Some(self.date)), CURSOR, self.cursor.as_deref())
     }
 
-    /// How many of the schedules on this page of the board, which most days is all of them, failed, left no
-    /// record and are off, whatever the filters show; the zeros too, so that nothing moves from day to day.
-    /// Nothing for a day that could not be read.
+    /// How many schedules are on this page of the board, which most days is all of them, and how many of them
+    /// failed, had times with no run and are off, whatever the filters show. Nothing for a day that could not be
+    /// read.
     pub(super) fn tally(&self) -> Vec<Html> {
         let Some(pipelines) = &self.pipelines else { return Vec::new() };
-        let tally = |show: Show| {
-            let count = pipelines.iter().flat_map(|(_, lines)| lines).filter(|line| line.is_shown(show)).count();
-            let tone = match show {
-                _ if count == 0 => "zero",
-                Show::Failed => "bad",
-                Show::NoRecord | Show::All => "neutral",
-                Show::Off => "skip",
+        let lines = || pipelines.iter().flat_map(|(_, lines)| lines);
+        // Said on every day, so that nothing moves from one to the next.
+        let all = html! { span.muted { (count(lines().count(), "schedule", "schedules")) } };
+        let some = Show::SOME.into_iter().filter_map(|show| {
+            let found = lines().filter(|line| line.is_shown(show)).count();
+            let (tone, words) = match show {
+                Show::Failed => ("bad", "failed"),
+                Show::NoRecord => ("neutral", "had times with no run"),
+                Show::Off => ("skip", "off"),
+                Show::All => return None,
             };
-            badge(tone, &format!("{count} {}", show.label()))
-        };
-        Show::SOME.map(tally).into()
+            (found > 0).then(|| badge(tone, &format!("{found} {words}")))
+        });
+        std::iter::once(all).chain(some).collect()
     }
 
-    /// The filters over the board, and the button that turns the ticked schedules off, which says how many
-    /// they are (`keys.js`).
-    fn bar(&self, view: &View, any_ticks: bool) -> FilterBar {
-        let cleared = View { folded: view.folded, ..View::default() };
+    /// The filters over the board, and the way to turn schedules off: first to their boxes, then the button that
+    /// turns the ticked ones off, which says how many they are (`keys.js`).
+    fn bar(&self, view: &View, can_pick: bool, picks: bool) -> FilterBar {
+        let cleared = View { folded: view.folded, picks, ..View::default() };
         let statuses = Show::SOME.map(|show| (show.word(), show.label()));
         let mut bar = FilterBar::new("/calendar")
             .clear(cleared.address(Some(self.date)))
@@ -232,11 +234,16 @@ impl<'a> Board<'a> {
             .find("schedule, task, pipeline or dates rule", &view.find)
             .field(kind_filter(view.kind, &[TaskKind::Periodic, TaskKind::SetTimes]))
             .field(Field::select(SHOW_FIELD, "Status", view.show.word(), statuses));
-        if any_ticks {
+        if picks {
             bar = bar.action(html! {
-                button form=(FORM) { span { "Turn off" span data-ticked {} "…" } }
+                a.button href=(self.address(&View { picks: false, ..view.clone() })) id="stop-picking" data-test="stop-picking" { "Cancel" }
+                button.primary form=(FORM) { span { "Turn off" span data-ticked {} "…" } }
                 // A screen reader says nothing of what changes inside a button.
                 span.unseen data-ticked-said aria-live="polite" {}
+            });
+        } else if can_pick {
+            bar = bar.action(html! {
+                a.button href=(self.address(&View { picks: true, ..view.clone() })) id="pick" data-test="pick" { "Turn off…" }
             });
         }
         bar
@@ -299,9 +306,15 @@ struct Day<'a> {
     zone: &'a IanaZone,
     permit: &'a Permit,
     registry: &'a Registry,
+    /// Whether the rows have boxes, to turn the date off for those ticked.
+    picks: bool,
 }
 
 impl Day<'_> {
+    fn has_box(self, line: &Line<'_>) -> bool {
+        self.picks && self.can_turn_off(line)
+    }
+
     fn can_turn_off(self, line: &Line<'_>) -> bool {
         line.can_turn_off() && self.permit.may_on_schedule(self.registry, AccessAction::AddOverride, line.schedule)
     }
@@ -313,14 +326,15 @@ impl Day<'_> {
 
     fn can_retry_main(self, line: &Line<'_>) -> bool {
         line.turned_off.is_none()
-            && latest(&line.day).is_some_and(|run| run.status == RunStatus::Failed)
+            && latest(&line.day).is_some_and(retry::is_offered)
             && self.permit.may_on_task(self.registry, AccessAction::Retry, &line.day.task)
     }
 
     fn can_retry_follow_on(self, follow_on: &FollowOn<'_>, run: Option<&RunBeside>) -> bool {
-        run.is_some_and(|run| run.status == RunStatus::Failed)
+        run.is_some_and(|run| runs::may_retry(run.status, run.skipped_because) && !run.expired_quietly)
             && self.permit.may_on_task(self.registry, AccessAction::Retry, follow_on.task)
     }
+
     /// The heading of what the rows became. The page does not refresh itself, so today's says when it
     /// was read.
     fn result_heading(self) -> String {

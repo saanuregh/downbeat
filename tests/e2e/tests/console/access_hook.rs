@@ -4,6 +4,7 @@
 //! error/panic returning 503 while preserving the session cookie, and worker task state `S` never
 //! built in `server`.
 
+use downbeat::rpc::types::RunStatus;
 use downbeat::rpc::{Client, methods};
 use downbeat_e2e::{ACCESS_FAIL_FILE, ACCESS_MODE, STATE_BUILDS_DIR, ScheduleGroup};
 use uuid::Uuid;
@@ -11,6 +12,7 @@ use uuid::Uuid;
 use crate::fake_provider::{SESSION, setup, sign_in, start_with};
 use crate::support::console::{Console, set_cookies};
 use crate::support::rpc::new_key;
+use crate::support::schedules::seed_follow_on;
 use crate::support::{App, Database, Ended, SOON, ended_yesterday, eventually, free_port, wait_until_up};
 
 async fn assert_backfill_preview_hides_disallowed_options(
@@ -121,6 +123,8 @@ async fn assert_queue_pause_console(
     queue_ops.act("/pauses/queue/quick", &[("note", "drain quick"), ("until_resumed", "true")]).await;
     let queues_paused = queue_ops.page("/queues").await;
     assert!(queues_paused.html.select(&resume_quick).next().is_some(), "queue_ops sees Resume on paused quick");
+    let overview = queue_ops.page("/").await;
+    assert!(overview.attribute("#resume-queue-quick", "data-test").is_some(), "and on the overview's row of it");
     assert!(queues_paused.html.select(&pause_default).next().is_none());
     assert!(queues_paused.html.select(&pause_everything).next().is_none());
     queue_ops.act("/pauses/queue/quick/resume", &[]).await;
@@ -188,7 +192,7 @@ async fn console_tier2_write_only_scoped_ui_and_hook_failures() {
 
     let echo_page = scoped.page("/tasks/echo").await;
     let task_areas: String = echo_page.html.select(&areas_sel).next().expect("task access-areas").text().collect();
-    assert_eq!(task_areas.trim(), "basics");
+    assert_eq!(task_areas.trim(), "Access area: basics.");
 
     // Verify startup info logs for Tier 2 console sign-in gating and active authority.
     let log = console.log();
@@ -265,6 +269,75 @@ async fn console_tier2_write_only_scoped_ui_and_hook_failures() {
     assert_eq!(recovered.status(), 200, "same cookie must immediately succeed after hook recovers");
 
     let _ = std::fs::remove_dir_all(&fail_dir);
+}
+
+/// A date of a backfill is retried by who may retry the task that left it not done, whatever else they may do.
+#[tokio::test]
+async fn a_backfill_offers_a_retry_only_of_ones_own_tasks() {
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, &[(ACCESS_MODE, "custom")]).await;
+    let pool = &database.pool;
+    let backfill: i64 = sqlx::query_scalar(
+        "INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, state, reason, created_by)
+         VALUES ('dated', CURRENT_DATE - 2, CURRENT_DATE - 1, CURRENT_DATE, 'failed', '2 of 2 dates are not done.', 'x')
+         RETURNING backfill_id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    // On the later date `dated` failed, which is in an area of the person's; on the other `notes_dated`, which is not.
+    let own = ended_yesterday(pool, Ended::new("dated", "failed")).await;
+    let ran = ended_yesterday(pool, Ended::new("dated", "succeeded")).await;
+    let others = seed_follow_on(pool, ran, "notes_dated", RunStatus::Failed).await;
+    sqlx::query("UPDATE downbeat.run SET for_date = for_date - 1 WHERE run_id = ANY($1)")
+        .bind([ran, others])
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE downbeat.chain SET backfill_id = $1").bind(backfill).execute(pool).await.unwrap();
+
+    let path = format!("/backfills/{backfill}");
+    for (who, retried) in [("op@example.com", vec![own, others]), ("scoped@example.com", vec![own])] {
+        provider.next(who);
+        let page = Console::with_cookie(&console.base, &sign_in(&console.base).await.unwrap()).page(&path).await;
+        assert_eq!(page.texts("date-row").len(), 2, "{who}");
+        let button = scraper::Selector::parse("[data-test=retry]").unwrap();
+        let offered: Vec<_> = page.html.select(&button).filter_map(|button| button.value().id()).collect();
+        assert_eq!(offered, retried.iter().map(|run| format!("retry-{run}")).collect::<Vec<_>>(), "{who}");
+    }
+}
+
+#[tokio::test]
+async fn the_overview_offers_only_what_one_may_do() {
+    let database = Database::fresh().await;
+    let (provider, console) = setup(&database, &[(ACCESS_MODE, "custom")]).await;
+    // They failed together, so they are one row. Only `echo` is in an area of the person's.
+    let echo = ended_yesterday(&database.pool, Ended::new("echo", "failed")).await;
+    let other = ended_yesterday(&database.pool, Ended::new("dated_target", "failed")).await;
+    ended_yesterday(&database.pool, Ended::new("odd_root", "failed")).await;
+    provider.next("scoped@example.com");
+    let scoped = Console::with_cookie(&console.base, &sign_in(&console.base).await.unwrap());
+
+    let overview = scoped.page("/").await;
+    assert_eq!(overview.text("group").map(|said| said.starts_with("3 tasks failed")), Some(true));
+    assert_eq!(overview.text("retry-all").as_deref(), Some("Retry 1…"));
+    let open = scoped.page(&format!("/?ask={echo}")).await;
+    let ticks = scraper::Selector::parse("[data-test=members] input:not([disabled])").unwrap();
+    let ticks: Vec<_> = open.html.select(&ticks).filter_map(|tick| tick.value().attr("value")).collect();
+    assert_eq!(ticks, [echo.to_string()]);
+    assert_eq!(open.text("members").unwrap().matches("You cannot retry it.").count(), 2);
+
+    // One that is refused does not stop the other, and the overview names it.
+    let csrf = scoped.csrf().await;
+    let (echo, other) = (echo.to_string(), other.to_string());
+    let fields = [("csrf", csrf.as_str()), ("confirm", "yes"), ("run", other.as_str()), ("run", echo.as_str())];
+    let retried = scoped.post("/overview/retry", &fields).await;
+    assert_eq!(retried.status(), 403);
+    let says = retried.text().await.unwrap();
+    assert!(says.contains("1 of 2 were retried") && says.contains("Not allowed to perform `retry` on task"), "{says}");
+    let again = "SELECT array_agg(DISTINCT task_name) FROM downbeat.run WHERE actor = 'scoped@example.com'";
+    let again: Vec<String> = sqlx::query_scalar(again).fetch_one(&database.pool).await.unwrap();
+    assert_eq!(again, ["echo"]);
 }
 
 #[tokio::test]

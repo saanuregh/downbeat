@@ -253,6 +253,7 @@ fn summary(run: &RunInChain, why_queued: Option<&String>) -> RunSummary {
     RunSummary {
         run_id: run.run_id,
         status: run.status,
+        skipped_because: run.skipped_because,
         reason: why_queued.unwrap_or(&run.reason).clone(),
         at: run.at,
         started_at: run.started_at,
