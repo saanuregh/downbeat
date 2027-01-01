@@ -11,7 +11,7 @@ use crate::pipeline::{EntrySpec, FactSpec, FactTest, LinkInput, LinkSpec, Pipeli
 use crate::schedule::{CompiledSchedule, Times};
 use crate::store::history::Watched;
 use crate::store::runs::Timeout;
-use crate::task::{ProgramEnv, TaskSpec, Turn};
+use crate::task::{ProgramEnv, Queue, TaskSpec, Turn};
 
 mod checks;
 mod dates;
@@ -269,6 +269,11 @@ impl Registry {
     /// Whether a task in this build runs in this queue.
     pub(crate) fn uses_queue(&self, name: &str) -> bool {
         self.tasks.values().any(|task| task.spec.limits.queue.name() == name)
+    }
+
+    /// Every [`Queue`] used by at least one task in this definition.
+    pub(crate) fn queues(&self) -> BTreeSet<Queue> {
+        self.tasks.values().map(|task| task.spec.limits.queue).collect()
     }
 
     /// Whether any pipeline or task in this definition declares an [`AccessArea`].

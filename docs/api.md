@@ -23,7 +23,7 @@ the caller. By default every key in `DOWNBEAT_API_KEYS` has full access (every a
 under the key's name). To restrict keys, either assign `key:<name>` entries in
 `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` (once either role variable is set, every key in
 `DOWNBEAT_API_KEYS` must be assigned a role; unmapped keys are refused at startup), or register a
-custom [`Definition::access_for`](running.md#access-control) hook. Rotate a key by adding the new
+custom [`Definition::access_for`](access-control.md) hook. Rotate a key by adding the new
 entry, switching callers, then removing the old entry.
 
 Example (`tasks.start`):
@@ -46,9 +46,8 @@ curl -sS https://downbeat.internal/rpc \
   `bad_input`, `database`), not the message string. Authorization refusals return HTTP `200` with
   JSON-RPC code `-32000` and `error.data.code = "forbidden"`. A write-only key (no view access)
   receives `forbidden` on every read method and on unknown targets, so callers cannot probe whether
-  a task or run exists. Note that `downbeat_client::types::ErrorCode` is not `#[non_exhaustive]`, so
-  adding `ErrorCode::Forbidden` is a breaking change for code with exhaustive `match` arms on
-  `ErrorCode`.
+  a task or run exists. `downbeat_client::types::ErrorCode` is `#[non_exhaustive]`, so include a
+  `_ =>` wildcard arm when matching on it; future error codes are non-breaking additions.
 
 Operators can also start a task from the CLI with `<binary> start`, or backfill one with
 `<binary> backfill`, using `DOWNBEAT_SERVER_URL` and `DOWNBEAT_API_KEY`.

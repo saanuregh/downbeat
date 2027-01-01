@@ -161,3 +161,86 @@ fn areas_without_access_for_fail_check_but_allow_schedules_and_simulator() {
         let _ = sim;
     }
 }
+
+#[test]
+fn checked_queues_and_allows_pause_queue_work_and_panic_on_unused_queue() {
+    const HEAVY: Queue = Queue::named("heavy");
+    const UNUSED: Queue = Queue::named("unused");
+
+    // Declaring a Queue without AccessArea never requires Definition::access_for.
+    let queue_only = Definition::new("UTC").pipeline("work", |p| {
+        p.task(charge_card).queue(HEAVY);
+        p.task(global_cleanup);
+    });
+    let checked = downbeat::testing::check(queue_only).expect("queues never trigger MISSING_ACCESS_FOR");
+    assert_eq!(checked.queues(), &BTreeSet::from([Queue::DEFAULT, HEAVY]));
+
+    let operator = Access::operator();
+    let viewer = Access::viewer();
+    let queue_viewer = Access::viewer().allow_pause_queue(HEAVY);
+    let queue_write_only = Access::none().allow_pause_queue(HEAVY);
+    let area_only = Access::viewer().allow_in(PAYMENTS, Actions::ALL);
+    let pause_only_global = Access::none().allow_everywhere(Action::Pause);
+
+    assert!(checked.allows_pause_queue(&operator, HEAVY));
+    assert!(checked.allows_pause_queue(&operator, Queue::DEFAULT));
+    assert!(!checked.allows_pause_queue(&viewer, HEAVY));
+    assert!(checked.allows_pause_queue(&queue_viewer, HEAVY));
+    assert!(!checked.allows_pause_queue(&queue_viewer, Queue::DEFAULT));
+    assert!(checked.allows_pause_queue(&queue_write_only, HEAVY));
+    assert!(!checked.allows_pause_queue(&area_only, HEAVY));
+    assert!(!checked.allows_pause_queue(&pause_only_global, HEAVY));
+
+    let panic_result = std::panic::catch_unwind(|| checked.allows_pause_queue(&operator, UNUSED));
+    let payload = panic_result.expect_err("unused queue must panic");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        message.contains("unused") && message.contains("default") && message.contains("heavy"),
+        "expected unused queue panic listing used queues, got: {message:?}"
+    );
+}
+
+#[test]
+fn who_email_helpers_actions_set_ops_and_access_predicates_work() {
+    const START_RETRY: Actions = Actions::of(&[Action::Start, Action::Retry]);
+    const PAUSES: Actions = Actions::of(&[Action::Pause, Action::Resume]);
+    const COMBINED: Actions = START_RETRY.union(PAUSES);
+    const WITHOUT_RETRY: Actions = COMBINED.difference(Actions::of(&[Action::Retry]));
+
+    assert!(Actions::NONE.is_empty());
+    assert!(!COMBINED.is_empty());
+    assert_eq!(WITHOUT_RETRY.iter().collect::<Vec<_>>(), vec![Action::Start, Action::Pause, Action::Resume]);
+
+    let mixed_case = Who::person("Admin@Example.COM", "sub-1");
+    assert!(mixed_case.has_email("admin@example.com"));
+    assert!(mixed_case.has_email("ADMIN@EXAMPLE.COM"));
+    assert!(!mixed_case.has_email("other@example.com"));
+    assert_eq!(mixed_case.email_domain(), Some("Example.COM"));
+
+    assert_eq!(Who::person("no-at-sign", "sub-2").email_domain(), None);
+    assert_eq!(Who::person("@example.com", "sub-3").email_domain(), None);
+    assert_eq!(Who::person("user@", "sub-4").email_domain(), None);
+
+    let key = Who::key("billing-bot");
+    assert!(!key.has_email("billing-bot"));
+    assert_eq!(key.email_domain(), None);
+
+    assert!(Access::none().is_none());
+    assert!(!Access::none().can_view());
+    assert!(Access::viewer().can_view());
+    assert!(!Access::viewer().is_none());
+    assert!(Access::operator().can_view());
+    assert!(!Access::operator().is_none());
+
+    let write_area = Access::none().allow_in(INVOICING, Action::Start);
+    assert!(!write_area.can_view());
+    assert!(!write_area.is_none());
+
+    let write_queue = Access::none().allow_pause_queue(Queue::named("heavy"));
+    assert!(!write_queue.can_view());
+    assert!(!write_queue.is_none());
+}

@@ -127,6 +127,9 @@ pub(crate) async fn serve(
     tracing::info!(%listen, "listening");
     match *authority {
         Authority::Unrestricted => {}
+        Authority::Local(role) => {
+            tracing::info!(authority = "local_role", role = role.as_str(), "access control active");
+        }
         Authority::Env(_) => tracing::info!(authority = "env_roles", "access control active"),
         Authority::Custom { .. } => tracing::info!(authority = "access_for", "access control active"),
     }

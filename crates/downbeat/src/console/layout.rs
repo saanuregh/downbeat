@@ -63,11 +63,11 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                             div.me {
                                 span data-test="person" {
                                     (person.email.as_str())
+                                    @if !matches!(*ctx.console.authority, Authority::Unrestricted) {
+                                        " · "
+                                        span data-test="role" title=(person.access().to_string()) { (role_label(person.access())) }
+                                    }
                                     @if person.signed_in {
-                                        @if !matches!(*ctx.console.authority, Authority::Unrestricted) {
-                                            " · "
-                                            span data-test="role" title=(person.access().to_string()) { (role_label(person.access())) }
-                                        }
                                         " · "
                                         form.inline method="post" action="/auth/sign-out" {
                                             (csrf_field(person))
@@ -180,6 +180,7 @@ mod tests {
         assert_eq!(role_label(&Access::operator()), "operator");
         assert_eq!(role_label(&Access::viewer()), "viewer");
         assert_eq!(role_label(&Access::viewer().allow_everywhere(Action::Start)), "limited");
+        assert_eq!(role_label(&Access::viewer().allow_pause_queue(crate::Queue::named("heavy"))), "limited");
         assert_eq!(role_label(&Access::viewer().allow_in(ALPHA, Action::Start)), "limited: alpha");
         assert_eq!(
             role_label(&Access::viewer().allow_in(BETA, Action::Start).allow_in(ALPHA, Action::Retry)),

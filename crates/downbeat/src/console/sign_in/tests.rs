@@ -111,8 +111,11 @@ fn cookie_groups_filters_to_referenced_groups_under_tier_1_and_is_empty_when_unc
 
 #[test]
 fn cookie_groups_for_custom_authority_respects_explicit_groups_claim_and_allowed_groups() {
-    let custom =
-        Authority::custom(Arc::new(|_| Box::pin(async { Ok(crate::access::Access::operator()) })), BTreeSet::new());
+    let custom = Authority::custom(
+        Arc::new(|_| Box::pin(async { Ok(crate::access::Access::operator()) })),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
     let raw = vec!["zeta".to_owned(), "ops".to_owned(), "alpha".to_owned(), "ops".to_owned()];
     let make = |explicit: bool, allowed: &[&str]| SignIn {
         issuer: "https://id.example.com".to_owned(),

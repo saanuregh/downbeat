@@ -11,7 +11,7 @@ use downbeat_e2e::{ACCESS_FAIL_FILE, ACCESS_MODE, ScheduleGroup};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::support::rpc::{input, new_key, pause, refusal, start_call};
+use crate::support::rpc::{input, new_key, pause, refusal, resume, start_call};
 use crate::support::{App, Database, Ended, ended_yesterday, free_port, run_app, wait_until_up};
 
 async fn post_rpc(base: &str, key: &str, body: &Value) -> (u16, Value) {
@@ -163,15 +163,111 @@ async fn assert_scoped_rpc_and_s11_cancels(database: &Database, scoped: &Client,
     let _: Done = scoped.call(methods::BackfillsCancel { id: backfill_id }).await.unwrap();
 }
 
+async fn assert_queue_pause_rpc(
+    database: &Database,
+    base: &str,
+    queue_ops: &Client,
+    queue_writer_key: &str,
+    queue_writer: &Client,
+) {
+    // Queue-scoped viewer pauses and resumes `quick`, writing audit rows.
+    let _: Done = queue_ops
+        .call(pause(PauseKind::Queue, Some("quick"), PauseRequest::new("drain").until_resumed()))
+        .await
+        .unwrap();
+    let _: Done = queue_ops.call(resume(PauseKind::Queue, Some("quick"))).await.unwrap();
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downbeat.audit
+         WHERE actor = 'queue_ops' AND action IN ('pause', 'resume') AND detail->>'queue' = 'quick'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 2, "expected pause and resume audit rows for queue_ops on quick");
+
+    // Other queues, PauseKind::All, and tasks remain Forbidden; unused queue is NotFound for viewer.
+    for (label, err) in [
+        (
+            "pause default",
+            queue_ops
+                .call(pause(PauseKind::Queue, Some("default"), PauseRequest::new("no").until_resumed()))
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "pause all",
+            queue_ops.call(pause(PauseKind::All, None, PauseRequest::new("no").until_resumed())).await.unwrap_err(),
+        ),
+        (
+            "pause task",
+            queue_ops
+                .call(pause(PauseKind::Task, Some("echo"), PauseRequest::new("no").until_resumed()))
+                .await
+                .unwrap_err(),
+        ),
+    ] {
+        assert_eq!(refusal(&err), (Code::Application, Some(ErrorCode::Forbidden)), "{label}: {err}");
+    }
+    let missing_err = queue_ops
+        .call(pause(PauseKind::Queue, Some("no_such_queue"), PauseRequest::new("no").until_resumed()))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(&missing_err), (Code::Application, Some(ErrorCode::NotFound)), "{missing_err}");
+
+    // Write-only queue-pause caller pauses/resumes `quick`, and gets identical generic Forbidden
+    // on disallowed existing queue vs nonexistent queue (no-oracle).
+    let _: Done = queue_writer
+        .call(pause(PauseKind::Queue, Some("quick"), PauseRequest::new("bot drain").until_resumed()))
+        .await
+        .unwrap();
+    let _: Done = queue_writer.call(resume(PauseKind::Queue, Some("quick"))).await.unwrap();
+
+    for (method, expected_msg, params_for) in [
+        (
+            "pauses.add",
+            "not allowed to perform `pause`",
+            Box::new(
+                |name: &str| json!({ "kind": "queue", "name": name, "request": { "note": "no", "until_resumed": true } }),
+            ) as Box<dyn Fn(&str) -> Value>,
+        ),
+        (
+            "pauses.remove",
+            "not allowed to perform `resume`",
+            Box::new(|name: &str| json!({ "kind": "queue", "name": name })) as Box<dyn Fn(&str) -> Value>,
+        ),
+    ] {
+        for target in ["default", "no_such_queue"] {
+            let (status, answer) = post_rpc(
+                base,
+                queue_writer_key,
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params_for(target) }),
+            )
+            .await;
+            assert_eq!(status, 200, "{method} {target}: {answer}");
+            assert_eq!(answer["error"]["code"], -32_000, "{method} {target}: {answer}");
+            assert_eq!(answer["error"]["data"]["code"], "forbidden", "{method} {target}: {answer}");
+            assert_eq!(
+                answer["error"]["message"].as_str(),
+                Some(expected_msg),
+                "{method} {target}: leaked detail in {answer}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn write_only_scoped_and_hook_failures_over_rpc() {
     let database = Database::fresh().await;
     let (writer_key, writer_hash) = new_key();
     let (scoped_key, scoped_hash) = new_key();
+    let (queue_ops_key, queue_ops_hash) = new_key();
+    let (queue_writer_key, queue_writer_hash) = new_key();
     let (ops_key, ops_hash) = new_key();
     let listen = format!("127.0.0.1:{}", free_port());
     let base = format!("http://{listen}");
-    let api_keys = format!("writer={writer_hash},scoped={scoped_hash},ops={ops_hash}");
+    let api_keys = format!(
+        "writer={writer_hash},scoped={scoped_hash},queue_ops={queue_ops_hash},queue_writer={queue_writer_hash},ops={ops_hash}"
+    );
 
     let fail_dir = std::env::temp_dir().join(format!("e2e-access-fail-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&fail_dir).unwrap();
@@ -194,10 +290,13 @@ async fn write_only_scoped_and_hook_failures_over_rpc() {
 
     let writer = Client::new(&base, &writer_key);
     let scoped = Client::new(&base, &scoped_key);
+    let queue_ops = Client::new(&base, &queue_ops_key);
+    let queue_writer = Client::new(&base, &queue_writer_key);
     let ops = Client::new(&base, &ops_key);
 
     assert_write_only_rpc(&base, &writer_key, &writer).await;
     assert_scoped_rpc_and_s11_cancels(&database, &scoped, &ops).await;
+    assert_queue_pause_rpc(&database, &base, &queue_ops, &queue_writer_key, &queue_writer).await;
 
     // Hook error & panic over RPC: both return HTTP 200 JSON-RPC -32000 ErrorCode::Internal,
     // and clearing the fail file immediately restores normal RPC answers.

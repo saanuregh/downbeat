@@ -12,6 +12,7 @@ downbeat = { workspace = true, features = ["testing"] }
 downbeat-client.workspace = true
 anyhow.workspace = true
 serde.workspace = true
+tokio.workspace = true
 
 [build-dependencies]
 syn.workspace = true

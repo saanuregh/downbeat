@@ -851,6 +851,7 @@ dependencies = [
  "downbeat-client",
  "serde",
  "syn 3.0.10",
+ "tokio",
 ]
 
 [[package]]

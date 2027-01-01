@@ -140,6 +140,7 @@ fn weekdays(date: Date) -> bool {
 }
 
 pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
+    pipeline.access_area(crate::access::ACCOUNTS);
     // The brokers share API keys between deployments, so dev refreshes a minute after production.
     let refreshes = pipeline.task(refresh_token);
     match deployment {
@@ -164,7 +165,7 @@ pub(crate) fn accounts(pipeline: &mut Pipeline<Market>, deployment: Deployment) 
                 .on(weekdays)
         }))
         .needs(refresh_token.done_within(18.hours()));
-    pipeline.task(send_statement);
+    pipeline.task(send_statement).access_area(crate::access::STATEMENTS);
     // Each broker's dates and ready time depend on the broker, so the dates rule and the not_before
     // function take the input. At
     // 17:00 South's books are not closed yet: that run waits until 17:30. The 20:00 time is a

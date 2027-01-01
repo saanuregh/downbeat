@@ -497,6 +497,7 @@ fn listening(
         )));
     }
     let roles = crate::access::roles::EnvRoles::from_env().map_err(ProcessError::Refused)?;
+    let local_role = crate::access::authority::LocalRole::from_env().map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
     let console = {
         let has_role_persons = roles.as_ref().is_some_and(crate::access::roles::EnvRoles::has_person_rules);
@@ -518,9 +519,11 @@ fn listening(
     let client_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
     let authority = crate::access::select_authority(crate::access::AuthorityChoice {
         roles,
+        local_role,
         access_for: registry.access_for.clone(),
         has_access_areas: registry.has_access_areas(),
         known_areas: registry.access_areas(),
+        known_queues: registry.queues(),
         has_listen: config.is_some(),
         local_mode: listen.local,
         has_console: console.is_some(),
@@ -530,11 +533,19 @@ fn listening(
     #[cfg(feature = "console")]
     if authority.is_custom()
         && let Some(console_cfg) = &console
-        && console_cfg.sign_in.allowed_domains.is_empty()
-        && console_cfg.sign_in.allowed_emails.is_empty()
-        && console_cfg.sign_in.allowed_groups.is_empty()
     {
-        tracing::info!("Definition::access_for alone gates console sign-in");
+        if console_cfg.sign_in.allowed_domains.is_empty()
+            && console_cfg.sign_in.allowed_emails.is_empty()
+            && console_cfg.sign_in.allowed_groups.is_empty()
+        {
+            tracing::info!("Definition::access_for alone gates console sign-in");
+        }
+        if !console_cfg.sign_in.groups_claim_explicit && console_cfg.sign_in.allowed_groups.is_empty() {
+            tracing::info!(
+                "OIDC groups will not be passed to Definition::access_for; set {} to include them",
+                env::GROUPS_CLAIM
+            );
+        }
     }
     let listener = config.map(|cfg| (cfg, Arc::new(authority)));
     Ok((listen.local, console, listener))

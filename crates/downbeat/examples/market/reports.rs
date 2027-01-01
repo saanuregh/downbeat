@@ -126,6 +126,7 @@ fn price_count((prices, _): (Prices, Candles)) -> u32 {
 }
 
 pub(crate) fn reports(pipeline: &mut Pipeline<Market>, deployment: Deployment) {
+    pipeline.access_area(crate::access::REPORTING);
     pipeline
         .task(day_report)
         .dates(trading_days)

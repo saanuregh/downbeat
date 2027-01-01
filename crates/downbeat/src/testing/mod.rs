@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use jiff::civil::Date;
 
+use crate::Queue;
 use crate::access::{Access, AccessArea, Action};
 use crate::definition::Definition;
 use crate::registry::Registry;
@@ -78,6 +79,8 @@ pub struct Checked {
     children: BTreeMap<&'static str, Vec<&'static str>>,
     /// Every access area attached to at least one task in the definition.
     areas: BTreeSet<AccessArea>,
+    /// Every queue used by at least one task in the definition.
+    queues: BTreeSet<Queue>,
 }
 
 impl Checked {
@@ -95,13 +98,20 @@ impl Checked {
             .collect();
         let children = registry.children.iter().map(|(&task, kids)| (task, kids.clone())).collect();
         let areas = registry.access_areas();
-        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children, areas }
+        let queues = registry.queues();
+        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children, areas, queues }
     }
 
     /// Every access area attached to at least one task in the definition.
     #[must_use]
     pub fn areas(&self) -> &BTreeSet<AccessArea> {
         &self.areas
+    }
+
+    /// Every queue used by at least one task in the definition.
+    #[must_use]
+    pub fn queues(&self) -> &BTreeSet<Queue> {
+        &self.queues
     }
 
     /// Whether `access` permits `action` on `task` under this definition's access areas.
@@ -112,6 +122,20 @@ impl Checked {
     #[must_use]
     pub fn allows(&self, access: &Access, action: Action, task: impl TaskRef) -> bool {
         access.allows_in_areas(action, self.task(task).areas.iter().copied())
+    }
+
+    /// Whether `access` permits pausing and resuming `queue` in this definition.
+    ///
+    /// # Panics
+    ///
+    /// When no task in this definition uses `queue`, listing the queues that exist.
+    #[must_use]
+    pub fn allows_pause_queue(&self, access: &Access, queue: Queue) -> bool {
+        if !self.queues.contains(&queue) {
+            let names: Vec<&str> = self.queues.iter().map(|used| used.name()).collect();
+            panic!("{queue} is used by no task in this definition; the queues are {}", names.join(", "));
+        }
+        access.may_on_queue(Action::Pause, queue.name()) && access.may_on_queue(Action::Resume, queue.name())
     }
 
     /// One task, by handle or name.
