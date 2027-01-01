@@ -131,6 +131,7 @@ pub(crate) async fn serve(
             tracing::info!(authority = "local_role", role = role.as_str(), "access control active");
         }
         Authority::Env(_) => tracing::info!(authority = "env_roles", "access control active"),
+        Authority::Database(_) => tracing::info!(authority = "database_roles", "access control active"),
         Authority::Custom { .. } => tracing::info!(authority = "access_for", "access control active"),
     }
     let health = Router::new()

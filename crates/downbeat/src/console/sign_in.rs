@@ -427,10 +427,12 @@ async fn admit_and_resolve(
             ));
         }
     }
-    let cookie_groups = cookie_groups_for(sign_in, authority, raw_groups);
+    let cookie_groups = cookie_groups_for(sign_in, authority, raw_groups)
+        .await
+        .map_err(|err| Refusal::unavailable(email, &err.to_string()))?;
     let cookie_subject = match authority {
         Authority::Unrestricted | Authority::Local(_) => None,
-        Authority::Env(_) | Authority::Custom { .. } => Some(subject.to_owned()),
+        Authority::Env(_) | Authority::Database(_) | Authority::Custom { .. } => Some(subject.to_owned()),
     };
     let who = Who::person(email, subject).with_groups(cookie_groups.clone());
     match authority.resolve(&who).await {
@@ -539,14 +541,23 @@ fn allowed_groups(sign_in: &SignIn, groups: Vec<String>) -> Vec<String> {
 }
 
 /// The groups to store in the session cookie: empty when unconfigured (preserving the 4-field 0.9
-/// cookie), the sorted, deduplicated intersection with `allowed_groups ∪ roles.referenced_groups()`
-/// under Tier 1, or under Tier 2 all groups when `DOWNBEAT_GROUPS_CLAIM` was explicitly set,
-/// filtered to `allowed_groups` when set, and otherwise empty.
-fn cookie_groups_for(sign_in: &SignIn, authority: &Authority, raw_groups: Vec<String>) -> Vec<String> {
-    match authority {
+/// cookie), the sorted, deduplicated intersection with `allowed_groups` plus referenced role
+/// groups under Tier 1 or database roles, or under Tier 2 all groups when `DOWNBEAT_GROUPS_CLAIM`
+/// was explicitly set, filtered to `allowed_groups` when set, and otherwise empty.
+async fn cookie_groups_for(
+    sign_in: &SignIn,
+    authority: &Authority,
+    raw_groups: Vec<String>,
+) -> sqlx::Result<Vec<String>> {
+    let groups = match authority {
         Authority::Unrestricted | Authority::Local(_) => Vec::new(),
         Authority::Env(roles) => {
             let mut keep = roles.referenced_groups();
+            keep.extend(sign_in.allowed_groups.iter().cloned());
+            raw_groups.into_iter().filter(|group| keep.contains(group)).collect::<BTreeSet<_>>().into_iter().collect()
+        }
+        Authority::Database(pool) => {
+            let mut keep = crate::store::access_grants::matching_groups(pool, &raw_groups).await?;
             keep.extend(sign_in.allowed_groups.iter().cloned());
             raw_groups.into_iter().filter(|group| keep.contains(group)).collect::<BTreeSet<_>>().into_iter().collect()
         }
@@ -564,7 +575,8 @@ fn cookie_groups_for(sign_in: &SignIn, authority: &Authority, raw_groups: Vec<St
                 Vec::new()
             }
         }
-    }
+    };
+    Ok(groups)
 }
 
 /// The page that says why a sign-in was refused, with its status.

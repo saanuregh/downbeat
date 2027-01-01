@@ -28,11 +28,12 @@ for all CLI commands and flags. The source of truth for environment variables is
 
 | Variable | Read by | Default | Purpose |
 | --- | --- | --- | --- |
-| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 16+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
-| `DOWNBEAT_DATABASE_PASSWORD` | `server`, `worker`, `migrate`, `health` | None | The database password, taken exactly as written (no URL-encoding), so it can come from an existing secret; a trailing newline counts as part of it. Read only from the environment. |
+| `DOWNBEAT_DATABASE_URL` | `server`, `worker`, `migrate`, `access`, `health` | Required | `postgres://` or `postgresql://` URL of a Postgres 16+ database (`downbeat` schema): host, port, user, database, and options such as `?sslmode=verify-full&sslrootcert=/certs/ca.pem`. |
+| `DOWNBEAT_DATABASE_PASSWORD` | `server`, `worker`, `migrate`, `access`, `health` | None | The database password, taken exactly as written (no URL-encoding), so it can come from an existing secret; a trailing newline counts as part of it. Read only from the environment. |
 | `DOWNBEAT_QUEUES` | `worker`, `server worker` | `default=4` | Comma-separated `queue=slots` list (e.g. `default=8,heavy=1`). |
 | `DOWNBEAT_LISTEN` | `server` | Off | Bind address for `POST /rpc`, `/healthz`, `/readyz`, and the console (e.g. `0.0.0.0:7400`). Needs `DOWNBEAT_API_KEYS` or the console. |
 | `DOWNBEAT_API_KEYS` | `server` | None | Comma-separated `name=<sha256>` entries from `<binary> keygen --name <name>`. |
+| `DOWNBEAT_DATABASE_ROLES` | `server` | `false` | `true` to read `viewer` and `operator` role grants from `downbeat.access_grant` in Postgres, managed via `<binary> access grant \| revoke \| list`. Mutually exclusive with `DOWNBEAT_ROLE_*`, `Definition::access_for`, and `DOWNBEAT_LOCAL=true`; requires `DOWNBEAT_LISTEN`. |
 | `DOWNBEAT_LOCAL` | `server`, `start`, `backfill` | `false` | Local development only: binds loopback, skips console sign-in, trusts `downbeat::rpc::LOCAL_DEVELOPMENT_KEY`. Refused with `DOWNBEAT_CONSOLE_URL` on `server`, and with `DOWNBEAT_API_KEY` or a non-loopback `DOWNBEAT_SERVER_URL` on `start` and `backfill`. |
 | `DOWNBEAT_LOCAL_ROLE` | `server` | None | Local development only: `viewer` or `operator` to preview restricted console and local RPC access when `DOWNBEAT_LOCAL=true`. Refused without `DOWNBEAT_LOCAL=true`. |
 | `DOWNBEAT_CONNECTIONS` | `server`, `worker` | `8 + slots/2` (max 40) | Max engine Postgres pool connections. A worker opens 2 more for heartbeats, a server with `DOWNBEAT_LISTEN` opens 8 more for its RPC and console, and an `InAppClient` opens up to 4 of its own. |
@@ -104,9 +105,11 @@ downbeat supports three progressive layers:
 - **Console email allowlists** (`DOWNBEAT_ALLOWED_EMAILS`, standalone for `@gmail.com` or paired
   with `DOWNBEAT_GROUPS_CLAIM=hd` and `DOWNBEAT_ALLOWED_GROUPS` for Google Workspace), without
   affecting `DOWNBEAT_API_KEYS`.
-- **Built-in viewer and operator roles** (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`) across
-  both the console and `DOWNBEAT_API_KEYS`, with RFC 6901 JSON Pointer group claims
-  (`DOWNBEAT_GROUPS_CLAIM`) and extra OIDC scopes (`DOWNBEAT_OIDC_SCOPES`).
+- **Built-in viewer and operator roles** via environment variables (`DOWNBEAT_ROLE_VIEWER`,
+  `DOWNBEAT_ROLE_OPERATOR`) or live Postgres grants (`DOWNBEAT_DATABASE_ROLES=true` managed with
+  `<binary> access grant | revoke | list`) across both the console and `DOWNBEAT_API_KEYS`, with
+  RFC 6901 JSON Pointer group claims (`DOWNBEAT_GROUPS_CLAIM`) and extra OIDC scopes
+  (`DOWNBEAT_OIDC_SCOPES`).
 - **Custom access control** (`AccessArea`, `Access::allow_pause_queue`, and
   `Definition::access_for`) for per-area or per-queue permissions, write-only API keys, or external
   role stores (Postgres, Casbin, OpenID AuthZEN), plus `DOWNBEAT_LOCAL_ROLE=viewer|operator` for

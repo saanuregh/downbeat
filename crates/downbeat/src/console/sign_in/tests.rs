@@ -72,8 +72,8 @@ fn sign_in_cookie_name_validation_rejects_arbitrary_names() {
     assert!(!valid_sign_in_cookie(&format!("downbeat_sign_in_{}", "a".repeat(MAX_STATE_LEN + 1))));
 }
 
-#[test]
-fn cookie_groups_filters_to_referenced_groups_under_tier_1_and_is_empty_when_unconfigured() {
+#[tokio::test]
+async fn cookie_groups_filters_to_referenced_groups_under_tier_1_and_is_empty_when_unconfigured() {
     use crate::access::roles::EnvRoles;
 
     let sign_in = SignIn {
@@ -97,20 +97,20 @@ fn cookie_groups_filters_to_referenced_groups_under_tier_1_and_is_empty_when_unc
     ];
 
     assert!(
-        cookie_groups_for(&sign_in, &Authority::Unrestricted, raw.clone()).is_empty(),
+        cookie_groups_for(&sign_in, &Authority::Unrestricted, raw.clone()).await.unwrap().is_empty(),
         "unconfigured mode keeps empty groups even when ALLOWED_GROUPS is set"
     );
 
     let roles = EnvRoles::parse(Some("group:viewers"), Some("group:ops")).unwrap().unwrap();
     assert_eq!(
-        cookie_groups_for(&sign_in, &Authority::Env(roles), raw),
+        cookie_groups_for(&sign_in, &Authority::Env(roles), raw).await.unwrap(),
         vec!["corp".to_owned(), "ops".to_owned(), "viewers".to_owned()],
         "sorted, deduplicated union of allowed_groups and referenced role groups"
     );
 }
 
-#[test]
-fn cookie_groups_for_custom_authority_respects_explicit_groups_claim_and_allowed_groups() {
+#[tokio::test]
+async fn cookie_groups_for_custom_authority_respects_explicit_groups_claim_and_allowed_groups() {
     let custom = Authority::custom(
         Arc::new(|_| Box::pin(async { Ok(crate::access::Access::operator()) })),
         BTreeSet::new(),
@@ -130,17 +130,17 @@ fn cookie_groups_for_custom_authority_respects_explicit_groups_claim_and_allowed
     };
 
     assert_eq!(
-        cookie_groups_for(&make(true, &[]), &custom, raw.clone()),
+        cookie_groups_for(&make(true, &[]), &custom, raw.clone()).await.unwrap(),
         vec!["alpha".to_owned(), "ops".to_owned(), "zeta".to_owned()],
         "explicit DOWNBEAT_GROUPS_CLAIM keeps all raw groups sorted & deduped"
     );
     assert_eq!(
-        cookie_groups_for(&make(false, &["ops", "missing"]), &custom, raw.clone()),
+        cookie_groups_for(&make(false, &["ops", "missing"]), &custom, raw.clone()).await.unwrap(),
         vec!["ops".to_owned()],
         "implicit groups claim with ALLOWED_GROUPS filters to allowed_groups"
     );
     assert!(
-        cookie_groups_for(&make(false, &[]), &custom, raw).is_empty(),
+        cookie_groups_for(&make(false, &[]), &custom, raw).await.unwrap().is_empty(),
         "implicit groups claim without ALLOWED_GROUPS drops raw groups to avoid cookie overflow"
     );
 }
