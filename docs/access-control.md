@@ -2,7 +2,8 @@
 
 By default, every person admitted to the console and every API key in `DOWNBEAT_API_KEYS` has full
 operator access. This guide walks through setting up each level of access control, from a simple
-console email allowlist to built-in roles and custom per-area and per-queue policies.
+console email allowlist to built-in environment or database-backed roles and custom per-area and
+per-queue policies.
 
 See [Running and deploying](running.md#console-and-tls) for the base console OIDC settings
 (`DOWNBEAT_CONSOLE_URL`, `DOWNBEAT_OIDC_*`, `DOWNBEAT_COOKIE_KEY`) and
@@ -13,11 +14,12 @@ See [Running and deploying](running.md#console-and-tls) for the base console OID
 | Need | What to configure | Affects API keys? | Rust changes? |
 | --- | --- | --- | --- |
 | Small team, everyone is an operator | `DOWNBEAT_ALLOWED_EMAILS` (with optional `DOWNBEAT_ALLOWED_DOMAINS` / `DOWNBEAT_ALLOWED_GROUPS`) | No | No |
-| Read-only viewers and full operators (console and/or API keys) | `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` | Yes (every key must have a role) | No |
+| Read-only viewers and full operators (console and/or API keys, static config) | `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` | Yes (every key must have a role) | No |
+| Read-only viewers and full operators managed live without restarts (console and/or API keys) | `DOWNBEAT_DATABASE_ROLES=true` and `<binary> access grant \| revoke \| list` | Yes (every key must have a grant) | No |
 | Scoped operators by area or queue, write-only API keys, or an external role store (Postgres, Casbin, OpenID AuthZEN) | `AccessArea`, `Queue`, and `Definition::access_for` | Yes (`.access_for` decides every key) | Yes |
 
-Choose **one** role authority per server: `DOWNBEAT_ROLE_*` **or** `Definition::access_for`.
-Setting both is refused at startup.
+Choose **one** role authority per server: `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES=true`, **or**
+`Definition::access_for`. Setting more than one is refused at startup.
 
 ## 1. Simple console allowlist (no roles)
 
@@ -221,7 +223,68 @@ async fn start_or_report(client: &downbeat_client::Client, date: Date) -> anyhow
 }
 ```
 
-## 3. Custom access control (`AccessArea`, `Queue`, `Definition::access_for`)
+## 3. Database-backed roles (`DOWNBEAT_DATABASE_ROLES=true` and `<binary> access`)
+
+Use database-backed roles when you want the same `viewer` and `operator` model as
+`DOWNBEAT_ROLE_*`—for example with Google Workspace or `@gmail.com` teams that do not have OIDC
+group claims—without keeping email lists in environment variables or restarting `server` when
+teammates join, change roles, or leave.
+
+### Step 1: Enable database roles on `server`
+
+```sh
+export DOWNBEAT_DATABASE_URL="postgres://..."
+export DOWNBEAT_LISTEN="0.0.0.0:7400"
+export DOWNBEAT_DATABASE_ROLES=true
+```
+
+When using Google Workspace, pair this with `DOWNBEAT_GROUPS_CLAIM=hd` and
+`DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>` as an outer sign-in guard. If no `DOWNBEAT_ALLOWED_*`
+variable is set, `downbeat.access_grant` alone gates console sign-in.
+
+### Step 2: Manage grants with `<binary> access`
+
+Run `<binary> access` from any environment with `DOWNBEAT_DATABASE_URL` (for example a deploy box,
+CI runner, or admin container):
+
+```sh
+# Grant or update roles (idempotent upsert)
+<binary> access grant --email alice@example.com --role operator --note "oncall"
+<binary> access grant --email bob@example.com --role viewer
+<binary> access grant --domain example.com --role viewer
+<binary> access grant --group downbeat-ops --role operator
+<binary> access grant --key metrics-reader --role viewer
+
+# Inspect grants (bounded; default --limit 200, max 1000)
+<binary> access list
+<binary> access list --role operator --limit 100
+
+# Revoke a grant (exits 1 if no matching grant exists, to catch typos)
+<binary> access revoke --email bob@example.com
+<binary> access revoke --key metrics-reader
+```
+
+### How database-backed roles work
+
+- **Deny by default, live updates:** an empty `downbeat.access_grant` table and unmapped
+  `DOWNBEAT_API_KEYS` are allowed at startup and fail closed at request time (`403` on the console,
+  `forbidden` on RPC). Every request queries Postgres directly over the listener's existing pool
+  with a 5-second timeout and no caching, so grants, promotions, and revocations apply immediately
+  without restarting `server`.
+- **Widest role wins & domain-narrowing guard:** matching `email`, `domain`, and `group` grants are
+  unioned (`operator` beats `viewer`). `<binary> access grant` refuses adding a `viewer` email when
+  an `operator` grant already covers its domain, and prints a warning to stderr when adding an
+  `operator` domain shadows existing `viewer` emails.
+- **Allowlists and OIDC group cookies:** any configured `DOWNBEAT_ALLOWED_*` allowlist still
+  applies as an outer gate. At sign-in, session cookies store only OIDC groups that match a `group`
+  grant in `downbeat.access_grant` or `DOWNBEAT_ALLOWED_GROUPS`. If you add a new `group` grant
+  while a member is already signed in, they need to sign in again (or rotate `DOWNBEAT_COOKIE_KEY`)
+  so the cookie captures that group; revoking a `group` grant takes effect immediately on the next
+  request.
+- **No console admin UI:** grants are managed strictly through `<binary> access` (which requires
+  database access), keeping privilege changes out of the web console.
+
+## 4. Custom access control (`AccessArea`, `Queue`, `Definition::access_for`)
 
 Use custom access control when you need per-area permissions, queue-scoped pauses, write-only API
 keys, or rules stored in Postgres, Casbin, or OpenID AuthZEN. For a complete multi-pipeline
@@ -299,10 +362,13 @@ unless `DOWNBEAT_ALLOWED_GROUPS` is set. Note also that `Actions::ALL` grows if 
 adds a mutating `Action`; use `Actions::of(&[...])` when a grant must remain a fixed set across
 upgrades.
 
-#### Database-backed roles (Postgres table)
+#### Custom per-area roles from your own Postgres table
 
-Initialize the database pool lazily inside `.access_for` with `tokio::sync::OnceCell` rather than
-inside `definition()`: `<binary> check` calls `definition()` without a Tokio runtime, whereas
+If you only need `viewer` and `operator` roles stored in Postgres, use the built-in
+[database-backed roles](#3-database-backed-roles-downbeat_database_rolestrue-and-binary-access)
+instead. When you need per-area or per-queue grants from your product's own tables, initialize the
+database pool lazily inside `.access_for` with `tokio::sync::OnceCell` rather than inside
+`definition()`: `<binary> check` calls `definition()` without a Tokio runtime, whereas
 `.access_for` runs on the server's runtime. `get_or_try_init` caches only a successful connection
 and retries on transient startup failures, and returning `Result<Access, E>` fails closed (`503`
 on the console without clearing the session cookie, `internal` over RPC):
@@ -410,7 +476,7 @@ async fn check_billing_access() {
 
 `check` inspects static `area -> tasks` coverage only; it never calls `.access_for`.
 
-## 4. Previewing locally (`DOWNBEAT_LOCAL_ROLE`)
+## 5. Previewing locally (`DOWNBEAT_LOCAL_ROLE`)
 
 When running locally with `DOWNBEAT_LOCAL=true`, set `DOWNBEAT_LOCAL_ROLE` to `viewer` or
 `operator` to preview access control across both the local console and `POST /rpc` (using
@@ -456,14 +522,17 @@ cargo run -- server worker
   - `Access::allow_pause_queue(queue)` grants both `Action::Pause` and `Action::Resume` on that
     queue only. Pausing everything (`PauseKind::All`), pausing other queues, and acting on unscoped
     tasks or removed tasks/schedules require `everywhere` permission.
-- **Cookies and OIDC groups:** encoded session cookies are capped at 3,800 bytes. Under Tier 1
-  (`DOWNBEAT_ROLE_*`), only groups referenced by `DOWNBEAT_ALLOWED_GROUPS` or `DOWNBEAT_ROLE_*` are
-  stored in the cookie. Under Tier 2 (`Definition::access_for`), when `DOWNBEAT_GROUPS_CLAIM` is
-  explicitly set, all groups from that claim are stored in the cookie unfiltered (so filter large
-  group claims at the provider); otherwise, if `DOWNBEAT_ALLOWED_GROUPS` is set, only matching
-  groups from the default `groups` claim are stored; if neither is set, no groups are stored.
-- **Hook runtime guarantees:** `.access_for` runs with a 5-second timeout and panic guard, performs
-  no internal caching, and logs a one-time warning if it grants an `AccessArea` or `Queue` that no
+- **Cookies and OIDC groups:** encoded session cookies are capped at 3,800 bytes. Under
+  `DOWNBEAT_ROLE_*` and `DOWNBEAT_DATABASE_ROLES=true`, only groups matching
+  `DOWNBEAT_ALLOWED_GROUPS` or an active `group` rule/grant are stored in the cookie. Under
+  `Definition::access_for`, when `DOWNBEAT_GROUPS_CLAIM` is explicitly set, all groups from that
+  claim are stored in the cookie unfiltered (so filter large group claims at the provider);
+  otherwise, if `DOWNBEAT_ALLOWED_GROUPS` is set, only matching groups from the default `groups`
+  claim are stored; if neither is set, no groups are stored.
+- **Runtime guarantees:** `DOWNBEAT_DATABASE_ROLES=true` and `Definition::access_for` both enforce
+  a 5-second timeout, perform no internal caching, and fail closed (`503` on the console without
+  clearing the session cookie, `internal` over RPC) on lookup errors. `.access_for` also runs
+  behind a panic guard and logs a one-time warning if it grants an `AccessArea` or `Queue` that no
   task in the definition uses. Products own any caching or break-glass fallback.
 - **Rotating `DOWNBEAT_COOKIE_KEY`:** because a session cookie keeps the filtered group snapshot
   captured at sign-in, rotate `DOWNBEAT_COOKIE_KEY` whenever you switch the active access authority
@@ -471,14 +540,16 @@ cargo run -- server worker
 - **Upgrading from 0.9:** 0.9 servers refuse the new `DOWNBEAT_*` access variables at startup and
   strip the new `subject` and `groups` session cookie fields if they renew a cookie. Upgrade all
   servers before enabling `DOWNBEAT_ALLOWED_EMAILS`, `DOWNBEAT_OIDC_SCOPES`, `DOWNBEAT_ROLE_*`,
-  `DOWNBEAT_LOCAL_ROLE`, or `Definition::access_for`.
+  `DOWNBEAT_DATABASE_ROLES`, `DOWNBEAT_LOCAL_ROLE`, or `Definition::access_for`.
 
 ## Troubleshooting startup refusals
 
 | Startup error | Cause and fix |
 | --- | --- |
 | `tasks declare access areas, but Definition::access_for is not set` | One or more pipelines/tasks call `.access_area(...)` without `.access_for(...)` on `Definition`. Register `.access_for(...)` or remove the areas. |
-| `DOWNBEAT_ROLE_VIEWER and DOWNBEAT_ROLE_OPERATOR cannot be used when Definition::access_for is set` | Both Tier 1 and Tier 2 are configured. Pick one authority per server. |
+| `DOWNBEAT_ROLE_VIEWER and DOWNBEAT_ROLE_OPERATOR cannot be used when Definition::access_for is set` | Both env roles and `.access_for` are configured. Pick one authority per server. |
+| `DOWNBEAT_DATABASE_ROLES=true cannot be used with …` | `DOWNBEAT_DATABASE_ROLES=true` is mutually exclusive with `DOWNBEAT_ROLE_*`, `Definition::access_for`, and `DOWNBEAT_LOCAL=true`. Pick one authority per server. |
+| `DOWNBEAT_DATABASE_ROLES=true requires DOWNBEAT_LISTEN to be set` | Set `DOWNBEAT_LISTEN` (and `DOWNBEAT_API_KEYS` and/or `DOWNBEAT_CONSOLE_URL`) on servers that use database roles. |
 | `API key … in DOWNBEAT_API_KEYS has no key:… entry in DOWNBEAT_ROLE_VIEWER or DOWNBEAT_ROLE_OPERATOR` | Once either `DOWNBEAT_ROLE_*` variable is set, every key in `DOWNBEAT_API_KEYS` must appear as `key:<name>` in `DOWNBEAT_ROLE_VIEWER` or `DOWNBEAT_ROLE_OPERATOR`. |
 | `DOWNBEAT_ROLE_* item N …` (`email:` prefix or unknown key) | Write bare emails (`alice@example.com`, no `email:` prefix) and ensure every `key:<name>` matches an entry in `DOWNBEAT_API_KEYS`. |
 | `DOWNBEAT_ALLOWED_EMAILS` email already covered by `DOWNBEAT_ALLOWED_DOMAINS` | Remove the domain or the redundant email; the two variables are ORed, not intersected. |

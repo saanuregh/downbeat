@@ -3,6 +3,7 @@
 mod access_hook;
 mod backfills;
 mod calendar;
+mod database_roles;
 mod filters;
 mod forms;
 mod overview;

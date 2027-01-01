@@ -2,12 +2,14 @@
 //! ([`AccessArea`]), which actions exist ([`Action`], [`Actions`]), and the access a caller holds
 //! ([`Access`], [`AccessResult`]).
 //!
-//! Access control uses one authority per server: either built-in environment roles
-//! (`DOWNBEAT_ROLE_VIEWER` / `DOWNBEAT_ROLE_OPERATOR`) or a product hook registered with
-//! [`crate::Definition::access_for`], never both. Viewing is global; mutating operations check
-//! [`Action`] against the target task's [`AccessArea`]s (with optional per-queue pause and resume
-//! via [`Access::allow_pause_queue`], and `everywhere` for global pauses and unscoped or removed
-//! tasks). Custom hooks run with a 5-second timeout and panic guard and fail closed on errors.
+//! Access control uses one authority per server: built-in environment roles
+//! (`DOWNBEAT_ROLE_VIEWER` / `DOWNBEAT_ROLE_OPERATOR`), database-backed grants
+//! (`DOWNBEAT_DATABASE_ROLES=true`), or a product hook registered with
+//! [`crate::Definition::access_for`], never more than one. Viewing is global; mutating operations
+//! check [`Action`] against the target task's [`AccessArea`]s (with optional per-queue pause and
+//! resume via [`Access::allow_pause_queue`], and `everywhere` for global pauses and unscoped or
+//! removed tasks). Custom hooks run with a 5-second timeout and panic guard and fail closed on
+//! errors.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,7 +23,7 @@ pub(crate) mod roles;
 mod tests;
 
 pub use actions::{Action, Actions, UnknownAction};
-pub(crate) use authority::{Authority, AuthorityChoice, MISSING_ACCESS_FOR, select_authority};
+pub(crate) use authority::{Authority, AuthorityChoice, MISSING_ACCESS_FOR, SelectedAuthority, select_authority};
 
 /// A named area of a product's tasks and schedules for scoped access control.
 ///

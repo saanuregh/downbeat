@@ -21,6 +21,7 @@ fn dummy_hook() -> AccessHook {
 fn base_choice<'a>() -> AuthorityChoice<'a> {
     AuthorityChoice {
         roles: None,
+        database_roles: false,
         local_role: None,
         access_for: None,
         has_access_areas: false,
@@ -340,17 +341,32 @@ fn authority_selection_covers_valid_and_refused_combinations() {
         select_authority(AuthorityChoice { roles, has_listen, local_mode, has_console, client_names, ..base_choice() })
     };
 
-    assert!(matches!(select(None, true, false, false, &["reader"]), Ok(Authority::Unrestricted)));
-    assert!(matches!(select(None, false, false, false, &[]), Ok(Authority::Unrestricted)));
-    assert!(matches!(select(None, true, true, false, &["local"]), Ok(Authority::Unrestricted)));
+    assert!(matches!(
+        select(None, true, false, false, &["reader"]),
+        Ok(SelectedAuthority::Ready(Authority::Unrestricted))
+    ));
+    assert!(matches!(select(None, false, false, false, &[]), Ok(SelectedAuthority::Ready(Authority::Unrestricted))));
+    assert!(matches!(
+        select(None, true, true, false, &["local"]),
+        Ok(SelectedAuthority::Ready(Authority::Unrestricted))
+    ));
 
     let key_roles = EnvRoles::parse(Some("key:reader"), Some("key:ops")).unwrap().unwrap();
     let person_roles = EnvRoles::parse(Some("asha@example.com"), None).unwrap().unwrap();
     let mixed_roles = EnvRoles::parse(Some("asha@example.com, key:reader"), None).unwrap().unwrap();
 
-    assert!(matches!(select(Some(key_roles.clone()), true, false, false, &["reader", "ops"]), Ok(Authority::Env(_))));
-    assert!(matches!(select(Some(person_roles.clone()), true, false, true, &[]), Ok(Authority::Env(_))));
-    assert!(matches!(select(Some(mixed_roles), true, false, true, &["reader"]), Ok(Authority::Env(_))));
+    assert!(matches!(
+        select(Some(key_roles.clone()), true, false, false, &["reader", "ops"]),
+        Ok(SelectedAuthority::Ready(Authority::Env(_)))
+    ));
+    assert!(matches!(
+        select(Some(person_roles.clone()), true, false, true, &[]),
+        Ok(SelectedAuthority::Ready(Authority::Env(_)))
+    ));
+    assert!(matches!(
+        select(Some(mixed_roles), true, false, true, &["reader"]),
+        Ok(SelectedAuthority::Ready(Authority::Env(_)))
+    ));
 
     let refused_cases = [
         Refused("unmapped API key", key_roles.clone(), true, false, false, &["reader", "ops", "orphan"], "orphan"),
@@ -370,15 +386,17 @@ fn authority_selection_covers_valid_and_refused_combinations() {
 #[test]
 fn authority_selection_handles_tier2_hook_and_areas() {
     let area = AccessArea::named("payments");
-    assert!(matches!(
-        select_authority(AuthorityChoice {
-            access_for: Some(dummy_hook()),
-            has_access_areas: true,
-            known_areas: BTreeSet::from([area]),
-            ..base_choice()
-        }),
-        Ok(Authority::Custom { .. })
-    ));
+    let selected = select_authority(AuthorityChoice {
+        access_for: Some(dummy_hook()),
+        has_access_areas: true,
+        known_areas: BTreeSet::from([area]),
+        ..base_choice()
+    })
+    .unwrap();
+    assert!(selected.is_custom());
+    assert!(!selected.is_database());
+    assert!(matches!(selected, SelectedAuthority::Ready(Authority::Custom { .. })));
+
     assert!(matches!(
         select_authority(AuthorityChoice {
             access_for: Some(dummy_hook()),
@@ -387,7 +405,7 @@ fn authority_selection_handles_tier2_hook_and_areas() {
             local_mode: true,
             ..base_choice()
         }),
-        Ok(Authority::Unrestricted)
+        Ok(SelectedAuthority::Ready(Authority::Unrestricted))
     ));
 
     let areas_only_err = select_authority(AuthorityChoice {
@@ -436,16 +454,30 @@ fn local_role_parses_case_insensitively_and_refuses_invalid_without_echo() {
 async fn authority_selection_and_resolution_handle_local_role() {
     use super::authority::LocalRole;
 
-    let viewer =
-        select_authority(AuthorityChoice { local_mode: true, local_role: Some(LocalRole::Viewer), ..base_choice() })
-            .unwrap();
+    let viewer = match select_authority(AuthorityChoice {
+        local_mode: true,
+        local_role: Some(LocalRole::Viewer),
+        ..base_choice()
+    })
+    .unwrap()
+    {
+        SelectedAuthority::Ready(authority) => authority,
+        SelectedAuthority::Database => panic!("expected Ready"),
+    };
     assert!(matches!(viewer, Authority::Local(LocalRole::Viewer)));
     assert_eq!(viewer.resolve(&Who::key("local")).await, Ok(Access::viewer()));
     assert_eq!(viewer.local_access(), Access::viewer());
 
-    let operator =
-        select_authority(AuthorityChoice { local_mode: true, local_role: Some(LocalRole::Operator), ..base_choice() })
-            .unwrap();
+    let operator = match select_authority(AuthorityChoice {
+        local_mode: true,
+        local_role: Some(LocalRole::Operator),
+        ..base_choice()
+    })
+    .unwrap()
+    {
+        SelectedAuthority::Ready(authority) => authority,
+        SelectedAuthority::Database => panic!("expected Ready"),
+    };
     assert!(matches!(operator, Authority::Local(LocalRole::Operator)));
     assert_eq!(operator.resolve(&Who::key("local")).await, Ok(Access::operator()));
     assert_eq!(operator.local_access(), Access::operator());
@@ -462,7 +494,7 @@ async fn authority_selection_and_resolution_handle_local_role() {
         ..base_choice()
     })
     .unwrap();
-    assert!(matches!(bypassed, Authority::Local(LocalRole::Viewer)));
+    assert!(matches!(bypassed, SelectedAuthority::Ready(Authority::Local(LocalRole::Viewer))));
 
     // Refused when DOWNBEAT_LOCAL is not enabled.
     let non_local =
@@ -492,4 +524,76 @@ async fn authority_selection_and_resolution_handle_local_role() {
     })
     .unwrap_err();
     assert!(with_env_roles.contains(env::LOCAL), "{with_env_roles}");
+}
+
+#[tokio::test]
+async fn authority_selection_handles_database_roles_and_conflicts() {
+    use super::authority::LocalRole;
+
+    // Valid selection: RPC-only with unmapped keys, console-only, and both.
+    for (has_console, client_names) in [(false, &["unmapped"][..]), (true, &[][..]), (true, &["a", "b"][..])] {
+        let selected =
+            select_authority(AuthorityChoice { database_roles: true, has_console, client_names, ..base_choice() })
+                .unwrap();
+        assert!(selected.is_database());
+        assert!(!selected.is_custom());
+        assert!(matches!(selected, SelectedAuthority::Database));
+    }
+
+    // Attaching a pool produces Authority::Database with redacted Debug output.
+    let pool = sqlx::PgPool::connect_lazy("postgres://user:supersecret@127.0.0.1:5432/downbeat").unwrap();
+    let authority = SelectedAuthority::Database.into_authority(pool.clone());
+    assert_eq!(format!("{authority:?}"), "Authority::Database");
+    assert!(!format!("{authority:?}").contains("supersecret"));
+
+    // Ready selection ignores the pool and returns the wrapped authority.
+    let ready = SelectedAuthority::Ready(Authority::Unrestricted).into_authority(pool);
+    assert_eq!(format!("{ready:?}"), "Authority::Unrestricted");
+
+    // Conflict refusals in order.
+    let with_local =
+        select_authority(AuthorityChoice { database_roles: true, local_mode: true, ..base_choice() }).unwrap_err();
+    assert_eq!(with_local, "DOWNBEAT_DATABASE_ROLES=true cannot be used with DOWNBEAT_LOCAL=true");
+
+    let key_roles = EnvRoles::parse(Some("key:reader"), None).unwrap().unwrap();
+    let with_roles = select_authority(AuthorityChoice {
+        database_roles: true,
+        roles: Some(key_roles),
+        client_names: &["reader"],
+        ..base_choice()
+    })
+    .unwrap_err();
+    assert_eq!(
+        with_roles,
+        "DOWNBEAT_DATABASE_ROLES=true cannot be used with DOWNBEAT_ROLE_VIEWER or DOWNBEAT_ROLE_OPERATOR"
+    );
+
+    let with_hook =
+        select_authority(AuthorityChoice { database_roles: true, access_for: Some(dummy_hook()), ..base_choice() })
+            .unwrap_err();
+    assert_eq!(with_hook, "DOWNBEAT_DATABASE_ROLES=true cannot be used when Definition::access_for is set");
+
+    let without_listen =
+        select_authority(AuthorityChoice { database_roles: true, has_listen: false, ..base_choice() }).unwrap_err();
+    assert_eq!(without_listen, "DOWNBEAT_DATABASE_ROLES=true requires DOWNBEAT_LISTEN to be set");
+
+    // Access areas without Definition::access_for is still refused first.
+    let areas_without_hook = select_authority(AuthorityChoice {
+        database_roles: true,
+        has_access_areas: true,
+        known_areas: BTreeSet::from([PAYMENTS]),
+        ..base_choice()
+    })
+    .unwrap_err();
+    assert_eq!(areas_without_hook, MISSING_ACCESS_FOR);
+
+    // DOWNBEAT_LOCAL_ROLE without DOWNBEAT_LOCAL=true is still refused before database_roles checks.
+    let local_role_without_local = select_authority(AuthorityChoice {
+        database_roles: true,
+        local_role: Some(LocalRole::Viewer),
+        local_mode: false,
+        ..base_choice()
+    })
+    .unwrap_err();
+    assert!(local_role_without_local.contains(env::LOCAL_ROLE), "{local_role_without_local}");
 }

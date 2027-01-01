@@ -7,6 +7,7 @@ mod calls;
 mod check_now;
 mod client_environment;
 mod configuration;
+mod database_roles;
 mod limits;
 mod lists;
 mod previews;

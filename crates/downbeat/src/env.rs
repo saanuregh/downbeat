@@ -46,6 +46,8 @@ pub(crate) const ALLOWED_GROUPS: &str = "DOWNBEAT_ALLOWED_GROUPS";
 pub(crate) const ROLE_VIEWER: &str = "DOWNBEAT_ROLE_VIEWER";
 /// People and API keys granted full operator access, comma- or newline-separated.
 pub(crate) const ROLE_OPERATOR: &str = "DOWNBEAT_ROLE_OPERATOR";
+/// `true` to read viewer and operator role grants from `downbeat.access_grant` in Postgres.
+pub(crate) const DATABASE_ROLES: &str = "DOWNBEAT_DATABASE_ROLES";
 /// The identity token's claim that lists a person's groups.
 pub(crate) const GROUPS_CLAIM: &str = "DOWNBEAT_GROUPS_CLAIM";
 /// How long an unused console session lasts, in hours.
@@ -83,6 +85,7 @@ pub(crate) const ALL: &[&str] = &[
     ALLOWED_GROUPS,
     ROLE_VIEWER,
     ROLE_OPERATOR,
+    DATABASE_ROLES,
     GROUPS_CLAIM,
     SESSION_IDLE_HOURS,
     SESSION_ABSOLUTE_HOURS,
@@ -268,6 +271,11 @@ mod tests {
     #[test]
     fn role_variables_are_known_variables() {
         assert_eq!(vars(&["DOWNBEAT_ROLE_VIEWER", "DOWNBEAT_ROLE_OPERATOR"]), None);
+    }
+
+    #[test]
+    fn database_roles_is_a_known_variable() {
+        assert_eq!(vars(&["DOWNBEAT_DATABASE_ROLES"]), None);
     }
 
     #[test]

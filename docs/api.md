@@ -20,11 +20,12 @@ Generate a key per calling service:
 
 Add the printed `name=<sha256>` entry to the server's `DOWNBEAT_API_KEYS` and give the raw key to
 the caller. By default every key in `DOWNBEAT_API_KEYS` has full access (every action is audited
-under the key's name). To restrict keys, either assign `key:<name>` entries in
-`DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` (once either role variable is set, every key in
-`DOWNBEAT_API_KEYS` must be assigned a role; unmapped keys are refused at startup), or register a
-custom [`Definition::access_for`](access-control.md) hook. Rotate a key by adding the new
-entry, switching callers, then removing the old entry.
+under the key's name). To restrict keys, assign `key:<name>` entries in `DOWNBEAT_ROLE_VIEWER` and
+`DOWNBEAT_ROLE_OPERATOR` (once either role variable is set, every key in `DOWNBEAT_API_KEYS` must
+be assigned a role; unmapped keys are refused at startup), enable `DOWNBEAT_DATABASE_ROLES=true`
+and manage live grants with `<binary> access grant --key <name> --role viewer|operator`, or
+register a custom [`Definition::access_for`](access-control.md) hook. Rotate a key by adding the
+new entry, switching callers, then removing the old entry.
 
 Example (`tasks.start`):
 

@@ -119,6 +119,14 @@ const MIGRATIONS: &[Migration] = &[
         transactional: true,
         concurrent_index: None,
     },
+    Migration {
+        version: 13,
+        name: "access_grant",
+        sql: include_str!("../../migrations/0013_access_grant.sql"),
+        breaking: false,
+        transactional: true,
+        concurrent_index: None,
+    },
 ];
 
 /// Arbitrary, fixed: the advisory lock that serialises migrations across processes.

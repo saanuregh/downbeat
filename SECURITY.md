@@ -20,8 +20,9 @@ product's environment, not for tenants who distrust each other.
 | Party | Trusted to |
 | --- | --- |
 | Code in the product (tasks and the programs they run, callbacks, schedule, `dates` and `accepts` rules, links' `.when` and `map`) | Do anything; it is reviewed and deployed like any code. |
-| A service with an API key | Call every API method by default, or only what `DOWNBEAT_ROLE_*` or `Definition::access_for` grants it. |
-| A person who signs in to the console | Do everything the console offers by default, or only what `DOWNBEAT_ROLE_*` or `Definition::access_for` grants them. The allowed emails, domains and groups, or the active role authority, decide who gets in. |
+| A service with an API key | Call every API method by default, or only what `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES=true`, or `Definition::access_for` grants it. |
+| A person who signs in to the console | Do everything the console offers by default, or only what `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES=true`, or `Definition::access_for` grants them. The allowed emails, domains and groups, or the active role authority, decide who gets in. |
+| An operator with `DOWNBEAT_DATABASE_URL` access (`<binary> access`) | Grant, update, or revoke `viewer` and `operator` roles in `downbeat.access_grant` when `DOWNBEAT_DATABASE_ROLES=true`. |
 | The identity provider | Say who a person is, that their email is verified, and which groups they belong to. |
 | Anyone else, including others on the private network | Nothing. |
 
@@ -56,20 +57,24 @@ What downbeat protects against:
   at 3,800 bytes encoded; the console keeps no session store. Every request re-checks configured
   email and domain allowlists, and—when an access authority is active—configured group allowlists
   and the active authority itself: a revoked session clears its cookie and redirects to sign-in,
-  while a transient `Definition::access_for` error answers `503` without clearing the cookie.
+  while a transient `Definition::access_for` or database-role lookup error answers `503` without
+  clearing the cookie.
   Because session cookies hold the group snapshot captured at sign-in, rotate `DOWNBEAT_COOKIE_KEY`
   when changing the access authority, `DOWNBEAT_GROUPS_CLAIM`, or `DOWNBEAT_ALLOWED_GROUPS`. Every
   change needs the session's CSRF token, and every page sends a strict Content Security Policy and
   refuses framing.
-- **Access control.** Optional built-in viewer/operator roles (`DOWNBEAT_ROLE_VIEWER`,
-  `DOWNBEAT_ROLE_OPERATOR`) or a custom `Definition::access_for` hook with typed `AccessArea`
-  boundaries and optional per-queue pause grants (`Access::allow_pause_queue`), mutually exclusive
-  at startup. Viewing is global; mutating operations check permission before input validation or
-  idempotency replay and require a proof token to write an audit row. Callers without view access
-  receive `forbidden` on unknown targets (no existence oracle and no area or queue names in refusal
-  messages) and cannot sign in to the console (`403` with no cookie). `Definition::access_for` runs
-  with a 5-second timeout and panic guard and fails closed (`503` on the console, `internal` on
-  RPC); any caching or fallback belongs to the product.
+- **Access control.** Optional built-in viewer/operator roles from environment variables
+  (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`) or Postgres (`DOWNBEAT_DATABASE_ROLES=true`,
+  managed via `<binary> access grant | revoke | list` with no console admin UI), or a custom
+  `Definition::access_for` hook with typed `AccessArea` boundaries and optional per-queue pause
+  grants (`Access::allow_pause_queue`), mutually exclusive at startup. Viewing is global; mutating
+  operations check permission before input validation or idempotency replay and require a proof
+  token to write an audit row. Callers without view access receive `forbidden` on unknown targets
+  (no existence oracle and no area or queue names in refusal messages) and cannot sign in to the
+  console (`403` with no cookie). Both `DOWNBEAT_DATABASE_ROLES=true` and `Definition::access_for`
+  enforce a 5-second lookup timeout with no internal caching and fail closed (`503` on the console,
+  `internal` on RPC); `.access_for` also runs behind a panic guard, and any caching or fallback
+  belongs to the product.
 - **Secrets in settings.** Settings come from `DOWNBEAT_` environment variables, never from flags or files.
   The console's client secret and cookie key are read only from the environment and never shown,
   and the child process that runs a task function does not get them. This stops

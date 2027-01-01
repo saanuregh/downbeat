@@ -31,13 +31,40 @@ pub(crate) struct RolesContext<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     Viewer,
     Operator,
 }
 
+impl Role {
+    /// Wire and database name for this role.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Operator => "operator",
+        }
+    }
+
+    /// The [`Access`] granted by this role.
+    pub(crate) fn access(self) -> Access {
+        match self {
+            Role::Viewer => Access::viewer(),
+            Role::Operator => Access::operator(),
+        }
+    }
+
+    /// Parses an exact lowercase role name (`"viewer"` or `"operator"`).
+    pub(crate) fn from_word(word: &str) -> Option<Role> {
+        match word {
+            "viewer" => Some(Role::Viewer),
+            "operator" => Some(Role::Operator),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Subject {
+pub(crate) enum Subject {
     Email(String),
     Domain(String),
     Group(String),
@@ -45,6 +72,80 @@ enum Subject {
 }
 
 impl Subject {
+    /// Wire and database discriminator for this subject's kind.
+    pub(crate) fn kind_str(&self) -> &'static str {
+        match self {
+            Subject::Email(_) => "email",
+            Subject::Domain(_) => "domain",
+            Subject::Group(_) => "group",
+            Subject::Key(_) => "key",
+        }
+    }
+
+    /// The normalized subject value stored in `downbeat.access_grant.subject`.
+    pub(crate) fn value(&self) -> &str {
+        match self {
+            Subject::Email(value) | Subject::Domain(value) | Subject::Group(value) | Subject::Key(value) => value,
+        }
+    }
+
+    /// Validates an email address and normalizes ASCII case to lowercase.
+    pub(crate) fn email(value: &str) -> Result<Subject, String> {
+        if is_valid_email(value) {
+            Ok(Subject::Email(value.to_ascii_lowercase()))
+        } else {
+            Err("invalid email address".to_owned())
+        }
+    }
+
+    /// Validates a domain value (non-empty, no `@`, no whitespace or control characters) and
+    /// normalizes ASCII case to lowercase.
+    pub(crate) fn domain(value: &str) -> Result<Subject, String> {
+        if value.is_empty() || value.contains('@') || value.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            Err("invalid domain value".to_owned())
+        } else {
+            Ok(Subject::Domain(value.to_ascii_lowercase()))
+        }
+    }
+
+    /// Validates a group name (trimmed, non-empty, no control characters), preserving case.
+    pub(crate) fn group(value: &str) -> Result<Subject, String> {
+        let value = value.trim();
+        if value.is_empty() || value.chars().any(char::is_control) {
+            Err("invalid group value".to_owned())
+        } else {
+            Ok(Subject::Group(value.to_owned()))
+        }
+    }
+
+    /// Validates an API key name (non-empty, no control characters, no comma or `=`, and no
+    /// whitespace at either end), preserving case.
+    pub(crate) fn key(value: &str) -> Result<Subject, String> {
+        if value.is_empty()
+            || value.trim() != value
+            || value.contains([',', '='])
+            || value.chars().any(char::is_control)
+        {
+            Err(
+                "invalid key name: must not contain a comma, `=`, or control characters, and must have no space at either end"
+                    .to_owned(),
+            )
+        } else {
+            Ok(Subject::Key(value.to_owned()))
+        }
+    }
+
+    /// Decodes a `(subject_kind, subject)` pair stored in `downbeat.access_grant`.
+    pub(crate) fn from_db(kind: &str, value: &str) -> Result<Subject, String> {
+        match kind {
+            "email" => Self::email(value),
+            "domain" => Self::domain(value),
+            "group" => Self::group(value),
+            "key" => Self::key(value),
+            _ => Err(format!("unknown subject kind `{kind}`")),
+        }
+    }
+
     fn is_person(&self) -> bool {
         matches!(self, Subject::Email(_) | Subject::Domain(_) | Subject::Group(_))
     }
@@ -199,14 +300,7 @@ impl EnvRoles {
 
     /// Evaluates the [`Access`] granted to `who` by unioning every matching rule.
     pub(crate) fn access_for(&self, who: &Who) -> Access {
-        self.rules
-            .iter()
-            .filter(|rule| rule.subject.matches(who))
-            .map(|rule| match rule.role {
-                Role::Viewer => Access::viewer(),
-                Role::Operator => Access::operator(),
-            })
-            .collect()
+        self.rules.iter().filter(|rule| rule.subject.matches(who)).map(|rule| rule.role.access()).collect()
     }
 
     /// Whether any rule matches a console person (`email`, `domain:` or `group:`).
@@ -235,30 +329,12 @@ fn parse_subject(var: &str, position: usize, item: &str) -> Result<Subject, Stri
         let value = &item[colon + 1..];
         return match prefix {
             "domain" => {
-                if value.is_empty()
-                    || value.contains('@')
-                    || value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-                {
-                    Err(format!("{var} item {position} has an invalid `domain:` value"))
-                } else {
-                    Ok(Subject::Domain(value.to_ascii_lowercase()))
-                }
+                Subject::domain(value).map_err(|_| format!("{var} item {position} has an invalid `domain:` value"))
             }
             "group" => {
-                let value = value.trim();
-                if value.is_empty() || value.chars().any(char::is_control) {
-                    Err(format!("{var} item {position} has an invalid `group:` value"))
-                } else {
-                    Ok(Subject::Group(value.to_owned()))
-                }
+                Subject::group(value).map_err(|_| format!("{var} item {position} has an invalid `group:` value"))
             }
-            "key" => {
-                if value.is_empty() || value.chars().any(char::is_control) {
-                    Err(format!("{var} item {position} has an invalid `key:` value"))
-                } else {
-                    Ok(Subject::Key(value.to_owned()))
-                }
-            }
+            "key" => Subject::key(value).map_err(|_| format!("{var} item {position} has an invalid `key:` value")),
             p if p.eq_ignore_ascii_case("email") => Err(format!(
                 "{var} item {position} uses an `email:` prefix; write a bare email address without `email:`"
             )),
@@ -269,11 +345,9 @@ fn parse_subject(var: &str, position: usize, item: &str) -> Result<Subject, Stri
         };
     }
 
-    if is_valid_email(item) {
-        Ok(Subject::Email(item.to_ascii_lowercase()))
-    } else {
-        Err(format!("{var} item {position} is not a valid bare email address, `domain:`, `group:` or `key:` entry"))
-    }
+    Subject::email(item).map_err(|_| {
+        format!("{var} item {position} is not a valid bare email address, `domain:`, `group:` or `key:` entry")
+    })
 }
 
 /// Minimal structural check for an email address: one `@` with non-empty local and domain parts,
@@ -476,5 +550,50 @@ mod tests {
         c.has_console = false;
         let err = key_only_roles.validate(&c).unwrap_err();
         assert!(err.contains("orphan"), "{err}");
+    }
+
+    #[test]
+    fn role_helpers_round_trip() {
+        assert_eq!(Role::Viewer.as_str(), "viewer");
+        assert_eq!(Role::Operator.as_str(), "operator");
+        assert_eq!(Role::Viewer.access(), Access::viewer());
+        assert_eq!(Role::Operator.access(), Access::operator());
+        assert_eq!(Role::from_word("viewer"), Some(Role::Viewer));
+        assert_eq!(Role::from_word("operator"), Some(Role::Operator));
+        assert_eq!(Role::from_word("Viewer"), None);
+        assert_eq!(Role::from_word("admin"), None);
+        assert_eq!(Role::from_word(""), None);
+    }
+
+    #[test]
+    fn subject_constructors_and_from_db_validate_and_normalize() {
+        let valid = [
+            ("email", "Asha@Example.COM", "asha@example.com", Subject::email("Asha@Example.COM")),
+            ("domain", "Example.COM", "example.com", Subject::domain("Example.COM")),
+            ("group", "  Ops#Prod ", "Ops#Prod", Subject::group("  Ops#Prod ")),
+            ("key", "Deploy-CI", "Deploy-CI", Subject::key("Deploy-CI")),
+        ];
+        for (kind, raw, normalized, built) in valid {
+            let subject = built.unwrap();
+            assert_eq!(subject.kind_str(), kind);
+            assert_eq!(subject.value(), normalized);
+            assert_eq!(Subject::from_db(kind, raw), Ok(subject));
+        }
+
+        for (ctor, bads) in [
+            (
+                Subject::email as fn(&str) -> Result<Subject, String>,
+                &["", "not-an-email", "a@b@c.com", "@example.com", "a@", "a b@example.com", "a\x07@example.com"][..],
+            ),
+            (Subject::domain, &["", "a@b.com", "bad domain", "bad\x07domain", " example.com "][..]),
+            (Subject::group, &["", "   ", "ops\x07prod"][..]),
+            (Subject::key, &["", "key\x07name", " ops", "ops ", "a,b", "a=b"][..]),
+        ] {
+            for &bad in bads {
+                let err = ctor(bad).unwrap_err();
+                assert!(!err.contains(bad) || bad.is_empty(), "error echoed input: {err}");
+            }
+        }
+        assert!(Subject::from_db("unknown", "foo").is_err());
     }
 }

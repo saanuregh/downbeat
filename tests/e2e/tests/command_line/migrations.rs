@@ -105,6 +105,7 @@ async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
          DROP INDEX IF EXISTS downbeat.chain_started_at;
          DROP INDEX IF EXISTS downbeat.run_failed;
          DROP INDEX IF EXISTS downbeat.chain_backfill;
+         DROP TABLE IF EXISTS downbeat.access_grant;
          ALTER TABLE downbeat.backfill DROP COLUMN run_first, DROP COLUMN ignore_conditions_of,
              DROP COLUMN leave_out, DROP COLUMN only_missing;
          INSERT INTO downbeat.backfill (task_name, from_date, to_date, reached, created_by)
@@ -126,6 +127,7 @@ async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
         ("run_failed", true),
         ("run_attention", false),
         ("chain_backfill", true),
+        ("access_grant", true),
     ] {
         let found: bool = sqlx::query_scalar("SELECT to_regclass('downbeat.' || $1) IS NOT NULL")
             .bind(index)
@@ -157,8 +159,9 @@ async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
         "downbeat.run fillfactor=80: {run_options:?}"
     );
 
-    // Re-running a non-transactional CONCURRENTLY migration when its index already exists is idempotent.
-    sqlx::query("DELETE FROM downbeat.migration WHERE version = 5").execute(&database.pool).await.unwrap();
+    // Re-running a non-transactional CONCURRENTLY migration or additive table migration when its
+    // objects already exist is idempotent.
+    sqlx::query("DELETE FROM downbeat.migration WHERE version IN (5, 13)").execute(&database.pool).await.unwrap();
     downbeat::migrate(&database.url).await.unwrap();
     InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
 }

@@ -1,7 +1,9 @@
 //! The product binary's command line: start roles, check the definition, preview its schedules,
 //! list the tasks and show how to run one or what it does on a date, print a date's timeline, run
-//! one task, start or backfill one through a server, health, and a new RPC key.
+//! one task, start or backfill one through a server, manage access grants, health, and a new RPC
+//! key.
 
+mod access;
 mod backfill;
 #[cfg(feature = "client")]
 mod client;
@@ -22,6 +24,7 @@ use crate::env;
 use crate::registry::{RegisteredTask, Registry};
 use crate::store;
 use crate::worker::Shutdown;
+use access::AccessArgs;
 use backfill::BackfillArgs;
 use start::StartArgs;
 
@@ -118,6 +121,9 @@ enum Command {
         #[arg(long)]
         name: String,
     },
+    /// Grant, revoke, or list database-backed `viewer` and `operator` access grants.
+    #[command(after_help = SETTINGS)]
+    Access(Box<AccessArgs>),
 }
 
 /// The most connections the engine's pool opens, when set.
@@ -342,6 +348,7 @@ async fn dispatch_async<S>(
         }
         Command::Start(args) => start::run(args, definition(), binary).await,
         Command::Backfill(args) => backfill::run(*args, definition(), binary).await,
+        Command::Access(args) => access::run(*args, definition()).await,
         Command::Health => health(crate::postgres::from_environment()?, definition()).await,
         Command::Check
         | Command::Schedules { .. }
@@ -420,9 +427,10 @@ async fn serve<S>(
         Ok::<(), ProcessError>(())
     });
     if let Some((local, console, listener)) = listening {
-        if let Some((config, authority)) = listener {
+        if let Some((config, selected_authority)) = listener {
             let listener_pool =
                 store::open(database.clone(), store::LISTENER_CONNECTIONS, store::ANSWER_WITHIN).await?;
+            let authority = Arc::new(selected_authority.into_authority(listener_pool.clone()));
             #[cfg(feature = "console")]
             let console = if local || console.is_some() {
                 let operations = crate::operations::Operations::new(listener_pool.clone(), Arc::clone(&registry));
@@ -481,7 +489,7 @@ type ConsoleConfig = crate::console::Config;
 #[cfg(not(feature = "console"))]
 type ConsoleConfig = ();
 
-type ListenerConfig = (crate::server::http::Config, Arc<crate::access::Authority>);
+type ListenerConfig = (crate::server::http::Config, crate::access::SelectedAuthority);
 
 /// The server's listener settings, checked: whether it is local, the console's settings, and the
 /// listener's configuration paired with its selected access authority when it listens.
@@ -497,11 +505,12 @@ fn listening(
         )));
     }
     let roles = crate::access::roles::EnvRoles::from_env().map_err(ProcessError::Refused)?;
+    let database_roles = env::switch(env::DATABASE_ROLES).map_err(ProcessError::Refused)?;
     let local_role = crate::access::authority::LocalRole::from_env().map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
     let console = {
         let has_role_persons = roles.as_ref().is_some_and(crate::access::roles::EnvRoles::has_person_rules);
-        let has_external_admission = has_role_persons || registry.access_for.is_some();
+        let has_external_admission = has_role_persons || registry.access_for.is_some() || database_roles;
         crate::console::Config::from_env(has_external_admission)?
     };
     #[cfg(not(feature = "console"))]
@@ -519,6 +528,7 @@ fn listening(
     let client_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
     let authority = crate::access::select_authority(crate::access::AuthorityChoice {
         roles,
+        database_roles,
         local_role,
         access_for: registry.access_for.clone(),
         has_access_areas: registry.has_access_areas(),
@@ -531,23 +541,25 @@ fn listening(
     })
     .map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
-    if authority.is_custom()
-        && let Some(console_cfg) = &console
-    {
-        if console_cfg.sign_in.allowed_domains.is_empty()
+    if let Some(console_cfg) = &console {
+        let no_allowlist = console_cfg.sign_in.allowed_domains.is_empty()
             && console_cfg.sign_in.allowed_emails.is_empty()
-            && console_cfg.sign_in.allowed_groups.is_empty()
-        {
-            tracing::info!("Definition::access_for alone gates console sign-in");
-        }
-        if !console_cfg.sign_in.groups_claim_explicit && console_cfg.sign_in.allowed_groups.is_empty() {
-            tracing::info!(
-                "OIDC groups will not be passed to Definition::access_for; set {} to include them",
-                env::GROUPS_CLAIM
-            );
+            && console_cfg.sign_in.allowed_groups.is_empty();
+        if authority.is_custom() {
+            if no_allowlist {
+                tracing::info!("Definition::access_for alone gates console sign-in");
+            }
+            if !console_cfg.sign_in.groups_claim_explicit && console_cfg.sign_in.allowed_groups.is_empty() {
+                tracing::info!(
+                    "OIDC groups will not be passed to Definition::access_for; set {} to include them",
+                    env::GROUPS_CLAIM
+                );
+            }
+        } else if authority.is_database() && no_allowlist {
+            tracing::info!("DOWNBEAT_DATABASE_ROLES=true alone gates console sign-in");
         }
     }
-    let listener = config.map(|cfg| (cfg, Arc::new(authority)));
+    let listener = config.map(|cfg| (cfg, authority));
     Ok((listen.local, console, listener))
 }
 

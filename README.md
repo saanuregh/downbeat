@@ -87,7 +87,7 @@ Then open <http://127.0.0.1:7400>.
 
 - [Getting started](docs/getting-started.md) — writing tasks, pipelines, schedules, and tests
 - [Running and deploying](docs/running.md) — roles, environment variables, console/OIDC, migrations
-- [Access control](docs/access-control.md) — email allowlists, OIDC and API-key roles, custom access areas and queue pauses, and local role previews
+- [Access control](docs/access-control.md) — email allowlists, environment or database-backed roles, custom access areas and queue pauses, and local role previews
 - [API and clients](docs/api.md) — JSON-RPC over HTTP, `downbeat-client`, and `InAppClient`
 - [Architecture](docs/architecture.md) — process model, workspace layout, and where to read the code
 
