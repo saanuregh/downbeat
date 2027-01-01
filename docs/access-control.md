@@ -15,8 +15,8 @@ See [Running and deploying](running.md#console-and-tls) for the base console OID
 | --- | --- | --- | --- |
 | Small team, everyone is an operator | `DOWNBEAT_ALLOWED_EMAILS` (with optional `DOWNBEAT_ALLOWED_DOMAINS` / `DOWNBEAT_ALLOWED_GROUPS`) | No | No |
 | Read-only viewers and full operators (console and/or API keys, static config) | `DOWNBEAT_ROLE_VIEWER` and `DOWNBEAT_ROLE_OPERATOR` | Yes (every key must have a role) | No |
-| Read-only viewers and full operators managed live without restarts (console and/or API keys) | `DOWNBEAT_DATABASE_ROLES=true` and `<binary> access grant \| revoke \| list` | Yes (every key must have a grant) | No |
-| Scoped operators by area or queue, write-only API keys, or an external role store (Postgres, Casbin, OpenID AuthZEN) | `AccessArea`, `Queue`, and `Definition::access_for` | Yes (`.access_for` decides every key) | Yes |
+| Live role management without restarts (`viewer`, `operator`, `admin`, and optional custom area/queue roles), with console `/access` UI and CLI | `DOWNBEAT_DATABASE_ROLES=true` (plus optional `Definition::role`) and `<binary> access` | Yes (every key must have a grant) | Only for custom roles |
+| External role store or policy engine (your own Postgres tables, Casbin, OpenID AuthZEN) | `AccessArea`, `Queue`, and `Definition::access_for` | Yes (`.access_for` decides every key) | Yes |
 
 Choose **one** role authority per server: `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES=true`, **or**
 `Definition::access_for`. Setting more than one is refused at startup.
@@ -223,12 +223,12 @@ async fn start_or_report(client: &downbeat_client::Client, date: Date) -> anyhow
 }
 ```
 
-## 3. Database-backed roles (`DOWNBEAT_DATABASE_ROLES=true` and `<binary> access`)
+## 3. Database-backed roles (`DOWNBEAT_DATABASE_ROLES=true`, `/access`, and `Definition::role`)
 
-Use database-backed roles when you want the same `viewer` and `operator` model as
-`DOWNBEAT_ROLE_*`—for example with Google Workspace or `@gmail.com` teams that do not have OIDC
-group claims—without keeping email lists in environment variables or restarting `server` when
-teammates join, change roles, or leave.
+Use database-backed roles when you want live role management without restarting `server`—with
+built-in `viewer`, `operator`, and `admin` roles, optional custom `AccessArea`/`Queue` roles via
+`Definition::role`, multiple roles per subject, a built-in `/access` console UI, and an audit
+trail for every grant change.
 
 ### Step 1: Enable database roles on `server`
 
@@ -238,51 +238,99 @@ export DOWNBEAT_LISTEN="0.0.0.0:7400"
 export DOWNBEAT_DATABASE_ROLES=true
 ```
 
-When using Google Workspace, pair this with `DOWNBEAT_GROUPS_CLAIM=hd` and
-`DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>` as an outer sign-in guard. If no `DOWNBEAT_ALLOWED_*`
-variable is set, `downbeat.access_grant` alone gates console sign-in.
+When using Google Workspace or console admins, pair this with `DOWNBEAT_GROUPS_CLAIM=hd` and
+`DOWNBEAT_ALLOWED_GROUPS=<workspace-domain>` (or `DOWNBEAT_ALLOWED_DOMAINS` /
+`DOWNBEAT_ALLOWED_EMAILS`) as an outer sign-in guard so a compromised admin session cannot admit
+arbitrary outside addresses. If no `DOWNBEAT_ALLOWED_*` variable is set, `downbeat.access_grant`
+alone gates console sign-in.
 
-### Step 2: Manage grants with `<binary> access`
+### Step 2: Optionally define custom roles in Rust (`Definition::role`)
+
+To combine Postgres-backed live grants with scoped `AccessArea`s and queue pauses, attach areas to
+pipelines/tasks and register named roles on `Definition`:
+
+```rust
+fn billing_with_roles() -> Definition<Market> {
+    definition()
+        .pipeline("billing", billing)
+        .role(
+            "payments_ops",
+            Access::viewer()
+                .allow_in(PAYMENTS, Actions::ALL.without(Action::MarkSucceeded))
+                .allow_pause_queue(HEAVY),
+        )
+        .role("invoicing_bot", Access::none().allow_in(INVOICING, Action::Start))
+}
+```
+
+- Role names use `[A-Za-z0-9_-]+`, cannot reuse `viewer`, `operator`, or `admin`, and must grant
+  at least one permission. `Definition::role` is mutually exclusive with `Definition::access_for`
+  and `DOWNBEAT_ROLE_*`, and requires `DOWNBEAT_DATABASE_ROLES=true` on a live server.
+- `<binary> check` warns (without failing) when a role names an unused `AccessArea` or `Queue`,
+  and `downbeat::testing::check(def)?.roles()` exposes the registered roles for unit tests.
+- Deploy a new role to every server before granting it; stored role names not present in a build
+  resolve to `Access::none()` (fail closed), log a startup warning, and show as unknown in `/access`.
+
+### Step 3: Manage grants via CLI (`<binary> access`) and console (`/access`)
 
 Run `<binary> access` from any environment with `DOWNBEAT_DATABASE_URL` (for example a deploy box,
 CI runner, or admin container):
 
 ```sh
-# Grant or update roles (idempotent upsert)
+# Bootstrap the first console admin (CLI-only; email or group only)
+<binary> access grant --email lead@example.com --role admin --note "bootstrap"
+
+# Grant one or more roles per subject (idempotent replace)
 <binary> access grant --email alice@example.com --role operator --note "oncall"
-<binary> access grant --email bob@example.com --role viewer
+<binary> access grant --email bob@example.com --role payments_ops --role billing_ops
 <binary> access grant --domain example.com --role viewer
 <binary> access grant --group downbeat-ops --role operator
-<binary> access grant --key metrics-reader --role viewer
+<binary> access grant --key invoicing-service --role invoicing_bot
 
 # Inspect grants (bounded; default --limit 200, max 1000)
 <binary> access list
-<binary> access list --role operator --limit 100
+<binary> access list --role payments_ops --limit 100
 
-# Revoke a grant (exits 1 if no matching grant exists, to catch typos)
-<binary> access revoke --email bob@example.com
-<binary> access revoke --key metrics-reader
+# Revoke all roles for a subject, or remove one role / demote an admin
+<binary> access revoke --email bob@example.com --note "offboarded"
+<binary> access revoke --email bob@example.com --role billing_ops
+<binary> access revoke --email lead@example.com --role admin   # demotes plain admin to operator
+<binary> access revoke --key invoicing-service
 ```
+
+Once at least one `admin` exists, console admins can manage grants from **Records → Access**
+(`/access`, shortcut `g x`):
+
+- **Read-only for everyone else:** every signed-in user can view `/access` (with a **Show admins**
+  link); `GET/POST /access/grant` and `POST /access/revoke` answer `403` for non-admins with no
+  audit row. Under non-database authorities, `/access` returns `404` and is omitted from the sidebar.
+- **Hybrid admin boundaries:** console admins can grant, edit, demote, or revoke *other* people's,
+  domains', and groups' roles—including demoting or revoking another admin—through preview-then-confirm
+  forms. Console admins cannot change their own resolved access (preventing self-lockout), cannot
+  grant `admin` (CLI-only), and cannot modify `key` rows (`CLI only` in the table).
 
 ### How database-backed roles work
 
-- **Deny by default, live updates:** an empty `downbeat.access_grant` table and unmapped
-  `DOWNBEAT_API_KEYS` are allowed at startup and fail closed at request time (`403` on the console,
-  `forbidden` on RPC). Every request queries Postgres directly over the listener's existing pool
-  with a 5-second timeout and no caching, so grants, promotions, and revocations apply immediately
-  without restarting `server`.
-- **Widest role wins & domain-narrowing guard:** matching `email`, `domain`, and `group` grants are
-  unioned (`operator` beats `viewer`). `<binary> access grant` refuses adding a `viewer` email when
-  an `operator` grant already covers its domain, and prints a warning to stderr when adding an
-  `operator` domain shadows existing `viewer` emails.
+- **Deny by default, live updates, transactional auditing:** an empty `downbeat.access_grant`
+  table and unmapped `DOWNBEAT_API_KEYS` are allowed at startup and fail closed at request time
+  (`403` on the console, `forbidden` on RPC). Every request queries Postgres directly over the
+  listener's existing pool with a 5-second timeout and no caching. Every grant, role update, and
+  revoke (CLI and console) runs under a Postgres advisory lock and writes a `grant_access` or
+  `revoke_access` row to `downbeat.audit` in the same transaction.
+- **Multi-role union & domain-narrowing guard:** all roles on a subject and across matching
+  `email`, `domain`, and `group` rows are unioned (widest permission wins). Granting an email whose
+  resolved access is strictly narrower than its domain grant is refused; granting a domain lists up
+  to 50 strictly narrower email grants that it shadows.
 - **Allowlists and OIDC group cookies:** any configured `DOWNBEAT_ALLOWED_*` allowlist still
   applies as an outer gate. At sign-in, session cookies store only OIDC groups that match a `group`
-  grant in `downbeat.access_grant` or `DOWNBEAT_ALLOWED_GROUPS`. If you add a new `group` grant
-  while a member is already signed in, they need to sign in again (or rotate `DOWNBEAT_COOKIE_KEY`)
-  so the cookie captures that group; revoking a `group` grant takes effect immediately on the next
-  request.
-- **No console admin UI:** grants are managed strictly through `<binary> access` (which requires
-  database access), keeping privilege changes out of the web console.
+  grant in `downbeat.access_grant` or `DOWNBEAT_ALLOWED_GROUPS`. Adding a new `group` grant takes
+  effect for already-signed-in members at their next sign-in, and leaving an identity-provider group
+  ends group-derived access (including group `admin`) when the session expires (or when
+  `DOWNBEAT_COOKIE_KEY` is rotated); revoking the `group` grant itself applies on the next request.
+- **Upgrading from 0.10.0:** migration 14 is additive (`breaking: false`), keeping the primary key
+  `(subject_kind, subject)` and storing `role = 'operator'` on `admin` rows so 0.10.0 servers keep
+  resolving admins as operators during rolling deploys. Manage `admin` and multi-role grants only
+  with the new CLI or console, because the 0.10.0 CLI upsert does not clear `admin` or `extra_roles`.
 
 ## 4. Custom access control (`AccessArea`, `Queue`, `Definition::access_for`)
 
@@ -364,8 +412,9 @@ upgrades.
 
 #### Custom per-area roles from your own Postgres table
 
-If you only need `viewer` and `operator` roles stored in Postgres, use the built-in
-[database-backed roles](#3-database-backed-roles-downbeat_database_rolestrue-and-binary-access)
+If you only need `viewer`, `operator`, `admin`, or named `Definition::role` roles stored in
+Postgres, use the built-in
+[database-backed roles](#3-database-backed-roles-downbeat_database_rolestrue-access-and-definitionrole)
 instead. When you need per-area or per-queue grants from your product's own tables, initialize the
 database pool lazily inside `.access_for` with `tokio::sync::OnceCell` rather than inside
 `definition()`: `<binary> check` calls `definition()` without a Tokio runtime, whereas
@@ -441,7 +490,7 @@ where
 
 Run `<binary> check` to verify every task's areas and print the reverse `area -> tasks` index
 (including unscoped tasks). `<binary> check`, `downbeat::testing::check`, and `server` startup all
-refuse a definition that declares access areas without `.access_for`. `<binary> tasks` shows each
+refuse a definition that declares access areas without `.access_for` or `.role(...)`. `<binary> tasks` shows each
 task's areas beside its pipeline and queue.
 
 ```sh
@@ -478,9 +527,9 @@ async fn check_billing_access() {
 
 ## 5. Previewing locally (`DOWNBEAT_LOCAL_ROLE`)
 
-When running locally with `DOWNBEAT_LOCAL=true`, set `DOWNBEAT_LOCAL_ROLE` to `viewer` or
-`operator` to preview access control across both the local console and `POST /rpc` (using
-`LOCAL_DEVELOPMENT_KEY`) without setting up an OIDC provider:
+When running locally with `DOWNBEAT_LOCAL=true`, set `DOWNBEAT_LOCAL_ROLE` to `viewer`, `operator`,
+or any custom `Definition::role` name to preview access control across both the local console and
+`POST /rpc` (using `LOCAL_DEVELOPMENT_KEY`) without setting up an OIDC provider:
 
 ```sh
 # Preview the built-in market example console in read-only mode:
@@ -500,9 +549,10 @@ cargo run -- server worker
   hides mutating controls, answers `403` on mutating POSTs, and returns `forbidden` on write RPC
   calls.
 - With `DOWNBEAT_LOCAL_ROLE` unset, local mode stays unrestricted (`local@localhost · local mode`).
-- `DOWNBEAT_LOCAL_ROLE` is refused unless `DOWNBEAT_LOCAL=true` is set, and refuses empty or
-  unrecognized values. In local mode, `DOWNBEAT_LOCAL=true` bypasses `Definition::access_for`
-  (logged at startup).
+- `DOWNBEAT_LOCAL_ROLE` is refused unless `DOWNBEAT_LOCAL=true` is set, and refuses empty, `admin`,
+  or unrecognized values. In local mode, `DOWNBEAT_LOCAL=true` bypasses `Definition::access_for`,
+  and bypasses `Definition::role` unless `DOWNBEAT_LOCAL_ROLE` names a defined role (logged at
+  startup).
 
 ## Enforcement rules and operational checklist
 
@@ -546,7 +596,8 @@ cargo run -- server worker
 
 | Startup error | Cause and fix |
 | --- | --- |
-| `tasks declare access areas, but Definition::access_for is not set` | One or more pipelines/tasks call `.access_area(...)` without `.access_for(...)` on `Definition`. Register `.access_for(...)` or remove the areas. |
+| `tasks declare access areas, but Definition::access_for is not set and no Definition::role is defined` | One or more pipelines/tasks call `.access_area(...)` without `.access_for(...)` or `.role(...)` on `Definition`. Register one of them or remove the areas. |
+| `Definition::role requires DOWNBEAT_DATABASE_ROLES=true` | Roles are registered on `Definition` without enabling database roles on a live server. Set `DOWNBEAT_DATABASE_ROLES=true` (or use `DOWNBEAT_LOCAL=true` locally). |
 | `DOWNBEAT_ROLE_VIEWER and DOWNBEAT_ROLE_OPERATOR cannot be used when Definition::access_for is set` | Both env roles and `.access_for` are configured. Pick one authority per server. |
 | `DOWNBEAT_DATABASE_ROLES=true cannot be used with …` | `DOWNBEAT_DATABASE_ROLES=true` is mutually exclusive with `DOWNBEAT_ROLE_*`, `Definition::access_for`, and `DOWNBEAT_LOCAL=true`. Pick one authority per server. |
 | `DOWNBEAT_DATABASE_ROLES=true requires DOWNBEAT_LISTEN to be set` | Set `DOWNBEAT_LISTEN` (and `DOWNBEAT_API_KEYS` and/or `DOWNBEAT_CONSOLE_URL`) on servers that use database roles. |

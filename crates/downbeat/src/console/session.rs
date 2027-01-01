@@ -24,11 +24,15 @@ use cookie::{Cookie, CookieBuilder, CookieJar, SameSite};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::admission::{self, SessionDecision};
 use super::config::Config;
 use super::forms::Fields;
 use super::{Console, SignInMode};
-use crate::access::{Access, Authority, Who};
+use crate::access::{Access, Authority};
 use crate::operations::{Actor, Permit};
+
+#[cfg(test)]
+mod tests;
 
 /// The session cookie's name, before any prefix.
 pub(super) const SESSION: &str = "downbeat_session";
@@ -56,13 +60,15 @@ pub(crate) struct Session {
     pub(crate) csrf_token: String,
     /// False in `DOWNBEAT_LOCAL` mode, where there is nobody to sign out.
     pub(crate) signed_in: bool,
+    /// Filtered OIDC groups retained from the session cookie for live admin re-checks.
+    groups: Vec<String>,
     permit: Permit,
 }
 
 impl Session {
-    fn new(email: String, csrf_token: String, signed_in: bool, access: Access) -> Session {
+    fn new(email: String, csrf_token: String, signed_in: bool, groups: Vec<String>, access: Access) -> Session {
         let permit = Permit::new(Actor::Person { email: email.clone() }, access);
-        Session { email, csrf_token, signed_in, permit }
+        Session { email, csrf_token, signed_in, groups, permit }
     }
 
     /// The resolved permissions for this session's person.
@@ -70,9 +76,19 @@ impl Session {
         self.permit.access()
     }
 
+    /// The filtered OIDC groups carried by this session cookie (empty in local mode).
+    pub(crate) fn groups(&self) -> &[String] {
+        &self.groups
+    }
+
     /// The permit for this signed-in person's request.
     pub(crate) fn permit(&self) -> &Permit {
         &self.permit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(email: &str, access: Access) -> Session {
+        Session::new(email.to_owned(), "test-csrf".to_owned(), true, Vec::new(), access)
     }
 }
 
@@ -266,7 +282,12 @@ pub(super) enum ActiveSession {
 pub(super) async fn signed_in(State(console): State<Arc<Console>>, request: Request, next: Next) -> Response {
     let (session, renewed_cookie) = match &console.sign_in {
         SignInMode::Local { csrf_token } => {
-            (Session::new(LOCAL_EMAIL.to_owned(), csrf_token.clone(), false, console.authority.local_access()), None)
+            let access = console.authority.local_access();
+            if !access.can_view() {
+                return (StatusCode::FORBIDDEN, "this local role has no view access and cannot open the console")
+                    .into_response();
+            }
+            (Session::new(LOCAL_EMAIL.to_owned(), csrf_token.clone(), false, Vec::new(), access), None)
         }
         SignInMode::SignIn(provider) => {
             let partial = is_partial(request.headers());
@@ -338,25 +359,21 @@ pub(super) async fn current_session(
     let now = now();
     if now - cookie.issued_at >= seconds(config.session_absolute)
         || now - cookie.last_used_at >= seconds(config.session_idle)
-        || !super::sign_in::address_allowed(&config.sign_in, &cookie.email)
     {
         return ActiveSession::Rejected { clear: true };
     }
-    if authority.is_custom() && cookie.subject.is_none() {
-        return ActiveSession::Rejected { clear: true };
-    }
-    if !matches!(authority, Authority::Unrestricted)
-        && !config.sign_in.allowed_groups.is_empty()
-        && !cookie.groups.iter().any(|group| config.sign_in.allowed_groups.contains(group))
+    let access = match admission::authorize_session(
+        &config.sign_in,
+        authority,
+        &cookie.email,
+        cookie.subject.as_deref(),
+        &cookie.groups,
+    )
+    .await
     {
-        return ActiveSession::Rejected { clear: true };
-    }
-    let who =
-        Who::person(&cookie.email, cookie.subject.as_deref().unwrap_or_default()).with_groups(cookie.groups.clone());
-    let access = match authority.resolve(&who).await {
-        Ok(access) if access.can_view() => access,
-        Ok(_) => return ActiveSession::Rejected { clear: true },
-        Err(detail) => return ActiveSession::Unavailable(detail),
+        SessionDecision::Allowed(access) => access,
+        SessionDecision::Rejected => return ActiveSession::Rejected { clear: true },
+        SessionDecision::Unavailable(detail) => return ActiveSession::Unavailable(detail),
     };
     let renewed = if renew && now - cookie.last_used_at >= RENEW_AFTER {
         cookie.last_used_at = now;
@@ -370,7 +387,7 @@ pub(super) async fn current_session(
     } else {
         None
     };
-    ActiveSession::Valid(Session::new(cookie.email, cookie.csrf_token, true, access), renewed)
+    ActiveSession::Valid(Session::new(cookie.email, cookie.csrf_token, true, cookie.groups, access), renewed)
 }
 
 /// Where to sign in and come back to this page; to the overview after a form, which cannot be
@@ -382,219 +399,4 @@ fn sign_in_address(method: &Method, uri: &Uri) -> String {
     };
     let back: String = url::form_urlencoded::byte_serialize(here.as_bytes()).collect();
     format!("/auth/sign-in?return={back}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn same_origin_post_checks_sec_fetch_site_and_origin() {
-        let mut headers = HeaderMap::new();
-        assert!(same_origin_post(&headers, Some("https://console.example.com")), "clients without fetch metadata pass");
-
-        headers.insert(SEC_FETCH_SITE, HeaderValue::from_static("same-origin"));
-        headers.insert(header::ORIGIN, HeaderValue::from_static("https://console.example.com"));
-        assert!(same_origin_post(&headers, Some("https://console.example.com")));
-
-        headers.insert(SEC_FETCH_SITE, HeaderValue::from_static("cross-site"));
-        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
-
-        headers.insert(SEC_FETCH_SITE, HeaderValue::from_static("same-site"));
-        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
-
-        headers.remove(&SEC_FETCH_SITE);
-        headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
-        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
-
-        headers.insert(header::ORIGIN, HeaderValue::from_static("null"));
-        assert!(!same_origin_post(&headers, Some("https://console.example.com")));
-    }
-
-    fn test_config(domains: &[&str], emails: &[&str], groups: &[&str]) -> Config {
-        use std::sync::OnceLock;
-        use std::time::Duration;
-
-        use openidconnect::ClientSecret;
-
-        use crate::console::config::SignIn;
-
-        static TEST_KEY: OnceLock<cookie::Key> = OnceLock::new();
-        let cookie_key = TEST_KEY.get_or_init(cookie::Key::generate).clone();
-
-        Config {
-            public_url: "http://127.0.0.1:7401".to_owned(),
-            sign_in: SignIn {
-                issuer: "http://127.0.0.1:8080".to_owned(),
-                issuer_loopback_http: true,
-                client_id: "console".to_owned(),
-                oidc_scopes: Vec::new(),
-                allowed_domains: domains.iter().map(|s| (*s).to_owned()).collect(),
-                allowed_emails: emails.iter().map(|s| (*s).to_owned()).collect(),
-                allowed_groups: groups.iter().map(|s| (*s).to_owned()).collect(),
-                groups_claim: "groups".to_owned(),
-                groups_claim_explicit: false,
-            },
-            client_secret: ClientSecret::new("secret".to_owned()),
-            cookie_key,
-            session_idle: Duration::from_hours(1),
-            session_absolute: Duration::from_hours(3),
-            loopback_http: true,
-        }
-    }
-
-    fn cookie_headers(set_cookie: &HeaderValue) -> HeaderMap {
-        let pair = set_cookie.to_str().unwrap().split(';').next().unwrap();
-        let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
-        headers
-    }
-
-    #[test]
-    fn send_header_enforces_the_3800_byte_cap_and_omits_empty_optional_fields() {
-        let config = test_config(&["example.com"], &[], &[]);
-        let started = now();
-        let small = SessionCookie {
-            email: "asha@example.com".to_owned(),
-            csrf_token: "token".to_owned(),
-            issued_at: started,
-            last_used_at: started,
-            subject: None,
-            groups: Vec::new(),
-        };
-        let json = serde_json::to_value(&small).unwrap();
-        let mut keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["csrf_token", "email", "issued_at", "last_used_at"]);
-        assert!(send_header(&config, &small).is_ok());
-
-        let huge = SessionCookie {
-            subject: Some("sub-1".to_owned()),
-            groups: (0..80).map(|i| format!("very-long-identity-provider-group-name-{i:03}-padding")).collect(),
-            ..small
-        };
-        let err = send_header(&config, &huge).unwrap_err();
-        assert!(err.contains("3,800-byte limit"), "{err}");
-        assert!(err.contains("DOWNBEAT_GROUPS_CLAIM"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn current_session_rejects_revoked_email_or_domain() {
-        let before = test_config(&[], &["asha@example.com", "ben@example.com"], &[]);
-        let started = now();
-        let ben_cookie = send_header(
-            &before,
-            &SessionCookie {
-                email: "ben@example.com".to_owned(),
-                csrf_token: "token".to_owned(),
-                issued_at: started,
-                last_used_at: started,
-                subject: None,
-                groups: Vec::new(),
-            },
-        )
-        .unwrap();
-        let headers = cookie_headers(&ben_cookie);
-
-        assert!(
-            matches!(
-                current_session(&headers, &before, &Authority::Unrestricted, false).await,
-                ActiveSession::Valid(..)
-            ),
-            "allowed before narrowing"
-        );
-
-        let narrowed_emails = test_config(&[], &["asha@example.com"], &[]);
-        assert!(
-            matches!(
-                current_session(&headers, &narrowed_emails, &Authority::Unrestricted, false).await,
-                ActiveSession::Rejected { clear: true }
-            ),
-            "revoked when removed from emails"
-        );
-
-        let narrowed_domains = test_config(&["other.org"], &[], &[]);
-        assert!(
-            matches!(
-                current_session(&headers, &narrowed_domains, &Authority::Unrestricted, false).await,
-                ActiveSession::Rejected { clear: true }
-            ),
-            "revoked when domain removed"
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_four_field_cookie_upgrades_cleanly_under_tier_1_group_rules() {
-        use crate::access::roles::EnvRoles;
-
-        let config = test_config(&[], &[], &[]);
-        let started = now();
-        let legacy_json = serde_json::json!({
-            "email": "asha@example.com",
-            "csrf_token": "token",
-            "issued_at": started,
-            "last_used_at": started,
-        });
-        let legacy_header = seal_header(&config, SESSION, &legacy_json, 3600);
-        let headers = cookie_headers(&legacy_header);
-
-        // Under Tier 1 with a group: role, the 0.9 cookie lacks `groups` -> Rejected { clear: true }.
-        let group_roles = EnvRoles::parse(Some("group:viewers"), None).unwrap().unwrap();
-        assert!(matches!(
-            current_session(&headers, &config, &Authority::Env(group_roles), false).await,
-            ActiveSession::Rejected { clear: true }
-        ));
-
-        // Under Tier 1 with ALLOWED_GROUPS + email role, missing `groups` also clears cleanly.
-        let config_with_allowed_groups = test_config(&[], &[], &["ops"]);
-        let email_roles = EnvRoles::parse(Some("asha@example.com"), None).unwrap().unwrap();
-        assert!(matches!(
-            current_session(&headers, &config_with_allowed_groups, &Authority::Env(email_roles), false).await,
-            ActiveSession::Rejected { clear: true }
-        ));
-    }
-
-    #[tokio::test]
-    async fn custom_authority_clears_session_cookie_missing_subject() {
-        let config = test_config(&[], &[], &[]);
-        let started = now();
-        let no_subject = send_header(
-            &config,
-            &SessionCookie {
-                email: "asha@example.com".to_owned(),
-                csrf_token: "token".to_owned(),
-                issued_at: started,
-                last_used_at: started,
-                subject: None,
-                groups: Vec::new(),
-            },
-        )
-        .unwrap();
-        let custom = Authority::custom(
-            Arc::new(|_| Box::pin(async { Ok(Access::operator()) })),
-            std::collections::BTreeSet::new(),
-            std::collections::BTreeSet::new(),
-        );
-        assert!(matches!(
-            current_session(&cookie_headers(&no_subject), &config, &custom, false).await,
-            ActiveSession::Rejected { clear: true }
-        ));
-
-        let with_subject = send_header(
-            &config,
-            &SessionCookie {
-                email: "asha@example.com".to_owned(),
-                csrf_token: "token".to_owned(),
-                issued_at: started,
-                last_used_at: started,
-                subject: Some("sub-1".to_owned()),
-                groups: Vec::new(),
-            },
-        )
-        .unwrap();
-        assert!(matches!(
-            current_session(&cookie_headers(&with_subject), &config, &custom, false).await,
-            ActiveSession::Valid(..)
-        ));
-    }
 }

@@ -88,8 +88,8 @@ pub const OK_AFTER_STOP_STOPPED: &str = "E2E_OK_AFTER_STOP_STOPPED";
 /// the count being how many times this process has built it.
 pub const STATE_BUILDS_DIR: &str = "E2E_STATE_BUILDS_DIR";
 
-/// Opt-in Tier 2 access control fixture mode for e2e tests (`"custom"` or `"areas_only"`).
-/// When unset, the test product's definition is unchanged.
+/// Opt-in Tier 2 access control fixture mode for e2e tests (`"custom"`, `"areas_only"`, or
+/// `"roles"`). When unset, the test product's definition is unchanged.
 pub const ACCESS_MODE: &str = "E2E_ACCESS_MODE";
 
 /// Optional file path checked by the Tier 2 e2e access hook: `"err"` returns `Err("hook error")`,
@@ -110,6 +110,7 @@ enum AccessMode {
     None,
     AreasOnly,
     Custom,
+    Roles,
 }
 
 impl AccessMode {
@@ -118,6 +119,7 @@ impl AccessMode {
             None => AccessMode::None,
             Some("areas_only") => AccessMode::AreasOnly,
             Some("custom") => AccessMode::Custom,
+            Some("roles") => AccessMode::Roles,
             Some(other) => panic!("{ACCESS_MODE}={other} is not a recognized access mode"),
         }
     }
@@ -289,6 +291,7 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
     });
     let access_mode = AccessMode::current();
     let custom_access = access_mode == AccessMode::Custom;
+    let with_areas = matches!(access_mode, AccessMode::Custom | AccessMode::Roles);
     definition = definition.pipeline("basics", move |pipeline| {
         if access_mode != AccessMode::None {
             pipeline.access_area(BASICS_AREA);
@@ -296,19 +299,19 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
         basics(pipeline);
     });
     definition = definition.pipeline("failures", failures);
-    definition = definition.pipeline("clock", move |pipeline| clock(pipeline, schedules, custom_access));
+    definition = definition.pipeline("clock", move |pipeline| clock(pipeline, schedules, with_areas));
     definition = definition.pipeline("links", links);
     definition = definition
         .pipeline("scheduling_rules", move |pipeline| scheduling_tasks::scheduling_rules_tasks(pipeline, schedules));
     definition = definition.pipeline("condition_rules", move |pipeline| {
-        condition_tasks::condition_rules_tasks(pipeline, schedules, custom_access);
+        condition_tasks::condition_rules_tasks(pipeline, schedules, with_areas);
     });
     definition =
         definition.pipeline("runtime_rules", move |pipeline| runtime_tasks::runtime_rules_tasks(pipeline, schedules));
     definition =
         definition.pipeline("chain_rules", move |pipeline| chain_tasks::chain_rules_tasks(pipeline, schedules));
     definition = definition.pipeline("dated_rules", move |pipeline| {
-        if custom_access {
+        if with_areas {
             pipeline.access_area(DATED_AREA);
         }
         dated_tasks::dated_rules_tasks(pipeline, schedules);
@@ -322,6 +325,12 @@ fn without_callbacks_for(schedules: ScheduleGroup) -> Definition<AppState> {
             let fail_file = fail_file.clone();
             async move { evaluate_custom_access(who, fail_file.as_deref()) }
         });
+    }
+    if access_mode == AccessMode::Roles {
+        definition = definition
+            .role("basics_ops", Access::viewer().allow_in(BASICS_AREA, [Action::Start, Action::Pause, Action::Resume]))
+            .role("dated_ops", Access::viewer().allow_in(DATED_AREA, [Action::Start, Action::Retry]))
+            .role("write_only_bot", Access::none().allow_in(BASICS_AREA, Action::Start));
     }
     if std::env::var_os(DEFINITION_ENV).is_some() {
         definition = definition.pass_env(["E2E_SHARED"]);

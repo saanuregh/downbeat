@@ -8,6 +8,8 @@
 //! [`Operations`] they act on, the actor, the permit, the mode, the answer of a change, the error,
 //! paging, and looking up a task or schedule by name.
 
+#[cfg(feature = "console")]
+pub(crate) mod access;
 pub(crate) mod audit;
 #[cfg(feature = "console")]
 pub(crate) mod backfill_marks;
@@ -40,7 +42,7 @@ use uuid::Uuid;
 use crate::registry::{RegisteredTask, Registry};
 use crate::schedule::CompiledSchedule;
 
-pub(crate) use permit::{Permission, Permit};
+pub(crate) use permit::{AdminPermission, Permission, Permit};
 
 /// What every operation acts on: the server's database and the product's definition.
 #[derive(Debug, Clone)]

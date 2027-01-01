@@ -27,14 +27,12 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
 
 async fn turn_off(ctx: PageCtx, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::AddOverride).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::AddOverride)?;
     let schedules: Vec<String> = fields.all(SCHEDULE_FIELD).map(str::to_owned).collect();
     for schedule in &schedules {
         if let Some(found) = ops.registry().schedules.get(schedule) {
-            permit
-                .allowed_on_task(ops.registry(), AccessAction::AddOverride, found.task)
-                .map_err(|error| page.err(error))?;
+            page.require_on_task(AccessAction::AddOverride, found.task)?;
         }
     }
     let date = fields.get(DATE_FIELD).and_then(parse_date);
@@ -86,8 +84,8 @@ pub(super) async fn board_again(
 
 async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Calendar);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::RemoveOverride).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::RemoveOverride)?;
     let id: i64 = page.parse_path(&raw_id)?;
     let view = View::posted(&fields);
     let date = fields.get(DATE_FIELD).and_then(parse_date).unwrap_or_else(|| today(&page));
@@ -98,9 +96,7 @@ async fn turn_back_on(ctx: PageCtx, Path(raw_id): Path<String>, fields: Fields) 
         Err(error) => return Err(page.err(error)),
     };
     if let Some(found) = &about {
-        permit
-            .allowed_on_schedule(ops.registry(), AccessAction::RemoveOverride, &found.schedule)
-            .map_err(|error| page.err(error))?;
+        page.require_on_schedule(AccessAction::RemoveOverride, &found.schedule)?;
     }
     let name = about.as_ref().map_or("the schedule", |found| found.schedule.as_str());
     let title = format!("Turn {name} back on?");

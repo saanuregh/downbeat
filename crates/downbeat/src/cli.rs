@@ -121,7 +121,8 @@ enum Command {
         #[arg(long)]
         name: String,
     },
-    /// Grant, revoke, or list database-backed `viewer` and `operator` access grants.
+    /// Grant, revoke, or list database-backed access grants (`viewer`, `operator`, `admin`, and
+    /// custom roles).
     #[command(after_help = SETTINGS)]
     Access(Box<AccessArgs>),
 }
@@ -453,8 +454,7 @@ async fn serve<S>(
             );
             roles.spawn(serving);
         }
-        let schedules = registry.schedules.keys().cloned().collect();
-        tokio::spawn(crate::store::unknown_names::warn_about(engine_pool.clone(), registry.task_names(), schedules));
+        tokio::spawn(crate::store::unknown_names::warn_about(engine_pool.clone(), Arc::clone(&registry)));
         let server = crate::server::serve(engine_pool.clone(), Arc::clone(&registry), stop_server.clone());
         roles.spawn(async move { Ok(server.await?) });
     }
@@ -504,15 +504,10 @@ fn listening(
             env::CONSOLE_URL
         )));
     }
-    let roles = crate::access::roles::EnvRoles::from_env().map_err(ProcessError::Refused)?;
-    let database_roles = env::switch(env::DATABASE_ROLES).map_err(ProcessError::Refused)?;
-    let local_role = crate::access::authority::LocalRole::from_env().map_err(ProcessError::Refused)?;
+    let access = crate::access::AccessSettings::from_env().map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
-    let console = {
-        let has_role_persons = roles.as_ref().is_some_and(crate::access::roles::EnvRoles::has_person_rules);
-        let has_external_admission = has_role_persons || registry.access_for.is_some() || database_roles;
-        crate::console::Config::from_env(has_external_admission)?
-    };
+    let console =
+        crate::console::Config::from_env(access.has_external_console_admission(registry.access_for.is_some()))?;
     #[cfg(not(feature = "console"))]
     let console = {
         if env::text(env::CONSOLE_URL).map_err(ProcessError::Refused)?.is_some() {
@@ -526,38 +521,12 @@ fn listening(
     let config =
         crate::server::http::Config::load(listen.address, listen.api_keys.as_deref(), listen.local, console.is_some())?;
     let client_names: Vec<&str> = config.as_ref().map_or_else(Vec::new, |cfg| cfg.api_keys.names());
-    let authority = crate::access::select_authority(crate::access::AuthorityChoice {
-        roles,
-        database_roles,
-        local_role,
-        access_for: registry.access_for.clone(),
-        has_access_areas: registry.has_access_areas(),
-        known_areas: registry.access_areas(),
-        known_queues: registry.queues(),
-        has_listen: config.is_some(),
-        local_mode: listen.local,
-        has_console: console.is_some(),
-        client_names: &client_names,
-    })
-    .map_err(ProcessError::Refused)?;
+    let authority = access
+        .select(registry, config.is_some(), listen.local, console.is_some(), &client_names)
+        .map_err(ProcessError::Refused)?;
     #[cfg(feature = "console")]
     if let Some(console_cfg) = &console {
-        let no_allowlist = console_cfg.sign_in.allowed_domains.is_empty()
-            && console_cfg.sign_in.allowed_emails.is_empty()
-            && console_cfg.sign_in.allowed_groups.is_empty();
-        if authority.is_custom() {
-            if no_allowlist {
-                tracing::info!("Definition::access_for alone gates console sign-in");
-            }
-            if !console_cfg.sign_in.groups_claim_explicit && console_cfg.sign_in.allowed_groups.is_empty() {
-                tracing::info!(
-                    "OIDC groups will not be passed to Definition::access_for; set {} to include them",
-                    env::GROUPS_CLAIM
-                );
-            }
-        } else if authority.is_database() && no_allowlist {
-            tracing::info!("DOWNBEAT_DATABASE_ROLES=true alone gates console sign-in");
-        }
+        authority.log_console_startup(!console_cfg.sign_in.allowlist.is_empty(), console_cfg.sign_in.passes_groups());
     }
     let listener = config.map(|cfg| (cfg, authority));
     Ok((listen.local, console, listener))

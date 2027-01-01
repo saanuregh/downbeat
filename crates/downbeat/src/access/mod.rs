@@ -3,13 +3,13 @@
 //! ([`Access`], [`AccessResult`]).
 //!
 //! Access control uses one authority per server: built-in environment roles
-//! (`DOWNBEAT_ROLE_VIEWER` / `DOWNBEAT_ROLE_OPERATOR`), database-backed grants
-//! (`DOWNBEAT_DATABASE_ROLES=true`), or a product hook registered with
-//! [`crate::Definition::access_for`], never more than one. Viewing is global; mutating operations
-//! check [`Action`] against the target task's [`AccessArea`]s (with optional per-queue pause and
-//! resume via [`Access::allow_pause_queue`], and `everywhere` for global pauses and unscoped or
-//! removed tasks). Custom hooks run with a 5-second timeout and panic guard and fail closed on
-//! errors.
+//! (`DOWNBEAT_ROLE_VIEWER` / `DOWNBEAT_ROLE_OPERATOR`), database-backed multi-role grants
+//! (`DOWNBEAT_DATABASE_ROLES=true`, with optional [`crate::Definition::role`] custom roles and
+//! hybrid `admin`), or a product hook registered with [`crate::Definition::access_for`], never
+//! more than one. Viewing is global; mutating operations check [`Action`] against the target
+//! task's [`AccessArea`]s (with optional per-queue pause and resume via
+//! [`Access::allow_pause_queue`], and `everywhere` for global pauses and unscoped or removed
+//! tasks). Custom hooks run with a 5-second timeout and panic guard and fail closed on errors.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,12 +18,14 @@ use crate::Queue;
 
 mod actions;
 pub(crate) mod authority;
-pub(crate) mod roles;
+pub(crate) mod env_roles;
+pub(crate) mod role_set;
+pub(crate) mod subject;
 #[cfg(test)]
 mod tests;
 
 pub use actions::{Action, Actions, UnknownAction};
-pub(crate) use authority::{Authority, AuthorityChoice, MISSING_ACCESS_FOR, SelectedAuthority, select_authority};
+pub(crate) use authority::{AccessSettings, Authority, MISSING_ACCESS_FOR, SelectedAuthority};
 
 /// A named area of a product's tasks and schedules for scoped access control.
 ///
@@ -188,6 +190,7 @@ pub struct Access {
     everywhere: Actions,
     in_areas: BTreeMap<AccessArea, Actions>,
     pause_queues: BTreeSet<Queue>,
+    manage_grants: bool,
 }
 
 impl Access {
@@ -200,13 +203,36 @@ impl Access {
     /// Read-only access to the console and read endpoints, with no mutating actions.
     #[must_use]
     pub fn viewer() -> Access {
-        Access { view: true, everywhere: Actions::NONE, in_areas: BTreeMap::new(), pause_queues: BTreeSet::new() }
+        Access {
+            view: true,
+            everywhere: Actions::NONE,
+            in_areas: BTreeMap::new(),
+            pause_queues: BTreeSet::new(),
+            manage_grants: false,
+        }
     }
 
     /// Full access: can view everything and perform every action everywhere.
     #[must_use]
     pub fn operator() -> Access {
-        Access { view: true, everywhere: Actions::ALL, in_areas: BTreeMap::new(), pause_queues: BTreeSet::new() }
+        Access {
+            view: true,
+            everywhere: Actions::ALL,
+            in_areas: BTreeMap::new(),
+            pause_queues: BTreeSet::new(),
+            manage_grants: false,
+        }
+    }
+
+    /// Full operator access plus permission to manage database-backed access grants.
+    pub(crate) fn admin() -> Access {
+        Access {
+            view: true,
+            everywhere: Actions::ALL,
+            in_areas: BTreeMap::new(),
+            pause_queues: BTreeSet::new(),
+            manage_grants: true,
+        }
     }
 
     /// Grants `actions` within `area`.
@@ -248,6 +274,7 @@ impl Access {
             *entry = entry.union(actions);
         }
         self.pause_queues.extend(other.pause_queues);
+        self.manage_grants |= other.manage_grants;
         self.normalize();
         self
     }
@@ -272,7 +299,21 @@ impl Access {
     /// Whether the caller has no view permission and no actions anywhere.
     #[must_use]
     pub fn is_none(&self) -> bool {
-        !self.view && self.everywhere.is_empty() && self.in_areas.is_empty() && self.pause_queues.is_empty()
+        !self.view
+            && self.everywhere.is_empty()
+            && self.in_areas.is_empty()
+            && self.pause_queues.is_empty()
+            && !self.manage_grants
+    }
+
+    /// Whether the caller may manage database-backed access grants.
+    pub(crate) fn can_manage_access(&self) -> bool {
+        self.manage_grants
+    }
+
+    /// Whether every permission in `other` is already granted by `self`.
+    pub(crate) fn covers(&self, other: &Access) -> bool {
+        self.clone().union(other.clone()) == *self
     }
 
     /// Whether the caller may perform `action` everywhere (including global scopes).
@@ -334,7 +375,11 @@ impl Access {
     /// Whether this grant is plain viewer access (`view` only, no actions anywhere).
     #[cfg(any(feature = "console", test))]
     pub(crate) fn is_plain_viewer(&self) -> bool {
-        self.view && self.everywhere.is_empty() && self.in_areas.is_empty() && self.pause_queues.is_empty()
+        self.view
+            && self.everywhere.is_empty()
+            && self.in_areas.is_empty()
+            && self.pause_queues.is_empty()
+            && !self.manage_grants
     }
 }
 
@@ -378,6 +423,12 @@ impl fmt::Display for Access {
             write!(f, "queue {queue}: ")?;
             queue_actions.format_words(f)?;
             wrote_any = true;
+        }
+        if self.manage_grants {
+            if wrote_any {
+                f.write_str("; ")?;
+            }
+            f.write_str("manages access grants")?;
         }
         Ok(())
     }

@@ -1,18 +1,23 @@
-//! The stored pauses, schedule overrides and queued runs that name a task or schedule this build
-//! does not have, read once when a server starts, so a task renamed by renaming its function is
-//! noticed rather than silently left behind.
+//! The stored pauses, schedule overrides, queued runs, and access grants that name a task,
+//! schedule, or role this build does not have, read once when a server starts, so a renamed or
+//! retired item is noticed rather than silently left behind.
+
+use std::sync::Arc;
 
 use sqlx::PgPool;
 
 use super::{ANSWER_WITHIN, answered};
+use crate::registry::Registry;
 
 /// At most this many of each kind are read and listed: names, or overrides.
 const MOST_OF_EACH: i64 = 20;
 
-/// Logs one warning listing what [`read`] finds, if anything. A newer build running beside this
-/// one during a rolling deploy may have those names, so it is only a warning; a failure to read
-/// them is logged too and stops nothing.
-pub(crate) async fn warn_about(pool: PgPool, tasks: Vec<String>, schedules: Vec<String>) {
+/// Logs warnings listing what [`read`] or [`super::access_grants::unknown_roles`] finds, if
+/// anything. A newer build running beside this one during a rolling deploy may have those names,
+/// so it is only a warning; a failure to read them is logged too and stops nothing.
+pub(crate) async fn warn_about(pool: PgPool, registry: Arc<Registry>) {
+    let tasks = registry.task_names();
+    let schedules: Vec<String> = registry.schedules.keys().cloned().collect();
     match answered(ANSWER_WITHIN, read(&pool, &tasks, &schedules)).await {
         Ok(found) if found.is_empty() => {}
         Ok(found) => {
@@ -27,6 +32,22 @@ pub(crate) async fn warn_about(pool: PgPool, tasks: Vec<String>, schedules: Vec<
         }
         Err(error) => {
             tracing::warn!(%error, "could not read which stored pauses, overrides and queued runs name unknown tasks");
+        }
+    }
+
+    let defined_roles: Vec<String> = registry.roles.keys().cloned().collect();
+    match super::access_grants::unknown_roles(&pool, &defined_roles, MOST_OF_EACH).await {
+        Ok(roles) if roles.is_empty() => {}
+        Ok(roles) => {
+            tracing::warn!(
+                "downbeat.access_grant holds unknown role(s) not defined in this build: {}. A newer build running \
+                 beside this one during a rolling deploy may define them; otherwise they were retired and grant no \
+                 access",
+                roles.join(", ")
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not read which stored access grants name unknown roles");
         }
     }
 }

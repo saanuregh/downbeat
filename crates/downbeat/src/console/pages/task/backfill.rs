@@ -196,10 +196,9 @@ async fn backfill_form(
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
     let registry = ops.registry();
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::StartBackfill).map_err(|error| page.err(error))?;
+    page.require_any(AccessAction::StartBackfill)?;
     let found = crate::operations::task(registry, &name).map_err(|error| page.err(error))?;
-    permit.allowed_on_task(registry, AccessAction::StartBackfill, found.spec.name).map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::StartBackfill, found.spec.name)?;
     let asked = page.query(query)?;
     let again = match asked.again {
         Some(id) => Some(stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?),
@@ -229,7 +228,7 @@ async fn backfill_form(
             range: Range {
                 from: asked.from.unwrap_or_default(),
                 to: asked.to.unwrap_or_default(),
-                ..Range::empty(&starts(registry, found, permit))
+                ..Range::empty(&starts(registry, found, page.permit()))
             },
             filled_from: first
                 .map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now.")),
@@ -243,22 +242,17 @@ async fn backfill_form(
 
 async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
-    let (ops, zone) = (page.ops(), page.zone());
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::StartBackfill).map_err(|error| page.err(error))?;
+    let (ops, zone, permit) = (page.ops(), page.zone(), page.permit());
+    page.require_any(AccessAction::StartBackfill)?;
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
-    permit
-        .allowed_on_task(ops.registry(), AccessAction::StartBackfill, found.spec.name)
-        .map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::StartBackfill, found.spec.name)?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let range = Range::posted(&fields);
     // Another task's input is its schedule's, so the form's own is not read then.
     let start =
         upstream_starts(ops.registry(), found).find(|start| range.start_with.as_deref() == Some(start.spec.name));
     let start = start.unwrap_or(found);
-    permit
-        .allowed_on_task(ops.registry(), AccessAction::StartBackfill, start.spec.name)
-        .map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::StartBackfill, start.spec.name)?;
     let input = if start.spec.name == found.spec.name { form.read(&fields, zone).map(Some) } else { Ok(None) };
     let answers = Answers::posted(&fields);
     let choices = answers.choices(ops.registry(), start);
@@ -306,13 +300,11 @@ async fn backfill(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> Pag
 /// Says what cancelling the backfill does, then on confirm cancels it.
 async fn cancel(ctx: PageCtx, Path((name, raw_id)): Path<(String, String)>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Tasks);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::CancelBackfill).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::CancelBackfill)?;
     let id: i64 = page.parse_path(&raw_id)?;
     let shown = stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?;
-    permit
-        .allowed_on_task(ops.registry(), AccessAction::CancelBackfill, &shown.task)
-        .map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::CancelBackfill, &shown.task)?;
     let (title, back) = (format!("Cancel backfill {id}?"), backfill_path(id));
     let facts = [name.clone(), format!("{} to {}", shown.from, shown.to)];
     let action =
@@ -411,7 +403,7 @@ impl FormPage {
                     ))
                     (explained(DATES, EVERY, !range.only_missing, false, "Every date, again", "To redo work, such as after a fix."))
                 }
-                @let starts = starts(page.ops().registry(), task, page.session().permit());
+                @let starts = starts(page.ops().registry(), task, page.permit());
                 @if starts.len() > 1 { (range.starting(&starts, name)) }
                 @if takes_input {
                     h2 { (if starts.len() > 1 { format!("Input, when it starts with {name} itself") } else { "Input, the same for every date".to_owned() }) }

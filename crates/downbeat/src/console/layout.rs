@@ -12,7 +12,7 @@ use maud::{DOCTYPE, Html, html};
 use super::assets::{favicon_url, filters_url, keys_url, live_url, style_url};
 use super::components::{LOGO, csrf_field, failure, path_segment};
 use super::{PageCtx, PageErrorKind, Section};
-use crate::access::{Access, AccessArea, Authority};
+use crate::access::{Access, AccessArea};
 
 /// Wraps `body` in the console's document shell (or returns `body` alone for a live refresh) with
 /// `status`; `title` names the browser tab.
@@ -54,7 +54,9 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                                     div.group role="group" aria-label=(group) {
                                         div.group-name aria-hidden="true" { (group) }
                                         @for section in sections {
-                                            (section_link(*section, current))
+                                            @if *section != Section::Access || ctx.console.authority.is_database() {
+                                                (section_link(*section, current))
+                                            }
                                         }
                                     }
                                 }
@@ -63,9 +65,12 @@ pub(super) fn shell(ctx: &PageCtx, current: Option<Section>, title: &str, status
                             div.me {
                                 span data-test="person" {
                                     (person.email.as_str())
-                                    @if !matches!(*ctx.console.authority, Authority::Unrestricted) {
+                                    @if ctx.console.authority.enforces_access() {
                                         " · "
-                                        span data-test="role" title=(person.access().to_string()) { (role_label(person.access())) }
+                                        @let access_summary = person.access().to_string();
+                                        span.role-chip data-test="role" tabindex="0" data-tip=(access_summary) title=(access_summary) {
+                                            (role_label(person.access()))
+                                        }
                                     }
                                     @if person.signed_in {
                                         " · "
@@ -150,6 +155,9 @@ pub(super) async fn opened_by_address(ctx: PageCtx) -> Response {
 
 /// Concise sidebar badge derived from a caller's [`Access`]; the full description sits on `title`.
 fn role_label(access: &Access) -> String {
+    if access.can_manage_access() {
+        return "admin".to_owned();
+    }
     if access.is_full_operator() {
         return "operator".to_owned();
     }
@@ -177,6 +185,7 @@ mod tests {
 
     #[test]
     fn role_label_covers_operator_viewer_and_limited_shapes() {
+        assert_eq!(role_label(&Access::admin()), "admin");
         assert_eq!(role_label(&Access::operator()), "operator");
         assert_eq!(role_label(&Access::viewer()), "viewer");
         assert_eq!(role_label(&Access::viewer().allow_everywhere(Action::Start)), "limited");

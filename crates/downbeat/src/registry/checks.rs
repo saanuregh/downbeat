@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::waits::wait_cycles;
-use super::{Problems, RegisteredTask};
+use super::{NAME_CHARACTERS, Problems, RegisteredTask};
+use crate::access::Access;
 use crate::pipeline::FactTest;
 use crate::units::format_duration;
 
@@ -231,4 +232,38 @@ pub(super) fn components(
         }
     }
     state.components
+}
+
+/// Validates and registers custom roles from [`crate::Definition::role`].
+pub(super) fn register_roles(
+    defined: Vec<(String, Access)>,
+    has_access_for: bool,
+    problems: &mut Problems,
+) -> BTreeMap<String, Access> {
+    if has_access_for && !defined.is_empty() {
+        problems
+            .add("access_for", "Definition::role cannot be combined with Definition::access_for; use one or the other");
+    }
+    let mut roles = BTreeMap::new();
+    for (name, access) in defined {
+        let subject = if name.is_empty() { "role".to_owned() } else { format!("role '{name}'") };
+        let name_problem = if !crate::task::is_name(&name) {
+            Some(format!("a role's name has only {NAME_CHARACTERS} and cannot be empty"))
+        } else if crate::access::role_set::is_reserved_role_name(&name) {
+            Some("reserved role name; `viewer`, `operator`, and `admin` are built in".to_owned())
+        } else if roles.contains_key(&name) {
+            Some("two roles have this name; keep one".to_owned())
+        } else {
+            None
+        };
+        if access.is_none() {
+            problems.add(&subject, "a role must grant view permission or at least one action");
+        }
+        if let Some(problem) = name_problem {
+            problems.add(&subject, problem);
+        } else if !access.is_none() {
+            roles.insert(name, access);
+        }
+    }
+    roles
 }

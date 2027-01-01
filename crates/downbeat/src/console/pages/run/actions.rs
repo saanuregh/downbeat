@@ -16,7 +16,7 @@ use crate::console::pages::run_facts;
 use crate::console::session::random_token;
 use crate::console::{Console, Page, PageCtx, PageError, PageResult, Section};
 use crate::operations::start::start;
-use crate::operations::{Error, Permit, runs};
+use crate::operations::{Error, runs};
 use crate::rpc::types::StartRequest;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -32,8 +32,8 @@ pub(super) const RESTART_KEY: &str = "restart_key";
 
 async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::CancelRun).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::CancelRun)?;
     let run: Uuid = page.parse_path(&raw)?;
     let back = format!("/runs/{run}");
     let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
@@ -54,14 +54,14 @@ async fn cancel(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRe
 
 async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::CheckNow).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::CheckNow)?;
     let run: Uuid = page.parse_path(&raw)?;
     let facts = if confirmed(&fields) {
         Vec::new()
     } else {
         let view = runs::run(ops, run).await.map_err(|error| page.err(error))?;
-        permit.allowed_on_task(ops.registry(), AccessAction::CheckNow, &view.task).map_err(|error| page.err(error))?;
+        page.require_on_task(AccessAction::CheckNow, &view.task)?;
         run_facts(&view)
     };
     let back = format!("/runs/{run}");
@@ -83,8 +83,8 @@ async fn check_now(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> Pag
 
 async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let (ops, permit) = (page.ops(), page.session().permit());
-    permit.require_any(AccessAction::Retry).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::Retry)?;
     let run: Uuid = page.parse_path(&raw)?;
     let back = format!("/runs/{run}");
     let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
@@ -100,12 +100,11 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
 /// work is queued; a dry run again as a dry run.
 async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let ops = page.ops();
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::Start).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::Start)?;
     let run_id: Uuid = page.parse_path(&raw)?;
     let run = runs::run(ops, run_id).await.map_err(|error| page.err(error))?;
-    permit.allowed_on_task(ops.registry(), AccessAction::Start, &run.task).map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::Start, &run.task)?;
     let back = format!("/runs/{run_id}");
     let facts = run_facts(&run);
     let title = format!("Restart a new chain from run {}?", crate::reasons::short(run_id));
@@ -134,7 +133,6 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
 /// refused as the retry refuses it.
 pub(in crate::console::pages) async fn retry_of(
     page: &Page,
-    permit: &Permit,
     run: Uuid,
     fields: &Fields,
 ) -> Result<(String, Vec<String>), PageError> {
@@ -144,8 +142,7 @@ pub(in crate::console::pages) async fn retry_of(
     } else {
         match runs::run(ops, run).await {
             Ok(view) => {
-                let allowed = permit.allowed_on_task(ops.registry(), AccessAction::Retry, &view.task);
-                allowed.map_err(|error| page.err(error))?;
+                page.require_on_task(AccessAction::Retry, &view.task)?;
                 run_facts(&view)
             }
             Err(Error::NotFound(_)) => Vec::new(),

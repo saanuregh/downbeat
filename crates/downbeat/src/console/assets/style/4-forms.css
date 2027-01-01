@@ -234,3 +234,150 @@ td button,
 td .button {
   height: 28px;
 }
+
+/* Access grant form: Kind + Subject side by side, stacked role checklist with summaries. */
+.access-target-grid {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.access-target-grid label {
+  margin-top: 0;
+}
+
+.access-target-grid select {
+  width: 100%;
+}
+
+.choice-list {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.choice-list label.choice {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  margin: 0;
+  background: var(--surface);
+  transition: background-color 120ms var(--ease);
+}
+
+.choice-list label.choice + label.choice {
+  border-top: 1px solid var(--line);
+}
+
+.choice-list label.choice:hover {
+  background: var(--row-hover);
+}
+
+.choice-list label.choice.admin-choice {
+  background: var(--raised);
+}
+
+.choice-list label.choice input[type="checkbox"] {
+  align-self: center;
+}
+
+.choice-name {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.choice-desc {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .access-target-grid {
+    grid-template-columns: 1fr;
+  }
+
+  :is(th, td).access-note {
+    display: none;
+  }
+}
+
+/* Access list: kind prefix beside subject, quiet static row status, under-table footer. */
+.access-subject {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.access-kind {
+  display: inline-block;
+  width: 46px;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.access-value {
+  color: var(--text);
+  font-weight: 450;
+}
+
+th.actions-col {
+  text-align: right;
+}
+
+.row-static,
+.role-chip {
+  text-decoration: underline dotted var(--line-strong);
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+.row-static {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 var(--space-1);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.role-chip {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.access-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.access-foot .pager {
+  margin: 0;
+}
+
+a.under-link {
+  font-size: 13px;
+  color: var(--text-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+a.under-link:hover {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}

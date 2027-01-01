@@ -34,6 +34,7 @@ pub struct Definition<S = ()> {
     pub(crate) pipelines: Vec<(String, PipelineFn<S>)>,
     pub(crate) access_for: Option<AccessHook>,
     pub(crate) access_for_twice: bool,
+    pub(crate) roles: Vec<(String, Access)>,
     pub(crate) on_event: Option<OnEvent>,
     pub(crate) log_link: Option<String>,
     pub(crate) program_env: ProgramEnv,
@@ -78,6 +79,7 @@ impl<S: Send + Sync + 'static> Definition<S> {
             pipelines: Vec::new(),
             access_for: None,
             access_for_twice: false,
+            roles: Vec::new(),
             on_event: None,
             log_link: None,
             program_env: ProgramEnv::default(),
@@ -137,6 +139,19 @@ impl<S> Definition<S> {
             let decide = Arc::clone(&decide);
             Box::pin(async move { decide(who).await.into_access_result() })
         }));
+        self
+    }
+
+    /// Defines a named custom role that can be granted to people or API keys when
+    /// `DOWNBEAT_DATABASE_ROLES=true` (or previewed via `DOWNBEAT_LOCAL_ROLE` in
+    /// `DOWNBEAT_LOCAL=true` mode).
+    ///
+    /// Role names use only ASCII letters, digits, `_` and `-`, must be unique, and cannot reuse
+    /// the built-in names `viewer`, `operator`, or `admin`. Each role must grant view permission
+    /// or at least one action, and custom roles cannot be combined with [`Definition::access_for`].
+    #[must_use]
+    pub fn role(mut self, name: &str, access: Access) -> Self {
+        self.roles.push((name.to_owned(), access));
         self
     }
 

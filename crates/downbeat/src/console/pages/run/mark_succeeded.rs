@@ -18,8 +18,8 @@ use crate::console::forms::input::FieldErrors;
 use crate::console::forms::shape_form::{ShapeForm, Side, shape_controls};
 use crate::console::page_header::Header;
 use crate::console::pages::run_facts;
-use crate::console::{Console, Page, PageCtx, PageResult, Section};
-use crate::operations::{Error, Permit, runs};
+use crate::console::{Console, Page, PageCtx, PageError, PageResult, Section};
+use crate::operations::{Error, runs};
 use crate::rpc::types::MarkSucceededRequest;
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
@@ -32,22 +32,20 @@ fn title(run: Uuid) -> String {
 
 async fn mark_form(ctx: PageCtx, Path(raw): Path<String>) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::MarkSucceeded).map_err(|error| page.err(error))?;
+    page.require_any(AccessAction::MarkSucceeded)?;
     let run: Uuid = page.parse_path(&raw)?;
     let page = page.titled(title(run));
-    let (facts, form) = output_form_of(&page, permit, run).await.map_err(|error| page.err(error))?;
+    let (facts, form) = output_form_of(&page, run).await?;
     page.ok(mark_page(&page, run, &facts, &form, &FieldErrors::default(), "", None))
 }
 
 async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Runs);
-    let (ops, zone) = (page.ops(), page.zone());
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::MarkSucceeded).map_err(|error| page.err(error))?;
+    let (ops, zone, permit) = (page.ops(), page.zone(), page.permit());
+    page.require_any(AccessAction::MarkSucceeded)?;
     let run: Uuid = page.parse_path(&raw)?;
     let page = page.titled(title(run));
-    let (facts, form) = output_form_of(&page, permit, run).await.map_err(|error| page.err(error))?;
+    let (facts, form) = output_form_of(&page, run).await?;
     let note = fields.get(NOTE_FIELD).unwrap_or_default().to_owned();
     let output = match form.read(&fields, zone) {
         Ok(output) => output,
@@ -77,14 +75,14 @@ async fn mark(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageResu
 
 /// What the run is, and the form for its task's output, filled from the run's output so
 /// far.
-async fn output_form_of(page: &Page, permit: &Permit, run: Uuid) -> Result<(Vec<String>, ShapeForm), Error> {
+async fn output_form_of(page: &Page, run: Uuid) -> Result<(Vec<String>, ShapeForm), PageError> {
     let ops = page.ops();
-    let view = runs::run(ops, run).await?;
-    permit.allowed_on_task(ops.registry(), AccessAction::MarkSucceeded, &view.task)?;
+    let view = runs::run(ops, run).await.map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::MarkSucceeded, &view.task)?;
     let task = ops
         .registry()
         .task(&view.task)
-        .ok_or_else(|| Error::NotFound(format!("there is no task named {}", view.task)))?;
+        .ok_or_else(|| page.err(Error::NotFound(format!("there is no task named {}", view.task))))?;
     Ok((run_facts(&view), ShapeForm::from_shape(Side::Output, task.spec.output_shape(), view.output.as_ref())))
 }
 

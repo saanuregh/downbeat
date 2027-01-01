@@ -437,6 +437,10 @@ words! {
 
 words! {
     /// What someone did, as the audit trail records it; `event` is one of the engine's own events.
+    ///
+    /// Future versions may add variants, so callers matching on `AuditAction` should include a
+    /// `_ =>` wildcard arm.
+    #[non_exhaustive]
     AuditAction {
         /// Someone started a task, or ran a schedule now.
         Start => "start",
@@ -467,6 +471,10 @@ words! {
         CheckNow => "check_now",
         /// One of the engine's own events, in `detail`.
         Event => "event",
+        /// Granted or updated a database access role.
+        GrantAccess => "grant_access",
+        /// Revoked a database access grant or removed a role from one.
+        RevokeAccess => "revoke_access",
     }
 }
 
@@ -490,6 +498,10 @@ mod tests {
         assert_eq!(BackfillState::Done.to_string(), "done");
         assert_eq!(serde_json::to_value(AuditAction::Pause).unwrap(), json!("pause"));
         assert_eq!(AuditAction::Resume.as_str(), "resume");
+        assert_eq!(serde_json::to_value(AuditAction::GrantAccess).unwrap(), json!("grant_access"));
+        assert_eq!(serde_json::to_value(AuditAction::RevokeAccess).unwrap(), json!("revoke_access"));
+        assert_eq!("grant_access".parse::<AuditAction>(), Ok(AuditAction::GrantAccess));
+        assert_eq!("revoke_access".parse::<AuditAction>(), Ok(AuditAction::RevokeAccess));
     }
 
     #[test]

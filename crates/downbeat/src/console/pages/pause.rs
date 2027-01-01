@@ -79,18 +79,17 @@ impl Target {
             _ => Section::Queues,
         };
         let page = ctx.section(section);
-        let permit = page.session().permit();
-        permit.require_any(action).map_err(|error| page.err(error))?;
+        page.require_any(action)?;
         match kind {
             PauseKind::All | PauseKind::Unknown => {
-                permit.allowed_on_pause(page.ops().registry(), action, kind, &name).map_err(|error| page.err(error))?;
+                page.require_on_pause(action, kind, &name)?;
                 pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
             }
             PauseKind::Task | PauseKind::Schedule | PauseKind::Queue => {
                 if !(allow_removed_schedule && kind == PauseKind::Schedule) {
                     pauses::known_target(page.ops(), kind, &name).map_err(|error| page.err(error))?;
                 }
-                permit.allowed_on_pause(page.ops().registry(), action, kind, &name).map_err(|error| page.err(error))?;
+                page.require_on_pause(action, kind, &name)?;
             }
         }
         let target = Target { kind, name };
@@ -148,7 +147,7 @@ async fn pause(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Fields
     let (page, target) = Target::of(ctx, named)?;
     let (title, back) = (format!("Pause {}?", target.words()), target.page(&page));
     let action = Action { title: &title, facts: &[], confirm: "Pause", tone: Tone::Danger, note: Note::Required };
-    let (ops, permit) = (page.ops(), page.session().permit());
+    let (ops, permit) = (page.ops(), page.permit());
     let request = pause_request(&fields, page.zone());
     let (kind, name) = (target.kind, target.name.as_str());
     let run = |mode| async move { pauses::pause(ops, permit, mode, kind, name, request?).await };
@@ -167,7 +166,7 @@ async fn resume(ctx: PageCtx, Path(named): Path<(String, String)>, fields: Field
         "Would resume {}; runs it held are claimed as usual, and scheduled runs whose occurrence has expired end as expired.",
         target.words()
     );
-    let (ops, permit) = (page.ops(), page.session().permit());
+    let (ops, permit) = (page.ops(), page.permit());
     let run = || async { pauses::resume(ops, permit, target.kind, &target.name).await };
     Ok(confirm_then_act(&page, &action, &back, &fields, effect, run, |_| back.clone()).await)
 }

@@ -161,7 +161,7 @@ async fn migrating_a_schema_of_0_6_adds_what_later_versions_need() {
 
     // Re-running a non-transactional CONCURRENTLY migration or additive table migration when its
     // objects already exist is idempotent.
-    sqlx::query("DELETE FROM downbeat.migration WHERE version IN (5, 13)").execute(&database.pool).await.unwrap();
+    sqlx::query("DELETE FROM downbeat.migration WHERE version IN (5, 13, 14)").execute(&database.pool).await.unwrap();
     downbeat::migrate(&database.url).await.unwrap();
     InAppClient::connect(definition_with_manual_migrations, &database.url).await.unwrap();
 }

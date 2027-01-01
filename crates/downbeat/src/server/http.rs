@@ -125,15 +125,7 @@ pub(crate) async fn serve(
     let listener =
         TcpListener::bind(listen).await.map_err(|source| ProcessError::io(format!("listening on {listen}"), source))?;
     tracing::info!(%listen, "listening");
-    match *authority {
-        Authority::Unrestricted => {}
-        Authority::Local(role) => {
-            tracing::info!(authority = "local_role", role = role.as_str(), "access control active");
-        }
-        Authority::Env(_) => tracing::info!(authority = "env_roles", "access control active"),
-        Authority::Database(_) => tracing::info!(authority = "database_roles", "access control active"),
-        Authority::Custom { .. } => tracing::info!(authority = "access_for", "access control active"),
-    }
+    authority.log_active();
     let health = Router::new()
         .route("/healthz", get(super::health::healthz))
         .route("/readyz", get(super::health::readyz))

@@ -66,6 +66,8 @@ pub(crate) enum Tone {
 pub(crate) enum Note {
     /// The action takes no note.
     Absent,
+    /// The action accepts a note, but allows it to be left blank.
+    Optional,
     /// The operation refuses without one, as a pause does.
     Required,
 }
@@ -274,7 +276,13 @@ fn render_action(page: &Page, action: &Action<'_>, back: Option<&str>, fields: &
                     form method="post" action=(address) data-test="confirm-form" {
                         (carried(page, fields, asked))
                         @if action.note != Note::Absent {
-                            label for="note" { "Note (kept in the audit)" }
+                            label for="note" {
+                                @if action.note == Note::Optional {
+                                    "Note (optional, kept in the audit)"
+                                } @else {
+                                    "Note (kept in the audit)"
+                                }
+                            }
                             input
                                 id="note"
                                 type="text"

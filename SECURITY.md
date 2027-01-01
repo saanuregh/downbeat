@@ -22,7 +22,8 @@ product's environment, not for tenants who distrust each other.
 | Code in the product (tasks and the programs they run, callbacks, schedule, `dates` and `accepts` rules, links' `.when` and `map`) | Do anything; it is reviewed and deployed like any code. |
 | A service with an API key | Call every API method by default, or only what `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES=true`, or `Definition::access_for` grants it. |
 | A person who signs in to the console | Do everything the console offers by default, or only what `DOWNBEAT_ROLE_*`, `DOWNBEAT_DATABASE_ROLES=true`, or `Definition::access_for` grants them. The allowed emails, domains and groups, or the active role authority, decide who gets in. |
-| An operator with `DOWNBEAT_DATABASE_URL` access (`<binary> access`) | Grant, update, or revoke `viewer` and `operator` roles in `downbeat.access_grant` when `DOWNBEAT_DATABASE_ROLES=true`. |
+| A console admin (`admin` in `downbeat.access_grant`) | View, operate, and grant, update, demote, or revoke non-key access grants from `/access` (never changing their own access or granting `admin`). |
+| An operator with `DOWNBEAT_DATABASE_URL` access (`<binary> access`) | Grant, update, or revoke `viewer`, `operator`, `admin`, and `Definition::role` grants (including API keys) in `downbeat.access_grant` when `DOWNBEAT_DATABASE_ROLES=true`. |
 | The identity provider | Say who a person is, that their email is verified, and which groups they belong to. |
 | Anyone else, including others on the private network | Nothing. |
 
@@ -63,11 +64,17 @@ What downbeat protects against:
   when changing the access authority, `DOWNBEAT_GROUPS_CLAIM`, or `DOWNBEAT_ALLOWED_GROUPS`. Every
   change needs the session's CSRF token, and every page sends a strict Content Security Policy and
   refuses framing.
-- **Access control.** Optional built-in viewer/operator roles from environment variables
-  (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`) or Postgres (`DOWNBEAT_DATABASE_ROLES=true`,
-  managed via `<binary> access grant | revoke | list` with no console admin UI), or a custom
+- **Access control.** Optional built-in roles from environment variables
+  (`DOWNBEAT_ROLE_VIEWER`, `DOWNBEAT_ROLE_OPERATOR`), Postgres-backed multi-role grants
+  (`DOWNBEAT_DATABASE_ROLES=true`, supporting `viewer`, `operator`, hybrid `admin`, and custom
+  `Definition::role` roles managed via `<binary> access` and the console `/access` UI), or a custom
   `Definition::access_for` hook with typed `AccessArea` boundaries and optional per-queue pause
-  grants (`Access::allow_pause_queue`), mutually exclusive at startup. Viewing is global; mutating
+  grants (`Access::allow_pause_queue`), mutually exclusive at startup. Under
+  `DOWNBEAT_DATABASE_ROLES=true`, `/access` is read-only unless a database-privileged operator
+  bootstraps an `admin` via `<binary> access grant --role admin`; console admins can grant, edit,
+  demote, and revoke other users' roles (never changing their own resolved access, promoting to
+  `admin`, or touching API key grants), and every grant or revoke writes a transactional
+  `grant_access` / `revoke_access` audit row. Viewing is global; mutating
   operations check permission before input validation or idempotency replay and require a proof
   token to write an audit row. Callers without view access receive `forbidden` on unknown targets
   (no existence oracle and no area or queue names in refusal messages) and cannot sign in to the
@@ -92,8 +99,8 @@ What downbeat protects against:
   in no one, so it listens on a loopback address only, and it answers only requests
   addressed to this machine, and none whose headers (`Forwarded`, `Via`, `X-Forwarded-*`) say they came
   through a proxy. A proxy that adds none of these is not noticed, so never put one in front of it.
-  Optional `DOWNBEAT_LOCAL_ROLE` (`viewer` or `operator`) previews restricted local console and RPC
-  access and is refused unless `DOWNBEAT_LOCAL=true` is set.
+  Optional `DOWNBEAT_LOCAL_ROLE` (`viewer`, `operator`, or a `Definition::role` name) previews
+  restricted local console and RPC access and is refused unless `DOWNBEAT_LOCAL=true` is set.
 
 What downbeat does not protect against, and leaves to you:
 

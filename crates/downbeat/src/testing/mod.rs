@@ -81,6 +81,8 @@ pub struct Checked {
     areas: BTreeSet<AccessArea>,
     /// Every queue used by at least one task in the definition.
     queues: BTreeSet<Queue>,
+    /// Every custom role defined via [`crate::Definition::role`], sorted by name.
+    roles: BTreeMap<String, Access>,
 }
 
 impl Checked {
@@ -99,7 +101,8 @@ impl Checked {
         let children = registry.children.iter().map(|(&task, kids)| (task, kids.clone())).collect();
         let areas = registry.access_areas();
         let queues = registry.queues();
-        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children, areas, queues }
+        let roles = registry.roles.clone();
+        Checked { pipelines: crate::describe::pipelines(registry), warnings, tasks, children, areas, queues, roles }
     }
 
     /// Every access area attached to at least one task in the definition.
@@ -112,6 +115,12 @@ impl Checked {
     #[must_use]
     pub fn queues(&self) -> &BTreeSet<Queue> {
         &self.queues
+    }
+
+    /// Every custom role defined via [`crate::Definition::role`], sorted by name.
+    #[must_use]
+    pub fn roles(&self) -> &BTreeMap<String, Access> {
+        &self.roles
     }
 
     /// Whether `access` permits `action` on `task` under this definition's access areas.

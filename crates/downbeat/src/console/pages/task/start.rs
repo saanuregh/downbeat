@@ -135,10 +135,9 @@ async fn start_form(
 ) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::Start).map_err(|error| page.err(error))?;
+    page.require_any(AccessAction::Start)?;
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
-    permit.allowed_on_task(ops.registry(), AccessAction::Start, found.spec.name).map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::Start, found.spec.name)?;
     let (task, schedules) = tokio::try_join!(tasks::task(ops, &name), schedules::schedules(ops, Some(&name)))
         .map_err(|error| page.err(error))?;
     let StartQuery { schedule: from_schedule, for_date } = page.query(query)?;
@@ -169,11 +168,10 @@ async fn start_form(
 
 async fn start(ctx: PageCtx, Path(name): Path<String>, fields: Fields) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
-    let ops = page.ops();
-    let permit = page.session().permit();
-    permit.require_any(AccessAction::Start).map_err(|error| page.err(error))?;
+    let (ops, permit) = (page.ops(), page.permit());
+    page.require_any(AccessAction::Start)?;
     let found = crate::operations::task(ops.registry(), &name).map_err(|error| page.err(error))?;
-    permit.allowed_on_task(ops.registry(), AccessAction::Start, found.spec.name).map_err(|error| page.err(error))?;
+    page.require_on_task(AccessAction::Start, found.spec.name)?;
     let form = ShapeForm::from_shape(Side::Input, found.spec.input_shape(), None);
     let options = Options::posted(&fields);
     let read = form.read(&fields, page.zone()).and_then(|input| options.request(input));
@@ -248,16 +246,15 @@ struct Shown<'a> {
 
 async fn run_now(ctx: PageCtx, Path((name, schedule)): Path<(String, String)>, fields: Fields) -> Response {
     let page = ctx.section(Section::Tasks);
-    let ops = page.ops();
-    let permit = page.session().permit();
-    if let Err(error) = permit.require_any(AccessAction::Start) {
-        return page.err(error).into_response();
+    let (ops, permit) = (page.ops(), page.permit());
+    if let Err(error) = page.require_any(AccessAction::Start) {
+        return error.into_response();
     }
     if ops.registry().schedules.get(&schedule).is_none_or(|found| found.task != name) {
         return page.err(Error::NotFound(format!("task {name} has no schedule {schedule}"))).into_response();
     }
-    if let Err(error) = permit.allowed_on_task(ops.registry(), AccessAction::Start, &name) {
-        return page.err(error).into_response();
+    if let Err(error) = page.require_on_task(AccessAction::Start, &name) {
+        return error.into_response();
     }
     let title = format!("Run {schedule} now?");
     let facts = [format!("starts {name} with the input this schedule gives a run now")];

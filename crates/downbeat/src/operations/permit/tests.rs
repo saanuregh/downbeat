@@ -53,6 +53,33 @@ fn client(name: &str, access: Access) -> Permit {
 }
 
 #[test]
+fn admin_permission() {
+    let groups = vec!["platform".to_owned(), "admins".to_owned()];
+
+    #[cfg(feature = "console")]
+    {
+        let person_admin = Permit::new(Actor::Person { email: "maya@example.com".to_owned() }, Access::admin());
+        let proof = person_admin.allowed_manage_access(&groups).expect("console admin should succeed");
+        assert_eq!(proof.actor_email(), "maya@example.com");
+        let who = proof.who();
+        assert_eq!(who.email(), Some("maya@example.com"));
+        assert_eq!(who.groups(), &["platform", "admins"]);
+
+        for access in [Access::operator(), Access::viewer(), Access::none()] {
+            let permit = Permit::new(Actor::Person { email: "bob@example.com".to_owned() }, access);
+            assert!(matches!(permit.allowed_manage_access(&groups), Err(Error::Forbidden(_))));
+        }
+    }
+
+    // Non-person actors (RPC clients, InApp) cannot obtain AdminPermission even with Access::admin().
+    let rpc_admin = Permit::new(Actor::Client { name: "bot".to_owned() }, Access::admin());
+    assert!(matches!(rpc_admin.allowed_manage_access(&groups), Err(Error::Forbidden(_))));
+
+    let in_app_admin = Permit::new(Actor::InApp { name: "web".to_owned() }, Access::admin());
+    assert!(matches!(in_app_admin.allowed_manage_access(&groups), Err(Error::Forbidden(_))));
+}
+
+#[test]
 fn permission_scopes_and_actor_metadata() {
     let rpc = Permit::unrestricted(Actor::Client { name: "ci".to_owned() }).allowed_everywhere(Action::Start).unwrap();
     assert_eq!(rpc.audit_name(), "ci");

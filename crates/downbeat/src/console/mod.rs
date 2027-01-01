@@ -10,6 +10,7 @@
 //! shows through [`Page::ops`], and acts as [`Page::session`]'s actor. Each file in `pages/`
 //! registers its own handlers (`register`), so the screens grow without touching this file.
 
+mod admission;
 mod assets;
 mod components;
 mod config;
@@ -38,12 +39,16 @@ use maud::Html;
 
 use self::held::Held;
 use self::refresh::Refresh;
-use crate::operations::Operations;
+use crate::access::Action;
 use crate::operations::overview::DAYS;
 use crate::operations::overview::standing::{self, TaskDays};
+use crate::operations::{AdminPermission, Operations, Permit};
+use crate::rpc::types::PauseKind;
 use crate::zone::IanaZone;
+#[cfg(test)]
+pub(crate) use admission::Allowlist;
 use components::Clock;
-pub(crate) use config::Config;
+pub(crate) use config::{Config, SignIn};
 use session::Session;
 
 /// Why the console could not start.
@@ -103,7 +108,7 @@ pub(crate) async fn service(
 }
 
 fn router(state: Arc<Console>) -> Router {
-    let authenticated = pages::register(Router::new())
+    let authenticated = pages::register(Router::new(), state.authority.is_database())
         .fallback(layout::not_found)
         .method_not_allowed_fallback(layout::opened_by_address)
         .layer(middleware::from_fn_with_state(Arc::clone(&state), session::signed_in));
@@ -227,6 +232,51 @@ impl Page {
         &self.ctx.session
     }
 
+    pub(crate) fn permit(&self) -> &Permit {
+        self.ctx.session.permit()
+    }
+
+    pub(crate) fn require_any(&self, action: Action) -> Result<(), PageError> {
+        self.permit().require_any(action).map_err(|error| self.err(error))
+    }
+
+    pub(crate) fn require_on_task(&self, action: Action, task: &str) -> Result<(), PageError> {
+        self.permit().allowed_on_task(self.ops().registry(), action, task).map(|_| ()).map_err(|error| self.err(error))
+    }
+
+    pub(crate) fn require_on_schedule(&self, action: Action, schedule: &str) -> Result<(), PageError> {
+        self.permit()
+            .allowed_on_schedule(self.ops().registry(), action, schedule)
+            .map(|_| ())
+            .map_err(|error| self.err(error))
+    }
+
+    pub(crate) fn require_on_pause(&self, action: Action, kind: PauseKind, name: &str) -> Result<(), PageError> {
+        self.permit()
+            .allowed_on_pause(self.ops().registry(), action, kind, name)
+            .map(|_| ())
+            .map_err(|error| self.err(error))
+    }
+
+    /// Fails with `404 Not Found` unless the server is running with `DOWNBEAT_DATABASE_ROLES=true`.
+    pub(crate) fn require_database_roles(&self) -> Result<(), PageError> {
+        if self.ctx.console.authority.is_database() { Ok(()) } else { Err(self.error(PageErrorKind::NotFound)) }
+    }
+
+    /// Requires `DOWNBEAT_DATABASE_ROLES=true` (else `404`) and live `admin` access (else `403`).
+    pub(crate) fn require_admin(&self) -> Result<AdminPermission, PageError> {
+        self.require_database_roles()?;
+        self.permit().allowed_manage_access(self.session().groups()).map_err(|error| self.err(error))
+    }
+
+    /// The console's OIDC sign-in settings, or `None` in `DOWNBEAT_LOCAL` mode.
+    pub(crate) fn sign_in_config(&self) -> Option<&config::SignIn> {
+        match &self.ctx.console.sign_in {
+            SignInMode::SignIn(provider) => Some(&provider.config().sign_in),
+            SignInMode::Local { .. } => None,
+        }
+    }
+
     pub(crate) fn address(&self) -> &str {
         &self.ctx.address
     }
@@ -307,6 +357,7 @@ pub(crate) enum Section {
     Pipelines,
     Queues,
     Calendar,
+    Access,
     Audit,
 }
 
@@ -316,7 +367,7 @@ impl Section {
     pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         ("Activity", &[Section::Calendar, Section::Queues, Section::Runs]),
         ("Definitions", &[Section::Pipelines, Section::Tasks]),
-        ("Records", &[Section::Audit]),
+        ("Records", &[Section::Access, Section::Audit]),
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -327,6 +378,7 @@ impl Section {
             Section::Pipelines => "Pipelines",
             Section::Queues => "Queues",
             Section::Calendar => "Calendar",
+            Section::Access => "Access",
             Section::Audit => "Audit",
         }
     }
@@ -340,6 +392,7 @@ impl Section {
             Section::Pipelines => "p",
             Section::Queues => "q",
             Section::Calendar => "c",
+            Section::Access => "x",
             Section::Audit => "a",
         }
     }
@@ -353,6 +406,7 @@ impl Section {
             Section::Pipelines => "/pipelines",
             Section::Queues => "/queues",
             Section::Calendar => "/calendar",
+            Section::Access => "/access",
             Section::Audit => "/audit",
         }
     }
