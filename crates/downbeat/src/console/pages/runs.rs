@@ -62,15 +62,17 @@ async fn list(ctx: PageCtx) -> PageResult {
 
 /// The address of this page for a task's runs in `status` that finished on `date`.
 pub(super) fn runs_of_day(zone: &IanaZone, task: &str, status: RunStatus, date: Date) -> String {
-    let start_of = |date: Date| {
-        let start = zone.resolve(date.to_datetime(Time::MIN));
-        zone.local(start).strftime("%Y-%m-%dT%H:%M").to_string()
-    };
+    let start_of = |date: Date| zone.resolve(date.to_datetime(Time::MIN));
     let path = with_query("/runs", "task", Some(task));
     let path = with_query(&path, "status", Some(status.as_str()));
-    let path = with_query(&path, "from", Some(&start_of(date)));
-    let next = date.tomorrow().ok().map(start_of);
-    with_query(&path, "to", next.as_deref())
+    ended_between(&path, zone, start_of(date), date.tomorrow().ok().map(start_of))
+}
+
+/// `path`, which leads to this page, for the runs that ended from `from` until `to`.
+pub(super) fn ended_between(path: &str, zone: &IanaZone, from: Timestamp, to: Option<Timestamp>) -> String {
+    let field = |at: Timestamp| zone.local(at).strftime("%Y-%m-%dT%H:%M").to_string();
+    let path = with_query(path, "from", Some(&field(from)));
+    with_query(&path, "to", to.map(field).as_deref())
 }
 
 /// Runs in a table, newest first as given, each linking to its run, with the date each is for. With the task

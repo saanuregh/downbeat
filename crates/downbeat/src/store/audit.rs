@@ -119,6 +119,38 @@ pub(crate) async fn event(
     Ok(())
 }
 
+/// The starts of these schedules that no server made since `since`, as the newest `limit` events tell them: a
+/// schedule, and the first and the last time missed. An `every` schedule's are left out, because missing them is
+/// routine.
+#[cfg(feature = "console")]
+pub(crate) async fn dropped_since(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedules: &[&str],
+    since: Timestamp,
+    limit: i64,
+) -> sqlx::Result<Vec<(String, Timestamp, Timestamp)>> {
+    let details: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT detail FROM downbeat.audit
+          WHERE at >= $1 AND action = 'event' AND detail->>'event' = 'occurrences_dropped'
+            AND detail->>'schedule' = ANY($2) AND detail->>'quiet' IS DISTINCT FROM 'true'
+          ORDER BY at DESC, audit_id DESC LIMIT $3",
+    )
+    .bind(since.to_sqlx())
+    .bind(schedules)
+    .bind(limit)
+    .fetch_all(executor)
+    .await?;
+    Ok(details
+        .into_iter()
+        .filter_map(|detail| match serde_json::from_value(detail) {
+            Ok(StoredEvent::OccurrencesDropped { schedule, quiet: false, first, last, .. }) => {
+                Some((schedule, first, last))
+            }
+            _ => None,
+        })
+        .collect())
+}
+
 /// Whether the task's latest lapse event is still an open `task_overdue` (not yet closed by a
 /// `task_recovered`). Asked under [`lock_lapses`], so two servers tell it once while still allowing
 /// a new alert after a lapse was closed by a success or `.off_if`.

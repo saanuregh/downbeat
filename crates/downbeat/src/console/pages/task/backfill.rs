@@ -1,10 +1,10 @@
 //! Backfilling a dated task: `GET /tasks/{name}/backfill` asks for the first and last date, whether
 //! every date runs or only those with something missing, the input every date's run takes (filled from
 //! the first schedule's input now), and whether to go on past a date that is not done; with
-//! `?again=<id>` it is filled in as that backfill was. It posts to `POST /tasks/{name}/backfill`, which
-//! shows the form again with each field's error or why the backfill was refused, or the preview
-//! ([`preview`]), then starts the backfill on confirm and goes to its page
-//! ([`super::super::backfill`]).
+//! `?again=<id>` it is filled in as that backfill was, and with `?from=` and `?to=` with those dates. It
+//! posts to `POST /tasks/{name}/backfill`, which shows the form again with each field's error or why the
+//! backfill was refused, or the preview ([`preview`]), then starts the backfill on confirm and goes to
+//! its page ([`super::super::backfill`]).
 //! `POST /tasks/{name}/backfills/{id}/cancel` previews and, confirmed, cancels a running one.
 
 mod answers;
@@ -172,21 +172,25 @@ fn starts<'a>(registry: &'a Registry, task: &'a RegisteredTask) -> Vec<&'a Regis
 }
 
 #[derive(Deserialize)]
-struct Again {
+struct FormQuery {
     /// The backfill to fill the form in as.
     again: Option<i64>,
+    /// The first and the last date to fill the form in with.
+    from: Option<String>,
+    to: Option<String>,
 }
 
 async fn backfill_form(
     ctx: PageCtx,
     Path(name): Path<String>,
-    query: Result<Query<Again>, QueryRejection>,
+    query: Result<Query<FormQuery>, QueryRejection>,
 ) -> PageResult {
     let page = ctx.section(Section::Tasks).titled(title(&name));
     let ops = page.ops();
     let registry = ops.registry();
     let found = crate::operations::task(registry, &name).map_err(|error| page.err(error))?;
-    let again = match page.query(query)?.again {
+    let asked = page.query(query)?;
+    let again = match asked.again {
         Some(id) => Some(stored_backfill(ops, &name, id).await.map_err(|error| page.err(error))?),
         None => None,
     };
@@ -211,7 +215,11 @@ async fn backfill_form(
         FormPage {
             form: shape(first.as_ref().map(|(_, input)| input)),
             errors: FieldErrors::default(),
-            range: Range::empty(&starts(registry, found)),
+            range: Range {
+                from: asked.from.unwrap_or_default(),
+                to: asked.to.unwrap_or_default(),
+                ..Range::empty(&starts(registry, found))
+            },
             filled_from: first
                 .map(|(schedule, _)| format!("Filled in with the input schedule {schedule} gives a run now.")),
             again: None,

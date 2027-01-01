@@ -15,6 +15,7 @@ mod components;
 mod config;
 mod filters;
 pub(crate) mod forms;
+mod held;
 mod layout;
 mod oidc;
 mod page_header;
@@ -35,8 +36,11 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use maud::Html;
 
+use self::held::Held;
 use self::refresh::Refresh;
 use crate::operations::Operations;
+use crate::operations::overview::DAYS;
+use crate::operations::overview::standing::{self, TaskDays};
 use crate::zone::IanaZone;
 use components::Clock;
 pub(crate) use config::Config;
@@ -78,6 +82,8 @@ pub(crate) struct Console {
     /// The definition's zone: the console shows every time in it.
     pub(crate) zone: IanaZone,
     pub(crate) access: Access,
+    /// Every task's recent days, for the charts.
+    pub(crate) task_days: Held<TaskDays>,
 }
 
 /// The console with these settings, or for `DOWNBEAT_LOCAL` when `None`: discovers the identity
@@ -87,7 +93,7 @@ pub(crate) async fn service(config: Option<Config>, operations: Operations, zone
         Some(config) => Access::SignIn(Box::new(oidc::Provider::discover(config).await?)),
         None => Access::Local { csrf_token: session::random_token() },
     };
-    Ok(router(Arc::new(Console { operations, zone, access })))
+    Ok(router(Arc::new(Console { operations, zone, access, task_days: Held::default() })))
 }
 
 fn router(state: Arc<Console>) -> Router {
@@ -198,6 +204,15 @@ impl Page {
         &self.ctx.console.zone
     }
 
+    /// Every task's recent days, up to a minute old.
+    pub(crate) async fn task_days(&self) -> Result<Arc<TaskDays>, PageError> {
+        let read = async || {
+            let tasks: Vec<&str> = self.ops().registry().tasks.keys().copied().collect();
+            standing::task_days(self.ops(), &tasks, DAYS).await
+        };
+        self.ctx.console.task_days.get(read).await.map_err(|error| self.err(error))
+    }
+
     pub(crate) fn clock(&self) -> Clock<'_> {
         Clock::new(&self.ctx.console.zone)
     }
@@ -286,7 +301,6 @@ pub(crate) enum Section {
     Pipelines,
     Queues,
     Calendar,
-    Report,
     Audit,
 }
 
@@ -296,7 +310,7 @@ impl Section {
     pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         ("Activity", &[Section::Calendar, Section::Queues, Section::Runs]),
         ("Definitions", &[Section::Pipelines, Section::Tasks]),
-        ("Records", &[Section::Audit, Section::Report]),
+        ("Records", &[Section::Audit]),
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -307,7 +321,6 @@ impl Section {
             Section::Pipelines => "Pipelines",
             Section::Queues => "Queues",
             Section::Calendar => "Calendar",
-            Section::Report => "Report",
             Section::Audit => "Audit",
         }
     }
@@ -321,7 +334,6 @@ impl Section {
             Section::Pipelines => "p",
             Section::Queues => "q",
             Section::Calendar => "c",
-            Section::Report => "e",
             Section::Audit => "a",
         }
     }
@@ -335,7 +347,6 @@ impl Section {
             Section::Pipelines => "/pipelines",
             Section::Queues => "/queues",
             Section::Calendar => "/calendar",
-            Section::Report => "/report",
             Section::Audit => "/audit",
         }
     }

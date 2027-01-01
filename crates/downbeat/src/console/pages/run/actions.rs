@@ -13,7 +13,7 @@ use crate::console::forms::Fields;
 use crate::console::forms::action::{Action, CONFIRM_FIELD, Note, Tone, act, confirm_then_act};
 use crate::console::pages::run_facts;
 use crate::console::session::random_token;
-use crate::console::{Console, Page, PageCtx, PageResult, Section};
+use crate::console::{Console, Page, PageCtx, PageError, PageResult, Section};
 use crate::operations::start::{Idempotency, start};
 use crate::operations::{Error, runs};
 use crate::rpc::types::StartRequest;
@@ -78,7 +78,7 @@ async fn retry(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageRes
     let (ops, actor) = (page.ops(), page.session().actor());
     let back = format!("/runs/{run}");
     let facts = about(&page, run, &fields).await.map_err(|error| page.err(error))?;
-    let title = format!("Retry run {} in its chain?", crate::reasons::short(run));
+    let title = retry_title(run);
     let action = retry_action(&title, &facts);
     let stay = back.clone();
     let done = move |done: crate::rpc::types::Done| done.run_id.map_or(stay, |new| format!("/runs/{new}"));
@@ -118,13 +118,31 @@ async fn restart(ctx: PageCtx, Path(raw): Path<String>, fields: Fields) -> PageR
     Ok(act(&page, &action, &back, &fields, restart, done).await)
 }
 
+/// The title of a retry, and what it is of, for a page that comes back when it is refused: a run that is gone is
+/// refused as the retry refuses it.
+pub(in crate::console::pages) async fn retry_of(
+    page: &Page,
+    run: Uuid,
+    fields: &Fields,
+) -> Result<(String, Vec<String>), PageError> {
+    let facts = match about(page, run, fields).await {
+        Err(Error::NotFound(_)) => Vec::new(),
+        found => found.map_err(|error| page.err(error))?,
+    };
+    Ok((retry_title(run), facts))
+}
+
+fn retry_title(run: Uuid) -> String {
+    format!("Retry run {} in its chain?", crate::reasons::short(run))
+}
+
 /// What retrying a run asks, wherever it is asked.
 pub(in crate::console::pages) fn retry_action<'a>(title: &'a str, facts: &'a [String]) -> Action<'a> {
     Action { title, facts, confirm: "Retry", tone: Tone::Primary, note: Note::Absent }
 }
 
 /// For a preview, what the run is; a confirm goes straight on.
-pub(in crate::console::pages) async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Vec<String>, Error> {
+async fn about(page: &Page, run: Uuid, fields: &Fields) -> Result<Vec<String>, Error> {
     if fields.get(CONFIRM_FIELD) == Some("yes") {
         return Ok(Vec::new());
     }

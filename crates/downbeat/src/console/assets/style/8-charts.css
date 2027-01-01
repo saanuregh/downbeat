@@ -1,0 +1,284 @@
+/* The console's charts (`charts.rs`). States are told apart by shape as well as colour, because red and
+   amber look alike to many readers: what is done is a solid bar, trouble that was put right an outline, what is
+   not done a square, what is to come hollow, and nothing a dash. */
+
+:root {
+  /* What went well: the app's green, a step quieter, still 3:1 from the card. */
+  --done: color-mix(in srgb, var(--ok) 78%, var(--surface));
+  /* The inside of an outlined bar of trouble. */
+  --trouble: color-mix(in srgb, var(--wait) 16%, var(--surface));
+}
+
+/* The last 24 hours and the next 12, half an hour a bar. Trouble is a red square under its half hour. */
+.beat {
+  margin-bottom: var(--space-4);
+  padding: 14px 20px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+}
+
+/* The two labels stand over their own parts: the second starts where "now" is. */
+.beat-head {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  margin-bottom: 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.beat-head b {
+  margin-right: var(--space-2);
+  color: var(--text);
+}
+
+.beat-head .bad {
+  color: var(--bad-text);
+}
+
+.beat-head .bad::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 6px 1px 0;
+  border-radius: 2px;
+  background: var(--bad);
+}
+
+.beat-head .bad.hollow::before {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--bad);
+}
+
+.beat-head .to-come {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-left: 10px;
+}
+
+.beat-box,
+.days-box {
+  position: relative;
+}
+
+.beat-box svg,
+svg.days {
+  position: relative;
+  z-index: 1;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.beat-box text,
+svg.days text,
+svg.axis text {
+  font-size: 11px;
+  fill: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.beat-box .ran { fill: var(--done); }
+.beat-box .next { fill: none; stroke: var(--control-edge); }
+.beat-box .missed { fill: none; stroke: var(--bad); }
+.beat-box .wrong { fill: var(--bad); }
+.beat-box line.base { stroke: var(--line-strong); }
+.beat-box line.now { stroke: var(--accent); stroke-width: 1.5; }
+.beat-box text.day { fill: var(--text-2); font-weight: 500; }
+.beat-box text.now { fill: var(--accent); font-weight: 500; }
+
+/* Narrower, the next run due, in the header, leads to the calendar too. */
+@media (max-width: 1240px) {
+  .beat-head .to-come a,
+  svg.axis text.late { display: none; }
+}
+
+/* A link for each bar, laid over the chart from top to bottom, so that a small bar is easy to hit. */
+.each {
+  position: absolute;
+  inset: 0;
+  display: grid;
+}
+
+.each.n72 { grid-template-columns: repeat(72, 1fr); bottom: 20px; }
+.each.n14 { grid-template-columns: repeat(14, 1fr); }
+.each.n30 { grid-template-columns: repeat(30, 1fr); }
+.days-box .each { top: -6px; bottom: -6px; }
+
+.each > a {
+  position: relative;
+  border-radius: 3px;
+}
+
+.each > a:hover,
+.each > a:focus-visible {
+  background: var(--accent-soft);
+  text-decoration: none;
+}
+
+/* What a bar says, when it is pointed at or reached with the keyboard. */
+.tip {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  width: max-content;
+  max-width: 300px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+
+.each > .left .tip { left: 0; transform: none; }
+.each > .right .tip { left: auto; right: 0; transform: none; }
+.each > a:hover .tip,
+.each > a:focus-visible .tip { display: block; }
+.each:hover > a:focus-visible:not(:hover) .tip { display: none; }
+.tip b { display: block; color: var(--text); }
+.tip .line { display: block; }
+.tip .n { color: var(--text); }
+.tip .b { color: var(--bad-text); }
+.tip .w { color: var(--wait-text); }
+.tip .m { color: var(--muted); }
+
+.tip .go {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* A task's days in one row of a list. */
+svg.spark {
+  display: block;
+  min-width: 112px;
+}
+
+svg.spark .room { fill: transparent; }
+
+svg.spark .done,
+svg.days .done { fill: var(--done); }
+
+svg.spark .trouble,
+svg.days .trouble { fill: var(--trouble); stroke: var(--wait); stroke-width: 1.5; }
+
+svg.spark .running,
+svg.days .running { fill: var(--run); }
+
+svg.spark .lost,
+svg.days .lost { fill: var(--bad); }
+
+/* The room a day that is not done leaves empty. */
+svg.days .gap { fill: color-mix(in srgb, var(--bad) 12%, var(--surface)); }
+
+svg.spark .nothing,
+svg.days .nothing { fill: var(--line-strong); }
+
+/* A task's days under a ceiling, which is named on the chart. */
+svg.days line.ceiling { stroke: var(--control-edge); stroke-dasharray: 2 3; }
+svg.days line.week { stroke: var(--line); }
+svg.days line.base { stroke: var(--line-strong); }
+svg.days text.inner { display: none; }
+
+svg.axis { display: block; overflow: visible; }
+svg.axis text { font-size: 12px; font-weight: 500; }
+svg.axis text.today { fill: var(--text-2); }
+
+/* A task's page: its last 30 days, over its runs. */
+.history {
+  margin-bottom: var(--space-6);
+  padding: var(--space-3) 20px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+}
+
+.history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-4);
+  margin-bottom: var(--space-3);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-head b { color: var(--text); }
+.history-head .usual { margin-left: auto; }
+
+.history-head .lost::before,
+.history-head .near::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 6px 1px 0;
+  border-radius: 2px;
+  background: var(--bad);
+}
+
+/* As the bar it counts: an outline. */
+.history-head .near::before {
+  width: 5px;
+  height: 9px;
+  margin-bottom: -1px;
+  background: var(--trouble);
+  box-shadow: inset 0 0 0 1.5px var(--wait);
+}
+
+/* The list of tasks: each one's days beside its name. */
+td.days { min-width: 136px; }
+td.days a { display: inline-block; vertical-align: middle; }
+td.usual { color: var(--text-2); }
+
+@media (max-width: 900px) {
+  .beat {
+    padding: var(--space-3) var(--space-3) var(--space-1);
+  }
+
+  .beat-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .beat-head .to-come {
+    padding-left: 0;
+  }
+
+  .beat-box text.hour {
+    display: none;
+  }
+
+  /* The table has no head there to name the days. */
+  .improve svg.days text.inner {
+    display: inline;
+  }
+
+  .history {
+    padding-inline: var(--space-3);
+  }
+
+  .history-head .usual {
+    margin-left: 0;
+  }
+
+  .history svg.axis text.early {
+    display: none;
+  }
+}

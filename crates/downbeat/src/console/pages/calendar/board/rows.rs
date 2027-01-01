@@ -11,6 +11,7 @@ use crate::console::components::{breakable, duration, status_badge, with_query};
 use crate::console::pages::runs::runs_of_day;
 use crate::console::pages::task::task_path;
 use crate::describe::link_words;
+use crate::operations::runs;
 use crate::registry::FollowOn;
 use crate::rpc::types::{RunStatus, ScheduleDayState};
 use crate::store::chains::RunBeside;
@@ -236,8 +237,8 @@ fn became(line: &Line<'_>, day: Day<'_>) -> Html {
             }
             button form=(FORM) formaction=(format!("/calendar/overrides/{}/remove", turned_off.override_id))
                 data-test="remove-override" aria-label=(format!("Turn back on {}…", line.schedule)) { "Turn back on…" }
-        } @else if let Some(failed) = latest(&line.day).filter(|run| run.status == RunStatus::Failed) {
-            (retry_button(failed.run_id, line.schedule, line.schedule))
+        } @else if let Some(run) = latest(&line.day).filter(|run| retry::is_offered(run)) {
+            (retry_button(run.run_id, line.schedule, line.schedule))
         }
     }
 }
@@ -275,8 +276,8 @@ fn follow_on_row(schedule: &str, follow_on: &FollowOn<'_>, run: Option<&RunBesid
                             None => { span.muted { "not started" } }
                         }
                     }
-                    @if let Some(failed) = run.filter(|run| run.status == RunStatus::Failed) {
-                        (retry_button(failed.run_id, schedule, follow_on.task))
+                    @if let Some(run) = run.filter(|run| runs::may_retry(run.status, run.skipped_because) && !run.expired_quietly) {
+                        (retry_button(run.run_id, schedule, follow_on.task))
                     }
                 }
             }

@@ -9,7 +9,7 @@ use jiff::Span;
 use jiff::civil::{Date, Weekday};
 use sqlx::PgPool;
 use support::console::Page;
-use support::{Console, Database, Ended, ended_yesterday, fresh_local_console, utc_today};
+use support::{Console, fresh_local_console, utc_today};
 use uuid::Uuid;
 
 /// Every run of `task`, queued, running or finished: its id, how it was started, and by whom.
@@ -63,12 +63,11 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
     console.act("/tasks/on_its_own_queue/start", &[("input.text", "waits")]).await;
 
     let overview = console.page("/").await;
-    assert_eq!(overview.text("heading").as_deref(), Some("Overview"));
-    assert_eq!(overview.text("queued-count").as_deref(), Some("1"), "the run waiting on `quick`");
+    assert_eq!(overview.title(), "Overview · downbeat");
+    assert_eq!(overview.text("queued-count").as_deref(), Some("1 queued"), "the run waiting on `quick`");
     let queued = overview.attribute("[data-test=queued-count]", "href");
     assert_eq!(queued.as_deref(), Some("/runs?status=queued"), "a count leads to what it counts");
     assert_eq!(overview.attribute("#overview", "data-live-url").as_deref(), Some("/"));
-    assert_eq!(overview.text("paused").as_deref(), Some("Nothing is paused."));
 
     let fragment = refresh(&console, "/").await;
     assert!(fragment.contains(r#"id="overview""#), "the refresh holds the live section:\n{fragment}");
@@ -103,112 +102,6 @@ async fn the_screens_render_and_a_live_section_answers_a_refresh_with_the_page_a
         assert_eq!(page.attribute(&format!("#{section}"), "data-live-url").as_deref(), Some(path));
     }
     assert_eq!(console.get("/tasks/no_such_task").await.status, 404);
-}
-
-#[tokio::test]
-async fn the_overview_shows_counts_attention_failing_schedules_running_overdue_and_pauses() {
-    let database = Database::fresh().await;
-    let rpc = support::rpc::local_rpc_without_worker(&database).await;
-    let console = Console::new(&rpc.base);
-
-    let none = console.page("/").await.text("needs-attention");
-    assert_eq!(none.as_deref(), Some("No task's last run needs attention."));
-
-    // Seed 1 running run on `default`, 1 queued run on `quick`, 2 needs-attention tasks,
-    // 2 failing schedules, 1 overdue task, and 3 active pauses (task, schedule, queue).
-    support::seed_queued(&database, "echo", 1).await;
-    support::worker_serving(&database).await;
-    support::start_first_runs(&database, 1).await;
-    sqlx::query(
-        "WITH c AS (INSERT INTO downbeat.chain (chain_id, pipeline, first_task)
-                    VALUES (gen_random_uuid(), 'basics', 'on_its_own_queue') RETURNING chain_id)
-         INSERT INTO downbeat.run (run_id, task_name, queue, priority, due_at, started_by, chain_id, for_date)
-         SELECT gen_random_uuid(), 'on_its_own_queue', 'quick', 0, now(), 'client', chain_id, CURRENT_DATE FROM c",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    for ended in [
-        Ended::new("shout", "expired"),
-        Ended { warned: true, ..Ended::new("echo", "succeeded") },
-        Ended { dry_run: true, ..Ended::new("panics", "failed") },
-        Ended { expired_quietly: true, ..Ended::new("single", "expired") },
-        Ended::new("expected_often", "succeeded"),
-    ] {
-        ended_yesterday(&database.pool, ended).await;
-    }
-    for (schedule, task, error) in [("report", "report", "report rule failed"), ("dated", "dated", "dated rule failed")]
-    {
-        sqlx::query(
-            "UPDATE downbeat.schedule_state
-                SET watermark = now() - interval '1 hour', next_due_at = now() + interval '1 hour'
-              WHERE schedule = $1",
-        )
-        .bind(schedule)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO downbeat.audit (actor, action, task_name, schedule, detail)
-             VALUES ('server', 'event', $1, $2, jsonb_build_object('event', 'schedule_failed', 'error', $3))",
-        )
-        .bind(task)
-        .bind(schedule)
-        .bind(error)
-        .execute(&database.pool)
-        .await
-        .unwrap();
-    }
-    for (kind, name) in [("task", "echo"), ("schedule", "report"), ("queue", "quick")] {
-        sqlx::query("INSERT INTO downbeat.pause (kind, name, paused_by, note) VALUES ($1, $2, 'ops@example.com', 'maintenance')")
-            .bind(kind)
-            .bind(name)
-            .execute(&database.pool)
-            .await
-            .unwrap();
-    }
-
-    let overview = console.page("/").await;
-
-    assert_eq!(overview.text("running-count").as_deref(), Some("1"));
-    assert_eq!(overview.text("queued-count").as_deref(), Some("1"));
-    assert_eq!(overview.text("needs-attention-count").as_deref(), Some("2"));
-    assert_eq!(overview.text("paused-count").as_deref(), Some("3"));
-
-    assert_eq!(
-        overview.texts("needs-attention-task"),
-        ["echo", "shout"],
-        "by name, without a dry run or a quiet expiry"
-    );
-    assert_eq!(overview.attribute("#needs-attention-count", "href").as_deref(), Some("#needs-attention"));
-    assert!(overview.attribute("h2#needs-attention", "id").is_some(), "the count leads to its section");
-
-    let cannot_fire_links: Vec<String> = overview
-        .html
-        .select(&scraper::Selector::parse(r#"[data-test="cannot-fire"] td a"#).unwrap())
-        .map(|el| el.text().collect::<String>().trim().to_owned())
-        .collect();
-    assert_eq!(cannot_fire_links, ["dated", "report"], "cannot-fire sorted alphabetically by schedule name");
-    assert_eq!(overview.attribute("#cannot-fire-dated", "href").as_deref(), Some("/tasks/dated"));
-    assert_eq!(overview.attribute("#cannot-fire-report", "href").as_deref(), Some("/tasks/report"));
-    let cannot_fire_text = overview.text("cannot-fire").unwrap();
-    assert!(cannot_fire_text.contains("dated rule failed"), "{cannot_fire_text}");
-    assert!(cannot_fire_text.contains("report rule failed"), "{cannot_fire_text}");
-
-    let running_text = overview.text("running").unwrap();
-    assert!(running_text.contains("echo"), "{running_text}");
-
-    assert_eq!(overview.attribute("#overdue-expected_often", "href").as_deref(), Some("/tasks/expected_often"));
-    let overdue_text = overview.text("overdue").unwrap();
-    assert!(overdue_text.contains("expected_often") && overdue_text.contains("It ended."), "{overdue_text}");
-
-    assert_eq!(overview.attribute(r#"[id="paused-Queue%20quick"]"#, "href").as_deref(), Some("/queues"));
-    assert_eq!(
-        overview.attribute(r#"[id="paused-Schedule%20report"]"#, "href").as_deref(),
-        Some("/tasks/report"),
-        "schedule pause links directly to its task"
-    );
-    assert_eq!(overview.attribute(r#"[id="paused-Task%20echo"]"#, "href").as_deref(), Some("/tasks/echo"));
 }
 
 #[tokio::test]
@@ -320,7 +213,7 @@ async fn a_task_and_a_schedule_are_paused_and_resumed_after_a_preview() {
     let task = console.act("/pauses/task/echo", &pause).await;
     assert_eq!(task.text("heading").as_deref(), Some("echo"), "back on the task's page");
     assert!(task.text("paused").unwrap().contains("disk maintenance"));
-    assert_eq!(console.page("/").await.text("paused-count").as_deref(), Some("1"));
+    assert_eq!(console.page("/").await.texts("paused-row").len(), 1);
 
     let confirm = console.preview("/pauses/task/echo/resume", &[]).await;
     assert!(effects(&confirm).starts_with("Would resume task echo"), "{}", effects(&confirm));

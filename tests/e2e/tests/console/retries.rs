@@ -192,14 +192,19 @@ async fn back_from_a_retry_keeps_what_was_ticked() {
     assert!(back.attribute("input[name=schedule][value=dated]", "checked").is_some());
 }
 
-/// Nothing but a failed run on show has the button. A schedule that is fine now links its older failures.
+/// Nothing but a run on show that left its work not done has the button. A schedule that is fine now links its older
+/// failures.
 #[tokio::test]
-async fn retry_shows_only_where_the_run_on_show_failed() {
+async fn retry_shows_only_where_the_run_on_show_left_its_work_not_done() {
     let day = Day::fresh().await;
     let pool = &day.database.pool;
-    for status in
-        [RunStatus::Succeeded, RunStatus::Expired, RunStatus::Cancelled, RunStatus::Skipped, RunStatus::Queued]
-    {
+    let missed = seed_occurrence(pool, "dated", "dated", day.at(6, 0), RunStatus::Expired).await;
+    assert_eq!(day.board().await.texts("retry").len(), 1, "it never started");
+    let quietly = "UPDATE downbeat.run SET expired_quietly = true WHERE run_id = $1";
+    sqlx::query(quietly).bind(missed).execute(pool).await.unwrap();
+    assert!(day.board().await.texts("retry").is_empty(), "the product calls that routine");
+    sqlx::query("DELETE FROM downbeat.run").execute(pool).await.unwrap();
+    for status in [RunStatus::Succeeded, RunStatus::Cancelled, RunStatus::Skipped, RunStatus::Queued] {
         let ran = seed_occurrence(pool, "dated", "dated", day.at(6, 0), status).await;
         assert!(day.board().await.texts("retry").is_empty(), "{status}");
         sqlx::query("DELETE FROM downbeat.run WHERE run_id = $1").bind(ran).execute(pool).await.unwrap();
@@ -215,4 +220,33 @@ async fn retry_shows_only_where_the_run_on_show_failed() {
     seed_occurrence(pool, "dated", "dated", day.at(6, 0), RunStatus::Failed).await;
     turn_off(pool, "dated", &[day.date]).await;
     assert!(day.board().await.texts("retry").is_empty(), "a turned-off row keeps its room for the way back");
+}
+
+/// One skipped because a task it needs was not done has work left, unlike one that had nothing to do.
+#[tokio::test]
+async fn a_run_skipped_for_a_need_can_be_retried() {
+    let day = Day::fresh().await;
+    let pool = &day.database.pool;
+    let ran = seed_occurrence(pool, "dated", "dated", day.at(6, 0), RunStatus::Succeeded).await;
+    let skipped = seed_follow_on(pool, ran, "notes_dated", RunStatus::Skipped).await;
+    let offered = async || {
+        let run = day.console.page(&format!("/runs/{skipped}")).await;
+        (day.board().await.texts("retry").len(), run.texts("retry").len())
+    };
+    assert_eq!(offered().await, (0, 0));
+    let for_a_need = "UPDATE downbeat.run SET skipped_because = 'need_not_met' WHERE run_id = $1";
+    sqlx::query(for_a_need).bind(skipped).execute(pool).await.unwrap();
+    assert_eq!(offered().await, (1, 1), "on the calendar and on its own page");
+
+    // The same for a schedule's own run, until its retry says what became of it.
+    let own = seed_occurrence(pool, "report", "report", day.at(17, 0), RunStatus::Skipped).await;
+    let of_the_row =
+        async || day.board().await.attribute(&format!("{} [data-test=retry]", row_of("report")), "formaction");
+    assert_eq!(of_the_row().await, None, "it had nothing to do");
+    sqlx::query(for_a_need).bind(own).execute(pool).await.unwrap();
+    assert_eq!(of_the_row().await, Some(format!("/calendar/runs/{own}/retry")));
+    let retry = seed_retry(pool, own, "asha@example.com", RunStatus::Succeeded).await;
+    assert_eq!(of_the_row().await, None);
+    let run = day.board().await.attribute(&format!("{} [data-test=run]", row_of("report")), "href");
+    assert_eq!(run, Some(format!("/runs/{retry}")));
 }

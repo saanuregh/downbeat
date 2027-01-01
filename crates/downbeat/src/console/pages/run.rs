@@ -290,7 +290,7 @@ fn run_actions(session: &Session, view: &RunView, awaited: &[Awaited]) -> Html {
     html! {
         @for awaited in awaited { (follows::way_out(view.run_id, awaited, true)) }
         @if waits_on_a_check { (button("check-now", "Check now…", None)) }
-        @if failed { (button("retry", "Retry this step…", Some("primary"))) }
+        @if runs::may_retry(view.status, view.skipped_because) { (button("retry", "Retry this step…", Some("primary"))) }
         @if !unfinished && !unprepared { (button("restart", "Restart from here…", None)) }
         @if failed {
             a.button href=(format!("{base}/mark-succeeded")) id="mark-succeeded" data-test="mark-succeeded" { "Mark succeeded…" }

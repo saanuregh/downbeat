@@ -351,6 +351,7 @@ pub(crate) fn summary(row: &RunSummaryRow) -> RunSummary {
     RunSummary {
         run_id: row.run_id,
         status: row.status,
+        skipped_because: row.skipped_because,
         reason: row.reason.clone().unwrap_or_default(),
         at: row.finished_at.unwrap_or(row.created_at),
         started_at: row.started_at,
@@ -455,6 +456,7 @@ mod tests {
                     run_id: row.run_id,
                     task_name: row.task_name.clone(),
                     status: row.status,
+                    skipped_because: row.skipped_because,
                     schedule: row.schedule.clone(),
                     due_at: row.due_at,
                     actor: row.actor.clone(),

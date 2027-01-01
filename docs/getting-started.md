@@ -140,7 +140,7 @@ cargo run -- server worker
 ```
 
 Open <http://127.0.0.1:7400> for the console; Ctrl K (⌘K on a Mac) jumps to any page, task or
-pipeline, or to a run by its id. To run one task directly in the foreground without a database or supervisor:
+pipeline, or to a run by its id, and says how each task stands. To run one task directly in the foreground without a database or supervisor:
 
 ```sh
 cargo run -- run-once nightly_report --for-date 2026-11-19

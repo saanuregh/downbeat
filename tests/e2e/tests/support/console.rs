@@ -86,6 +86,11 @@ impl Console {
         self.http.get(format!("{}{path}", self.base)).header("X-Downbeat-Partial", "1").send().await.unwrap()
     }
 
+    /// What the search reads of `path`, without the frame.
+    pub async fn part(&self, path: &str) -> Page {
+        Page::read(self.refresh(path).await).await
+    }
+
     /// Posts these fields to `path` as a form, as they are: add the CSRF token yourself.
     pub async fn post(&self, path: &str, fields: &[(&str, &str)]) -> reqwest::Response {
         self.http.post(format!("{}{path}", self.base)).form(fields).send().await.unwrap()

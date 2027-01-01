@@ -11,11 +11,12 @@ use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::super::backfill_results::not_done;
 use super::super::runs::{RunSummaryRow, summary_columns};
 use super::super::{pg_time, schedules};
 use super::{fresh_success, succeeded_at};
 
-/// The latest retry of a run that did not do its work: the last run of its task in its chain that did the
+/// The latest retry of a run that did not do its work (`not_done!`): the last run of its task in its chain that did the
 /// work, failed at it, or may still do it, an unfinished one first. No row for any other run, nor for one
 /// whose retries were skipped, cancelled or expired, so that they hide no failure. `$run` is the outer
 /// run's alias and `$columns` is the column projection from alias `r`.
@@ -25,8 +26,8 @@ macro_rules! latest_retry {
             "SELECT ",
             $columns,
             " FROM downbeat.run r WHERE ",
-            $run,
-            ".status IN ('failed', 'expired', 'cancelled') AND r.chain_id = ",
+            not_done!($run),
+            " AND r.chain_id = ",
             $run,
             ".chain_id AND r.task_name = ",
             $run,
@@ -271,7 +272,7 @@ pub(crate) struct OutcomeRow {
 /// it out. Only runs a schedule started count, as [`of_occurrence_keys`] reads them; one that was
 /// retried counts as its latest retry, as [`latest_retries`] finds it. Reads every outcome in the
 /// ranges, through the `run_schedule` index and the `occurrence_without_run` key, every unfinished
-/// run, through `run_unfinished`, and the chain of each that failed, expired or was cancelled,
+/// run, through `run_unfinished`, and the chain of each that did not do its work,
 /// through `run_chain`, but answers at most one row per schedule and status.
 pub(crate) async fn outcomes_by_status(
     executor: impl sqlx::PgExecutor<'_>,
@@ -285,29 +286,31 @@ pub(crate) async fn outcomes_by_status(
         "WITH w AS (
             SELECT * FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(schedule, first_at, last_at)
          ), ran AS (
-            SELECT w.schedule, h.due_at, h.status, h.run_id, h.chain_id, h.task_name, h.created_at,
+            SELECT w.schedule, h.due_at, h.status, h.skipped_because, h.run_id, h.chain_id, h.task_name, h.created_at,
                    h.finished_at AS at, 0 AS request
               FROM w CROSS JOIN LATERAL (
-                    SELECT DISTINCT ON (due_at) due_at, status, run_id, chain_id, task_name, created_at, finished_at
+                    SELECT DISTINCT ON (due_at) due_at, status, skipped_because, run_id, chain_id, task_name, created_at,
+                           finished_at
                       FROM downbeat.run
                      WHERE schedule = w.schedule AND due_at BETWEEN w.first_at AND w.last_at
                        AND finished_at IS NOT NULL AND started_by = 'schedule'
                      ORDER BY due_at, finished_at DESC) h
          ), unfinished AS (
-            SELECT h.schedule, h.due_at, h.status, h.run_id, h.chain_id, h.task_name, h.created_at,
+            SELECT h.schedule, h.due_at, h.status, h.skipped_because, h.run_id, h.chain_id, h.task_name, h.created_at,
                    h.created_at AS at, 0 AS request
               FROM w JOIN downbeat.run h ON h.schedule = w.schedule AND h.due_at BETWEEN w.first_at AND w.last_at
              WHERE h.finished_at IS NULL AND h.started_by = 'schedule'
          ), requested AS (
             SELECT o.schedule, o.due_at,
                    CASE WHEN o.skipped_because = 'joined' THEN coalesce(j.status, 'skipped') ELSE 'skipped' END,
-                   j.run_id, j.chain_id, j.task_name, j.created_at, o.recorded_at, 1
+                   j.skipped_because, j.run_id, j.chain_id, j.task_name, j.created_at, o.recorded_at, 1
               FROM w JOIN downbeat.occurrence_without_run o
                        ON o.schedule = w.schedule AND o.due_at BETWEEN w.first_at AND w.last_at
               LEFT JOIN downbeat.run j ON j.run_id = o.run_id AND o.skipped_because = 'joined'
              WHERE o.skipped_because = ANY($4)
          ), became AS (
-            SELECT DISTINCT ON (schedule, due_at) schedule, due_at, status, run_id, chain_id, task_name, created_at
+            SELECT DISTINCT ON (schedule, due_at) schedule, due_at, status, skipped_because, run_id, chain_id, task_name,
+                   created_at
               FROM (SELECT * FROM ran UNION ALL SELECT * FROM unfinished UNION ALL SELECT * FROM requested) outcome
              ORDER BY schedule, due_at, at DESC, request DESC
          )

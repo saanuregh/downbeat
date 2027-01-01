@@ -3,7 +3,7 @@
 
 use crate::support;
 
-use downbeat::rpc::types::{CalendarEntry, RunStatus, ScheduleDayState};
+use downbeat::rpc::types::{CalendarEntry, RunStatus, ScheduleDayState, SkippedBecause};
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff_sqlx::ToSqlx;
@@ -120,6 +120,23 @@ async fn an_occurrence_that_did_its_work_is_not_followed() {
     let entries = day.entries().await;
     assert_eq!(shown(&entries[0]), (succeeded, RunStatus::Succeeded, None));
     assert_eq!(shown(&entries[1]), (skipped, RunStatus::Skipped, None));
+}
+
+/// One that was skipped because a task it needs was not done has its work left, so a retry says what became of it.
+#[tokio::test]
+async fn an_occurrence_skipped_for_a_need_is_followed_to_its_retry() {
+    let day = Yesterday::new().await;
+    let skipped = day.occurrence(9, RunStatus::Skipped).await;
+    let for_a_need = "UPDATE downbeat.run SET skipped_because = 'need_not_met' WHERE run_id = $1";
+    support::sql(&day.database, for_a_need, skipped).await;
+    let entry = &day.entries().await[0];
+    assert_eq!(shown(entry), (skipped, RunStatus::Skipped, None));
+    assert_eq!(entry.run.as_ref().unwrap().skipped_because, Some(SkippedBecause::NeedNotMet));
+
+    let queued = day.rpc.retry(skipped).await.unwrap();
+    let entry = &day.entries().await[0];
+    assert_eq!((shown(entry).0, shown(entry).1), (queued, RunStatus::Queued));
+    assert_eq!(entry.run.as_ref().unwrap().skipped_because, None);
 }
 
 /// An occurrence that joined a run became what that run did, its retry included, at the retry's own time,

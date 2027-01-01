@@ -2,7 +2,8 @@
 //! pipeline: its times, what they became, the tasks that start after it, and why it is off;
 //! `?find=`, `?kind=`, `?show=` and `?fold=` narrow it, and go along from day to day. `?schedule=` lists one
 //! schedule's occurrences one by one, a page at a time. Turning a date off for the ticked schedules,
-//! and back on, is in [`overrides`], and retrying a failed run in [`retry`].
+//! and back on, is in [`overrides`], and retrying a run that left its work not done
+//! in [`retry`].
 
 mod board;
 mod overrides;
@@ -33,7 +34,7 @@ use crate::console::page_header::Header;
 use crate::console::{Console, Page, PageCtx, PageResult, Section};
 use crate::operations::{self, Error, calendar};
 use crate::registry::{RegisteredTask, Registry, TaskKind};
-use crate::rpc::types::{CalendarEntry, PageRequest, RunStatus, RunSummary};
+use crate::rpc::types::{CalendarEntry, PageRequest, RunSummary};
 
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     retry::register(overrides::register(router.route("/calendar", get(calendar))))
@@ -283,7 +284,7 @@ async fn one_schedule(page: &Page, date: Date, view: &View, schedule: &str, curs
     })
 }
 
-/// One occurrence: when, what it became, and for a failed run the button `retry` makes for it.
+/// One occurrence: when, what it became, and for a run that left its work not done the button `retry` makes for it.
 fn entry_row(
     entry: &CalendarEntry,
     clock: Clock<'_>,
@@ -291,7 +292,7 @@ fn entry_row(
     now: Timestamp,
     retry: impl Fn(Uuid) -> Html,
 ) -> Html {
-    let failed = entry.run.as_ref().filter(|run| run.status == RunStatus::Failed);
+    let not_done = entry.run.as_ref().filter(|run| retry::is_offered(run));
     html! {
         tr data-test="entry" {
             td.nowrap { (clock.short_on(entry.at, date)) }
@@ -311,7 +312,7 @@ fn entry_row(
                     None => { span.muted { "no record" } }
                 }
             }
-            td { @if let Some(run) = failed { div.actions { (retry(run.run_id)) } } }
+            td { @if let Some(run) = not_done { div.actions { (retry(run.run_id)) } } }
         }
     }
 }

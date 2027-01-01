@@ -5,12 +5,13 @@ mod audit;
 mod backfill;
 mod calendar;
 mod chain;
+mod charts;
 mod overview;
+mod palette;
 mod pause;
 mod pipeline;
 mod pipelines;
 mod queues;
-mod report;
 mod run;
 mod runs;
 mod task;
@@ -33,6 +34,7 @@ use crate::units::format_duration;
 pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = overview::register(router);
     let router = tasks::register(router);
+    let router = palette::register(router);
     let router = task::register(router);
     let router = backfill::register(router);
     let router = runs::register(router);
@@ -43,7 +45,6 @@ pub(super) fn register(router: Router<Arc<Console>>) -> Router<Arc<Console>> {
     let router = queues::register(router);
     let router = pause::register(router);
     let router = calendar::register(router);
-    let router = report::register(router);
     audit::register(router)
 }
 
@@ -61,19 +62,35 @@ fn beyond_status(status: RunStatus, reason: &str) -> Option<&str> {
     (!rest.is_empty()).then_some(rest)
 }
 
+/// [`reason_beside`] without the try that failed last: "The exchange answered 503." for "Failed on attempt 3 of
+/// 3: the exchange answered 503.".
+fn why_ended(status: RunStatus, reason: &str) -> Option<String> {
+    let rest = beyond_status(status, reason)?;
+    let after_the_try = || {
+        let (nth, error) = rest.strip_prefix("on attempt ")?.split_once(": ")?;
+        let (nth, of) = nth.split_once(" of ")?;
+        [nth, of].iter().all(|count| count.parse::<u32>().is_ok()).then_some(error)
+    };
+    Some(as_sentence(after_the_try().unwrap_or(rest)))
+}
+
 /// What follows the name in the engine's reasons (`reasons.rs`) that start with that of a task or a rule.
 const AFTER_A_NAME: [&str; 4] =
     ["does not accept this input", "has not succeeded", "does not take `DryRun`", "is off in this deployment"];
 
-/// [`beyond_status`] as a sentence of its own. One that starts with a name, a path or a code keeps it as it is
-/// written, as in "nse_trading_days does not accept this input."
+/// [`beyond_status`] as a sentence of its own.
 fn reason_beside(status: RunStatus, reason: &str) -> Option<String> {
-    let rest = beyond_status(status, reason)?;
+    beyond_status(status, reason).map(as_sentence)
+}
+
+/// The rest of a reason as a sentence. One that starts with a name, a path or a code keeps it as it is written, as
+/// in "nse_trading_days does not accept this input."
+fn as_sentence(rest: &str) -> String {
     let (first, after) = rest.split_once(' ').unwrap_or((rest, ""));
     let is_name = AFTER_A_NAME.iter().any(|words| after.starts_with(words));
     let mut letters = first.trim_end_matches([':', ',', '.']).chars();
     let is_word = !is_name && letters.all(|letter| letter.is_alphabetic() || letter == '\'');
-    Some(if is_word { sentence(rest) } else { rest.to_owned() })
+    if is_word { sentence(rest) } else { rest.to_owned() }
 }
 
 /// The fact of what something is a run or a backfill of, in its header.
@@ -162,6 +179,12 @@ mod tests {
         assert_eq!(sentence("Failed: timed out after 30m."), "Timed out after 30m.");
         assert_eq!(sentence("Failed: fetch_prices does not take it."), "fetch_prices does not take it.");
         assert_eq!(sentence("Failed: s3://bucket/key is missing."), "s3://bucket/key is missing.");
+
+        let why = |reason| why_ended(RunStatus::Failed, reason).unwrap();
+        assert_eq!(why("Failed on attempt 3 of 3: the exchange answered 503."), "The exchange answered 503.");
+        assert_eq!(why("Failed on attempt 3 of 3: failed to connect."), "Failed to connect.");
+        assert_eq!(why("Failed: timed out after 30m."), "Timed out after 30m.");
+        assert_eq!(why("Failed: on attempt: no."), "On attempt: no.");
     }
 
     #[test]

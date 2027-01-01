@@ -202,6 +202,7 @@ textarea[aria-invalid="true"] {
 summary {
   cursor: pointer;
   width: max-content;
+  max-width: 100%;
 }
 
 /* A section folded away under its heading, such as the schedules a date leaves off. */

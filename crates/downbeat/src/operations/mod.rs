@@ -15,6 +15,8 @@ pub(crate) mod backfill_results;
 pub(crate) mod backfills;
 pub(crate) mod calendar;
 pub(crate) mod chains;
+#[cfg(feature = "console")]
+pub(crate) mod day_state;
 pub(crate) mod overrides;
 #[cfg(feature = "console")]
 pub(crate) mod overview;
